@@ -52,6 +52,7 @@ static int generate_self_signed(const char *cert_file, const char *key_file)
 {
 	EVP_PKEY *pkey = NULL;
 	X509 *x509 = NULL;
+	X509_NAME *name = NULL;
 	EVP_PKEY_CTX *pctx = NULL;
 	FILE *fp = NULL;
 	int ret = -1;
@@ -78,11 +79,16 @@ static int generate_self_signed(const char *cert_file, const char *key_file)
 
 	X509_set_pubkey(x509, pkey);
 
-	X509_NAME *name = X509_get_subject_name(x509);
-	X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC,
-				   (const unsigned char *)"reffs-test", -1, -1,
-				   0);
-	X509_set_issuer_name(x509, name); /* self-signed */
+	name = X509_NAME_new();
+	if (!name)
+		goto out;
+	if (!X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC,
+					(const unsigned char *)"reffs-test", -1,
+					-1, 0))
+		goto out;
+	if (!X509_set_subject_name(x509, name) ||
+	    !X509_set_issuer_name(x509, name)) /* self-signed */
+		goto out;
 
 	if (X509_sign(x509, pkey, EVP_sha256()) <= 0)
 		goto out;
@@ -112,6 +118,7 @@ out_close:
 	if (fp)
 		fclose(fp);
 out:
+	X509_NAME_free(name);
 	X509_free(x509);
 	EVP_PKEY_free(pkey);
 	EVP_PKEY_CTX_free(pctx);

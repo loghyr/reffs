@@ -104,20 +104,27 @@ static int make_self_signed(SSL_CTX *server_ctx)
 	X509_gmtime_adj(X509_getm_notAfter(x), 60 * 60 * 24);
 	X509_set_pubkey(x, pkey);
 
-	X509_NAME *name = X509_get_subject_name(x);
+	X509_NAME *name = X509_NAME_new();
+	int ret = -1;
 
-	X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC,
-				   (const unsigned char *)"reffs-test", -1, -1,
-				   0);
-	X509_set_issuer_name(x, name);
+	if (!name)
+		goto out;
+	if (!X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC,
+					(const unsigned char *)"reffs-test", -1,
+					-1, 0))
+		goto out;
+	if (!X509_set_subject_name(x, name) || !X509_set_issuer_name(x, name))
+		goto out;
 	X509_sign(x, pkey, EVP_sha256());
 
-	int ret = SSL_CTX_use_certificate(server_ctx, x);
+	ret = SSL_CTX_use_certificate(server_ctx, x);
 
 	if (ret == 1)
 		ret = SSL_CTX_use_PrivateKey(server_ctx, pkey);
 	else
 		ret = -1;
+out:
+	X509_NAME_free(name);
 	X509_free(x);
 	EVP_PKEY_free(pkey);
 	return (ret == 1) ? 0 : -1;
