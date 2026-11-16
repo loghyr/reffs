@@ -49,8 +49,6 @@ int gss_server_cred_init(void);
 void gss_server_cred_fini(void);
 _Bool gss_server_cred_is_available(void);
 
-static time_t last_accept_check;
-
 /*
  * Shutdown eventfd: the signal handler writes to this to produce a
  * CQE that wakes io_uring_wait_cqe_timeout immediately.  Without it,
@@ -120,8 +118,6 @@ int io_handler_init(struct ring_context *rc, const char *tls_cert,
 		return -1;
 	}
 	rc->rc_shutdown_efd = shutdown_efd;
-
-	last_accept_check = time(NULL);
 
 	if (io_context_init())
 		return -1;

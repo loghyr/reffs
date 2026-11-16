@@ -49,14 +49,13 @@
 /* ------------------------------------------------------------------ */
 
 static int g_send_call_count;
-static const struct authunix_parms *g_captured_creds;
 
 int mds_compound_send_with_auth(struct mds_compound *mc __attribute__((unused)),
 				struct mds_session *ms __attribute__((unused)),
-				const struct authunix_parms *creds)
+				const struct authunix_parms *creds
+				__attribute__((unused)))
 {
 	g_send_call_count++;
-	g_captured_creds = creds;
 	return -EIO; /* bail the encoding before any DS work */
 }
 
@@ -100,7 +99,6 @@ static void setup(void)
 			      TEST_LISTENER_ID, memory_order_relaxed);
 
 	g_send_call_count = 0;
-	g_captured_creds = NULL;
 }
 
 static void teardown(void)
