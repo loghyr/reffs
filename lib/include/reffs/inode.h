@@ -108,6 +108,18 @@ struct inode {
 	pthread_mutex_t i_layout_sync_mutex;
 	struct ffv2_layout_barrier i_layout_barrier;
 	pthread_mutex_t i_attr_mutex;
+	/* A coded write missed data files not yet marked for repair. */
+	bool i_inband_repair_pending;
+	uint32_t i_inband_repair_gen; /* bumped as data files are marked */
+	uint32_t i_inband_db_writers; /* waiting for i_db_rwlock */
+	/* InBand writes and a size change in flight; see mds_inband.c. */
+	uint32_t i_inband_writers;
+	bool i_inband_resizing;
+	bool i_inband_coded_write; /* one at a time, to its size update */
+	bool i_inband_size_known; /* i_size is a coded file's length */
+	uint64_t i_inband_recall_ns; /* last layout recall; 0 if none */
+	uint64_t i_inband_recall_first_ns; /* when the wait for them began */
+	bool i_inband_recall_failed; /* the holders could not be fenced */
 
 	/* locking */
 	pthread_mutex_t i_lock_mutex;

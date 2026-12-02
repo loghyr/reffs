@@ -69,6 +69,7 @@
 #include "reffs/task.h"
 #include "reffs/time.h"
 #include "reffs/inode.h"
+#include "reffs/mds_inband.h"
 #include "reffs/super_block.h"
 #include "reffs/filehandle.h"
 #include "reffs/stateid.h"
@@ -1289,6 +1290,296 @@ START_TEST(test_setattr_size_fanout_sets_flag)
 
 	free_rg_ctx(ctx);
 	dstore_mock_free(dm);
+}
+END_TEST
+
+/*
+ * Flex files v1 with parity: the data files are shards, cut after the
+ * last stripe the size reaches and not at the size.  That is done
+ * before SETATTR returns, without the fan-out.
+ */
+START_TEST(test_setattr_size_cuts_coded_shards_per_stripe)
+{
+	uint32_t ids[6] = { 30, 31, 32, 33, 34, 35 };
+	struct dstore_mock *dm[6];
+	struct super_block *sb = inode_a->i_sb;
+	int64_t old_size = inode_a->i_size;
+
+	for (int i = 0; i < 6; i++) {
+		dm[i] = dstore_mock_alloc(ids[i]);
+		ck_assert_ptr_nonnull(dm[i]);
+	}
+	sb->sb_default_coding = (struct reffs_coding_spec){
+		.cs_encoding_type = REFFS_ENCODING_RS_VANDERMONDE,
+		.cs_k = 4,
+		.cs_m = 2,
+	};
+	inode_a->i_layout_segments = mock_layout_segments_alloc_files(
+		ids, 6, LAYOUT4_FLEX_FILES, 4, 2, 0);
+	ck_assert_ptr_nonnull(inode_a->i_layout_segments);
+	/* A size change through the metadata server makes i_size its length. */
+	inode_a->i_size = 0;
+	ck_assert_int_eq(mds_inband_truncate(inode_a, 0), 0);
+
+	struct rg_ctx *ctx = make_rg_ctx(1);
+	struct compound *c = ctx->compound;
+
+	set_compound_current_inode(ctx, inode_a);
+	c->c_curr_op = 0;
+	c->c_args->argarray.argarray_val[0].argop = OP_SETATTR;
+
+	SETATTR4args *sa =
+		&c->c_args->argarray.argarray_val[0].nfs_argop4_u.opsetattr;
+	SETATTR4res *res =
+		&c->c_res->resarray.resarray_val[0].nfs_resop4_u.opsetattr;
+	memset(&sa->stateid, 0, sizeof(sa->stateid));
+
+	uint32_t bm_word[1], attr_words[2];
+
+	/* One byte into a third stripe of 4 x 4096. */
+	fill_fattr4_size(&sa->obj_attributes, 2 * 16384 + 1, bm_word,
+			 attr_words);
+
+	ck_assert_uint_eq(nfs4_op_setattr(c), 0);
+	ck_assert_uint_eq(res->status, NFS4_OK);
+	/* Growing: each shard is cut at the old end, then extended. */
+	for (int i = 0; i < 6; i++) {
+		ck_assert_uint_eq(dstore_mock_truncate_calls(dm[i]), 3);
+		ck_assert_uint_eq(dm[i]->dm_truncate_size, 3 * 4096);
+	}
+	ck_assert_int_eq(inode_a->i_size, 2 * 16384 + 1);
+	/* The size change is over: InBand writes may run again. */
+	ck_assert(!inode_a->i_inband_resizing);
+
+	inode_a->i_size = old_size;
+	layout_segments_free(inode_a->i_layout_segments);
+	inode_a->i_layout_segments = NULL;
+	sb->sb_default_coding = (struct reffs_coding_spec){ 0 };
+
+	free_rg_ctx(ctx);
+	for (int i = 0; i < 6; i++)
+		dstore_mock_free(dm[i]);
+}
+END_TEST
+
+/*
+ * The data files are cut before the inode changes and not put back: a
+ * SETATTR(size) the caller may not make is refused before any truncate
+ * goes out, on both the coded path (_i == 0) and the fan-out (_i == 1).
+ * The second pass: a size change with a stateid the server never
+ * issued is refused the same way.
+ */
+START_TEST(test_setattr_size_refused_before_truncate)
+{
+	uint32_t ids[6] = { 40, 41, 42, 43, 44, 45 };
+	uint32_t nfiles = _i == 0 ? 6 : 1;
+	struct dstore_mock *dm[6] = { NULL };
+	uint32_t mode = inode_a->i_mode;
+	reffs_id uid = inode_a->i_uid;
+	reffs_id gid = inode_a->i_gid;
+
+	for (uint32_t i = 0; i < nfiles; i++) {
+		dm[i] = dstore_mock_alloc(ids[i]);
+		ck_assert_ptr_nonnull(dm[i]);
+	}
+	inode_a->i_layout_segments = mock_layout_segments_alloc_files(
+		ids, nfiles, LAYOUT4_FLEX_FILES, _i == 0 ? 4 : 1,
+		_i == 0 ? 2 : 0, 0);
+	ck_assert_ptr_nonnull(inode_a->i_layout_segments);
+	inode_a->i_mode = S_IFREG | 0644;
+	inode_a->i_uid = REFFS_ID_MAKE(REFFS_ID_UNIX, 0, 1000);
+	inode_a->i_gid = REFFS_ID_MAKE(REFFS_ID_UNIX, 0, 1000);
+
+	for (int pass = 0; pass < 2; pass++) {
+		struct rg_ctx *ctx = make_rg_ctx(1);
+		struct compound *c = ctx->compound;
+		uint32_t bm_word[1], attr_words[2];
+
+		set_compound_current_inode(ctx, inode_a);
+		c->c_curr_op = 0;
+		c->c_args->argarray.argarray_val[0].argop = OP_SETATTR;
+
+		SETATTR4args *sa = &c->c_args->argarray.argarray_val[0]
+					    .nfs_argop4_u.opsetattr;
+		SETATTR4res *res = &c->c_res->resarray.resarray_val[0]
+					    .nfs_resop4_u.opsetattr;
+
+		memset(&sa->stateid, 0, sizeof(sa->stateid));
+		if (pass == 0) {
+			/* Not the owner, no write permission. */
+			c->c_ap.aup_uid = 2000;
+			c->c_ap.aup_gid = 2000;
+		} else {
+			/* The owner, with a stateid nothing issued. */
+			c->c_ap.aup_uid = 1000;
+			c->c_ap.aup_gid = 1000;
+			sa->stateid.seqid = 1;
+			memset(sa->stateid.other, 0x5a,
+			       sizeof(sa->stateid.other));
+		}
+		fill_fattr4_size(&sa->obj_attributes, 0, bm_word, attr_words);
+
+		ck_assert_uint_eq(nfs4_op_setattr(c), 0);
+		ck_assert_uint_ne(res->status, NFS4_OK);
+		if (pass == 0)
+			ck_assert_uint_eq(res->status, NFS4ERR_ACCESS);
+		for (uint32_t i = 0; i < nfiles; i++)
+			ck_assert_uint_eq(dstore_mock_truncate_calls(dm[i]), 0);
+		ck_assert(!inode_a->i_inband_resizing);
+		free_rg_ctx(ctx);
+	}
+
+	inode_a->i_mode = mode;
+	inode_a->i_uid = uid;
+	inode_a->i_gid = gid;
+	layout_segments_free(inode_a->i_layout_segments);
+	inode_a->i_layout_segments = NULL;
+	for (uint32_t i = 0; i < nfiles; i++)
+		dstore_mock_free(dm[i]);
+}
+END_TEST
+
+/*
+ * A write through the metadata server asked for the write layouts on a
+ * file and has waited a lease period for them: the data files are
+ * fenced and the layouts taken for returned.  Before that, and if a
+ * data file cannot be fenced, they stand.
+ */
+START_TEST(test_inband_recall_fences_after_a_lease_period)
+{
+	uint32_t ids[6] = { 40, 41, 42, 43, 44, 45 };
+	struct dstore_mock *dm[6];
+	struct client *client = nfs4_client_to_client(g_nc);
+	struct server_state *ss = server_state_find();
+	uint64_t lease_ns = (uint64_t)server_lease_time(ss) * 1000000000ULL;
+	struct layout_stateid *ls;
+
+	server_state_put(ss);
+	for (int i = 0; i < 6; i++) {
+		dm[i] = dstore_mock_alloc(ids[i]);
+		ck_assert_ptr_nonnull(dm[i]);
+	}
+	inode_a->i_layout_segments = mock_layout_segments_alloc_files(
+		ids, 6, LAYOUT4_FLEX_FILES, 4, 2, 0);
+	ck_assert_ptr_nonnull(inode_a->i_layout_segments);
+
+	ls = layout_stateid_alloc(inode_a, client);
+	ck_assert_ptr_nonnull(ls);
+	__atomic_or_fetch(&ls->ls_state,
+			  LAYOUT_STATEID_IOMODE_READ | LAYOUT_STATEID_IOMODE_RW,
+			  __ATOMIC_RELEASE);
+
+	/*
+	 * Still inside the lease period: one write layout is out, and
+	 * nothing is fenced.  The client has no session to be asked on;
+	 * that does not make the layout go away.
+	 */
+	ck_assert_int_eq(
+		nfs4_layout_recall_write_layouts(inode_a, lease_ns / 2), 1);
+	for (int i = 0; i < 6; i++)
+		ck_assert_uint_eq(dstore_mock_fence_calls(dm[i]), 0);
+	ck_assert(inode_has_write_layout(inode_a));
+
+	/* One data file cannot be fenced: its holder can still write. */
+	dm[3]->dm_fence_err = -ETIMEDOUT;
+	ck_assert_int_lt(nfs4_layout_recall_write_layouts(inode_a, lease_ns),
+			 0);
+	ck_assert(inode_has_write_layout(inode_a));
+	dm[3]->dm_fence_err = 0;
+
+	ck_assert_int_eq(nfs4_layout_recall_write_layouts(inode_a, lease_ns),
+			 0);
+	for (int i = 0; i < 6; i++)
+		ck_assert_uint_ge(dstore_mock_fence_calls(dm[i]), 1);
+	ck_assert(!inode_has_write_layout(inode_a));
+
+	/* No write layout is out any more: nothing more is fenced. */
+	uint32_t fenced = dstore_mock_fence_calls(dm[0]);
+
+	ck_assert_int_eq(nfs4_layout_recall_write_layouts(inode_a, lease_ns),
+			 0);
+	ck_assert_uint_eq(dstore_mock_fence_calls(dm[0]), fenced);
+	/* Reading through the layout is not what was in the way. */
+	ck_assert(__atomic_load_n(&ls->ls_state, __ATOMIC_ACQUIRE) &
+		  LAYOUT_STATEID_IOMODE_READ);
+
+	stateid_inode_unhash(&ls->ls_stid);
+	stateid_client_unhash(&ls->ls_stid);
+	stateid_put(&ls->ls_stid);
+	synchronize_rcu();
+	layout_segments_free(inode_a->i_layout_segments);
+	inode_a->i_layout_segments = NULL;
+	for (int i = 0; i < 6; i++)
+		dstore_mock_free(dm[i]);
+}
+END_TEST
+
+/*
+ * Every attribute in the request is checked before the cut, not just
+ * the size: anyone may truncate a 0666 file, but only its owner may
+ * change its mode, so size + mode from someone else cuts nothing.
+ * _i: 0 = coded path, 1 = fan-out.
+ */
+START_TEST(test_setattr_size_with_refused_mode_cuts_nothing)
+{
+	uint32_t ids[6] = { 50, 51, 52, 53, 54, 55 };
+	uint32_t nfiles = _i == 0 ? 6 : 1;
+	struct dstore_mock *dm[6] = { NULL };
+	uint32_t mode = inode_a->i_mode;
+	reffs_id uid = inode_a->i_uid;
+	uint32_t bm_words[2], attr_words[3];
+
+	for (uint32_t i = 0; i < nfiles; i++) {
+		dm[i] = dstore_mock_alloc(ids[i]);
+		ck_assert_ptr_nonnull(dm[i]);
+	}
+	inode_a->i_layout_segments = mock_layout_segments_alloc_files(
+		ids, nfiles, LAYOUT4_FLEX_FILES, _i == 0 ? 4 : 1,
+		_i == 0 ? 2 : 0, 0);
+	ck_assert_ptr_nonnull(inode_a->i_layout_segments);
+	inode_a->i_mode = S_IFREG | 0666;
+	inode_a->i_uid = REFFS_ID_MAKE(REFFS_ID_UNIX, 0, 1000);
+
+	struct rg_ctx *ctx = make_rg_ctx(1);
+	struct compound *c = ctx->compound;
+
+	set_compound_current_inode(ctx, inode_a);
+	c->c_curr_op = 0;
+	c->c_args->argarray.argarray_val[0].argop = OP_SETATTR;
+	c->c_ap.aup_uid = 2000;
+	c->c_ap.aup_gid = 2000;
+
+	SETATTR4args *sa =
+		&c->c_args->argarray.argarray_val[0].nfs_argop4_u.opsetattr;
+	SETATTR4res *res =
+		&c->c_res->resarray.resarray_val[0].nfs_resop4_u.opsetattr;
+	fattr4 *fa = &sa->obj_attributes;
+
+	memset(&sa->stateid, 0, sizeof(sa->stateid));
+	/* size (bit 4, word 0), then mode (bit 33, word 1), in bit order */
+	bm_words[0] = 1U << FATTR4_SIZE;
+	bm_words[1] = 1U << (FATTR4_MODE - 32);
+	fa->attrmask.bitmap4_len = 2;
+	fa->attrmask.bitmap4_val = bm_words;
+	attr_words[0] = 0;
+	attr_words[1] = 0;
+	attr_words[2] = htonl(0600);
+	fa->attr_vals.attrlist4_len = sizeof(attr_words);
+	fa->attr_vals.attrlist4_val = (char *)attr_words;
+
+	ck_assert_uint_eq(nfs4_op_setattr(c), 0);
+	ck_assert_uint_ne(res->status, NFS4_OK);
+	for (uint32_t i = 0; i < nfiles; i++)
+		ck_assert_uint_eq(dstore_mock_truncate_calls(dm[i]), 0);
+	ck_assert_uint_eq(inode_a->i_mode & 07777, 0666);
+	free_rg_ctx(ctx);
+
+	inode_a->i_mode = mode;
+	inode_a->i_uid = uid;
+	layout_segments_free(inode_a->i_layout_segments);
+	inode_a->i_layout_segments = NULL;
+	for (uint32_t i = 0; i < nfiles; i++)
+		dstore_mock_free(dm[i]);
 }
 END_TEST
 
@@ -2898,6 +3189,77 @@ START_TEST(test_fixed_layoutget_stateid_failure_publishes_no_mode)
 END_TEST
 
 /*
+ * A write layout on a coded file: from here on its holder decides
+ * where the file ends, so the metadata server stops taking i_size for
+ * the file's length.
+ */
+START_TEST(test_layoutget_rw_on_coded_file_makes_size_unknown)
+{
+	uint32_t ids[6] = { 50, 51, 52, 53, 54, 55 };
+	struct dstore_mock *dm[6];
+
+	for (int i = 0; i < 6; i++) {
+		dm[i] = dstore_mock_alloc(ids[i]);
+		ck_assert_ptr_nonnull(dm[i]);
+	}
+	test_sb->sb_default_coding = (struct reffs_coding_spec){
+		.cs_encoding_type = REFFS_ENCODING_RS_VANDERMONDE,
+		.cs_k = 4,
+		.cs_m = 2,
+	};
+	inode_a->i_layout_segments = mock_layout_segments_alloc_files(
+		ids, 6, LAYOUT4_FLEX_FILES, 4, 2, 0);
+	ck_assert_ptr_nonnull(inode_a->i_layout_segments);
+	test_sb->sb_layout_types |= SB_LAYOUT_FLEX_FILES;
+
+	/* A size change through the metadata server: the length is known. */
+	ck_assert_int_eq(mds_inband_truncate(inode_a, 0), 0);
+	ck_assert(inode_a->i_inband_size_known);
+
+	struct rg_ctx *ctx = make_rg_ctx(1);
+	struct compound *c = ctx->compound;
+
+	set_compound_current_inode(ctx, inode_a);
+	c->c_nfs4_client = g_nc;
+	c->c_curr_op = 0;
+	c->c_args->argarray.argarray_val[0].argop = OP_LAYOUTGET;
+
+	LAYOUTGET4args *la =
+		&c->c_args->argarray.argarray_val[0].nfs_argop4_u.oplayoutget;
+	la->loga_layout_type = LAYOUT4_FLEX_FILES;
+	la->loga_length = UINT64_MAX;
+	la->loga_iomode = LAYOUTIOMODE4_RW;
+	la->loga_maxcount = 65536;
+
+	ck_assert_uint_eq(nfs4_op_layoutget(c), 0);
+	test_sb->sb_layout_types &= ~SB_LAYOUT_FLEX_FILES;
+
+	LAYOUTGET4res *res =
+		&c->c_res->resarray.resarray_val[0].nfs_resop4_u.oplayoutget;
+	ck_assert_int_eq(res->logr_status, NFS4_OK);
+	ck_assert(inode_has_write_layout(inode_a));
+	ck_assert(!inode_a->i_inband_size_known);
+
+	LAYOUTGET4resok *resok = &res->LAYOUTGET4res_u.logr_resok4;
+
+	/* As in test_layoutget_build_v1_grid: the reply's own allocations. */
+	free(resok->logr_layout.logr_layout_val[0]
+		     .lo_content.loc_body.loc_body_val);
+	free(resok->logr_layout.logr_layout_val);
+	resok->logr_layout.logr_layout_val = NULL;
+	resok->logr_layout.logr_layout_len = 0;
+
+	layout_segments_free(inode_a->i_layout_segments);
+	inode_a->i_layout_segments = NULL;
+	inode_a->i_inband_size_known = false;
+	test_sb->sb_default_coding = (struct reffs_coding_spec){ 0 };
+	free_rg_ctx(ctx);
+	for (int i = 0; i < 6; i++)
+		dstore_mock_free(dm[i]);
+}
+END_TEST
+
+/*
  * LAYOUTGET on an ffv1 export with stripe_width = W > 1 must return
  * an ff_layout4 with M mirrors, each containing W ff_data_server4
  * entries -- the RFC 8435 sect. 5.1 flat M x W grid layoutget_build_v1
@@ -3355,6 +3717,11 @@ Suite *reflected_getattr_suite(void)
 
 	tcase_add_checked_fixture(tc_c, rg_dstore_setup, rg_dstore_teardown);
 	tcase_add_test(tc_c, test_setattr_size_fanout_sets_flag);
+	tcase_add_test(tc_c, test_setattr_size_cuts_coded_shards_per_stripe);
+	tcase_add_loop_test(tc_c, test_setattr_size_refused_before_truncate, 0,
+			    2);
+	tcase_add_loop_test(
+		tc_c, test_setattr_size_with_refused_mode_cuts_nothing, 0, 2);
 	tcase_add_test(tc_c, test_setattr_size_no_segs_no_fanout);
 	tcase_add_test(tc_c, test_setattr_size_rejects_fixed_owner);
 	suite_add_tcase(s, tc_c);
@@ -3368,6 +3735,7 @@ Suite *reflected_getattr_suite(void)
 	tcase_add_test(tc_e, test_delegreturn_special_stateid);
 	tcase_add_test(tc_e, test_delegreturn_valid_no_layout);
 	tcase_add_test(tc_e, test_delegreturn_write_layout_fires_fanout);
+	tcase_add_test(tc_e, test_inband_recall_fences_after_a_lease_period);
 	suite_add_tcase(s, tc_e);
 
 	/* Group G: LAYOUTGET standalone. */
@@ -3380,6 +3748,8 @@ Suite *reflected_getattr_suite(void)
 	tcase_add_test(tc_g, test_layoutget_no_dstores);
 	tcase_add_test(tc_g, test_layoutget_toosmall);
 	tcase_add_test(tc_g, test_layoutget_build_v1_grid);
+	tcase_add_test(tc_g,
+		       test_layoutget_rw_on_coded_file_makes_size_unknown);
 	suite_add_tcase(s, tc_g);
 
 	TCase *tc_g_fixed = tcase_create("G: fixed LAYOUTGET publication");

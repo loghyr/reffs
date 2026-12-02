@@ -32,6 +32,7 @@
 #include "reffs/dstore.h"
 #include "reffs/dstore_ops.h"
 #include "reffs/layout_segment.h"
+#include "reffs/mds_inband.h"
 #include "reffs/vfs.h"
 #include "reffs/utf8string.h"
 #include "reffs/time.h"
@@ -955,18 +956,6 @@ uint32_t nfs4_op_open(struct compound *compound)
 	}
 
 	/*
-	 * Apply UNCHECKED4 createattrs (e.g. FATTR4_SIZE=0) to an existing
-	 * file.  We already verified write permission above.  New files had
-	 * their createattrs applied immediately after vfs_create.
-	 */
-	if (!new_file && createattrs && createattrs->attrmask.bitmap4_len > 0) {
-		*status = nfs4_apply_createattrs(
-			createattrs, target, &resok->attrset, &compound->c_ap);
-		if (*status)
-			goto out;
-	}
-
-	/*
 	 * Check for conflicting delegations held by other clients.
 	 * If found, fire CB_RECALL (best-effort) and return NFS4ERR_DELAY.
 	 * The client will retry OPEN after returning the delegation.
@@ -1006,6 +995,42 @@ uint32_t nfs4_op_open(struct compound *compound)
 			*status = NFS4ERR_DELAY;
 			goto out;
 		}
+	}
+
+	/*
+	 * Apply UNCHECKED4 createattrs (e.g. FATTR4_SIZE=0) to an existing
+	 * file.  We already verified write permission above.  New files had
+	 * their createattrs applied immediately after vfs_create.
+	 *
+	 * After the delegation check, which can still refuse the OPEN: a
+	 * layout-backed file's data files are cut here and not put back.
+	 * So is the share reservation below; check it first.
+	 *
+	 * NOT_NOW_BROWN_COW: an OPEN that takes a conflicting share
+	 * between this check and the reservation below still leaves this
+	 * one refused with the data files cut.
+	 */
+	if (!new_file && createattrs && createattrs->attrmask.bitmap4_len > 0) {
+		struct open_stateid *cur =
+			stateid_inode_find_open(target, client);
+		bool conflict;
+
+		pthread_mutex_lock(&target->i_lock_mutex);
+		conflict = reffs_share_conflicts(target,
+						 cur ? &cur->os_owner : NULL,
+						 share_access, share_deny);
+		pthread_mutex_unlock(&target->i_lock_mutex);
+		if (cur)
+			stateid_put(&cur->os_stid); /* drop find ref */
+		if (conflict) {
+			*status = NFS4ERR_SHARE_DENIED;
+			goto out;
+		}
+
+		*status = nfs4_apply_createattrs(
+			createattrs, target, &resok->attrset, &compound->c_ap);
+		if (*status)
+			goto out;
 	}
 
 	/*
@@ -1809,50 +1834,49 @@ uint32_t nfs4_op_read(struct compound *compound)
 		req_count = NFS4_MAX_RW_SIZE;
 
 	/*
-	 * InBand I/O: if the inode's data lives on a remote DS
-	 * (layout_segments present), proxy the READ through the
-	 * dstore vtable instead of reading from the local data_block.
+	 * InBand I/O (RFC 8435 S5.1.1): the data of a layout-backed
+	 * inode is on the data servers.  Read it from them, or fail;
+	 * the local data_block is not this file's data.
 	 */
-	{
-		struct layout_segments *lss =
-			compound->c_inode->i_layout_segments;
-		if (lss && lss->lss_count > 0) {
-			struct layout_data_file *ldf =
-				&lss->lss_segs[0].ls_files[0];
-			struct dstore *ds = dstore_find(ldf->ldf_dstore_id);
+	if (compound->c_inode->i_layout_segments) {
+		uint32_t nr = 0;
+		bool rd_eof = false;
+		char *buf = calloc(req_count ? req_count : 1, 1);
+		int iret;
 
-			if (ds && ds->ds_ops->read) {
-				resok->data.data_val = calloc(req_count, 1);
-				if (!resok->data.data_val) {
-					dstore_put(ds);
-					*status = NFS4ERR_DELAY;
-					goto out;
-				}
+		if (!buf) {
+			*status = NFS4ERR_DELAY;
+			goto out;
+		}
 
-				ssize_t nr = dstore_data_file_read(
-					ds, ldf->ldf_fh, ldf->ldf_fh_len,
-					resok->data.data_val, req_count,
-					args->offset, ldf->ldf_uid,
-					ldf->ldf_gid);
-				dstore_put(ds);
-
-				if (nr < 0) {
-					free(resok->data.data_val);
-					resok->data.data_val = NULL;
-					*status = NFS4ERR_IO;
-					goto out;
-				}
-
-				resok->data.data_len = (uint32_t)nr;
-				resok->eof =
-					(args->offset + nr >=
-					 (uint64_t)compound->c_inode->i_size);
+		/*
+		 * A client holding a write layout may have grown the
+		 * file on the data servers without a LAYOUTCOMMIT.
+		 */
+		iret = mds_inband_read(
+			compound->c_inode,
+			compound->c_server_state->ss_stripe_width, args->offset,
+			buf, req_count,
+			!inode_has_write_layout(compound->c_inode), &nr,
+			&rd_eof);
+		if (iret != -ENOENT) {
+			if (iret) {
+				free(buf);
+				*status = errno_to_nfs4(iret, OP_READ);
 				goto out;
 			}
-			if (ds)
-				dstore_put(ds);
-			/* Fall through to local data_block path. */
+
+			resok->data.data_val = buf;
+			resok->data.data_len = nr;
+			resok->eof = rd_eof;
+
+			pthread_mutex_lock(&compound->c_inode->i_attr_mutex);
+			inode_update_times_now(compound->c_inode,
+					       REFFS_INODE_UPDATE_ATIME);
+			pthread_mutex_unlock(&compound->c_inode->i_attr_mutex);
+			goto out;
 		}
+		free(buf);
 	}
 
 	if (!compound->c_inode->i_db ||
@@ -2004,8 +2028,11 @@ uint32_t nfs4_op_read_plus(struct compound *compound)
 	if (req_count > NFS4_MAX_RW_SIZE)
 		req_count = NFS4_MAX_RW_SIZE;
 
-	/* Zero-length read -- return empty data segment */
-	if (req_count == 0) {
+	/*
+	 * Zero-length read -- return empty data segment.  A layout-
+	 * backed file goes on to ask the data servers, as READ does.
+	 */
+	if (req_count == 0 && !mds_inband_has_segment(compound->c_inode)) {
 		resok->rpr_eof = (args->rpa_offset >=
 				  (uint64_t)compound->c_inode->i_size);
 		resok->rpr_contents.rpr_contents_len = 1;
@@ -2025,6 +2052,59 @@ uint32_t nfs4_op_read_plus(struct compound *compound)
 		resok->rpr_contents.rpr_contents_val[0]
 			.read_plus_content_u.rpc_data.d_data.d_data_val = NULL;
 		goto out;
+	}
+
+	/*
+	 * InBand I/O, as in READ.  Holes on the data servers are not
+	 * looked for: what comes back is one data segment.
+	 */
+	if (mds_inband_has_segment(compound->c_inode)) {
+		uint32_t nr = 0;
+		bool rd_eof = false;
+		char *ibuf = calloc(req_count ? req_count : 1, 1);
+		read_plus_content *content;
+		int iret;
+
+		if (!ibuf) {
+			*status = NFS4ERR_DELAY;
+			goto out;
+		}
+		iret = mds_inband_read(
+			compound->c_inode,
+			compound->c_server_state->ss_stripe_width,
+			args->rpa_offset, ibuf, req_count,
+			!inode_has_write_layout(compound->c_inode), &nr,
+			&rd_eof);
+		if (iret != -ENOENT) {
+			if (iret) {
+				free(ibuf);
+				*status = errno_to_nfs4(iret, OP_READ_PLUS);
+				goto out;
+			}
+			content = calloc(1, sizeof(*content));
+			if (!content) {
+				free(ibuf);
+				*status = NFS4ERR_DELAY;
+				goto out;
+			}
+			content->rpc_content = NFS4_CONTENT_DATA;
+			content->read_plus_content_u.rpc_data.d_offset =
+				args->rpa_offset;
+			content->read_plus_content_u.rpc_data.d_data.d_data_val =
+				ibuf;
+			content->read_plus_content_u.rpc_data.d_data.d_data_len =
+				nr;
+			resok->rpr_contents.rpr_contents_len = 1;
+			resok->rpr_contents.rpr_contents_val = content;
+			resok->rpr_eof = rd_eof;
+
+			pthread_mutex_lock(&compound->c_inode->i_attr_mutex);
+			inode_update_times_now(compound->c_inode,
+					       REFFS_INODE_UPDATE_ATIME);
+			pthread_mutex_unlock(&compound->c_inode->i_attr_mutex);
+			goto out;
+		}
+		free(ibuf);
 	}
 
 	/* Handle read past EOF or empty file */
@@ -2329,60 +2409,63 @@ uint32_t nfs4_op_write(struct compound *compound)
 		    reffs_id_to_uid(compound->c_inode->i_uid))
 		compound->c_inode->i_mode &= ~S_ISGID;
 
+inband:
 	/*
-	 * InBand I/O: if the inode's data lives on a remote DS,
-	 * proxy the WRITE through the dstore vtable.
+	 * InBand I/O (RFC 8435 S5.1.1): write to every data file the
+	 * layout names, or fail.  Writing the local data_block instead
+	 * would leave the data servers, and every client using a
+	 * layout, with the old data.
 	 */
-	{
-		struct layout_segments *lss =
-			compound->c_inode->i_layout_segments;
-		if (lss && lss->lss_count > 0) {
-			struct layout_data_file *ldf =
-				&lss->lss_segs[0].ls_files[0];
-			struct dstore *ds = dstore_find(ldf->ldf_dstore_id);
+	if (compound->c_inode->i_layout_segments) {
+		int iret;
 
-			if (ds && ds->ds_ops->write) {
-				ssize_t nw = dstore_data_file_write(
-					ds, ldf->ldf_fh, ldf->ldf_fh_len,
-					args->data.data_val, write_len,
-					args->offset, ldf->ldf_uid,
-					ldf->ldf_gid);
-				dstore_put(ds);
+		/* i_size is signed; a data server might take what it cannot. */
+		if (args->offset > (uint64_t)INT64_MAX - write_len) {
+			*status = NFS4ERR_FBIG;
+			goto out;
+		}
 
-				if (nw < 0) {
-					*status = NFS4ERR_IO;
-					goto out;
-				}
+		iret = mds_inband_write(
+			compound->c_inode,
+			compound->c_server_state->ss_stripe_width, args->offset,
+			args->data.data_val, write_len);
 
-				/* Update MDS inode size. */
-				int64_t end = (int64_t)(args->offset + nw);
-
-				pthread_mutex_lock(
-					&compound->c_inode->i_attr_mutex);
-				if (end > compound->c_inode->i_size) {
-					compound->c_inode->i_size = end;
-					compound->c_inode->i_used =
-						end / sb->sb_block_size +
-						(end % sb->sb_block_size ? 1 :
-									   0);
-				}
-				pthread_mutex_unlock(
-					&compound->c_inode->i_attr_mutex);
-
-				resok->count = (uint32_t)nw;
-				resok->committed = FILE_SYNC4;
-				nfs4_write_verf(compound->c_server_state,
-						resok->writeverf);
-				inode_sync_to_disk(compound->c_inode);
+		if (iret != -ENOENT) {
+			if (iret) {
+				*status = errno_to_nfs4(iret, OP_WRITE);
 				goto out;
 			}
-			if (ds)
-				dstore_put(ds);
+
+			pthread_mutex_lock(&compound->c_inode->i_attr_mutex);
+			inode_update_times_now(
+				compound->c_inode,
+				REFFS_INODE_UPDATE_MTIME |
+					REFFS_INODE_UPDATE_CTIME);
+			pthread_mutex_unlock(&compound->c_inode->i_attr_mutex);
+
+			/*
+			 * The data servers hold it FILE_SYNC already (RFC
+			 * 8435 S8.2.4), so nothing is left for COMMIT.
+			 */
+			resok->count = write_len;
+			resok->committed = FILE_SYNC4;
+			nfs4_write_verf(compound->c_server_state,
+					resok->writeverf);
+			goto out;
 		}
 	}
 
 	int64_t old_size;
 	pthread_rwlock_wrlock(&compound->c_inode->i_db_rwlock);
+
+	/*
+	 * The first LAYOUTGET may have built a layout while this waited.
+	 * Segments are never taken away again, so this happens once.
+	 */
+	if (mds_inband_has_segment(compound->c_inode)) {
+		pthread_rwlock_unlock(&compound->c_inode->i_db_rwlock);
+		goto inband;
+	}
 
 	old_size = compound->c_inode->i_size;
 
@@ -2681,8 +2764,13 @@ uint32_t nfs4_op_seek(struct compound *compound)
 	 */
 	int fd = -1;
 
+	/*
+	 * A layout-backed file's data is on the data servers, where
+	 * holes are not looked for; a local block is not its data.
+	 */
 	pthread_rwlock_rdlock(&compound->c_inode->i_db_rwlock);
-	if (compound->c_inode->i_db)
+	if (compound->c_inode->i_db &&
+	    !mds_inband_has_segment(compound->c_inode))
 		fd = data_block_get_fd(compound->c_inode->i_db);
 	pthread_rwlock_unlock(&compound->c_inode->i_db_rwlock);
 
@@ -2783,7 +2871,27 @@ uint32_t nfs4_op_allocate(struct compound *compound)
 
 	struct super_block *sb = compound->c_curr_sb;
 
+	/*
+	 * Do not wait behind InBand writers only to refuse.  Not with
+	 * NFS4ERR_NOTSUPP: a client takes that as the server lacking the
+	 * operation and stops sending it for every file.
+	 */
+	if (mds_inband_has_segment(compound->c_inode)) {
+		*status = NFS4ERR_IO;
+		goto out;
+	}
+
 	pthread_rwlock_wrlock(&compound->c_inode->i_db_rwlock);
+
+	/*
+	 * NOT_NOW_BROWN_COW: ALLOCATE on the data servers.  The local
+	 * block is not a layout-backed file's data.
+	 */
+	if (mds_inband_has_segment(compound->c_inode)) {
+		pthread_rwlock_unlock(&compound->c_inode->i_db_rwlock);
+		*status = NFS4ERR_IO;
+		goto out;
+	}
 
 	if (!compound->c_inode->i_db) {
 		/* No data block yet -- create one at the required size */
@@ -2889,7 +2997,20 @@ uint32_t nfs4_op_deallocate(struct compound *compound)
 		goto out;
 	}
 
+	/* Do not wait behind InBand writers only to refuse. */
+	if (mds_inband_has_segment(compound->c_inode)) {
+		*status = NFS4ERR_IO;
+		goto out;
+	}
+
 	pthread_rwlock_wrlock(&compound->c_inode->i_db_rwlock);
+
+	/* NOT_NOW_BROWN_COW: DEALLOCATE on the data servers; see ALLOCATE. */
+	if (mds_inband_has_segment(compound->c_inode)) {
+		pthread_rwlock_unlock(&compound->c_inode->i_db_rwlock);
+		*status = NFS4ERR_IO;
+		goto out;
+	}
 
 	if (!compound->c_inode->i_db) {
 		/* No data -- nothing to deallocate */

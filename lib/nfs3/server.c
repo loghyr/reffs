@@ -30,9 +30,7 @@
 #include "reffs/rpc.h"
 #include "reffs/cmp.h"
 #include "reffs/log.h"
-#include "reffs/dstore.h"
-#include "reffs/dstore_ops.h"
-#include "reffs/layout_segment.h"
+#include "reffs/mds_inband.h"
 #include "reffs/filehandle.h"
 #include "reffs/test.h"
 #include "reffs/time.h"
@@ -58,7 +56,43 @@
  */
 
 static void inode_attr_to_fattr(struct inode *inode, fattr3 *fa);
+
 static nfsstat3 errno_to_nfs3(int err);
+
+/*
+ * A size change on a layout-backed file: set the data files' length
+ * before vfs_setattr() changes the inode.  check holds what the caller
+ * is about to ask of vfs_setattr() and under which credential; nothing
+ * is truncated for a request that would then be refused.  With
+ * *resizing set the caller ends the size change once the inode has
+ * its new size (mds_inband_resize_end()).
+ */
+static int nfs3_truncate_data_files(struct inode *inode,
+				    const struct reffs_sattr *check,
+				    struct authunix_parms *ap, bool *resizing)
+{
+	int ret;
+
+	*resizing = false;
+	if (!check->size_set || !mds_inband_has_segment(inode))
+		return 0;
+	ret = vfs_setattr_check(inode, check, ap);
+	if (ret)
+		return ret;
+	ret = mds_inband_resize_begin(inode);
+	if (ret)
+		return ret;
+	ret = mds_inband_truncate(inode, check->size);
+	if (ret && ret != -ENOENT) {
+		mds_inband_resize_end(inode);
+		return ret;
+	}
+	*resizing = true;
+	return 0;
+}
+
+/* What FSINFO advertises as rtmax / wtmax. */
+#define NFS3_INBAND_MAX_RW 1048576
 
 /*
  * nfs3_export_check_rw -- enforce per-client export policy for write ops.
@@ -336,7 +370,17 @@ static int nfs3_op_setattr(struct rpc_trans *rt)
 	struct reffs_sattr rs;
 	nfs3_sattr3_to_reffs_sattr(sa, &rs);
 
+	bool resizing;
+
+	ret = nfs3_truncate_data_files(inode, &rs, &ap, &resizing);
+	if (ret)
+		goto update_wcc_nolock;
+
 	ret = vfs_setattr(inode, &rs, &ap);
+	if (resizing && ret)
+		mds_inband_size_unknown(inode);
+	if (resizing)
+		mds_inband_resize_end(inode);
 
 update_wcc_nolock:
 	if (ret)
@@ -731,57 +775,70 @@ static int nfs3_op_read(struct rpc_trans *rt)
 		goto out;
 	}
 
-	/* InBand I/O: proxy READ from remote DS if data is not local. */
-	{
-		struct layout_segments *lss = inode->i_layout_segments;
+	/*
+	 * InBand I/O: the data of a layout-backed inode is on the data
+	 * servers.  Read it from them, or fail; the local data_block is
+	 * not this file's data.
+	 */
+	if (inode->i_layout_segments) {
+		uint32_t req = args->count;
+		uint32_t nr = 0;
+		bool rd_eof = false;
+		struct server_state *ss;
+		char *buf;
+		int iret;
 
-		if (lss && lss->lss_count > 0) {
-			struct layout_data_file *ldf =
-				&lss->lss_segs[0].ls_files[0];
-			struct dstore *ds = dstore_find(ldf->ldf_dstore_id);
+		if (req > NFS3_INBAND_MAX_RW)
+			req = NFS3_INBAND_MAX_RW;
 
-			if (ds && ds->ds_ops->read) {
-				uint32_t req = args->count;
-				char *buf = calloc(req, 1);
-
-				if (!buf) {
-					dstore_put(ds);
-					ret = -ENOMEM;
-					goto out;
-				}
-
-				ssize_t nr = dstore_data_file_read(
-					ds, ldf->ldf_fh, ldf->ldf_fh_len, buf,
-					req, args->offset, ldf->ldf_uid,
-					ldf->ldf_gid);
-				dstore_put(ds);
-
-				if (nr < 0) {
-					free(buf);
-					ret = -EIO;
-					goto out;
-				}
-
-				resok->count = (uint32_t)nr;
-				resok->data.data_val = buf;
-				resok->data.data_len = (uint32_t)nr;
-				resok->eof = (args->offset + nr >=
-					      (uint64_t)inode->i_size);
-				poa->attributes_follow = true;
-				inode_attr_to_fattr(
-					inode, &poa->post_op_attr_u.attributes);
-				goto out;
-			}
-			if (ds)
-				dstore_put(ds);
+		buf = calloc(req ? req : 1, 1);
+		if (!buf) {
+			ret = -EJUKEBOX;
+			goto out;
 		}
+		ss = server_state_find();
+		if (!ss) {
+			free(buf);
+			ret = -ESHUTDOWN;
+			goto out;
+		}
+
+		iret = mds_inband_read(inode, ss->ss_stripe_width, args->offset,
+				       buf, req,
+				       !mds_inband_has_write_layout(inode), &nr,
+				       &rd_eof);
+		server_state_put(ss);
+
+		if (iret != -ENOENT) {
+			if (iret) {
+				free(buf);
+				ret = iret;
+				poa = &res->READ3res_u.resfail.file_attributes;
+				pthread_mutex_lock(&inode->i_attr_mutex);
+				goto update_wcc;
+			}
+
+			resok->count = nr;
+			resok->data.data_val = buf;
+			resok->data.data_len = nr;
+			resok->eof = rd_eof;
+
+			pthread_mutex_lock(&inode->i_attr_mutex);
+			inode_update_times_now(inode, REFFS_INODE_UPDATE_ATIME);
+			goto update_wcc;
+		}
+		free(buf);
 	}
 
 	if (!inode->i_db) {
 		resok->count = 0;
 		resok->eof = true;
 	} else {
-		resok->data.data_val = calloc(args->count, sizeof(char));
+		/* count is off the wire; do not let it size the buffer. */
+		if (args->count > NFS3_INBAND_MAX_RW)
+			args->count = NFS3_INBAND_MAX_RW;
+		resok->data.data_val =
+			calloc(args->count ? args->count : 1, sizeof(char));
 		if (!resok->data.data_val) {
 			ret = -EJUKEBOX;
 			poa = &res->READ3res_u.resfail.file_attributes;
@@ -1037,60 +1094,86 @@ static int nfs3_op_write(struct rpc_trans *rt)
 	timespec_to_nfstime3(&inode->i_ctime, &ctime);
 	timespec_to_nfstime3(&inode->i_mtime, &mtime);
 
-	/* InBand I/O: proxy WRITE to remote DS if data is not local. */
-	{
-		struct layout_segments *lss = inode->i_layout_segments;
+inband:
+	/*
+	 * InBand I/O: write to every data file the layout names, or
+	 * fail.  Writing the local data_block instead would leave the
+	 * data servers, and every client using a layout, with the old
+	 * data.
+	 */
+	if (inode->i_layout_segments) {
+		uint32_t wlen = args->data.data_len;
+		struct server_state *ss;
+		int iret;
 
-		if (lss && lss->lss_count > 0) {
-			struct layout_data_file *ldf =
-				&lss->lss_segs[0].ls_files[0];
-			struct dstore *ds = dstore_find(ldf->ldf_dstore_id);
+		if (wlen > NFS3_INBAND_MAX_RW)
+			wlen = NFS3_INBAND_MAX_RW;
 
-			if (ds && ds->ds_ops->write) {
-				ssize_t nw = dstore_data_file_write(
-					ds, ldf->ldf_fh, ldf->ldf_fh_len,
-					args->data.data_val,
-					args->data.data_len, args->offset,
-					ldf->ldf_uid, ldf->ldf_gid);
-				dstore_put(ds);
-
-				if (nw < 0) {
-					ret = -EIO;
-					goto out;
-				}
-
-				/* Update MDS inode size. */
-				int64_t end = (int64_t)(args->offset + nw);
-
-				pthread_mutex_lock(&inode->i_attr_mutex);
-				if (end > inode->i_size) {
-					inode->i_size = end;
-					inode->i_used =
-						end / sb->sb_block_size +
-						(end % sb->sb_block_size ? 1 :
-									   0);
-				}
-				inode_update_times_now(
-					inode,
-					REFFS_INODE_UPDATE_CTIME |
-						REFFS_INODE_UPDATE_MTIME);
-				resok->count = (uint32_t)nw;
-				resok->committed = FILE_SYNC;
-				wcc->after.attributes_follow = true;
-				inode_attr_to_fattr(
-					inode,
-					&wcc->after.post_op_attr_u.attributes);
-				pthread_mutex_unlock(&inode->i_attr_mutex);
-				inode_sync_to_disk(inode);
-				ret = 0;
-				goto out;
-			}
-			if (ds)
-				dstore_put(ds);
+		/* i_size is signed; a data server might take what it cannot. */
+		if (args->offset > (uint64_t)INT64_MAX - wlen) {
+			ret = -EFBIG;
+			goto out;
 		}
+
+		ss = server_state_find();
+		if (!ss) {
+			ret = -ESHUTDOWN;
+			goto out;
+		}
+
+		/* A zero-length write changes nothing, wherever it points. */
+		iret = wlen ? mds_inband_write(inode, ss->ss_stripe_width,
+					       args->offset,
+					       args->data.data_val, wlen) :
+			      0;
+		if (iret != -ENOENT) {
+			if (iret) {
+				server_state_put(ss);
+				ret = iret;
+				pthread_mutex_lock(&inode->i_attr_mutex);
+				goto update_wcc;
+			}
+
+			/*
+			 * The data servers hold it FILE_SYNC already (RFC
+			 * 8435 S8.2.4), so nothing is left for COMMIT.
+			 */
+			resok->count = wlen;
+			resok->committed = FILE_SYNC;
+			memcpy(resok->verf, ss->ss_uuid + 8,
+			       NFS3_WRITEVERFSIZE);
+			server_state_put(ss);
+
+			pthread_mutex_lock(&inode->i_attr_mutex);
+			if (!wlen)
+				goto update_wcc;
+
+			if ((inode->i_mode & S_ISGID) && AUP_UID(&ap) != 0 &&
+			    AUP_UID(&ap) != reffs_id_to_uid(inode->i_uid))
+				inode->i_mode &= ~S_ISGID;
+			if ((inode->i_mode & S_ISUID) && AUP_UID(&ap) != 0 &&
+			    AUP_UID(&ap) != reffs_id_to_uid(inode->i_uid))
+				inode->i_mode &= ~S_ISUID;
+
+			inode_update_times_now(
+				inode, REFFS_INODE_UPDATE_CTIME |
+					       REFFS_INODE_UPDATE_MTIME);
+			goto update_wcc;
+		}
+		server_state_put(ss);
 	}
 
 	pthread_rwlock_wrlock(&inode->i_db_rwlock);
+
+	/*
+	 * The first LAYOUTGET may have built a layout while this waited.
+	 * Segments are never taken away again, so this happens once.
+	 */
+	if (mds_inband_has_segment(inode)) {
+		pthread_rwlock_unlock(&inode->i_db_rwlock);
+		goto inband;
+	}
+
 	if (!inode->i_db) {
 		inode->i_db = data_block_alloc(inode, args->data.data_val,
 					       args->data.data_len,
@@ -1332,6 +1415,8 @@ static nfsstat3 errno_to_nfs3(int err)
 		return NFS3ERR_STALE;
 	case EREMOTE:
 		return NFS3ERR_REMOTE;
+	case ENOTSUP:
+		return NFS3ERR_NOTSUPP;
 	default:
 		return NFS3ERR_IO;
 	}
@@ -1432,7 +1517,24 @@ static int nfs3_op_create(struct rpc_trans *rt)
 	if (args->how.mode != EXCLUSIVE) {
 		struct reffs_sattr rs;
 		nfs3_sattr3_to_reffs_sattr(sa, &rs);
-		ret = vfs_setattr(new_inode, &rs, NULL);
+		/*
+		 * UNCHECKED on a file that exists and has a layout.  The
+		 * attributes are applied below without a credential; its
+		 * data is not shortened without write access.
+		 */
+		struct reffs_sattr only_size = { .size_set = rs.size_set,
+						 .size = rs.size };
+
+		bool resizing;
+
+		ret = nfs3_truncate_data_files(new_inode, &only_size, &ap,
+					       &resizing);
+		if (!ret)
+			ret = vfs_setattr(new_inode, &rs, NULL);
+		if (resizing && ret)
+			mds_inband_size_unknown(new_inode);
+		if (resizing)
+			mds_inband_resize_end(new_inode);
 		if (ret) {
 			wcc = &resfail->dir_wcc;
 			goto update_wcc;

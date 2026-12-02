@@ -22,6 +22,7 @@
 #include "nfsv42_names.h"
 #include "reffs/darwin_rpc_compat.h" /* xdr_sizeof shim on __APPLE__ */
 #include "reffs/coding_spec.h"
+#include "reffs/data_block.h"
 #include "reffs/dstore.h"
 #include "dstore_fanout.h"
 #include "reffs/dstore_ops.h"
@@ -31,6 +32,7 @@
 #include "reffs/inode.h"
 #include "reffs/layout_segment.h"
 #include "reffs/log.h"
+#include "reffs/mds_inband.h"
 #include "reffs/rpc.h"
 #include "reffs/runway.h"
 #include "reffs/server.h"
@@ -157,6 +159,16 @@ static int fixed_inventory_fence(struct dstore *ds, struct inode *inode)
 	return ret ? ret : -ESTALE;
 }
 
+/*
+ * Caller holds i_attr_mutex and i_db_rwlock.  A WRITE in flight has
+ * grown the data block before it grows i_size, so look at both.
+ */
+static bool layout_blocked_by_local_data(struct inode *inode)
+{
+	return !mds_inband_has_segment(inode) && inode->i_db &&
+	       (inode->i_size > 0 || data_block_get_size(inode->i_db) > 0);
+}
+
 int ffv2_fixed_layout_assign(struct inode *inode, uint32_t layout_type,
 			     uint32_t writer_id)
 {
@@ -246,9 +258,19 @@ int ffv2_fixed_layout_assign(struct inode *inode, uint32_t layout_type,
 		pthread_mutex_lock(&inode->i_attr_mutex);
 		bool empty = !inode->i_layout_segments ||
 			     inode->i_layout_segments->lss_count == 0;
+		bool local;
+
+		/* A claim is never given back, so look before making it. */
+		pthread_rwlock_rdlock(&inode->i_db_rwlock);
+		local = layout_blocked_by_local_data(inode);
+		pthread_rwlock_unlock(&inode->i_db_rwlock);
 		pthread_mutex_unlock(&inode->i_attr_mutex);
 		if (!empty) {
 			ret = -ESTALE;
+			goto out_inventory;
+		}
+		if (local) {
+			ret = -ENOSPC;
 			goto out_inventory;
 		}
 		ret = ffv2_fixed_inventory_transition(record,
@@ -273,6 +295,12 @@ int ffv2_fixed_layout_assign(struct inode *inode, uint32_t layout_type,
 	}
 
 	pthread_mutex_lock(&inode->i_attr_mutex);
+	/* As in LAYOUTGET's own first-segment path; see there. */
+	pthread_rwlock_rdlock(&inode->i_db_rwlock);
+	if (layout_blocked_by_local_data(inode)) {
+		ret = -ENOSPC;
+		goto out_inode;
+	}
 	if (!inode->i_layout_segments) {
 		inode->i_layout_segments = layout_segments_alloc();
 		if (!inode->i_layout_segments) {
@@ -297,6 +325,7 @@ int ffv2_fixed_layout_assign(struct inode *inode, uint32_t layout_type,
 		inode_sync_to_disk(inode);
 	ret = 0;
 out_inode:
+	pthread_rwlock_unlock(&inode->i_db_rwlock);
 	pthread_mutex_unlock(&inode->i_attr_mutex);
 	if (ret) {
 		if (ret == -ESTALE)
@@ -1377,6 +1406,201 @@ bool inode_has_write_layout(struct inode *inode)
 	return false;
 }
 
+/* Flex files v1 on an export with a coding: the data files are shards. */
+static bool layout_segment_is_coded_v1(const struct layout_segment *seg)
+{
+	return seg->ls_layout_type == LAYOUT4_FLEX_FILES && seg->ls_m > 0;
+}
+
+/*
+ * The holders of write layouts on the inode were asked for them a
+ * lease period ago and still have them.  Change the owner of every
+ * data file, so that what they hold no longer opens the files (RFC
+ * 8435 S2.2), and take the layouts for returned.  The stateids stay
+ * until their clients let go of them or lose their leases.
+ */
+static int layout_fence_write_layouts(struct inode *inode,
+				      struct server_state *ss,
+				      struct stateid **stids, uint32_t nstids)
+{
+	unsigned int dropped = 0;
+	int ret = 0;
+
+	for (uint32_t f = 0;; f++) {
+		struct layout_segments *lss;
+		struct layout_data_file ldf;
+		struct dstore *ds;
+		int r = -ENOTCONN;
+
+		/*
+		 * A copy goes to the data server and the new ids come
+		 * back in it: i_attr_mutex, which inband_build() reads
+		 * them under, is not held across the calls.
+		 */
+		pthread_mutex_lock(&inode->i_attr_mutex);
+		lss = inode->i_layout_segments;
+		if (!layout_segments_present(lss) ||
+		    f >= lss->lss_segs[0].ls_nfiles) {
+			pthread_mutex_unlock(&inode->i_attr_mutex);
+			break;
+		}
+		ldf = lss->lss_segs[0].ls_files[f];
+		pthread_mutex_unlock(&inode->i_attr_mutex);
+
+		ds = dstore_find(ldf.ldf_dstore_id);
+		if (ds) {
+			r = dstore_data_file_fence(ds, ldf.ldf_fh,
+						   ldf.ldf_fh_len, &ldf,
+						   ss->ss_fence_uid_min,
+						   ss->ss_fence_uid_max, NULL);
+			if (!r)
+				dstore_data_file_chmod(ds, ldf.ldf_fh,
+						       ldf.ldf_fh_len, NULL);
+			dstore_put(ds);
+		}
+		if (r) {
+			if (!ret)
+				ret = r;
+			continue;
+		}
+
+		pthread_mutex_lock(&inode->i_attr_mutex);
+		lss = inode->i_layout_segments;
+		if (layout_segments_present(lss) &&
+		    f < lss->lss_segs[0].ls_nfiles) {
+			lss->lss_segs[0].ls_files[f].ldf_uid = ldf.ldf_uid;
+			lss->lss_segs[0].ls_files[f].ldf_gid = ldf.ldf_gid;
+		}
+		pthread_mutex_unlock(&inode->i_attr_mutex);
+	}
+	inode_sync_to_disk(inode);
+
+	/* A holder that can still reach a data file keeps its layout. */
+	if (ret) {
+		LOG("ino=%" PRIu64 ": fencing unreturned write layouts "
+		    "failed (%d); writes through the MDS return an I/O error",
+		    inode->i_ino, ret);
+		return ret;
+	}
+
+	for (uint32_t i = 0; i < nstids; i++) {
+		if (__atomic_fetch_and(&stid_to_layout(stids[i])->ls_state,
+				       ~LAYOUT_STATEID_IOMODE_RW,
+				       __ATOMIC_ACQ_REL) &
+		    LAYOUT_STATEID_IOMODE_RW)
+			dropped++;
+	}
+
+	LOG("ino=%" PRIu64 ": %u write layout(s) not returned within a lease "
+	    "period of a recall; data files fenced",
+	    inode->i_ino, dropped);
+	return 0;
+}
+
+/*
+ * A write sent to the metadata server needs the file to itself (RFC
+ * 8435 S8.3): ask every client that holds a write layout on it to
+ * return it.  Not waited for; the writer was told to come back, and
+ * says how long it has been coming back for.  Once that is a lease
+ * period the holders are fenced instead.  See mds_inband.h for what
+ * is returned.
+ */
+int nfs4_layout_recall_write_layouts(struct inode *inode, uint64_t waited_ns)
+{
+	struct server_state *ss;
+	struct network_file_handle cb_nfh = { 0 };
+	struct stateid **stids = NULL;
+	uint32_t nstids = 0, holders = 0, sent = 0;
+	int ret;
+
+	if (!inode || !inode->i_stateids)
+		return 0;
+	ss = server_state_find();
+	if (!ss)
+		return 0;
+
+	/* Refs taken here; nothing below runs inside an RCU read section. */
+	if (stateid_inode_collect_layouts_excluding(inode, NULL, &stids,
+						    &nstids)) {
+		server_state_put(ss);
+		return 0;
+	}
+	for (uint32_t i = 0; i < nstids; i++)
+		if (__atomic_load_n(&stid_to_layout(stids[i])->ls_state,
+				    __ATOMIC_ACQUIRE) &
+		    LAYOUT_STATEID_IOMODE_RW)
+			holders++;
+	ret = (int)holders;
+	if (!holders)
+		goto out;
+
+	if (waited_ns >= (uint64_t)server_lease_time(ss) * 1000000000ULL) {
+		ret = layout_fence_write_layouts(inode, ss, stids, nstids);
+		goto out;
+	}
+
+	cb_nfh.nfh_ino = inode->i_ino;
+	cb_nfh.nfh_sb = inode->i_sb ? inode->i_sb->sb_id : 0;
+	nfs_fh4 cb_fh4 = {
+		.nfs_fh4_len = sizeof(cb_nfh),
+		.nfs_fh4_val = (char *)&cb_nfh,
+	};
+
+	for (uint32_t i = 0; i < nstids; i++) {
+		struct stateid *stid = stids[i];
+		struct layout_stateid *ls = stid_to_layout(stid);
+		struct nfs4_session *sess;
+		stateid4 wire_stid;
+
+		if (!stid->s_client ||
+		    !(__atomic_load_n(&ls->ls_state, __ATOMIC_ACQUIRE) &
+		      LAYOUT_STATEID_IOMODE_RW))
+			continue;
+		sess = nfs4_session_find_for_client(
+			ss, client_to_nfs4(stid->s_client));
+		if (!sess)
+			continue;
+
+		/*
+		 * RFC 8881 S12.5.3: a recall carries a new seqid.  One
+		 * for each layout the client was given, however often
+		 * the recall is sent: a client behind by more than one
+		 * puts it off.
+		 */
+		if (ls->ls_recall_seqid !=
+		    __atomic_load_n(&stid->s_seqid, __ATOMIC_RELAXED)) {
+			uint32_t seqid = __atomic_add_fetch(&stid->s_seqid, 1,
+							    __ATOMIC_RELAXED);
+
+			if (!seqid)
+				seqid = __atomic_add_fetch(&stid->s_seqid, 1,
+							   __ATOMIC_RELAXED);
+			ls->ls_recall_seqid = seqid;
+		}
+		pack_stateid4(&wire_stid, stid);
+		if (!nfs4_cb_layoutrecall_fnf(sess, LAYOUT4_FLEX_FILES,
+					      LAYOUTIOMODE4_RW, 0, &cb_fh4, 0,
+					      NFS4_UINT64_MAX, &wire_stid))
+			sent++;
+		nfs4_session_put(sess);
+	}
+
+	TRACE("ino=%" PRIu64
+	      ": %u write layout(s) out, %u recalled for an InBand write",
+	      inode->i_ino, holders, sent);
+out:
+	for (uint32_t i = 0; i < nstids; i++)
+		stateid_put(stids[i]);
+	free(stids);
+	server_state_put(ss);
+	return ret;
+}
+
+void nfs4_layout_inband_recall_register(bool on)
+{
+	mds_inband_set_recall_fn(on ? nfs4_layout_recall_write_layouts : NULL);
+}
+
 /* ------------------------------------------------------------------ */
 /* Layout stateid helpers                                              */
 /* ------------------------------------------------------------------ */
@@ -1543,32 +1767,18 @@ static nfsstat4 layoutget_build_v1(struct layout_segment *seg,
 	 * layout.  Remainder files (ls_nfiles % W) are not referenced
 	 * by the layout.
 	 */
-	uint32_t width = stripe_width;
+	uint32_t width, nmirrors, stripe_unit;
 
-	if (width < 1)
-		width = 1;
-	if (width > seg->ls_nfiles)
-		width = seg->ls_nfiles ? seg->ls_nfiles : 1;
-
-	uint32_t nmirrors = seg->ls_nfiles / width;
+	memset(&ffl, 0, sizeof(ffl));
+	/* Shared with InBand I/O so the two cannot disagree. */
+	layout_v1_grid(seg->ls_nfiles, stripe_width, seg->ls_stripe_unit,
+		       &nmirrors, &width, &stripe_unit);
+	ffl.ffl_stripe_unit = stripe_unit;
 
 	if (seg->ls_nfiles % width)
 		TRACE("layoutget_build_v1: stripe_width %u drops %u of %u data files",
 		      width, seg->ls_nfiles % width, seg->ls_nfiles);
 
-	memset(&ffl, 0, sizeof(ffl));
-	/*
-	 * RFC 8435 sect. 5.1: with a single stripe the stripe unit
-	 * MUST be zero.  With W > 1 a zero unit would degenerate the
-	 * sparse mapping (S = W * 0), so fall back to a default when
-	 * the sb does not set one.
-	 */
-	if (width == 1)
-		ffl.ffl_stripe_unit = 0;
-	else
-		ffl.ffl_stripe_unit = seg->ls_stripe_unit ?
-					      seg->ls_stripe_unit :
-					      REFFS_FFV1_STRIPE_UNIT_DEFAULT;
 	ffl.ffl_flags = FF_FLAGS_NO_LAYOUTCOMMIT | FF_FLAGS_NO_IO_THRU_MDS;
 	ffl.ffl_stats_collect_hint = 0;
 
@@ -2464,6 +2674,47 @@ uint32_t nfs4_op_layoutget(struct compound *compound)
 	}
 
 	struct layout_segments *lss;
+
+	/*
+	 * A file written through the MDS before it had a layout keeps
+	 * its data in the MDS's own data block.  A layout would send
+	 * clients, and InBand I/O after them, to data files that do not
+	 * have it.  Refuse; the client goes on through the MDS (RFC 8435
+	 * S5.1.1).
+	 *
+	 * NOT_NOW_BROWN_COW: such a file never moves to the data
+	 * servers.  That includes one that was only preallocated or
+	 * extended by SETATTR and holds no data yet.
+	 */
+	bool local_only = false;
+
+	pthread_mutex_lock(&compound->c_inode->i_attr_mutex);
+	/* With a segment the answer is no; do not wait out InBand writers. */
+	if (!mds_inband_has_segment(compound->c_inode)) {
+		pthread_rwlock_rdlock(&compound->c_inode->i_db_rwlock);
+		local_only = layout_blocked_by_local_data(compound->c_inode);
+		pthread_rwlock_unlock(&compound->c_inode->i_db_rwlock);
+	}
+	pthread_mutex_unlock(&compound->c_inode->i_attr_mutex);
+	if (local_only) {
+		TRACE("LAYOUTGET: ino=%" PRIu64
+		      " has MDS-local data -- LAYOUTUNAVAILABLE",
+		      compound->c_inode->i_ino);
+		*status = NFS4ERR_LAYOUTUNAVAILABLE;
+		return 0;
+	}
+
+	/*
+	 * A write through the metadata server is waiting for this file's
+	 * write layouts to come back; do not hand out another.  Only a
+	 * coded file's writes ask for that.
+	 */
+	if (args->loga_iomode == LAYOUTIOMODE4_RW &&
+	    mds_inband_recall_pending(compound->c_inode)) {
+		*status = NFS4ERR_RECALLCONFLICT;
+		return 0;
+	}
+
 	int fixed_assignment = ffv2_fixed_layout_assign(
 		compound->c_inode, layout_type, layout_writer);
 
@@ -2499,6 +2750,20 @@ uint32_t nfs4_op_layoutget(struct compound *compound)
 		struct super_block *isb = compound->c_inode->i_sb;
 
 		/*
+		 * Held until the segment is on the inode: a WRITE that
+		 * found no layout takes this lock for write before it
+		 * touches the local block, and looks again once it has
+		 * it.
+		 */
+		pthread_rwlock_rdlock(&compound->c_inode->i_db_rwlock);
+		if (layout_blocked_by_local_data(compound->c_inode)) {
+			pthread_rwlock_unlock(&compound->c_inode->i_db_rwlock);
+			pthread_mutex_unlock(&compound->c_inode->i_attr_mutex);
+			*status = NFS4ERR_LAYOUTUNAVAILABLE;
+			return 0;
+		}
+
+		/*
 		 * Per-export dstore binding: use the export's
 		 * configured dstores if set, else fall back to the
 		 * global pool for backward compatibility.
@@ -2529,6 +2794,7 @@ uint32_t nfs4_op_layoutget(struct compound *compound)
 						       LAYOUT_SEG_MAX_FILES);
 		}
 		if (nds == 0) {
+			pthread_rwlock_unlock(&compound->c_inode->i_db_rwlock);
 			pthread_mutex_unlock(&compound->c_inode->i_attr_mutex);
 			*status = NFS4ERR_LAYOUTUNAVAILABLE;
 			return 0;
@@ -2562,6 +2828,7 @@ uint32_t nfs4_op_layoutget(struct compound *compound)
 		if (!files) {
 			for (uint32_t i = 0; i < nds; i++)
 				dstore_put(dstores[i]);
+			pthread_rwlock_unlock(&compound->c_inode->i_db_rwlock);
 			pthread_mutex_unlock(&compound->c_inode->i_attr_mutex);
 			*status = NFS4ERR_DELAY;
 			return 0;
@@ -2608,6 +2875,7 @@ uint32_t nfs4_op_layoutget(struct compound *compound)
 
 		if (nfiles == 0) {
 			free(files);
+			pthread_rwlock_unlock(&compound->c_inode->i_db_rwlock);
 			pthread_mutex_unlock(&compound->c_inode->i_attr_mutex);
 			*status = NFS4ERR_LAYOUTUNAVAILABLE;
 			return 0;
@@ -2662,6 +2930,7 @@ uint32_t nfs4_op_layoutget(struct compound *compound)
 			 * synthetic uid/gid had already been rotated.
 			 */
 			free(files);
+			pthread_rwlock_unlock(&compound->c_inode->i_db_rwlock);
 			pthread_mutex_unlock(&compound->c_inode->i_attr_mutex);
 			TRACE("LAYOUTGET: runway short (nfiles=%u < target=%u) -- LAYOUTUNAVAILABLE",
 			      nfiles, target);
@@ -2765,6 +3034,8 @@ uint32_t nfs4_op_layoutget(struct compound *compound)
 			lss = layout_segments_alloc();
 			if (!lss) {
 				free(files);
+				pthread_rwlock_unlock(
+					&compound->c_inode->i_db_rwlock);
 				pthread_mutex_unlock(
 					&compound->c_inode->i_attr_mutex);
 				*status = NFS4ERR_DELAY;
@@ -2775,6 +3046,7 @@ uint32_t nfs4_op_layoutget(struct compound *compound)
 
 		if (layout_segments_add(lss, &seg) < 0) {
 			free(files);
+			pthread_rwlock_unlock(&compound->c_inode->i_db_rwlock);
 			pthread_mutex_unlock(&compound->c_inode->i_attr_mutex);
 			*status = NFS4ERR_DELAY;
 			return 0;
@@ -2792,6 +3064,7 @@ uint32_t nfs4_op_layoutget(struct compound *compound)
 			TRACE("NFSv4.2 Flex File v2 Layout Driver: "
 			      "first layout issued");
 		}
+		pthread_rwlock_unlock(&compound->c_inode->i_db_rwlock);
 	}
 	pthread_mutex_unlock(&compound->c_inode->i_attr_mutex);
 
@@ -3057,7 +3330,21 @@ uint32_t nfs4_op_layoutget(struct compound *compound)
 				compound->c_inode, layout_stid.seqid);
 		pthread_mutex_unlock(&compound->c_inode->i_layout_sync_mutex);
 	}
-	__atomic_or_fetch(&ls->ls_state, mode_bit, __ATOMIC_RELEASE);
+	/*
+	 * A coded write through the metadata server holds i_db_rwlock
+	 * from its look for write layouts to the end of its I/O; a write
+	 * layout of such a file appears either before that look or after
+	 * the write.
+	 */
+	if (mode_bit == LAYOUT_STATEID_IOMODE_RW &&
+	    layout_segment_is_coded_v1(seg)) {
+		pthread_rwlock_rdlock(&compound->c_inode->i_db_rwlock);
+		__atomic_or_fetch(&ls->ls_state, mode_bit, __ATOMIC_RELEASE);
+		mds_inband_size_unknown(compound->c_inode);
+		pthread_rwlock_unlock(&compound->c_inode->i_db_rwlock);
+	} else {
+		__atomic_or_fetch(&ls->ls_state, mode_bit, __ATOMIC_RELEASE);
+	}
 
 	/*
 	 * View is no longer needed -- the body has been encoded.
