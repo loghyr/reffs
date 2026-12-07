@@ -26,6 +26,7 @@
 #include "reffs/rpc.h"
 #include "reffs/task.h"
 #include "nfs4/cb.h"
+#include "nfs4/client.h"
 #include "nfs4/session.h"
 
 /* CB_COMPOUND procedure number (NFS4_CALLBACK/NFS_CB from nfsv42_xdr.h) */
@@ -187,6 +188,12 @@ void cb_pending_free(struct cb_pending *cp)
 	    1)
 		return;
 
+	if (cp->cp_recall_nc) {
+		atomic_fetch_sub_explicit(
+			&cp->cp_recall_nc->nc_layout_recalls_inflight, 1,
+			memory_order_release);
+		nfs4_client_put(cp->cp_recall_nc);
+	}
 	xdr_free((xdrproc_t)xdr_CB_COMPOUND4res, (caddr_t)&cp->cp_res);
 	free(cp);
 }
@@ -194,6 +201,14 @@ void cb_pending_free(struct cb_pending *cp)
 void cb_pending_get(struct cb_pending *cp)
 {
 	atomic_fetch_add_explicit(&cp->cp_refs, 1, memory_order_relaxed);
+}
+
+static void cb_pending_wake(struct cb_pending *cp)
+{
+	if (cp->cp_complete)
+		cp->cp_complete(cp);
+	else
+		task_resume(cp->cp_task);
 }
 
 /* Submission holds an rt ref; a completer must wait for its last deref. */
@@ -209,7 +224,7 @@ void cb_pending_resume(struct cb_pending *cp)
 			return;
 	}
 	if (state == 0)
-		task_resume(cp->cp_task);
+		cb_pending_wake(cp);
 }
 
 static void cb_submit_done(struct cb_pending *cp)
@@ -218,7 +233,7 @@ static void cb_submit_done(struct cb_pending *cp)
 					     memory_order_acq_rel);
 
 	if (state == 2)
-		task_resume(cp->cp_task);
+		cb_pending_wake(cp);
 }
 
 /* ------------------------------------------------------------------ */
@@ -609,11 +624,11 @@ int nfs4_cb_getattr_send(struct nfs4_session *session, const nfs_fh4 *fh,
 /* CB_LAYOUTRECALL -- send and wait for reply                           */
 /* ------------------------------------------------------------------ */
 
-int nfs4_cb_layoutrecall_send(struct nfs4_session *session,
-			      layouttype4 layout_type, layoutiomode4 iomode,
-			      int changed, const nfs_fh4 *fh, uint64_t offset,
-			      uint64_t length, const stateid4 *lo_stateid,
-			      struct cb_pending *cp)
+int nfs4_cb_layoutrecall_send_recall(struct nfs4_session *session,
+				     layouttype4 layout_type,
+				     layoutiomode4 iomode, int changed,
+				     const layoutrecall4 *recall,
+				     struct cb_pending *cp)
 {
 	CB_COMPOUND4args args = { 0 };
 	nfs_cb_argop4 ops[2] = { 0 };
@@ -622,7 +637,7 @@ int nfs4_cb_layoutrecall_send(struct nfs4_session *session,
 	uint32_t xid;
 	int ret;
 
-	if (!session || !cp)
+	if (!session || !cp || !recall)
 		return EINVAL;
 	if (session->ns_cb_fd < 0)
 		return ENOTCONN;
@@ -641,21 +656,7 @@ int nfs4_cb_layoutrecall_send(struct nfs4_session *session,
 	lr->clora_type = layout_type;
 	lr->clora_iomode = iomode;
 	lr->clora_changed = changed;
-
-	/*
-	 * File-level recall.  For FSID and ALL recalls, the caller
-	 * would set clora_recall differently; for now we only support
-	 * per-file recall.
-	 */
-	lr->clora_recall.lor_recalltype = LAYOUTRECALL4_FILE;
-	lr->clora_recall.layoutrecall4_u.lor_layout.lor_fh.nfs_fh4_len =
-		fh->nfs_fh4_len;
-	lr->clora_recall.layoutrecall4_u.lor_layout.lor_fh.nfs_fh4_val =
-		fh->nfs_fh4_val;
-	lr->clora_recall.layoutrecall4_u.lor_layout.lor_offset = offset;
-	lr->clora_recall.layoutrecall4_u.lor_layout.lor_length = length;
-	memcpy(&lr->clora_recall.layoutrecall4_u.lor_layout.lor_stateid,
-	       lo_stateid, sizeof(stateid4));
+	lr->clora_recall = *recall;
 
 	ret = cb_build_and_alloc(session, &args, &cb_rt, &xid);
 	if (ret)
@@ -698,4 +699,34 @@ int nfs4_cb_layoutrecall_send(struct nfs4_session *session,
 	rpc_protocol_free(cb_rt); /* submitter ref */
 	cb_submit_done(cp);
 	return ret;
+}
+
+int nfs4_cb_layoutrecall_send(struct nfs4_session *session,
+			      layouttype4 layout_type, layoutiomode4 iomode,
+			      int changed, const nfs_fh4 *fh, uint64_t offset,
+			      uint64_t length, const stateid4 *lo_stateid,
+			      struct cb_pending *cp)
+{
+	layoutrecall4 recall = { .lor_recalltype = LAYOUTRECALL4_FILE };
+	layoutrecall_file4 *lrf = &recall.layoutrecall4_u.lor_layout;
+
+	if (!fh || !lo_stateid)
+		return EINVAL;
+	/*
+	 * Hold off bulk recalls to this client until this one is done
+	 * (RFC 8881 sec 12.5.5.2.1.5); see layout_recall.c.
+	 */
+	if (!cp->cp_recall_nc && session->ns_client) {
+		cp->cp_recall_nc = nfs4_client_get(session->ns_client);
+		if (cp->cp_recall_nc)
+			atomic_fetch_add_explicit(
+				&cp->cp_recall_nc->nc_layout_recalls_inflight,
+				1, memory_order_seq_cst);
+	}
+	lrf->lor_fh = *fh;
+	lrf->lor_offset = offset;
+	lrf->lor_length = length;
+	lrf->lor_stateid = *lo_stateid;
+	return nfs4_cb_layoutrecall_send_recall(session, layout_type, iomode,
+						changed, &recall, cp);
 }
