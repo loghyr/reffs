@@ -93,6 +93,7 @@ int io_send_request(struct rpc_trans *rt)
 
 		// Store the socket fd in the rpc_trans structure
 		rt->rt_fd = sockfd;
+		rt->rt_conn_gen = gen;
 
 		// Create io_context for connect operation
 		struct io_context *ic = io_context_create_gen(

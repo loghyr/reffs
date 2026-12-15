@@ -146,6 +146,7 @@ static int cb_build_and_alloc(struct nfs4_session *session,
 	urcu_ref_init(&cb_rt->rt_ref);
 
 	cb_rt->rt_fd = session->ns_cb_fd;
+	cb_rt->rt_conn_gen = session->ns_cb_gen;
 	cb_rt->rt_reply = buf;
 	cb_rt->rt_reply_len = buf_len;
 	cb_rt->rt_info.ri_xid = xid;

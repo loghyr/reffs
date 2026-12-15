@@ -172,7 +172,8 @@ struct conn_info *io_conn_register(int fd, enum conn_state initial_state,
 
 		ci = connections[idx];
 		memset(ci, 0, sizeof(struct conn_info));
-		ci->ci_generation = saved_gen + 1;
+		/* 0 means "no connection" to generation checks. */
+		ci->ci_generation = saved_gen + 1 ? saved_gen + 1 : 1;
 		ci->ci_fd = fd;
 		/*
 		 * ci_bs stays NULL on fresh registration; the buffer state
@@ -250,16 +251,40 @@ struct conn_info *io_listener_register(int fd, uint32_t listener_id)
 	return ci;
 }
 
-uint32_t io_conn_listener_id(int fd)
+/*
+ * The slot registered for fd, closing or not, if its generation is gen
+ * (0 matches any).  For per-connection lookups on behalf of a request,
+ * which may outlive the connection's counted contexts.
+ */
+static struct conn_info *conn_owner_locked(int fd, uint32_t gen)
+{
+	if (fd < 0)
+		return NULL;
+
+	struct conn_info *ci = connections[fd % MAX_CONNECTIONS];
+
+	if (!ci || ci->ci_fd != fd)
+		return NULL;
+	if (gen && ci->ci_generation != gen)
+		return NULL;
+	return ci;
+}
+
+uint32_t io_conn_listener_id_gen(int fd, uint32_t gen)
 {
 	uint32_t id = 0;
 
 	pthread_mutex_lock(&conn_mutex);
-	int idx = fd % MAX_CONNECTIONS;
-	if (connections[idx] && connections[idx]->ci_fd == fd)
-		id = connections[idx]->ci_listener_id;
+	struct conn_info *ci = conn_owner_locked(fd, gen);
+	if (ci)
+		id = ci->ci_listener_id;
 	pthread_mutex_unlock(&conn_mutex);
 	return id;
+}
+
+uint32_t io_conn_listener_id(int fd)
+{
+	return io_conn_listener_id_gen(fd, 0);
 }
 
 void io_conn_set_listener_id(int fd, uint32_t listener_id)
@@ -1308,20 +1333,32 @@ struct io_context *io_conn_write_done(int fd, uint32_t gen)
 	return next_ic;
 }
 
-bool io_conn_is_tls_enabled(int fd)
+bool io_conn_is_tls_enabled_gen(int fd, uint32_t gen)
 {
 	bool enabled = false;
 
 	pthread_mutex_lock(&conn_mutex);
-	int idx = fd % MAX_CONNECTIONS;
-	if (connections[idx] && connections[idx]->ci_fd == fd)
-		enabled = connections[idx]->ci_tls_enabled;
+	struct conn_info *ci = conn_owner_locked(fd, gen);
+	if (ci)
+		enabled = ci->ci_tls_enabled;
 	pthread_mutex_unlock(&conn_mutex);
 
 	return enabled;
 }
 
+bool io_conn_is_tls_enabled(int fd)
+{
+	return io_conn_is_tls_enabled_gen(fd, 0);
+}
+
 int io_conn_get_peer_cert_fingerprint(int fd, char *out_buf, size_t out_buf_len)
+{
+	return io_conn_get_peer_cert_fingerprint_gen(fd, 0, out_buf,
+						     out_buf_len);
+}
+
+int io_conn_get_peer_cert_fingerprint_gen(int fd, uint32_t gen, char *out_buf,
+					  size_t out_buf_len)
 {
 	if (!out_buf || out_buf_len == 0)
 		return -EINVAL;
@@ -1345,11 +1382,10 @@ int io_conn_get_peer_cert_fingerprint(int fd, char *out_buf, size_t out_buf_len)
 	 * refcounted) X509 alone.
 	 */
 	pthread_mutex_lock(&conn_mutex);
-	int idx = fd % MAX_CONNECTIONS;
+	struct conn_info *ci = conn_owner_locked(fd, gen);
 
-	if (connections[idx] && connections[idx]->ci_fd == fd &&
-	    connections[idx]->ci_tls_enabled && connections[idx]->ci_ssl)
-		cert = SSL_get_peer_certificate(connections[idx]->ci_ssl);
+	if (ci && ci->ci_tls_enabled && ci->ci_ssl)
+		cert = SSL_get_peer_certificate(ci->ci_ssl);
 	pthread_mutex_unlock(&conn_mutex);
 
 	if (!cert)
@@ -1394,13 +1430,18 @@ out:
 	return ret;
 }
 
-void io_conn_set_tls_handshaking(int fd, bool handshaking)
+void io_conn_set_tls_handshaking_gen(int fd, uint32_t gen, bool handshaking)
 {
 	pthread_mutex_lock(&conn_mutex);
-	int idx = fd % MAX_CONNECTIONS;
-	if (connections[idx] && connections[idx]->ci_fd == fd)
-		connections[idx]->ci_tls_handshaking = handshaking;
+	struct conn_info *ci = conn_owner_locked(fd, gen);
+	if (ci)
+		ci->ci_tls_handshaking = handshaking;
 	pthread_mutex_unlock(&conn_mutex);
+}
+
+void io_conn_set_tls_handshaking(int fd, bool handshaking)
+{
+	io_conn_set_tls_handshaking_gen(fd, 0, handshaking);
 }
 
 /*
