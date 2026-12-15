@@ -28,6 +28,7 @@
 #include "reffs/io.h"
 #include "reffs/ring.h"
 #include "ring_internal.h"
+#include "io_internal.h"
 #include "tsan_io.h"
 #include "trace/io.h"
 
@@ -86,6 +87,12 @@ int io_resubmit_read(struct io_context *ic, struct ring_context *rc)
 int io_request_read_op(int fd, struct connection_info *ci,
 		       struct ring_context *rc)
 {
+	return io_request_read_op_gen(fd, 0, ci, rc);
+}
+
+int io_request_read_op_gen(int fd, uint32_t gen, struct connection_info *ci,
+			   struct ring_context *rc)
+{
 	struct io_uring_sqe *sqe = NULL;
 	int ret = 0;
 
@@ -97,16 +104,21 @@ int io_request_read_op(int fd, struct connection_info *ci,
 	char *buffer = malloc(BUFFER_SIZE);
 	if (!buffer) {
 		LOG("Failed to allocate buffer");
-		io_socket_close(fd, ENOMEM);
+		io_socket_close_gen(fd, gen, ENOMEM);
 		return -ENOMEM;
 	}
 
-	struct io_context *ic =
-		io_context_create(OP_TYPE_READ, fd, buffer, BUFFER_SIZE);
+	struct io_context *ic = io_context_create_gen(OP_TYPE_READ, fd, gen,
+						      buffer, BUFFER_SIZE);
 	if (!ic) {
-		LOG("Failed to create read context");
+		/*
+		 * The connection is gone or closing (or calloc failed).
+		 * Arming a read on the bare number could read from whatever
+		 * socket now holds it.
+		 */
+		TRACE("fd=%d gen=%u: no read context", fd, gen);
 		free(buffer);
-		io_socket_close(fd, ENOMEM);
+		io_socket_close_gen(fd, gen, ENOMEM);
 		return -ENOMEM;
 	}
 
@@ -124,7 +136,7 @@ int io_request_read_op(int fd, struct connection_info *ci,
 
 	if (!sqe) {
 		free(buffer);
-		io_socket_close(fd, ENOMEM);
+		io_socket_close_gen(fd, ic->ic_conn_gen, ENOMEM);
 		io_context_destroy(ic);
 		return -ENOMEM;
 	}
@@ -156,7 +168,7 @@ int io_request_read_op(int fd, struct connection_info *ci,
 
 	if (!submitted && ret < 0) {
 		free(buffer);
-		io_socket_close(fd, -ret);
+		io_socket_close_gen(fd, ic->ic_conn_gen, -ret);
 		io_context_destroy(ic);
 		return ret;
 	}

@@ -68,10 +68,11 @@ int io_send_request(struct rpc_trans *rt)
 							CONN_ROLE_CLIENT);
 		if (!ci) {
 			LOG("Failed to register connection");
-			io_socket_close(sockfd, ENOMEM);
+			io_socket_close_unregistered(sockfd);
 			free(addr);
 			return ENOMEM;
 		}
+		uint32_t gen = ci->ci_generation;
 
 		// Set non-blocking
 		int flags = fcntl(sockfd, F_GETFL, 0);
@@ -85,7 +86,7 @@ int io_send_request(struct rpc_trans *rt)
 		// Convert IP address from string to binary form
 		if (inet_pton(AF_INET, rt->rt_addr_str, &addr->sin_addr) <= 0) {
 			LOG("Invalid address: %s", rt->rt_addr_str);
-			io_socket_close(sockfd, EINVAL);
+			io_socket_close_gen(sockfd, gen, EINVAL);
 			free(addr);
 			return EINVAL;
 		}
@@ -94,11 +95,11 @@ int io_send_request(struct rpc_trans *rt)
 		rt->rt_fd = sockfd;
 
 		// Create io_context for connect operation
-		struct io_context *ic = io_context_create(
-			OP_TYPE_CONNECT, sockfd, addr, sizeof(*addr));
+		struct io_context *ic = io_context_create_gen(
+			OP_TYPE_CONNECT, sockfd, gen, addr, sizeof(*addr));
 		if (!ic) {
 			free(addr);
-			io_socket_close(sockfd, ENOMEM);
+			io_socket_close_gen(sockfd, gen, ENOMEM);
 			return ENOMEM;
 		}
 
@@ -117,7 +118,7 @@ int io_send_request(struct rpc_trans *rt)
 			io_uring_get_sqe(&rt->rt_rc->rc_ring);
 		if (!sqe) {
 			pthread_mutex_unlock(&rt->rt_rc->rc_mutex);
-			io_socket_close(sockfd, ENOBUFS);
+			io_socket_close_gen(sockfd, gen, ENOBUFS);
 			io_context_destroy(ic);
 			return ENOBUFS;
 		}
@@ -135,7 +136,7 @@ int io_send_request(struct rpc_trans *rt)
 		if (sret < 0) {
 			LOG("io_uring_submit(connect): %s", strerror(-sret));
 			io_context_destroy(ic);
-			io_socket_close(sockfd, -sret);
+			io_socket_close_gen(sockfd, gen, -sret);
 			return -sret;
 		}
 

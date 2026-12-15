@@ -48,7 +48,8 @@ int io_request_write_op(int fd, char *buf, int len, uint64_t state,
 
 	struct io_context *ic = io_context_create(OP_TYPE_WRITE, fd, buf, len);
 	if (!ic) {
-		return -ENOMEM;
+		/* Connection gone or closing (or calloc failed). */
+		return -ENOTCONN;
 	}
 
 	ic->ic_state = state;
@@ -66,7 +67,7 @@ int io_request_write_op(int fd, char *buf, int len, uint64_t state,
 	}
 
 	if (!sqe) {
-		io_socket_close(fd, ENOMEM);
+		io_socket_close_gen(fd, ic->ic_conn_gen, ENOMEM);
 		io_context_destroy(ic);
 		return -ENOMEM;
 	}
@@ -98,7 +99,7 @@ int io_request_write_op(int fd, char *buf, int len, uint64_t state,
 	pthread_mutex_unlock(&rc->rc_mutex);
 
 	if (!submitted && ret < 0) {
-		io_socket_close(fd, -ret);
+		io_socket_close_gen(fd, ic->ic_conn_gen, -ret);
 		io_context_destroy(ic);
 	} else {
 		ret = 0;
@@ -166,7 +167,7 @@ int io_resubmit_write(struct io_context *ic, struct ring_context *rc)
 		 * The client will reconnect.
 		 */
 		if (ic->ic_state & IO_CONTEXT_WRITE_OWNED)
-			io_socket_close(ic->ic_fd, ENOMEM);
+			io_socket_close_gen(ic->ic_fd, ic->ic_conn_gen, ENOMEM);
 		io_context_destroy(ic);
 		return -ENOMEM;
 	}
@@ -198,7 +199,7 @@ int io_resubmit_write(struct io_context *ic, struct ring_context *rc)
 	pthread_mutex_unlock(&rc->rc_mutex);
 
 	if (!submitted && ret < 0) {
-		io_socket_close(ic->ic_fd, -ret);
+		io_socket_close_gen(ic->ic_fd, ic->ic_conn_gen, -ret);
 		io_context_destroy(ic);
 		return ret;
 	}

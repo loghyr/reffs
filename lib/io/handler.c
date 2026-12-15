@@ -26,6 +26,7 @@
 
 #include "reffs/log.h"
 #include "reffs/io.h"
+#include "io_internal.h"
 #include "reffs/ring.h"
 #include "ring_internal.h"
 #include "tsan_io.h"
@@ -330,11 +331,38 @@ void io_handler_main_loop(volatile sig_atomic_t *running_flag,
 			trace_io_context(ic, __func__, __LINE__);
 
 			// Handle timeout for heartbeat operation specially
-			if (ic->ic_op_type == OP_TYPE_HEARTBEAT) {
+			switch (ic->ic_op_type) {
+			case OP_TYPE_HEARTBEAT:
 				ret = io_handle_heartbeat(ic, cqe->res, rc);
-			} else {
-				io_socket_close(ic->ic_fd, -cqe->res);
+				break;
+			case OP_TYPE_ACCEPT:
+				/*
+				 * The listening socket is still good; closing
+				 * it would stop the service.  Errors from the
+				 * new connection (ECONNABORTED, EPROTO, ...)
+				 * re-arm at once via io_handle_accept.  Out of
+				 * descriptors or memory, re-arming at once
+				 * would spin, so leave it to the heartbeat
+				 * watchdog.
+				 */
+				if (cqe->res == -EMFILE ||
+				    cqe->res == -ENFILE ||
+				    cqe->res == -ENOBUFS || cqe->res == -ENOMEM)
+					io_context_destroy(ic);
+				else
+					ret = io_handle_accept(ic, cqe->res,
+							       rc);
+				break;
+			case OP_TYPE_READ:
+			case OP_TYPE_WRITE:
+			case OP_TYPE_CONNECT:
+				io_socket_close_gen(ic->ic_fd, ic->ic_conn_gen,
+						    -cqe->res);
 				io_context_destroy(ic);
+				break;
+			default:
+				io_context_destroy(ic);
+				break;
 			}
 		} else {
 			uint64_t state;
