@@ -149,14 +149,13 @@ static void inode_lru_add(struct inode *inode)
 	 * an open FD until eviction -- with a 64K LRU limit, that
 	 * means up to 64K open FDs for idle inodes.
 	 *
-	 * Safety: i_active == 0 guarantees no NFS operation is
-	 * in-flight on this inode, so no thread holds i_db_rwlock
-	 * or has a live pread/pwrite on the FD.  The reopen path
-	 * in posix_data_db_reopen() uses pd_reopen_mutex to
-	 * serialize concurrent reactivations.
+	 * This races with reactivation: another thread may already
+	 * have taken the inode active again and fetched the FD.  The
+	 * backend must recheck i_active, and its own count of
+	 * in-progress I/O, under its lock before closing.
 	 */
 	if (inode->i_db && sb->sb_ops && sb->sb_ops->db_release_resources)
-		sb->sb_ops->db_release_resources(inode->i_db);
+		sb->sb_ops->db_release_resources(inode->i_db, inode);
 
 	pthread_mutex_lock(&sb->sb_inode_lru_lock);
 	if (!(__atomic_fetch_or(&inode->i_state, INODE_IS_ON_LRU,
