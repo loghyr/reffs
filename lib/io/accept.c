@@ -43,14 +43,15 @@ int io_request_accept_op(int fd, struct connection_info *ci,
 	int retry_count = 0;
 	const int max_retries = 5;
 
-	// Register the listening socket if not already tracked
-	struct conn_info *conn = io_conn_get(fd);
-	if (!conn) {
-		conn = io_conn_register(fd, CONN_LISTENING, CONN_ROLE_SERVER);
-		if (!conn) {
-			LOG("Failed to register listener socket fd=%d", fd);
-			// Continue anyway - this is just tracking
-		}
+	/*
+	 * Only arm accepts on a socket registered with
+	 * io_listener_register().  Registering an unknown number here
+	 * would adopt whatever file or socket currently holds it.
+	 */
+	if (!io_conn_is_listener(fd)) {
+		LOG("fd=%d is not a registered listener; not arming accept",
+		    fd);
+		return EBADF;
 	}
 
 	// Use a retry loop instead of recursion
@@ -153,12 +154,6 @@ int io_request_accept_op(int fd, struct connection_info *ci,
 	LOG("CRITICAL: Failed to submit accept operation after %d retries",
 	    max_retries);
 
-	// Instead of giving up completely, schedule a retry through the watchdog mechanism
-	// by setting the last_accept_check time to a value that will trigger a check soon
-	if (conn) {
-		conn->ci_state = CONN_ERROR;
-		conn->ci_error = (ret < 0) ? -ret : EAGAIN;
-	}
-
+	/* The heartbeat watchdog re-arms a listener with no accept armed. */
 	return (ret < 0) ? -ret : EAGAIN;
 }

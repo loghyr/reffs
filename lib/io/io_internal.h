@@ -91,6 +91,14 @@ struct io_context {
 	 * prematurely release the new connection's gate.
 	 */
 	uint32_t ic_write_gen;
+
+	/*
+	 * Generation of the conn_info slot whose op counter this context
+	 * incremented at creation.  io_context_destroy() decrements only a
+	 * slot with this generation, so a stale context cannot touch the
+	 * counters of a later connection that reused the fd number.
+	 */
+	uint32_t ic_conn_gen;
 };
 
 /* Record state for reassembling fragmented RPC messages. */
@@ -173,6 +181,40 @@ struct conn_info {
 	 * io_handle_read (handlers.c).
 	 */
 	struct buffer_state *ci_bs;
+
+	/*
+	 * Set by io_socket_close(): this slot owns its fd number and
+	 * closes it at the CONN_CLOSING -> CONN_UNUSED drain, once no
+	 * counted context can still submit I/O with it.
+	 */
+	bool ci_close_on_drain;
+
+	/* Registered by io_listener_register(); io_socket_close() skips it. */
+	bool ci_is_listener;
 };
+
+/*
+ * Op-count accounting for counted io_contexts (READ, WRITE, ACCEPT,
+ * CONNECT).  io_conn_op_add() counts op on the live connection owning fd
+ * -- the one with generation want_gen, or whichever owns fd if want_gen is
+ * 0 -- and reports its generation in *gen_out.  Returns -1 if there is no
+ * such connection.  io_conn_op_remove() undoes it on generation gen only
+ * (0 matches any), and closes the number if that drained a closing slot.
+ */
+int io_conn_op_add(int fd, enum op_type op, uint32_t want_gen,
+		   uint32_t *gen_out);
+int io_conn_op_remove(int fd, enum op_type op, uint32_t gen);
+
+/*
+ * As io_context_create(), but for a counted op the context is created only
+ * on the connection with generation want_gen (0: whichever owns fd).
+ */
+struct io_context *io_context_create_gen(enum op_type op_type, int fd,
+					 uint32_t want_gen, void *buffer,
+					 size_t buffer_len);
+
+/* As io_request_read_op(), bound to generation gen (0: any). */
+int io_request_read_op_gen(int fd, uint32_t gen, struct connection_info *ci,
+			   struct ring_context *rc);
 
 #endif /* _REFFS_IO_INTERNAL_H */
