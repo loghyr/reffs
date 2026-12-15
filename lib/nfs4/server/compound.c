@@ -131,7 +131,7 @@ static struct compound *compound_alloc(struct rpc_trans *rt)
 	compound->c_rt = rt;
 	compound->c_args = (COMPOUND4args *)ph->ph_args;
 	compound->c_res = (COMPOUND4res *)ph->ph_res;
-	compound->c_listener_id = io_conn_listener_id(rt->rt_fd);
+	compound->c_listener_id = rt->rt_listener_id;
 	compound->c_alloc_seq = atomic_fetch_add_explicit(
 		&compound_alloc_counter, 1, memory_order_relaxed);
 
@@ -167,8 +167,8 @@ static struct compound *compound_alloc(struct rpc_trans *rt)
 	 * field at a string literal directly.
 	 */
 	if (rt->rt_fd >= 0 &&
-	    io_conn_get_peer_cert_fingerprint(
-		    rt->rt_fd, compound->c_tls_fingerprint_buf,
+	    io_conn_get_peer_cert_fingerprint_gen(
+		    rt->rt_fd, rt->rt_conn_gen, compound->c_tls_fingerprint_buf,
 		    sizeof(compound->c_tls_fingerprint_buf)) == 0) {
 		compound->c_tls_fingerprint = compound->c_tls_fingerprint_buf;
 	}
@@ -182,8 +182,9 @@ static struct compound *compound_alloc(struct rpc_trans *rt)
 	 * cost to amortise over the per-op readers.  Folding both into
 	 * a single io_conn API call is a future optimisation.
 	 */
-	compound->c_is_tls = rt->rt_fd >= 0 &&
-			     io_conn_is_tls_enabled(rt->rt_fd);
+	compound->c_is_tls =
+		rt->rt_fd >= 0 &&
+		io_conn_is_tls_enabled_gen(rt->rt_fd, rt->rt_conn_gen);
 
 	return compound;
 }

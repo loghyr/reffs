@@ -427,6 +427,14 @@ struct conn_info *io_listener_register(int fd, uint32_t listener_id);
 uint32_t io_conn_listener_id(int fd);
 
 /*
+ * The _gen variants below answer only for the connection with generation
+ * gen (0: whichever owns fd), closing or not.  Use them on behalf of a
+ * request (rt_conn_gen): its connection may have closed and the number
+ * been reused by another connection with different TLS or listener state.
+ */
+uint32_t io_conn_listener_id_gen(int fd, uint32_t gen);
+
+/*
  * Set the listener_id on an already-registered fd (used by the
  * accept handler to propagate the tag from the listening fd to the
  * accepted client fd).  Takes conn_mutex -- readers via
@@ -470,7 +478,9 @@ bool io_conn_has_write_ops(int fd);
  * registered connection.
  */
 bool io_conn_is_tls_enabled(int fd);
+bool io_conn_is_tls_enabled_gen(int fd, uint32_t gen);
 void io_conn_set_tls_handshaking(int fd, bool handshaking);
+void io_conn_set_tls_handshaking_gen(int fd, uint32_t gen, bool handshaking);
 
 /*
  * Extract the SHA-256 fingerprint of the TLS
@@ -486,6 +496,8 @@ void io_conn_set_tls_handshaking(int fd, bool handshaking);
  */
 int io_conn_get_peer_cert_fingerprint(int fd, char *out_buf,
 				      size_t out_buf_len);
+int io_conn_get_peer_cert_fingerprint_gen(int fd, uint32_t gen, char *out_buf,
+					  size_t out_buf_len);
 
 /*
  * TLS lifecycle for a connection's SSL object.

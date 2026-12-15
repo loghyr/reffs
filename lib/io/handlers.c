@@ -337,16 +337,22 @@ int io_rpc_trans_cb(struct rpc_trans *rt)
 {
 	struct io_context *ic;
 
-	if (!io_conn_tls_snapshot(rt->rt_fd, NULL, NULL)) {
-		LOG("Connection not tracked for fd=%d", rt->rt_fd);
+	/*
+	 * Send only to the connection the request came from.  Generation 0
+	 * means nobody recorded one, so the number's owner is unknown.
+	 */
+	if (!rt->rt_conn_gen) {
+		LOG("fd=%d xid=0x%08x: no connection generation; dropping",
+		    rt->rt_fd, rt->rt_info.ri_xid);
 		return ENOTCONN;
 	}
 
-	ic = io_context_create(OP_TYPE_WRITE, rt->rt_fd, rt->rt_reply,
-			       rt->rt_reply_len);
+	ic = io_context_create_gen(OP_TYPE_WRITE, rt->rt_fd, rt->rt_conn_gen,
+				   rt->rt_reply, rt->rt_reply_len);
 	if (!ic) {
-		LOG("Failed to create write context for fd=%d", rt->rt_fd);
-		return ENOMEM;
+		TRACE("fd=%d gen=%u gone; dropping reply xid=0x%08x", rt->rt_fd,
+		      rt->rt_conn_gen, rt->rt_info.ri_xid);
+		return ENOTCONN;
 	}
 
 	ic->ic_xid = rt->rt_info.ri_xid;
@@ -716,6 +722,7 @@ int io_handle_connect(struct io_context *ic, int result,
 	}
 
 	rt->rt_fd = ic->ic_fd;
+	rt->rt_conn_gen = ic->ic_conn_gen;
 
 	copy_connection_info(&ic->ic_ci, &rt->rt_info.ri_ci);
 	io_context_destroy(ic);
@@ -1542,6 +1549,10 @@ int io_handle_read(struct io_context *ic, int bytes_read,
 	}
 
 	// Process the RPC record marker to get a complete RPC message
+	/* Our read context pins the connection, so this is its listener. */
+	uint32_t listener_id =
+		io_conn_listener_id_gen(client_fd, ic->ic_conn_gen);
+
 	while (bs->bs_filled >= 4) {
 		int complete_size = process_record_marker(bs);
 		if (complete_size < 0) {
@@ -1577,6 +1588,8 @@ int io_handle_read(struct io_context *ic, int bytes_read,
 		memcpy(t->t_buffer, bs->bs_record.rs_data, complete_size);
 		t->t_bytes_read = complete_size;
 		t->t_fd = client_fd;
+		t->t_conn_gen = ic->ic_conn_gen;
+		t->t_listener_id = listener_id;
 		t->t_rc = rc;
 
 		copy_connection_info(&t->t_ci, &ic->ic_ci);

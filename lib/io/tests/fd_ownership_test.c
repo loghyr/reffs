@@ -23,12 +23,14 @@
 #include <netinet/in.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
 #include <check.h>
 
 #include "reffs/io.h"
+#include "reffs/rpc.h"
 
 #include "io_internal.h"
 
@@ -294,6 +296,53 @@ START_TEST(test_force_drain_keeps_fd_open)
 }
 END_TEST
 
+START_TEST(test_reply_gen_mismatch_dropped)
+{
+	/*
+	 * A worker can finish a request after its connection closed and
+	 * the number went to a new connection.  The reply is bound to the
+	 * generation the request arrived on and must be dropped, not sent
+	 * to the new peer.  A reply with no generation is dropped too.
+	 */
+	int a[2], b[2];
+	char buf[8];
+
+	ck_assert_int_eq(socketpair(AF_UNIX, SOCK_STREAM, 0, a), 0);
+	ck_assert_ptr_nonnull(
+		io_conn_register(a[0], CONN_CONNECTED, CONN_ROLE_SERVER));
+	uint32_t old_gen = io_conn_generation(a[0]);
+
+	ck_assert_uint_ne(old_gen, 0);
+	io_socket_close(a[0], ECONNRESET);
+	close(a[1]);
+
+	ck_assert_int_eq(socketpair(AF_UNIX, SOCK_STREAM, 0, b), 0);
+	ck_assert_int_eq(b[0], a[0]);
+	ck_assert_ptr_nonnull(
+		io_conn_register(b[0], CONN_CONNECTED, CONN_ROLE_SERVER));
+	ck_assert_uint_ne(io_conn_generation(b[0]), old_gen);
+
+	struct rpc_trans rt = { 0 };
+
+	rt.rt_fd = b[0];
+	rt.rt_reply_len = 8;
+	rt.rt_reply = calloc(1, rt.rt_reply_len);
+	ck_assert_ptr_nonnull(rt.rt_reply);
+
+	rt.rt_conn_gen = old_gen;
+	ck_assert_int_eq(io_rpc_trans_cb(&rt), ENOTCONN);
+	rt.rt_conn_gen = 0;
+	ck_assert_int_eq(io_rpc_trans_cb(&rt), ENOTCONN);
+
+	ck_assert_int_eq(recv(b[1], buf, sizeof(buf), MSG_DONTWAIT), -1);
+	ck_assert_int_eq(errno, EAGAIN);
+
+	free(rt.rt_reply);
+	io_socket_close(b[0], ECONNRESET);
+	close(b[1]);
+}
+END_TEST
+
 static Suite *fd_ownership_suite(void)
 {
 	Suite *s = suite_create("fd_ownership");
@@ -308,6 +357,7 @@ static Suite *fd_ownership_suite(void)
 	tcase_add_test(tc, test_register_live_same_fd_collides);
 	tcase_add_test(tc, test_listener_not_closed_by_socket_close);
 	tcase_add_test(tc, test_force_drain_keeps_fd_open);
+	tcase_add_test(tc, test_reply_gen_mismatch_dropped);
 	suite_add_tcase(s, tc);
 	return s;
 }
