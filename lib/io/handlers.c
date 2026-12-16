@@ -114,8 +114,8 @@ static int io_do_tls(struct io_context *ic, struct ring_context *rc)
 	 * including the kTLS probe, which queries libssl BIO flags --
 	 * so the event loop's SSL_read cannot race with us.  Error paths
 	 * MUST unlock before calling
-	 * io_socket_close: io_socket_close -> io_conn_unregister ->
-	 * conn_ssl_drop re-acquires this same mutex (to gate its own
+	 * io_socket_close: io_socket_close -> conn_ssl_drop
+	 * re-acquires this same mutex (to gate its own
 	 * SSL_shutdown), which would self-deadlock.  The `locked`
 	 * tracker makes the "out:" path skip an extra unlock once an
 	 * error path has already done it.
@@ -168,7 +168,7 @@ static int io_do_tls(struct io_context *ic, struct ring_context *rc)
 		/* Drop the io_lock before io_socket_close; see comment above. */
 		io_conn_ssl_io_unlock(ssl);
 		locked = false;
-		io_socket_close(ic->ic_fd, EINVAL);
+		io_socket_close_gen(ic->ic_fd, ic->ic_conn_gen, EINVAL);
 		io_context_destroy(ic);
 		rc_val = -EINVAL;
 		goto out;
@@ -188,7 +188,7 @@ static int io_do_tls(struct io_context *ic, struct ring_context *rc)
 			LOG("Failed to allocate memory for TLS data");
 			io_conn_ssl_io_unlock(ssl);
 			locked = false;
-			io_socket_close(ic->ic_fd, ENOMEM);
+			io_socket_close_gen(ic->ic_fd, ic->ic_conn_gen, ENOMEM);
 			io_context_destroy(ic);
 			rc_val = -ENOMEM;
 			goto out;
@@ -208,7 +208,8 @@ static int io_do_tls(struct io_context *ic, struct ring_context *rc)
 				free(write_buffer);
 				io_conn_ssl_io_unlock(ssl);
 				locked = false;
-				io_socket_close(ic->ic_fd, -ret);
+				io_socket_close_gen(ic->ic_fd, ic->ic_conn_gen,
+						    -ret);
 				io_context_destroy(ic);
 				rc_val = ret;
 				goto out;
@@ -281,8 +282,17 @@ static int rpc_trans_writer(struct io_context *ic, struct ring_context *rc)
 	 * WRITE_OWNED flag means we already hold the gate.
 	 */
 	if (!(ic->ic_state & IO_CONTEXT_WRITE_OWNED)) {
-		if (!io_conn_write_try_start(ic->ic_fd, ic))
-			return 0; /* queued; io_conn_write_done() will restart us */
+		switch (io_conn_write_try_start(ic->ic_fd, ic)) {
+		case IO_WRITE_GATE_QUEUED:
+			return 0; /* io_conn_write_done() will restart us */
+		case IO_WRITE_GATE_REFUSED:
+			TRACE("fd=%d gone; dropping reply xid=0x%08x",
+			      ic->ic_fd, ic->ic_xid);
+			io_context_destroy(ic);
+			return ENOTCONN;
+		case IO_WRITE_GATE_START:
+			break;
+		}
 		ic->ic_state |= IO_CONTEXT_WRITE_OWNED;
 	}
 
@@ -308,7 +318,7 @@ static int rpc_trans_writer(struct io_context *ic, struct ring_context *rc)
 			 * Release the write gate and start the next queued
 			 * writer, if any.  Error paths (ret<0) do not hold
 			 * the gate because io_do_tls calls io_socket_close,
-			 * which drains ci_write_pending via io_conn_unregister.
+			 * which drains ci_write_pending.
 			 */
 			if (ret == 0 && owned) {
 				struct io_context *next_ic =
@@ -327,16 +337,22 @@ int io_rpc_trans_cb(struct rpc_trans *rt)
 {
 	struct io_context *ic;
 
-	if (!io_conn_tls_snapshot(rt->rt_fd, NULL, NULL)) {
-		LOG("Connection not tracked for fd=%d", rt->rt_fd);
+	/*
+	 * Send only to the connection the request came from.  Generation 0
+	 * means nobody recorded one, so the number's owner is unknown.
+	 */
+	if (!rt->rt_conn_gen) {
+		LOG("fd=%d xid=0x%08x: no connection generation; dropping",
+		    rt->rt_fd, rt->rt_info.ri_xid);
 		return ENOTCONN;
 	}
 
-	ic = io_context_create(OP_TYPE_WRITE, rt->rt_fd, rt->rt_reply,
-			       rt->rt_reply_len);
+	ic = io_context_create_gen(OP_TYPE_WRITE, rt->rt_fd, rt->rt_conn_gen,
+				   rt->rt_reply, rt->rt_reply_len);
 	if (!ic) {
-		LOG("Failed to create write context for fd=%d", rt->rt_fd);
-		return ENOMEM;
+		TRACE("fd=%d gen=%u gone; dropping reply xid=0x%08x", rt->rt_fd,
+		      rt->rt_conn_gen, rt->rt_info.ri_xid);
+		return ENOTCONN;
 	}
 
 	ic->ic_xid = rt->rt_info.ri_xid;
@@ -379,8 +395,9 @@ int io_handle_write(struct io_context *ic, int bytes_written,
 		    bytes_written < 0 ? strerror(-bytes_written) :
 					"connection closed");
 
-		io_socket_close(ic->ic_fd, bytes_written < 0 ? -bytes_written :
-							       ECONNRESET);
+		io_socket_close_gen(ic->ic_fd, ic->ic_conn_gen,
+				    bytes_written < 0 ? -bytes_written :
+							ECONNRESET);
 		io_context_destroy(ic);
 		return bytes_written < 0 ? -bytes_written : ECONNRESET;
 	}
@@ -475,11 +492,11 @@ int io_handle_write(struct io_context *ic, int bytes_written,
 
 		ic->ic_position += bytes_written;
 
-		struct io_context *new_ic =
-			io_context_create(OP_TYPE_WRITE, ic->ic_fd,
-					  ic->ic_buffer, ic->ic_buffer_len);
+		struct io_context *new_ic = io_context_create_gen(
+			OP_TYPE_WRITE, ic->ic_fd, ic->ic_conn_gen,
+			ic->ic_buffer, ic->ic_buffer_len);
 		if (!new_ic) {
-			io_socket_close(ic->ic_fd, ENOMEM);
+			io_socket_close_gen(ic->ic_fd, ic->ic_conn_gen, ENOMEM);
 			io_context_destroy(ic);
 			return ENOMEM;
 		}
@@ -565,7 +582,7 @@ int io_handle_accept(struct io_context *ic, int client_fd,
 		io_conn_register(client_fd, CONN_ACCEPTED, CONN_ROLE_SERVER);
 	if (!client_conn) {
 		LOG("Failed to register client connection fd=%d", client_fd);
-		io_socket_close(client_fd, ENOMEM);
+		io_socket_close_unregistered(client_fd);
 		io_context_destroy(ic);
 		return ENOMEM;
 	}
@@ -631,7 +648,8 @@ int io_handle_accept(struct io_context *ic, int client_fd,
 		    client_fd);
 	}
 
-	io_request_read_op(client_fd, &ic->ic_ci, rc);
+	io_request_read_op_gen(client_fd, client_conn->ci_generation,
+			       &ic->ic_ci, rc);
 
 	if (!accept_resubmitted) {
 		io_request_accept_op(listen_fd, &ic->ic_ci, rc);
@@ -651,7 +669,7 @@ int io_handle_connect(struct io_context *ic, int result,
 		LOG("Connect failed for fd=%d: %s", ic->ic_fd,
 		    strerror(-result));
 
-		io_socket_close(ic->ic_fd, -result);
+		io_socket_close_gen(ic->ic_fd, ic->ic_conn_gen, -result);
 		io_context_destroy(ic);
 		return -result;
 	}
@@ -666,7 +684,7 @@ int io_handle_connect(struct io_context *ic, int result,
 		memset(&ic->ic_ci.ci_peer, 0, sizeof(ic->ic_ci.ci_peer));
 		ic->ic_ci.ci_peer_len = 0;
 
-		io_socket_close(ic->ic_fd, errno);
+		io_socket_close_gen(ic->ic_fd, ic->ic_conn_gen, errno);
 		io_context_destroy(ic);
 		return errno;
 	}
@@ -698,12 +716,13 @@ int io_handle_connect(struct io_context *ic, int result,
 	if (!rt) {
 		LOG("No matching rpc_trans found for XID=%u", ic->ic_xid);
 
-		io_socket_close(ic->ic_fd, ENOENT);
+		io_socket_close_gen(ic->ic_fd, ic->ic_conn_gen, ENOENT);
 		io_context_destroy(ic);
 		return ENOENT;
 	}
 
 	rt->rt_fd = ic->ic_fd;
+	rt->rt_conn_gen = ic->ic_conn_gen;
 
 	copy_connection_info(&ic->ic_ci, &rt->rt_info.ri_ci);
 	io_context_destroy(ic);
@@ -1346,13 +1365,25 @@ int io_handle_read(struct io_context *ic, int bytes_read,
 		TRACE("Connection closed or error (fd: %d, res: %d)", client_fd,
 		      bytes_read);
 
-		io_socket_close(client_fd,
-				bytes_read < 0 ? -bytes_read : ECONNRESET);
+		io_socket_close_gen(client_fd, ic->ic_conn_gen,
+				    bytes_read < 0 ? -bytes_read : ECONNRESET);
 
 		io_check_for_listener_restart(client_fd, &ic->ic_ci, rc);
 
 		io_context_destroy(ic);
 		return 0; // No new read needed for closed connections
+	}
+
+	if (!ci) {
+		/*
+		 * The connection is closing.  Its data can no longer be
+		 * answered, and re-arming would only delay the drain that
+		 * releases the fd number.
+		 */
+		TRACE("fd=%d closing; dropping %d bytes", client_fd,
+		      bytes_read);
+		io_context_destroy(ic);
+		return 0;
 	}
 
 	if (ci) {
@@ -1370,7 +1401,8 @@ int io_handle_read(struct io_context *ic, int bytes_read,
 						   bytes_read, rc);
 			if (ret) {
 				io_conn_ssl_clear(ic->ic_fd);
-				io_socket_close(ic->ic_fd, EINVAL);
+				io_socket_close_gen(ic->ic_fd, ic->ic_conn_gen,
+						    EINVAL);
 				io_context_destroy(ic);
 				return 0;
 			}
@@ -1401,7 +1433,8 @@ int io_handle_read(struct io_context *ic, int bytes_read,
 				    bytes_read, bw);
 				io_conn_ssl_io_unlock(ssl);
 				io_conn_ssl_release(ssl);
-				io_socket_close(ic->ic_fd, EIO);
+				io_socket_close_gen(ic->ic_fd, ic->ic_conn_gen,
+						    EIO);
 				io_context_destroy(ic);
 				return 0;
 			}
@@ -1439,7 +1472,8 @@ int io_handle_read(struct io_context *ic, int bytes_read,
 				io_conn_ssl_io_unlock(ssl);
 				io_conn_ssl_release(ssl);
 				io_conn_ssl_clear(ic->ic_fd);
-				io_socket_close(ic->ic_fd, EINVAL);
+				io_socket_close_gen(ic->ic_fd, ic->ic_conn_gen,
+						    EINVAL);
 				io_context_destroy(ic);
 				return 0;
 			}
@@ -1485,7 +1519,8 @@ int io_handle_read(struct io_context *ic, int bytes_read,
 		if (ret) {
 			if (ci) {
 				io_conn_ssl_clear(ic->ic_fd);
-				io_socket_close(ic->ic_fd, EINVAL);
+				io_socket_close_gen(ic->ic_fd, ic->ic_conn_gen,
+						    EINVAL);
 				io_context_destroy(ic);
 
 				return 0;
@@ -1514,6 +1549,10 @@ int io_handle_read(struct io_context *ic, int bytes_read,
 	}
 
 	// Process the RPC record marker to get a complete RPC message
+	/* Our read context pins the connection, so this is its listener. */
+	uint32_t listener_id =
+		io_conn_listener_id_gen(client_fd, ic->ic_conn_gen);
+
 	while (bs->bs_filled >= 4) {
 		int complete_size = process_record_marker(bs);
 		if (complete_size < 0) {
@@ -1521,7 +1560,8 @@ int io_handle_read(struct io_context *ic, int bytes_read,
 			    client_fd);
 			io_check_for_listener_restart(client_fd, &ic->ic_ci,
 						      rc);
-			io_socket_close(client_fd, ENOBUFS);
+			io_socket_close_gen(client_fd, ic->ic_conn_gen,
+					    ENOBUFS);
 			needs_new_read = false;
 			goto cleanup;
 		}
@@ -1548,6 +1588,8 @@ int io_handle_read(struct io_context *ic, int bytes_read,
 		memcpy(t->t_buffer, bs->bs_record.rs_data, complete_size);
 		t->t_bytes_read = complete_size;
 		t->t_fd = client_fd;
+		t->t_conn_gen = ic->ic_conn_gen;
+		t->t_listener_id = listener_id;
 		t->t_rc = rc;
 
 		copy_connection_info(&t->t_ci, &ic->ic_ci);
@@ -1583,11 +1625,12 @@ get_more:
 
 cleanup:
 	if (needs_new_read) {
-		ret = io_request_read_op(client_fd, &ic->ic_ci, rc);
+		ret = io_request_read_op_gen(client_fd, ic->ic_conn_gen,
+					     &ic->ic_ci, rc);
 		if (ret != 0) {
 			LOG("Failed to request additional read: %s",
 			    strerror(ret));
-			io_socket_close(client_fd, ret);
+			io_socket_close_gen(client_fd, ic->ic_conn_gen, ret);
 		}
 		io_context_destroy(ic);
 	}

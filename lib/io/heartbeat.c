@@ -230,9 +230,8 @@ int io_handle_heartbeat(struct io_context *ic, int result,
 				continue;
 
 			struct conn_info *ci = io_conn_get(fd);
-			if (ci && ci->ci_state != CONN_LISTENING &&
-			    ci->ci_accept_count == 0) {
-				LOG("Listener fd=%d not in LISTENING state - resubmitting accept",
+			if (ci && ci->ci_accept_count == 0) {
+				LOG("Listener fd=%d has no accept armed - resubmitting accept",
 				    fd);
 
 				// Try to resubmit accept operation
@@ -273,15 +272,26 @@ int io_handle_heartbeat(struct io_context *ic, int result,
 
 			// Ensure each active connection has a pending read operation
 			if (ci->ci_read_count == 0) {
+				/*
+				 * Bind the read to this connection: if it closes
+				 * and the number is reused before the read is
+				 * armed, the new connection already has its own
+				 * read, and a second one would split its byte
+				 * stream.  The count check above is unlocked;
+				 * accept and this sweep run on the same thread.
+				 */
+				uint32_t gen = io_conn_generation(fd);
+
+				if (!gen)
+					continue;
 				LOG("Connection fd=%d has no pending read operations - submitting read",
 				    fd);
-				int ret = io_request_read_op(fd, NULL, rc);
-				if (ret != 0) {
+				/* Tears the connection down itself on failure. */
+				int ret = io_request_read_op_gen(fd, gen, NULL,
+								 rc);
+				if (ret != 0)
 					LOG("Failed to submit read for fd=%d: %s",
-					    fd, strerror(ret));
-					// If we can't submit a read, the connection is effectively dead
-					io_socket_close(fd, ret);
-				}
+					    fd, strerror(-ret));
 			} else if (ci->ci_read_count > 1) {
 				// This is a potential issue - more than one reader
 				LOG("Warning: Connection fd=%d has %d pending read operations",

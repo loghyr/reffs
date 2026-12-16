@@ -42,6 +42,11 @@ ssize_t data_block_write(struct data_block *db, const char *buffer, size_t size,
 ssize_t data_block_resize(struct data_block *db, size_t size);
 
 size_t data_block_get_size(struct data_block *db);
+/*
+ * The fd is released when the inode goes idle and the number can then be
+ * reused.  Keep the inode active (inode_active_get) for as long as the fd
+ * is used, async I/O included, and never cache it past that.
+ */
 int data_block_get_fd(struct data_block *db);
 
 #endif /* _REFFS_DATA_BLOCK_H */

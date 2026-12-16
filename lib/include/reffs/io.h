@@ -382,7 +382,28 @@ const char *io_conn_role_to_str(enum conn_role role);
 int io_conn_check_timeouts(time_t idle_timeout_seconds,
 			   time_t closing_timeout_seconds);
 
+/*
+ * Socket teardown.  A registered connection owns its fd number until its
+ * slot drains: io_socket_close() moves a live connection to CONN_CLOSING
+ * and shuts the socket down, and the number is closed only when the last
+ * counted io_context on it is destroyed.  Calls on a slot that is already
+ * closing, unused, a listener, or owned by another fd are no-ops, so a
+ * repeated teardown cannot close a number that has since been reused.
+ *
+ * io_socket_close() acts on whatever live connection owns fd; use it only
+ * while holding a counted context on that connection.  Callers holding
+ * nothing use io_socket_close_gen() with the generation they observed.
+ * io_socket_close_unregistered() closes an fd conn_info never tracked.
+ */
 int io_socket_close(int fd, int error);
+int io_socket_close_gen(int fd, uint32_t gen, int error);
+void io_socket_close_unregistered(int fd);
+
+/* True if fd is a live socket registered with io_listener_register(). */
+bool io_conn_is_listener(int fd);
+
+/* Generation of the live connection on fd, or 0 if there is none. */
+uint32_t io_conn_generation(int fd);
 void io_add_listener(int fd);
 
 /*
@@ -391,8 +412,8 @@ void io_add_listener(int fd);
  * listeners call this with id 0; proxy-server listeners use the
  * id from their [[proxy_mds]] config entry.
  *
- * Idempotent: if the fd is already registered, the listener_id is
- * updated.  Must be called before io_request_accept_op() arms the
+ * Idempotent: if the fd is already registered as a listener, the
+ * listener_id is updated.  Must be called before io_request_accept_op() arms the
  * first accept.
  */
 struct conn_info *io_listener_register(int fd, uint32_t listener_id);
@@ -404,6 +425,14 @@ struct conn_info *io_listener_register(int fd, uint32_t listener_id);
  * care about proxy scoping.
  */
 uint32_t io_conn_listener_id(int fd);
+
+/*
+ * The _gen variants below answer only for the connection with generation
+ * gen (0: whichever owns fd), closing or not.  Use them on behalf of a
+ * request (rt_conn_gen): its connection may have closed and the number
+ * been reused by another connection with different TLS or listener state.
+ */
+uint32_t io_conn_listener_id_gen(int fd, uint32_t gen);
 
 /*
  * Set the listener_id on an already-registered fd (used by the
@@ -449,7 +478,9 @@ bool io_conn_has_write_ops(int fd);
  * registered connection.
  */
 bool io_conn_is_tls_enabled(int fd);
+bool io_conn_is_tls_enabled_gen(int fd, uint32_t gen);
 void io_conn_set_tls_handshaking(int fd, bool handshaking);
+void io_conn_set_tls_handshaking_gen(int fd, uint32_t gen, bool handshaking);
 
 /*
  * Extract the SHA-256 fingerprint of the TLS
@@ -465,6 +496,8 @@ void io_conn_set_tls_handshaking(int fd, bool handshaking);
  */
 int io_conn_get_peer_cert_fingerprint(int fd, char *out_buf,
 				      size_t out_buf_len);
+int io_conn_get_peer_cert_fingerprint_gen(int fd, uint32_t gen, char *out_buf,
+					  size_t out_buf_len);
 
 /*
  * TLS lifecycle for a connection's SSL object.
@@ -532,17 +565,30 @@ void io_conn_ssl_io_unlock(SSL *ssl);
  * Per-fd write serialization gate.
  *
  * io_conn_write_try_start() -- atomically claim the write gate for fd.
- *   Returns true  if the gate was free (caller may submit a write SQE).
- *   Returns false if the gate was held (ic is queued; caller must return).
- *   If the fd is gone the gate is considered free so the caller will fail
- *   naturally on SQE submission.
+ *   IO_WRITE_GATE_START:   the gate was free; the caller may submit.
+ *   IO_WRITE_GATE_QUEUED:  the gate was held; ic is queued and the caller
+ *                          must not touch it again.
+ *   IO_WRITE_GATE_REFUSED: fd is not a live connection; the caller must
+ *                          destroy ic and must not submit -- the number
+ *                          may already belong to another file or socket.
  *
  * io_conn_write_done() -- release the gate and return the next queued
  *   io_context (with WRITE_OWNED set), or NULL if the queue is empty.
  *   The gate remains active (ci_write_active == true) when a next ic is
  *   returned, so the caller simply calls rpc_trans_writer(next_ic, rc).
  */
-bool io_conn_write_try_start(int fd, struct io_context *ic);
+/*
+ * QUEUED is 0 and START is 1, the values of the old bool return.  REFUSED
+ * is non-zero too, so never test the result for truth: compare it with
+ * IO_WRITE_GATE_START or switch on it.
+ */
+enum io_write_gate {
+	IO_WRITE_GATE_QUEUED = 0,
+	IO_WRITE_GATE_START = 1,
+	IO_WRITE_GATE_REFUSED = 2,
+};
+
+enum io_write_gate io_conn_write_try_start(int fd, struct io_context *ic);
 struct io_context *io_conn_write_done(int fd, uint32_t gen);
 
 void io_check_for_listener_restart(int fd, struct connection_info *ci,

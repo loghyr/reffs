@@ -675,8 +675,10 @@ uint32_t nfs4_op_create_session(struct compound *compound)
 	ns->ns_cb_maxreq = args->csa_back_chan_attrs.ca_maxrequestsize;
 	ns->ns_minorversion = compound->c_args->minorversion;
 	ns->ns_cb_seqid = 0;
-	if (args->csa_flags & CREATE_SESSION4_FLAG_CONN_BACK_CHAN)
+	if (args->csa_flags & CREATE_SESSION4_FLAG_CONN_BACK_CHAN) {
 		ns->ns_cb_fd = compound->c_rt->rt_fd;
+		ns->ns_cb_gen = compound->c_rt->rt_conn_gen;
+	}
 
 	/*
 	 * Capture the client's AUTH_SYS backchannel credential (RFC

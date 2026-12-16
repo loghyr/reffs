@@ -104,6 +104,19 @@ struct compound;
 struct rpc_trans {
 	struct rpc_info rt_info; // The RPC Header
 	int rt_fd; // For sending responses
+	/*
+	 * Generation of the connection rt_fd belonged to when the request
+	 * arrived.  The reply and per-connection lookups go only to that
+	 * connection: once it closes, the number can be reused.
+	 */
+	uint32_t rt_conn_gen;
+	/*
+	 * Listener the connection was accepted on, captured when the
+	 * request was read.  By the time the request is processed the
+	 * connection may be gone, and looking it up then would fall back
+	 * to the native listener's namespace.
+	 */
+	uint32_t rt_listener_id;
 	char *rt_body; // The raw RPC payload
 	size_t rt_body_len; // The length of the payload
 	size_t rt_offset; // Current offset to be parsed

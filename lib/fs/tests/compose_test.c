@@ -14,6 +14,7 @@
 #endif
 
 #include <errno.h>
+#include <fcntl.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -315,6 +316,89 @@ START_TEST(test_posix_data_no_stale_on_reuse)
 }
 END_TEST
 
+START_TEST(test_release_skips_active)
+{
+	/*
+	 * inode_active_put() releases the data fd when i_active reaches
+	 * zero, but another thread may take the inode active again and
+	 * fetch the fd first.  Release must not close a number while the
+	 * inode is active: the number can be reused by accept() or open()
+	 * and the in-flight I/O lands in the wrong file or socket.
+	 */
+	struct super_block *sb = super_block_alloc(
+		203, "/compose_release", REFFS_STORAGE_POSIX, state_dir);
+	ck_assert_ptr_nonnull(sb);
+	ck_assert_int_eq(super_block_dirent_create(sb, NULL,
+						   reffs_life_action_birth),
+			 0);
+
+	struct inode *inode = inode_alloc(sb, 0);
+	ck_assert_ptr_nonnull(inode);
+	inode->i_mode = S_IFREG | 0644;
+
+	struct data_block *db = data_block_alloc(inode, "abc", 3, 0);
+	ck_assert_ptr_nonnull(db);
+
+	int fd = data_block_get_fd(db);
+	ck_assert_int_ge(fd, 0);
+	ck_assert_int_gt(__atomic_load_n(&inode->i_active, __ATOMIC_ACQUIRE),
+			 0);
+
+	sb->sb_ops->db_release_resources(db, inode);
+	ck_assert_int_ne(fcntl(fd, F_GETFD), -1);
+	ck_assert_int_eq(data_block_get_fd(db), fd);
+
+	data_block_put(db);
+	inode_active_put(inode);
+	super_block_release_dirents(sb);
+	super_block_put(sb);
+}
+END_TEST
+
+START_TEST(test_release_idle_then_reopen)
+{
+	/*
+	 * An idle inode still gives its fd back (so cached inodes do not
+	 * pin one fd each), and the next active use reopens the file.
+	 */
+	struct super_block *sb = super_block_alloc(
+		204, "/compose_reopen", REFFS_STORAGE_POSIX, state_dir);
+	ck_assert_ptr_nonnull(sb);
+	ck_assert_int_eq(super_block_dirent_create(sb, NULL,
+						   reffs_life_action_birth),
+			 0);
+
+	struct inode *inode = inode_alloc(sb, 0);
+	ck_assert_ptr_nonnull(inode);
+	inode->i_mode = S_IFREG | 0644;
+
+	struct data_block *db = data_block_alloc(inode, "abc", 3, 0);
+	ck_assert_ptr_nonnull(db);
+	inode->i_db = db;
+
+	int fd = data_block_get_fd(db);
+	ck_assert_int_ge(fd, 0);
+
+	/* Keep a memory ref; drop the active one so the fd is released. */
+	ck_assert_ptr_nonnull(inode_get(inode));
+	inode_active_put(inode);
+	ck_assert_int_eq(fcntl(fd, F_GETFD), -1);
+
+	ck_assert_ptr_nonnull(inode_active_get(inode));
+	inode_put(inode);
+
+	char buf[4] = { 0 };
+	ck_assert_int_eq(data_block_read(db, buf, 3, 0), 3);
+	ck_assert_str_eq(buf, "abc");
+
+	inode->i_db = NULL;
+	data_block_put(db);
+	inode_active_put(inode);
+	super_block_release_dirents(sb);
+	super_block_put(sb);
+}
+END_TEST
+
 /* ------------------------------------------------------------------ */
 /* Suite                                                               */
 /* ------------------------------------------------------------------ */
@@ -338,6 +422,8 @@ static Suite *compose_suite(void)
 	tcase_add_test(tc, test_compose_posix_data_roundtrip);
 	tcase_add_test(tc, test_compose_inode_free_cleans_both);
 	tcase_add_test(tc, test_posix_data_no_stale_on_reuse);
+	tcase_add_test(tc, test_release_skips_active);
+	tcase_add_test(tc, test_release_idle_then_reopen);
 	suite_add_tcase(s, tc);
 
 	return s;

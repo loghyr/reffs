@@ -45,6 +45,7 @@ LOG_COMPILER = $(top_srcdir)/scripts/timed-test.sh
 TESTS = \
 	backend_io_test \
 	conn_info_test \
+	fd_ownership_test \
 	conn_lifecycle_race_test \
 	tls_test
 
