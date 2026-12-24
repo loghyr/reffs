@@ -46,6 +46,8 @@ enum layout_variant {
 	LAYOUT_REFRESH_WRONG_GEOMETRY,
 	LAYOUT_REFRESH_WRONG_DEVICE,
 	LAYOUT_TIGHT_TOKEN,
+	LAYOUT_NONANON_LOOSE_TOKEN,
+	LAYOUT_SPECIAL_TIGHT_TOKEN,
 	LAYOUT_MISSING_FILE_INFO,
 	LAYOUT_MULTIPLE_FILE_INFO,
 };
@@ -134,8 +136,13 @@ int mds_compound_send_with_auth(struct mds_compound *mc,
 		servers[i].ffv2ds_file_info.ffv2ds_file_info_len = 1;
 		servers[i].ffv2ds_file_info.ffv2ds_file_info_val = &infos[i];
 		handles[i] = (char)(i + 1);
-		infos[i].ffv2fi_stateid.seqid = (uint32_t)(0x100 + i);
-		infos[i].ffv2fi_stateid.other[0] = (char)(0x40 + i);
+		if (variant == LAYOUT_TIGHT_TOKEN ||
+		    variant == LAYOUT_NONANON_LOOSE_TOKEN) {
+			infos[i].ffv2fi_stateid.seqid =
+				(uint32_t)(0x100 + i);
+			infos[i].ffv2fi_stateid.other[0] =
+				(char)(0x40 + i);
+		}
 		infos[i].ffv2fi_fh_vers.nfs_fh4_len = 1;
 		infos[i].ffv2fi_fh_vers.nfs_fh4_val = &handles[i];
 	}
@@ -190,7 +197,8 @@ int __wrap_mds_getdeviceinfo(struct mds_session *ms __attribute__((unused)),
 	snprintf(dev->ed_host, sizeof(dev->ed_host), "127.0.0.%u",
 		 (unsigned char)deviceid[0]);
 	dev->ed_port = 2049;
-	dev->ed_tight_coupled = g_variant == LAYOUT_TIGHT_TOKEN;
+	dev->ed_tight_coupled = g_variant == LAYOUT_TIGHT_TOKEN ||
+		g_variant == LAYOUT_SPECIAL_TIGHT_TOKEN;
 	return 0;
 }
 
@@ -304,10 +312,13 @@ static nfsstat4 run_proxy_nfs_read(bool terminal, enum layout_variant variant,
 	}
 	bool refresh = variant == LAYOUT_REFRESH_WRONG_GEOMETRY ||
 		variant == LAYOUT_REFRESH_WRONG_DEVICE;
+	bool bad_token = variant == LAYOUT_NONANON_LOOSE_TOKEN ||
+		variant == LAYOUT_SPECIAL_TIGHT_TOKEN;
 	bool resolved = variant == LAYOUT_VALID ||
 		variant == LAYOUT_TIGHT_TOKEN || refresh;
 	ck_assert_uint_eq(g_layouts, refresh ? 2 : 1);
-	ck_assert_uint_eq(g_devices, resolved ? TEST_N : 0);
+	ck_assert_uint_eq(g_devices, bad_token ? 1 :
+			  (resolved ? TEST_N : 0));
 	ck_assert_uint_eq(g_created, resolved ? TEST_N : 0);
 	ck_assert_uint_eq(g_destroyed, resolved ? TEST_N : 0);
 	ck_assert_uint_eq(g_returns, refresh ? 2 : 1);
@@ -409,6 +420,26 @@ START_TEST(test_tight_chunk_read_uses_paired_data_token)
 }
 END_TEST
 
+START_TEST(test_nonanonymous_loose_token_refused_before_session)
+{
+	uint32_t data_len;
+	ck_assert_int_eq(run_proxy_nfs_read(false,
+				 LAYOUT_NONANON_LOOSE_TOKEN,
+				 &data_len), NFS4ERR_INVAL);
+	ck_assert_uint_eq(data_len, 0);
+}
+END_TEST
+
+START_TEST(test_special_tight_token_refused_before_session)
+{
+	uint32_t data_len;
+	ck_assert_int_eq(run_proxy_nfs_read(false,
+				 LAYOUT_SPECIAL_TIGHT_TOKEN,
+				 &data_len), NFS4ERR_INVAL);
+	ck_assert_uint_eq(data_len, 0);
+}
+END_TEST
+
 START_TEST(test_missing_file_info_refused_before_device_resolution)
 {
 	uint32_t data_len;
@@ -441,6 +472,8 @@ int main(void)
 	tcase_add_test(tc, test_refresh_geometry_change_refuses_reused_sessions);
 	tcase_add_test(tc, test_refresh_device_change_refuses_reused_sessions);
 	tcase_add_test(tc, test_tight_chunk_read_uses_paired_data_token);
+	tcase_add_test(tc, test_nonanonymous_loose_token_refused_before_session);
+	tcase_add_test(tc, test_special_tight_token_refused_before_session);
 	tcase_add_test(tc, test_missing_file_info_refused_before_device_resolution);
 	tcase_add_test(tc, test_multiple_file_info_refused_before_device_resolution);
 	tcase_set_timeout(tc, 15);

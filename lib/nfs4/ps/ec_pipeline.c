@@ -95,6 +95,20 @@ static bool ec_data_stateid_is_special(const stateid4 *stateid)
 	return all_zero || all_ones;
 }
 
+bool ec_v2_data_stateid_matches_coupling(const stateid4 *stateid,
+					 bool trusted_stateid)
+{
+	bool all_zero = true;
+
+	if (!stateid)
+		return false;
+	if (trusted_stateid)
+		return !ec_data_stateid_is_special(stateid);
+	for (size_t i = 0; i < sizeof(stateid->other); i++)
+		all_zero &= stateid->other[i] == 0;
+	return stateid->seqid == 0 && all_zero;
+}
+
 static uint64_t ec_alloc_cohort_id(void)
 {
 	uint64_t cohort = atomic_fetch_add_explicit(&ec_next_cohort_id, 1,
@@ -253,6 +267,14 @@ static int ec_resolve_mirrors(struct ec_context *ctx)
 		 * stateid instead of the anonymous stateid.
 		 */
 		em->em_tight_coupled = ctx->ctx_devs[i].ed_tight_coupled;
+		/* Validate the selected file-info pair before opening a DS session. */
+		if (use_v2 &&
+		    (!em->em_data_stateid_present ||
+		     !ec_v2_data_stateid_matches_coupling(
+			     &em->em_data_stateid, em->em_tight_coupled))) {
+			ret = -EINVAL;
+			goto out_err;
+		}
 
 		/*
 		 * Phase 5 short-circuit decision.  Always runs the match
