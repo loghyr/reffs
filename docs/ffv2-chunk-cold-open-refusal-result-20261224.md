@@ -33,5 +33,5 @@ best-effort inspection callers; production cold read and zero-truncate
 now use the checked form. Write callers of `chunk_store_get()` still receive
 the existing generic `DELAY` on a failed load. This patch does not solve
 concurrent metadata replacement between preflight and SETATTR, durable
-payload publication, retained generations, or live DS recovery. No guest,
-kernel, or production service ran.
+payload publication, post-fanout persistence failure, retained generations,
+or live DS recovery. No guest, kernel, or production service ran.
