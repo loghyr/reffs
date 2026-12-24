@@ -502,13 +502,21 @@ int ds_chunk_write_repair(struct mds_session *ds, const uint8_t *fh,
 
 			if (ok->cwrr_count != nchunks ||
 			    ok->cwrr_committed != FILE_SYNC4 ||
-			    ok->cwrr_status.cwrr_status_len != nchunks ||
-			    !ok->cwrr_status.cwrr_status_val) {
+			    ok->cwrr_block_status.cwrr_block_status_len != nchunks ||
+			    !ok->cwrr_block_status.cwrr_block_status_val ||
+			    ok->cwrr_owners.cwrr_owners_len != nchunks ||
+			    !ok->cwrr_owners.cwrr_owners_val) {
 				ret = -EIO;
 			} else {
 				for (uint32_t i = 0; i < nchunks; i++) {
-					if (ok->cwrr_status.cwrr_status_val[i] !=
-					    NFS4_OK) {
+					chunk_owner4 *owner =
+						&ok->cwrr_owners.cwrr_owners_val[i];
+
+					if (ok->cwrr_block_status
+						    .cwrr_block_status_val[i] != NFS4_OK ||
+					    owner->co_cohort_id != cohort_id ||
+					    owner->co_client_id != cwra->cwra_client_id ||
+					    owner->co_id != owner_id + i) {
 						ret = -EIO;
 						break;
 					}

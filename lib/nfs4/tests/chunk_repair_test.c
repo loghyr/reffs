@@ -341,8 +341,10 @@ static void free_repair_res(struct cm_ctx *cm)
 	CHUNK_WRITE_REPAIR4resok *resok =
 		&res->CHUNK_WRITE_REPAIR4res_u.cwrr_resok4;
 
-	free(resok->cwrr_status.cwrr_status_val);
-	resok->cwrr_status.cwrr_status_val = NULL;
+	free(resok->cwrr_block_status.cwrr_block_status_val);
+	free(resok->cwrr_owners.cwrr_owners_val);
+	resok->cwrr_block_status.cwrr_block_status_val = NULL;
+	resok->cwrr_owners.cwrr_owners_val = NULL;
 }
 
 /*
@@ -709,8 +711,36 @@ START_TEST(test_repair_single_block_empty)
 	CHUNK_WRITE_REPAIR4resok *resok =
 		&res->CHUNK_WRITE_REPAIR4res_u.cwrr_resok4;
 
-	ck_assert_uint_eq(resok->cwrr_status.cwrr_status_len, 1);
-	ck_assert_int_eq(resok->cwrr_status.cwrr_status_val[0], NFS4_OK);
+	ck_assert_uint_eq(resok->cwrr_block_status.cwrr_block_status_len, 1);
+	ck_assert_int_eq(resok->cwrr_block_status.cwrr_block_status_val[0], NFS4_OK);
+	ck_assert_uint_eq(resok->cwrr_owners.cwrr_owners_len, 1);
+	ck_assert_uint_eq(resok->cwrr_owners.cwrr_owners_val[0].co_cohort_id, 0);
+	ck_assert_uint_eq(resok->cwrr_owners.cwrr_owners_val[0].co_client_id,
+			 0xDEAD0001);
+	ck_assert_uint_eq(resok->cwrr_owners.cwrr_owners_val[0].co_id, 99);
+	{
+		char wire[512] = { 0 };
+		CHUNK_WRITE_REPAIR4res decoded = { 0 };
+		XDR enc, dec;
+		uint32_t wire_len;
+
+		xdrmem_create(&enc, wire, sizeof(wire), XDR_ENCODE);
+		ck_assert(xdr_CHUNK_WRITE_REPAIR4res(&enc, res));
+		wire_len = xdr_getpos(&enc);
+		xdr_destroy(&enc);
+		xdrmem_create(&dec, wire, wire_len, XDR_DECODE);
+		ck_assert(xdr_CHUNK_WRITE_REPAIR4res(&dec, &decoded));
+		xdr_destroy(&dec);
+		ck_assert_int_eq(decoded.cwrr_status, NFS4_OK);
+		ck_assert_uint_eq(decoded.CHUNK_WRITE_REPAIR4res_u.cwrr_resok4
+					.cwrr_block_status.cwrr_block_status_len, 1);
+		ck_assert_uint_eq(decoded.CHUNK_WRITE_REPAIR4res_u.cwrr_resok4
+					.cwrr_owners.cwrr_owners_len, 1);
+		ck_assert_uint_eq(decoded.CHUNK_WRITE_REPAIR4res_u.cwrr_resok4
+					.cwrr_owners.cwrr_owners_val[0].co_id, 99);
+		xdr_free((xdrproc_t)xdr_CHUNK_WRITE_REPAIR4res,
+			 (caddr_t)&decoded);
+	}
 
 	/* Block at offset 0 should be PENDING with REPAIR_PROVENANCE set. */
 	struct chunk_store *cs = g_inode->i_chunk_store;
@@ -779,10 +809,17 @@ START_TEST(test_repair_multi_block)
 	CHUNK_WRITE_REPAIR4resok *resok =
 		&res->CHUNK_WRITE_REPAIR4res_u.cwrr_resok4;
 
-	ck_assert_uint_eq(resok->cwrr_status.cwrr_status_len, nblocks);
+	ck_assert_uint_eq(resok->cwrr_block_status.cwrr_block_status_len, nblocks);
+	ck_assert_uint_eq(resok->cwrr_owners.cwrr_owners_len, nblocks);
 	for (uint32_t i = 0; i < nblocks; i++) {
-		ck_assert_int_eq(resok->cwrr_status.cwrr_status_val[i],
+		ck_assert_int_eq(resok->cwrr_block_status.cwrr_block_status_val[i],
 				 NFS4_OK);
+		ck_assert_uint_eq(resok->cwrr_owners.cwrr_owners_val[i].co_cohort_id,
+				  0);
+		ck_assert_uint_eq(resok->cwrr_owners.cwrr_owners_val[i].co_client_id,
+				  0xDEAD0001);
+		ck_assert_uint_eq(resok->cwrr_owners.cwrr_owners_val[i].co_id,
+				  99 + i);
 
 		/*
 		 * chunk_store_lookup keys by block index, not byte offset;
@@ -901,7 +938,9 @@ START_TEST(test_repair_capacity_refusal_preserves_payload)
 	ck_assert(!cs->cs_dirty);
 	ck_assert_int_eq(cs->cs_chunk_size, 0);
 	ck_assert_ptr_null(res->CHUNK_WRITE_REPAIR4res_u.cwrr_resok4
-				.cwrr_status.cwrr_status_val);
+				.cwrr_block_status.cwrr_block_status_val);
+	ck_assert_ptr_null(res->CHUNK_WRITE_REPAIR4res_u.cwrr_resok4
+				.cwrr_owners.cwrr_owners_val);
 	free_repair_args(cm);
 	trust_stateid_revoke(&stid);
 	cm_free(cm);
@@ -1047,8 +1086,8 @@ START_TEST(test_repair_bypasses_pending_collision_gate)
 	CHUNK_WRITE_REPAIR4resok *resok =
 		&res->CHUNK_WRITE_REPAIR4res_u.cwrr_resok4;
 
-	ck_assert_uint_eq(resok->cwrr_status.cwrr_status_len, 1);
-	ck_assert_int_eq(resok->cwrr_status.cwrr_status_val[0], NFS4_OK);
+	ck_assert_uint_eq(resok->cwrr_block_status.cwrr_block_status_len, 1);
+	ck_assert_int_eq(resok->cwrr_block_status.cwrr_block_status_val[0], NFS4_OK);
 
 	free_repair_res(cm);
 	free_repair_args(cm);

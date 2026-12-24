@@ -2633,11 +2633,14 @@ uint32_t chunk_rollback_for_client(uint64_t writer_clientid,
  * MDS-side counter that the OP_CHUNK_REPAIRED handler bumps when a
 	 * client tells the MDS the repair landed.
  */
-static void chunk_repair_status_discard(CHUNK_WRITE_REPAIR4resok *resok)
+static void chunk_repair_result_discard(CHUNK_WRITE_REPAIR4resok *resok)
 {
-	free(resok->cwrr_status.cwrr_status_val);
-	resok->cwrr_status.cwrr_status_val = NULL;
-	resok->cwrr_status.cwrr_status_len = 0;
+	free(resok->cwrr_block_status.cwrr_block_status_val);
+	free(resok->cwrr_owners.cwrr_owners_val);
+	resok->cwrr_block_status.cwrr_block_status_val = NULL;
+	resok->cwrr_block_status.cwrr_block_status_len = 0;
+	resok->cwrr_owners.cwrr_owners_val = NULL;
+	resok->cwrr_owners.cwrr_owners_len = 0;
 }
 
 uint32_t nfs4_op_chunk_write_repair(struct compound *compound)
@@ -2750,13 +2753,19 @@ uint32_t nfs4_op_chunk_write_repair(struct compound *compound)
 		*status = NFS4ERR_DELAY;
 		return 0;
 	}
-	resok->cwrr_status.cwrr_status_val = calloc(nchunks, sizeof(nfsstat4));
-	if (!resok->cwrr_status.cwrr_status_val) {
+	resok->cwrr_block_status.cwrr_block_status_val =
+		calloc(nchunks, sizeof(nfsstat4));
+	resok->cwrr_owners.cwrr_owners_val =
+		calloc(nchunks, sizeof(chunk_owner4));
+	if (!resok->cwrr_block_status.cwrr_block_status_val ||
+	    !resok->cwrr_owners.cwrr_owners_val) {
+		chunk_repair_result_discard(resok);
 		pthread_mutex_unlock(&compound->c_inode->i_attr_mutex);
 		*status = NFS4ERR_DELAY;
 		return 0;
 	}
-	resok->cwrr_status.cwrr_status_len = nchunks;
+	resok->cwrr_block_status.cwrr_block_status_len = nchunks;
+	resok->cwrr_owners.cwrr_owners_len = nchunks;
 	if (nchecksums > 0 && cs->cs_checksum_algorithm == 0) {
 		cs->cs_checksum_algorithm = wire_algo;
 		cs->cs_dirty = true;
@@ -2777,7 +2786,7 @@ uint32_t nfs4_op_chunk_write_repair(struct compound *compound)
 			args->cwra_chunks.cwra_chunks_len,
 			(off_t)args->cwra_offset * chunk_size);
 		if (!compound->c_inode->i_db) {
-			chunk_repair_status_discard(resok);
+			chunk_repair_result_discard(resok);
 			pthread_rwlock_unlock(&compound->c_inode->i_db_rwlock);
 			pthread_mutex_unlock(&compound->c_inode->i_attr_mutex);
 			*status = NFS4ERR_NOSPC;
@@ -2791,7 +2800,7 @@ uint32_t nfs4_op_chunk_write_repair(struct compound *compound)
 					 (off_t)args->cwra_offset * chunk_size);
 
 		if (wret != (ssize_t)args->cwra_chunks.cwra_chunks_len) {
-			chunk_repair_status_discard(resok);
+			chunk_repair_result_discard(resok);
 			pthread_rwlock_unlock(&compound->c_inode->i_db_rwlock);
 			pthread_mutex_unlock(&compound->c_inode->i_attr_mutex);
 			*status = NFS4ERR_IO;
@@ -2877,11 +2886,16 @@ uint32_t nfs4_op_chunk_write_repair(struct compound *compound)
 		}
 
 		if (chunk_store_write(cs, args->cwra_offset + i, &blk) < 0) {
-			chunk_repair_status_discard(resok);
+			chunk_repair_result_discard(resok);
 			pthread_mutex_unlock(&compound->c_inode->i_attr_mutex);
 			*status = NFS4ERR_DELAY;
 			return 0;
 		}
+		resok->cwrr_owners.cwrr_owners_val[i] = (chunk_owner4){
+			.co_cohort_id = args->cwra_cohort_id,
+			.co_client_id = args->cwra_client_id,
+			.co_id = args->cwra_co_ids.cwra_co_ids_val[i],
+		};
 	}
 
 	pthread_mutex_unlock(&compound->c_inode->i_attr_mutex);

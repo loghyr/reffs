@@ -119,6 +119,8 @@ int mds_compound_send_with_auth(struct mds_compound *mc,
 		reply = &mc->mc_res.resarray.resarray_val[2];
 		reply->resop = request->argop;
 		if (repair) {
+			CHUNK_WRITE_REPAIR4args *args =
+				&request->nfs_argop4_u.opchunk_write_repair;
 			CHUNK_WRITE_REPAIR4resok *ok = &reply->nfs_resop4_u
 				.opchunk_write_repair.CHUNK_WRITE_REPAIR4res_u
 				.cwrr_resok4;
@@ -128,15 +130,28 @@ int mds_compound_send_with_auth(struct mds_compound *mc,
 			ok->cwrr_committed =
 				g_write_reply_case == WRITE_REPLY_WEAK_STABLE ?
 				UNSTABLE4 : FILE_SYNC4;
-			ok->cwrr_status.cwrr_status_len =
+			ok->cwrr_block_status.cwrr_block_status_len =
 				g_write_reply_case == WRITE_REPLY_ARRAY_SHORT ?
 				count - 1 : count;
-			ok->cwrr_status.cwrr_status_val =
+			ok->cwrr_block_status.cwrr_block_status_val =
 				calloc(count, sizeof(nfsstat4));
-			ck_assert_ptr_nonnull(ok->cwrr_status.cwrr_status_val);
+			ck_assert_ptr_nonnull(ok->cwrr_block_status.cwrr_block_status_val);
+			ok->cwrr_owners.cwrr_owners_len = count;
+			ok->cwrr_owners.cwrr_owners_val =
+				calloc(count, sizeof(chunk_owner4));
+			ck_assert_ptr_nonnull(ok->cwrr_owners.cwrr_owners_val);
+			for (uint32_t i = 0; i < count; i++) {
+				ok->cwrr_owners.cwrr_owners_val[i] = (chunk_owner4){
+					.co_cohort_id = args->cwra_cohort_id,
+					.co_client_id = args->cwra_client_id,
+					.co_id = args->cwra_co_ids.cwra_co_ids_val[i],
+				};
+			}
 			if (g_write_reply_case == WRITE_REPLY_BLOCK_ERROR)
-				ok->cwrr_status.cwrr_status_val[count - 1] =
+				ok->cwrr_block_status.cwrr_block_status_val[count - 1] =
 					NFS4ERR_DELAY;
+			if (g_write_reply_case == WRITE_REPLY_WRONG_OWNER)
+				ok->cwrr_owners.cwrr_owners_val[count - 1].co_id++;
 		} else {
 			CHUNK_WRITE4args *args =
 				&request->nfs_argop4_u.opchunk_write;
@@ -721,6 +736,7 @@ START_TEST(test_repair_reply_requires_all_chunks)
 	const enum write_reply_case cases[] = {
 		WRITE_REPLY_FULL, WRITE_REPLY_SHORT,
 		WRITE_REPLY_ARRAY_SHORT, WRITE_REPLY_BLOCK_ERROR,
+		WRITE_REPLY_WRONG_OWNER,
 		WRITE_REPLY_WEAK_STABLE,
 	};
 
