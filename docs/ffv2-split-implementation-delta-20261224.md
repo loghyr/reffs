@@ -120,6 +120,16 @@ relevant change history directly.
    end-to-end change must preserve the terminal `PAYLOAD_LOST` meaning
    through the EC and NFS result paths without turning ordinary shard
    failures into terminal loss.
+8. **Cross-draft client-tag contradiction.** The standalone
+   trusted-stateids draft says in its `TRUST_STATEID` argument text that
+   `tsa_client_id` is zero for the Flexible File binding. The current
+   FFv2 core draft says in its trusted registration and
+   `ffv2m_client_id` text that `tsa_client_id` is the nonzero layout
+   writer ID. Reffs currently sends `ffv2_writer_id()` and compares
+   that value on CHUNK operations, following the core text. These two
+   normative descriptions cannot both hold for the same binding.
+   No wire or trust-table change should be made until the drafts
+   resolve this contradiction.
 
 None of the declaration changes enables wire LOCK/UNLOCK, a trusted
 control session, a new loose-coupling path, or runtime qualification.
