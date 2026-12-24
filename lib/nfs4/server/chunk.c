@@ -905,6 +905,13 @@ uint32_t nfs4_op_chunk_write(struct compound *compound)
 		*status = NFS4ERR_DELAY;
 		return 0;
 	}
+	/* Reads use the file's stored stride.  A later writer must not place
+	 * payload bytes using a different request stride on the same file. */
+	if (cs->cs_chunk_size && cs->cs_chunk_size != chunk_size) {
+		pthread_mutex_unlock(&compound->c_inode->i_attr_mutex);
+		*status = NFS4ERR_INVAL;
+		return 0;
+	}
 
 	/* Disabled by default; used only to exercise client retry handling. */
 	if (chunk_write_test_delay(compound->c_server_state, cs,
@@ -1052,13 +1059,6 @@ uint32_t nfs4_op_chunk_write(struct compound *compound)
 		*status = NFS4ERR_DELAY;
 		return 0;
 	}
-	if (nchecksums > 0 && cs->cs_checksum_algorithm == 0) {
-		cs->cs_checksum_algorithm = wire_algo;
-		cs->cs_dirty = true;
-	}
-	if (cs->cs_chunk_size == 0)
-		cs->cs_chunk_size = chunk_size;
-
 	/* Ensure the data block exists. */
 	pthread_rwlock_wrlock(&compound->c_inode->i_db_rwlock);
 	if (!compound->c_inode->i_db) {
@@ -1096,6 +1096,13 @@ uint32_t nfs4_op_chunk_write(struct compound *compound)
 		compound->c_inode->i_size = new_end;
 
 	pthread_rwlock_unlock(&compound->c_inode->i_db_rwlock);
+	/* Establish file policy only after the backend accepted the payload. */
+	if (nchecksums > 0 && cs->cs_checksum_algorithm == 0) {
+		cs->cs_checksum_algorithm = wire_algo;
+		cs->cs_dirty = true;
+	}
+	if (cs->cs_chunk_size == 0)
+		cs->cs_chunk_size = chunk_size;
 
 	/* Record per-block metadata.  Last block may be smaller. */
 	for (uint32_t i = 0; i < nchunks; i++) {
@@ -3101,6 +3108,11 @@ uint32_t nfs4_op_chunk_write_repair(struct compound *compound)
 		*status = NFS4ERR_DELAY;
 		return 0;
 	}
+	if (cs->cs_chunk_size && cs->cs_chunk_size != chunk_size) {
+		pthread_mutex_unlock(&compound->c_inode->i_attr_mutex);
+		*status = NFS4ERR_INVAL;
+		return 0;
+	}
 
 	for (uint32_t i = 0; i < nchunks; i++) {
 		struct chunk_block *conflict = chunk_lock_conflict(
@@ -3148,14 +3160,6 @@ uint32_t nfs4_op_chunk_write_repair(struct compound *compound)
 	}
 	resok->cwrr_block_status.cwrr_block_status_len = nchunks;
 	resok->cwrr_owners.cwrr_owners_len = nchunks;
-	if (nchecksums > 0 && cs->cs_checksum_algorithm == 0) {
-		cs->cs_checksum_algorithm = wire_algo;
-		cs->cs_dirty = true;
-	}
-
-	if (cs->cs_chunk_size == 0)
-		cs->cs_chunk_size = chunk_size;
-
 	/*
 	 * CHUNK_WRITE's guarded-CAS and PENDING-collision gates are
 	 * deliberately bypassed here -- see header comment for why.
@@ -3196,6 +3200,14 @@ uint32_t nfs4_op_chunk_write_repair(struct compound *compound)
 		compound->c_inode->i_size = new_end;
 
 	pthread_rwlock_unlock(&compound->c_inode->i_db_rwlock);
+	/* A failed first backend write must not pin this file's geometry or
+	 * checksum policy before any block has been accepted. */
+	if (nchecksums > 0 && cs->cs_checksum_algorithm == 0) {
+		cs->cs_checksum_algorithm = wire_algo;
+		cs->cs_dirty = true;
+	}
+	if (cs->cs_chunk_size == 0)
+		cs->cs_chunk_size = chunk_size;
 
 	for (uint32_t i = 0; i < nchunks; i++) {
 		uint32_t blk_size = chunk_size;
