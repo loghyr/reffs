@@ -140,6 +140,8 @@ struct mds_session {
 	 * preserves existing behaviour.
 	 */
 	uint32_t ms_exchgid_flags;
+	/* Bits acknowledged by the server for this clientid's EXCHANGE_ID. */
+	uint32_t ms_exchgid_ack_flags;
 	/*
 	 * Optional per-session tag used by the proxy-server forwarders
 	 * (lib/nfs4/ps/ps_proxy_ops.c).  When non-zero, the worker-side
@@ -190,6 +192,16 @@ struct mds_session {
 	 */
 	const char *ms_source_ip;
 };
+
+static inline bool mds_session_trusted_control_ready(const struct mds_session *ms)
+{
+	const uint32_t required = EXCHGID4_FLAG_USE_PNFS_DS |
+		EXCHGID4_FLAG_USE_PNFS_CONTROL |
+		EXCHGID4_FLAG_USE_TRUST_STATEID;
+
+	return ms && (ms->ms_exchgid_flags & required) == required &&
+		(ms->ms_exchgid_ack_flags & required) == required;
+}
 
 /*
  * mds_session_set_owner -- set the client owner string before create.

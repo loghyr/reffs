@@ -44,6 +44,12 @@ relevant change history directly.
   layout contains a proxy, unavailable, or unknown data-server flag.
   It cannot yet honor that position's semantics and does not count
   such an entry as an ordinary data server.
+- Reffs now records the EXCHANGE_ID response bits and refuses to use
+  the anonymous TRUST_STATEID probe unless the request and response
+  both include the data-server role and both new feature bits. An
+  unexpected successful probe does not establish capability. The
+  current legacy control session requests the old role, so this
+  deliberately holds trusted coupling pending a full session migration.
 - The Linux tree names FFv2 status values through 10112 in the local
   XDR, generated enum, and decoder, and names both feature bits in the
   UAPI header. Its existing EXCHANGE_ID argument mask still rejects
@@ -56,9 +62,10 @@ relevant change history directly.
    control-purpose clientid requests `USE_PNFS_DS`,
    `USE_PNFS_CONTROL`, and (for the three trusted operations)
    `USE_TRUST_STATEID`; it checks both acknowledgments and the returned
-   data-server role. The older Reffs path requests `USE_PNFS_MDS`,
-   does not verify the new acknowledgments, and uses that old request
-   bit as a control gate. Neither Reffs nor NFSD can claim the new
+   data-server role. The older Reffs path still requests
+   `USE_PNFS_MDS` and uses that old request bit as a server control
+   gate. The new probe check prevents it from claiming support.
+   Neither Reffs nor NFSD can claim the new
    control protocol from the declarations alone. Authenticated issuer
    authorization, confirmed-clientid immutability, expiry, recovery,
    drain, and custody behavior require separate implementation tests.
@@ -92,8 +99,9 @@ Keep those paths held until the corresponding semantics and tests pass.
 build passed with the installed `xdr_parser` module exposed through
 `PYTHONPATH`. Its default build hit an existing clang warning in
 `lib/io/handler.c`; the passing build disabled warning-as-error for
-that build only. `trust_stateid_test` and
-`getdeviceinfo_notify_test` passed (2/2). The native Linux `fs/nfsd/`
+that build only. `trust_stateid_test`,
+`getdeviceinfo_notify_test`, and `mds_compound_test` passed (3/3
+selected executables). The native Linux `fs/nfsd/`
 subtree built after placing temporary compiler files on `/home` to
 avoid the separate `/tmp` user quota. A 14-value source/header/decoder
 consistency check and `checkpatch.pl --strict` passed. The installed

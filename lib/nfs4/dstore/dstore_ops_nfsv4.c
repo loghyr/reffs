@@ -878,6 +878,17 @@ static int nfsv4_probe_tight_coupling(struct dstore *ds)
 		return -EIO;
 
 	/*
+	 * An INVAL response to the anonymous probe is not sufficient:
+	 * older servers can return the same status without implementing the
+	 * current trusted-stateid contract.  Do not send the probe unless
+	 * both feature properties and the data-server role were negotiated.
+	 */
+	if (!mds_session_trusted_control_ready(ms)) {
+		dstore_session_release(ds);
+		return -ENOTSUP;
+	}
+
+	/*
 	 * SEQUENCE + PUTROOTFH + TRUST_STATEID(anon)
 	 *
 	 * We send an anonymous stateid (all-zero) which the DS handler
@@ -914,10 +925,10 @@ static int nfsv4_probe_tight_coupling(struct dstore *ds)
 
 	ret = mds_compound_send(&mc, ms);
 	if (ret == 0) {
-		/* NFS4_OK: DS bug, but treat as supported per design. */
-		TRACE("dstore[%u]: TRUST_STATEID probe returned NFS4_OK "
-		      "(unexpected -- treating as tight coupling available)",
+		/* The deliberately invalid probe must never install trust. */
+		TRACE("dstore[%u]: TRUST_STATEID probe unexpectedly returned NFS4_OK",
 		      ds->ds_id);
+		ret = -EIO;
 	} else if (ret == -EREMOTEIO) {
 		if (mc.mc_res.status == NFS4ERR_INVAL) {
 			/* Expected: DS rejected anonymous stateid. */

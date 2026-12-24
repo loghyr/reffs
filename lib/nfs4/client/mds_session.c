@@ -163,6 +163,7 @@ static int mds_exchange_id(struct mds_session *ms)
 
 	ms->ms_clientid = resok->eir_clientid;
 	ms->ms_create_seq = resok->eir_sequenceid;
+	ms->ms_exchgid_ack_flags = resok->eir_flags;
 
 	mds_compound_fini(&mc);
 	return 0;
