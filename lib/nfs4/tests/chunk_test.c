@@ -289,8 +289,8 @@ static void set_write_args(struct cm_ctx *cm, char *buf, uint32_t buf_len,
 	args->cwa_payload_id = 0x4242;
 	args->cwa_cohort_id = 0;
 	args->cwa_client_id = 0xBEEF;
-	uint32_t nchunks =
-		chunk_size ? (buf_len + chunk_size - 1) / chunk_size : 0;
+	uint32_t nchunks = chunk_size ?
+		buf_len / chunk_size + (buf_len % chunk_size != 0) : 0;
 	ck_assert_uint_le(nchunks, sizeof(co_ids) / sizeof(co_ids[0]));
 	args->cwa_co_ids.cwa_co_ids_len = nchunks;
 	args->cwa_co_ids.cwa_co_ids_val = co_ids;
@@ -599,6 +599,38 @@ START_TEST(test_chunk_write_zero_chunk_size)
 					.nfs_resop4_u.opchunk_write;
 	ck_assert_int_eq(res->cwr_status, NFS4ERR_INVAL);
 
+	cm_free(cm);
+}
+END_TEST
+
+START_TEST(test_chunk_write_refuses_unrepresentable_extent)
+{
+	static char buf[CHUNK_SZ * 2];
+	struct cm_ctx *cm = cm_alloc(1);
+	CHUNK_WRITE4res *res;
+	uint64_t beyond_signed_end =
+		((uint64_t)INT64_MAX - CHUNK_SZ) / CHUNK_SZ + 1;
+
+	cm_set_inode(cm, g_inode);
+	set_write_args(cm, buf, CHUNK_SZ, CHUNK_SZ,
+		       beyond_signed_end, NULL, 0);
+	nfs4_op_chunk_write(cm->compound);
+	res = &cm->compound->c_res->resarray.resarray_val[0]
+					.nfs_resop4_u.opchunk_write;
+	ck_assert_int_eq(res->cwr_status, NFS4ERR_INVAL);
+	ck_assert_ptr_null(g_inode->i_db);
+	ck_assert_int_eq(g_inode->i_size, 0);
+	free_write_args(cm);
+
+	set_write_args(cm, buf, sizeof(buf), CHUNK_SZ,
+		       UINT64_MAX, NULL, 0);
+	nfs4_op_chunk_write(cm->compound);
+	res = &cm->compound->c_res->resarray.resarray_val[0]
+					.nfs_resop4_u.opchunk_write;
+	ck_assert_int_eq(res->cwr_status, NFS4ERR_INVAL);
+	ck_assert_ptr_null(g_inode->i_db);
+	ck_assert_int_eq(g_inode->i_size, 0);
+	free_write_args(cm);
 	cm_free(cm);
 }
 END_TEST
@@ -4419,6 +4451,7 @@ static Suite *chunk_suite(void)
 	tcase_add_test(tc_a,
 		       test_chunk_write_stateid_principal_mismatch_rejected);
 	tcase_add_test(tc_a, test_chunk_write_zero_chunk_size);
+	tcase_add_test(tc_a, test_chunk_write_refuses_unrepresentable_extent);
 	tcase_add_test(tc_a, test_chunk_write_crc_mismatch);
 	tcase_add_test(tc_a, test_chunk_write_not_regular_file);
 	suite_add_tcase(s, tc_a);
