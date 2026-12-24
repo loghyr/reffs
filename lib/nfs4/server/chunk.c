@@ -22,6 +22,7 @@
  * Happy-path implementation: no guard conflicts, no locks.
  */
 
+#include <errno.h>
 #include <inttypes.h>
 #include <stdatomic.h>
 #include <stdbool.h>
@@ -51,6 +52,15 @@
 /* ------------------------------------------------------------------ */
 /* Helpers                                                             */
 /* ------------------------------------------------------------------ */
+
+static nfsstat4 chunk_data_alloc_status(int error)
+{
+	if (error == -ENOSPC || error == -EDQUOT)
+		return NFS4ERR_NOSPC;
+	if (error == -ENOMEM || error == -EAGAIN)
+		return NFS4ERR_DELAY;
+	return NFS4ERR_IO;
+}
 
 static void chunk_write_verf(struct server_state *ss, verifier4 out_verf)
 {
@@ -998,15 +1008,17 @@ uint32_t nfs4_op_chunk_write(struct compound *compound)
 	/* Ensure the data block exists. */
 	pthread_rwlock_wrlock(&compound->c_inode->i_db_rwlock);
 	if (!compound->c_inode->i_db) {
-		compound->c_inode->i_db = data_block_alloc(
+		int alloc_error = 0;
+
+		compound->c_inode->i_db = data_block_alloc_with_error(
 			compound->c_inode, args->cwa_chunks.cwa_chunks_val,
 			args->cwa_chunks.cwa_chunks_len,
-			(off_t)args->cwa_offset * chunk_size);
+			(off_t)args->cwa_offset * chunk_size, &alloc_error);
 		if (!compound->c_inode->i_db) {
 			chunk_write_results_discard(resok);
 			pthread_rwlock_unlock(&compound->c_inode->i_db_rwlock);
 			pthread_mutex_unlock(&compound->c_inode->i_attr_mutex);
-			*status = NFS4ERR_NOSPC;
+			*status = chunk_data_alloc_status(alloc_error);
 			return 0;
 		}
 	} else {
@@ -3090,15 +3102,17 @@ uint32_t nfs4_op_chunk_write_repair(struct compound *compound)
 
 	pthread_rwlock_wrlock(&compound->c_inode->i_db_rwlock);
 	if (!compound->c_inode->i_db) {
-		compound->c_inode->i_db = data_block_alloc(
+		int alloc_error = 0;
+
+		compound->c_inode->i_db = data_block_alloc_with_error(
 			compound->c_inode, args->cwra_chunks.cwra_chunks_val,
 			args->cwra_chunks.cwra_chunks_len,
-			(off_t)args->cwra_offset * chunk_size);
+			(off_t)args->cwra_offset * chunk_size, &alloc_error);
 		if (!compound->c_inode->i_db) {
 			chunk_repair_result_discard(resok);
 			pthread_rwlock_unlock(&compound->c_inode->i_db_rwlock);
 			pthread_mutex_unlock(&compound->c_inode->i_attr_mutex);
-			*status = NFS4ERR_NOSPC;
+			*status = chunk_data_alloc_status(alloc_error);
 			return 0;
 		}
 	} else {

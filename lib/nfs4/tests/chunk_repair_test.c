@@ -1104,6 +1104,61 @@ START_TEST(test_repair_short_backend_write_is_not_success)
 }
 END_TEST
 
+static int injected_repair_alloc_error;
+
+static int failing_repair_db_alloc(
+	struct data_block *db __attribute__((unused)),
+	struct inode *inode __attribute__((unused)),
+	const char *buffer __attribute__((unused)),
+	size_t size __attribute__((unused)), off_t offset __attribute__((unused)))
+{
+	return injected_repair_alloc_error;
+}
+
+START_TEST(test_repair_initial_alloc_error_status)
+{
+	static char buf[CHUNK_SZ];
+	static const struct {
+		int error;
+		nfsstat4 status;
+	} cases[] = {
+		{ -ENOSPC, NFS4ERR_NOSPC },
+		{ -EDQUOT, NFS4ERR_NOSPC },
+		{ -ENOMEM, NFS4ERR_DELAY },
+		{ -EAGAIN, NFS4ERR_DELAY },
+		{ -EIO, NFS4ERR_IO },
+	};
+	struct cm_ctx *cm = cm_alloc(1);
+	stateid4 stid = make_stateid(0xD8);
+	const struct reffs_storage_ops *saved_ops = g_sb->sb_ops;
+	struct reffs_storage_ops fail_ops = *saved_ops;
+
+	cm_set_inode(cm, g_inode);
+	register_trust(&stid, g_inode->i_ino, 0xDEAD0001, LAYOUTIOMODE4_RW,
+		       future_expire_ns());
+	fail_ops.db_alloc = failing_repair_db_alloc;
+	g_sb->sb_ops = &fail_ops;
+	for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+		injected_repair_alloc_error = cases[i].error;
+		cm_reset_slot(cm, 0);
+		set_repair_args(cm, &stid, buf, sizeof(buf), CHUNK_SZ, 0,
+				NULL, 0);
+		nfs4_op_chunk_write_repair(cm->compound);
+		CHUNK_WRITE_REPAIR4res *res =
+			&cm->compound->c_res->resarray.resarray_val[0]
+				 .nfs_resop4_u.opchunk_write_repair;
+
+		ck_assert_int_eq(res->cwrr_status, cases[i].status);
+		ck_assert_ptr_null(g_inode->i_db);
+		ck_assert_int_eq(g_inode->i_size, 0);
+		free_repair_args(cm);
+	}
+	g_sb->sb_ops = saved_ops;
+	trust_stateid_revoke(&stid);
+	cm_free(cm);
+}
+END_TEST
+
 START_TEST(test_repair_bypasses_pending_collision_gate)
 {
 	static char buf[CHUNK_SZ];
@@ -1820,6 +1875,7 @@ static Suite *chunk_repair_suite(void)
 	tcase_add_test(tc_c, test_repair_single_block_empty);
 	tcase_add_test(tc_c, test_repair_multi_block);
 	tcase_add_test(tc_c, test_repair_short_backend_write_is_not_success);
+	tcase_add_test(tc_c, test_repair_initial_alloc_error_status);
 	tcase_add_test(tc_c, test_repair_bypasses_pending_collision_gate);
 	suite_add_tcase(s, tc_c);
 
