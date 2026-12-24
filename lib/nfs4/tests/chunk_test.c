@@ -636,6 +636,51 @@ START_TEST(test_chunk_write_refuses_unrepresentable_extent)
 }
 END_TEST
 
+static ssize_t short_chunk_db_write(
+	struct data_block *db __attribute__((unused)),
+	const char *buffer __attribute__((unused)), size_t size,
+	off_t offset __attribute__((unused)))
+{
+	return (ssize_t)(size / 2);
+}
+
+START_TEST(test_chunk_write_short_backend_write_is_not_success)
+{
+	static char buf[CHUNK_SZ];
+	struct cm_ctx *cm = cm_alloc(1);
+	CHUNK_WRITE4res *res;
+	const struct reffs_storage_ops *saved_ops;
+	struct reffs_storage_ops short_ops;
+
+	cm_set_inode(cm, g_inode);
+	set_write_args(cm, buf, sizeof(buf), CHUNK_SZ, 0, NULL, 0);
+	nfs4_op_chunk_write(cm->compound);
+	res = &cm->compound->c_res->resarray.resarray_val[0]
+					.nfs_resop4_u.opchunk_write;
+	ck_assert_int_eq(res->cwr_status, NFS4_OK);
+	free_write_args(cm);
+	free_write_res(cm);
+	ck_assert_ptr_nonnull(g_inode->i_db);
+	ck_assert_int_eq(g_inode->i_size, CHUNK_SZ);
+
+	saved_ops = g_inode->i_db->db_ops;
+	short_ops = *saved_ops;
+	short_ops.db_write = short_chunk_db_write;
+	g_inode->i_db->db_ops = &short_ops;
+	cm_reset_slot(cm, 0);
+	set_write_args(cm, buf, sizeof(buf), CHUNK_SZ, 1, NULL, 0);
+	nfs4_op_chunk_write(cm->compound);
+	res = &cm->compound->c_res->resarray.resarray_val[0]
+					.nfs_resop4_u.opchunk_write;
+	ck_assert_int_eq(res->cwr_status, NFS4ERR_IO);
+	g_inode->i_db->db_ops = saved_ops;
+	ck_assert_int_eq(g_inode->i_size, CHUNK_SZ);
+	ck_assert_ptr_null(chunk_store_lookup(g_inode->i_chunk_store, 1));
+	free_write_args(cm);
+	cm_free(cm);
+}
+END_TEST
+
 /*
  * CRC32 mismatch must return NFS4ERR_INVAL.  The payload is zeros so
  * we supply a deliberately wrong CRC value.
@@ -4478,6 +4523,7 @@ static Suite *chunk_suite(void)
 		       test_chunk_write_stateid_principal_mismatch_rejected);
 	tcase_add_test(tc_a, test_chunk_write_zero_chunk_size);
 	tcase_add_test(tc_a, test_chunk_write_refuses_unrepresentable_extent);
+	tcase_add_test(tc_a, test_chunk_write_short_backend_write_is_not_success);
 	tcase_add_test(tc_a, test_chunk_write_crc_mismatch);
 	tcase_add_test(tc_a, test_chunk_write_not_regular_file);
 	suite_add_tcase(s, tc_a);

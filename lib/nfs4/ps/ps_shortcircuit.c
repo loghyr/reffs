@@ -229,7 +229,8 @@ int ps_shortcircuit_write(const uint8_t *fh, uint32_t fh_len,
 	} else {
 		ssize_t wret = data_block_write(inode->i_db, (const char *)data,
 						data_len, (off_t)block_offset);
-		ret = (wret < 0) ? (int)wret : 0;
+		ret = wret < 0 ? (int)wret :
+			(wret == (ssize_t)data_len ? 0 : -EIO);
 	}
 	if (ret == 0) {
 		int64_t new_end = (int64_t)block_offset + (int64_t)data_len;
