@@ -133,6 +133,27 @@ START_TEST(test_checked_range_block_base)
 }
 END_TEST
 
+START_TEST(test_checked_read_block_offset)
+{
+	uint64_t block_offset = 23;
+
+	ck_assert_int_eq(ec_checked_read_block_offset(3, 5000, 4096,
+						      &block_offset), 0);
+	ck_assert(block_offset == 6);
+	ck_assert_int_eq(ec_checked_read_block_offset(0, 5000, 4096,
+						      &block_offset), 0);
+	ck_assert(block_offset == 0);
+	ck_assert_int_eq(ec_checked_read_block_offset(UINT64_MAX, 2, 1,
+						      &block_offset), -EOVERFLOW);
+	ck_assert(block_offset == 0);
+	ck_assert_int_eq(ec_checked_read_block_offset(UINT64_MAX / 3, 5, 2,
+						      &block_offset), -EOVERFLOW);
+	ck_assert(block_offset == 0);
+	ck_assert_int_eq(ec_checked_read_block_offset(1, 5, 0,
+						      &block_offset), -EINVAL);
+}
+END_TEST
+
 /* ------------------------------------------------------------------ */
 /* Padding tests                                                       */
 /* ------------------------------------------------------------------ */
@@ -385,6 +406,7 @@ static Suite *ec_io_suite(void)
 	tcase_add_test(tc, test_loss_mask_index_bounds);
 	tcase_add_test(tc, test_checked_block_plan_boundaries);
 	tcase_add_test(tc, test_checked_range_block_base);
+	tcase_add_test(tc, test_checked_read_block_offset);
 	tcase_add_test(tc, test_pad_exact_stripe);
 	tcase_add_test(tc, test_pad_one_byte);
 	tcase_add_test(tc, test_pad_one_byte_over);

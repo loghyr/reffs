@@ -109,6 +109,10 @@ int ec_checked_block_base(uint64_t stripe_no, size_t ds_stride,
 			  uint32_t chunk_size, uint32_t *blocks_per_stripe,
 			  uint64_t *base_block, uint32_t *owner_id);
 
+/* Checked v2 read block offset and local byte conversion. */
+int ec_checked_read_block_offset(uint64_t stripe_no, size_t ds_stride,
+				 uint32_t chunk_size, uint64_t *block_offset);
+
 /* Byte overlap for a validated stripe and request range. */
 void ec_range_stripe_overlap(uint64_t stripe_no, size_t stripe_data,
 			  uint64_t offset, size_t length,

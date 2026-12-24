@@ -132,6 +132,25 @@ int ec_checked_block_base(uint64_t stripe_no, size_t ds_stride,
 	return 0;
 }
 
+int ec_checked_read_block_offset(uint64_t stripe_no, size_t ds_stride,
+				 uint32_t chunk_size, uint64_t *block_offset)
+{
+	size_t per_stripe;
+	uint64_t base;
+
+	if (!ds_stride || !chunk_size || !block_offset)
+		return -EINVAL;
+	per_stripe = ds_stride / chunk_size +
+		     (ds_stride % chunk_size != 0);
+	if (stripe_no > UINT64_MAX / per_stripe)
+		return -EOVERFLOW;
+	base = stripe_no * per_stripe;
+	if (base > UINT64_MAX / chunk_size)
+		return -EOVERFLOW;
+	*block_offset = base;
+	return 0;
+}
+
 /* ------------------------------------------------------------------ */
 /* Resolve all mirrors to DS connections                                */
 /* ------------------------------------------------------------------ */
@@ -568,6 +587,8 @@ int ec_chunk_read(struct ec_context *ctx, int mirror_idx, uint64_t block_offset,
 	 * to the CHUNK count contract used by every EC caller.
 	 */
 	if (em->em_local && ctx->ctx_pls && ctx->ctx_pls->pls_sc_read_fn) {
+		if (block_offset > UINT64_MAX / rd_chunk_sz)
+			return -EOVERFLOW;
 		uint64_t byte_off = block_offset * (uint64_t)rd_chunk_sz;
 		uint32_t bytes_read = 0;
 		int ret;
@@ -1962,6 +1983,7 @@ int ec_read_stripe_with_file(struct mds_session *ms, struct mds_file *mf,
 	uint8_t **shards = NULL;
 	bool *present = NULL;
 	uint32_t rd_chunk_sz;
+	uint64_t base_block = 0;
 	size_t ds_stride;
 	int total;
 	int outer_retry = 0;
@@ -2070,6 +2092,12 @@ int ec_read_stripe_with_file(struct mds_session *ms, struct mds_file *mf,
 		if (sz > ds_stride)
 			ds_stride = sz;
 	}
+	if (ctx.ctx_ds_sess) {
+		ret = ec_checked_read_block_offset(stripe_no, ds_stride,
+						   rd_chunk_sz, &base_block);
+		if (ret)
+			goto out_shards;
+	}
 
 retry_stripe_read: {
 	bool stale_seen = false;
@@ -2102,7 +2130,7 @@ retry_stripe_read: {
 			err_opnum = OP_CHUNK_READ;
 			ret = ec_chunk_read(
 				&ctx, i,
-				stripe_no * DIV_CEIL(ds_stride, rd_chunk_sz),
+				base_block,
 				nblk, shards[i], rd_chunk_sz, rsz, &nread,
 				capture_arg,
 				capture_arg ? &guard_capture : NULL);
@@ -2898,6 +2926,25 @@ int ec_read_encoding_range(struct mds_session *ms, const char *path,
 		goto out_layout;
 	}
 	ctx_built = true;
+	if (ctx.ctx_ds_sess) {
+		size_t ds_stride = shard_size;
+		uint32_t chunk_sz = ctx.ctx_layout.el_chunk_size;
+		uint64_t last_block;
+
+		if (!chunk_sz)
+			chunk_sz = (uint32_t)shard_size;
+		for (int i = 0; i < k + m; i++) {
+			size_t sz = shard_write_size(ctx.ctx_encoding, i,
+						     shard_size);
+
+			if (sz > ds_stride)
+				ds_stride = sz;
+		}
+		ret = ec_checked_read_block_offset(last_stripe, ds_stride,
+						   chunk_sz, &last_block);
+		if (ret)
+			goto out_disconnect;
+	}
 
 	for (uint64_t s = first_stripe; s <= last_stripe; s++) {
 		size_t sub_off_stripe;
