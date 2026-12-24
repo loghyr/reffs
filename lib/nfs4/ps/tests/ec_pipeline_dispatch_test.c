@@ -400,6 +400,7 @@ START_TEST(test_proxy_operation_status_preserves_terminal_payload)
 						     OP_COMMIT),
 			 NFS4ERR_PAYLOAD_LOST);
 	ck_assert_int_eq(ffv2_proxy_error_status(-EIO, OP_READ), NFS4ERR_IO);
+	ck_assert_int_eq(nfs4_to_errno(NFS4ERR_PAYLOAD_LOST), -EIO);
 	ck_assert(nfs4_error_valid_for_op(OP_READ, NFS4ERR_PAYLOAD_LOST));
 	ck_assert(nfs4_error_valid_for_op(OP_WRITE, NFS4ERR_PAYLOAD_LOST));
 	ck_assert(nfs4_error_valid_for_op(OP_COMMIT, NFS4ERR_PAYLOAD_LOST));
