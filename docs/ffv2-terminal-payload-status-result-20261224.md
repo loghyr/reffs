@@ -51,4 +51,4 @@ No live NFS or interoperation test ran. The whole-file proxy READ path
 was inspected and built, but this fixture does not drive a synthetic
 LAYOUTGET success through that entire path. Its terminal short-circuit
 is covered at the stripe and NFS status boundaries, with that gap
-remaining for focused integration qualification.
+remaining for focused integration qualification (`ds-9vby0`).
