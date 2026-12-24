@@ -718,6 +718,7 @@ int main(int argc, char *argv[])
 
 		snprintf(owner, sizeof(owner), "reffs-ps-%u", pmc->id);
 		mds_session_set_owner(ms, owner);
+		ms->ms_exchgid_flags = EXCHGID4_FLAG_USE_PROXY_SERVER;
 
 		/*
 		 * The TLS path: mds_session_create_tls

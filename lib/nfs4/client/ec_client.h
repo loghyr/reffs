@@ -131,7 +131,7 @@ struct mds_session {
 	/*
 	 * EXCHGID4 flag the session sends in EXCHANGE_ID.  Default 0
 	 * means "use the historical EXCHGID4_FLAG_USE_NON_PNFS" --
-	 * what the PS-MDS path needs and what every existing caller
+	 * what ordinary client callers
 	 * of mds_session_create relies on.  The MDS-to-DS dstore
 	 * vtable (lib/nfs4/dstore/dstore_ops_nfsv4.c when it lands)
 	 * sets this to EXCHGID4_FLAG_USE_PNFS_MDS so trust_stateid

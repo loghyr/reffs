@@ -112,8 +112,7 @@ static int mds_exchange_id(struct mds_session *ms)
 	/*
 	 * EXCHGID4 flag is caller-controllable via ms_exchgid_flags
 	 * so the same client lib serves both the PS-MDS path
-	 * (USE_NON_PNFS -- a regular NFSv4 client; required by
-	 * PROXY_REGISTRATION at lib/nfs4/server/proxy_registration.c)
+	 * (USE_PROXY_SERVER, set by the PS boot and reconnect paths)
 	 * and the future MDS-to-DS dstore path (USE_PNFS_MDS --
 	 * required by trust_stateid_ops.c which gates TRUST_STATEID
 	 * acceptance on the flag).  Default zero preserves the
@@ -460,6 +459,11 @@ int mds_session_send_proxy_registration(struct mds_session *ms,
 		return -EINVAL;
 	if (registration_id_len > PROXY_REGISTRATION_ID_MAX)
 		return -EINVAL;
+	if (!(ms->ms_exchgid_flags & EXCHGID4_FLAG_USE_PROXY_SERVER) ||
+	    (ms->ms_exchgid_flags & (EXCHGID4_FLAG_USE_NON_PNFS |
+				    EXCHGID4_FLAG_USE_PNFS_MDS |
+				    EXCHGID4_FLAG_USE_PNFS_DS)))
+		return -EPERM;
 
 	if (mds_compound_init(&mc, 2, "proxy_registration"))
 		return -ENOMEM;
@@ -1075,8 +1079,8 @@ int mds_session_create(struct mds_session *ms, const char *host)
 	/*
 	 * Preserve caller-set fields across the memset-zero pattern.
 	 * ms_owner: optional client-owner override, else default to
-	 * hostname:PID.  ms_exchgid_flags: caller picks USE_NON_PNFS
-	 * (PS-MDS path) vs USE_PNFS_MDS (MDS-to-DS path); zero
+	 * hostname:PID.  ms_exchgid_flags: caller picks USE_PROXY_SERVER
+	 * (PS-MDS path) or USE_PNFS_MDS (MDS-to-DS path); zero
 	 * defaults to USE_NON_PNFS in mds_exchange_id.
 	 */
 	char saved_owner[256];
