@@ -836,6 +836,45 @@ static void cm_reset_slot(struct cm_ctx *cm, unsigned int idx)
 	       sizeof(nfs_resop4));
 }
 
+START_TEST(test_repair_refuses_unrepresentable_extent)
+{
+	static char buf[CHUNK_SZ * 2];
+	struct cm_ctx *cm = cm_alloc(1);
+	stateid4 stid = make_stateid(0xC6);
+	CHUNK_WRITE_REPAIR4res *res;
+	uint64_t beyond_signed_end =
+		((uint64_t)INT64_MAX - CHUNK_SZ) / CHUNK_SZ + 1;
+
+	cm_set_inode(cm, g_inode);
+	register_trust(&stid, g_inode->i_ino, 0xDEAD0001,
+		       LAYOUTIOMODE4_RW, future_expire_ns());
+	set_repair_args(cm, &stid, buf, CHUNK_SZ, CHUNK_SZ,
+			beyond_signed_end, NULL, 0);
+	nfs4_op_chunk_write_repair(cm->compound);
+	res = &cm->compound->c_res->resarray.resarray_val[0]
+					.nfs_resop4_u.opchunk_write_repair;
+	ck_assert_int_eq(res->cwrr_status, NFS4ERR_INVAL);
+	ck_assert_ptr_null(g_inode->i_db);
+	ck_assert_int_eq(g_inode->i_size, 0);
+	ck_assert_ptr_null(g_inode->i_chunk_store);
+	free_repair_args(cm);
+
+	cm_reset_slot(cm, 0);
+	set_repair_args(cm, &stid, buf, sizeof(buf), CHUNK_SZ,
+			UINT64_MAX, NULL, 0);
+	nfs4_op_chunk_write_repair(cm->compound);
+	res = &cm->compound->c_res->resarray.resarray_val[0]
+					.nfs_resop4_u.opchunk_write_repair;
+	ck_assert_int_eq(res->cwrr_status, NFS4ERR_INVAL);
+	ck_assert_ptr_null(g_inode->i_db);
+	ck_assert_int_eq(g_inode->i_size, 0);
+	ck_assert_ptr_null(g_inode->i_chunk_store);
+	free_repair_args(cm);
+	trust_stateid_revoke(&stid);
+	cm_free(cm);
+}
+END_TEST
+
 static ssize_t short_repair_db_write(
 	struct data_block *db __attribute__((unused)),
 	const char *buffer __attribute__((unused)), size_t size,
@@ -1530,6 +1569,7 @@ static Suite *chunk_repair_suite(void)
 	tcase_add_test(tc_a, test_repair_reserved_client_id_none);
 	tcase_add_test(tc_a, test_repair_reserved_client_id_mds);
 	tcase_add_test(tc_a, test_repair_crc_mismatch);
+	tcase_add_test(tc_a, test_repair_refuses_unrepresentable_extent);
 	suite_add_tcase(s, tc_a);
 
 	TCase *tc_b = tcase_create("stateid_auth");
