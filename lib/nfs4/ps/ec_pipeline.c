@@ -24,6 +24,7 @@
  */
 
 #include <errno.h>
+#include <limits.h>
 #include <stdatomic.h>
 #include <stdarg.h>
 #include <stdbool.h>
@@ -597,6 +598,53 @@ ec_create_encoding(int k, int m, enum ec_encoding_type encoding_type)
 	}
 }
 
+/* Caller geometry must agree with the v2 layout before resolving any DS. */
+static uint32_t ec_wire_encoding(enum ec_encoding_type encoding_type)
+{
+	switch (encoding_type) {
+	case EC_ENCODING_RS:
+		return FFV2_ENCODING_RS_VANDERMONDE;
+	case EC_ENCODING_MOJETTE_SYS:
+		return FFV2_ENCODING_MOJETTE_SYSTEMATIC;
+	case EC_ENCODING_MOJETTE_NONSYS:
+		return FFV2_ENCODING_MOJETTE_NON_SYSTEMATIC;
+	case EC_ENCODING_STRIPE:
+		return FFV2_ENCODING_PASSTHROUGH;
+	case EC_ENCODING_REPLICATED:
+		return FFV2_ENCODING_REPLICATED;
+	case EC_ENCODING_XOR:
+		return FFV2_ENCODING_XOR_PARITY;
+	case EC_ENCODING_LINUX_MD:
+		return FFV2_ENCODING_LINUX_MD_RAID;
+#ifdef REFFS_ENABLE_PRIVATE_ENCODINGS
+	case EC_ENCODING_SNAPRAID:
+		return FFV2_ENCODING_HAMMERSPACE_SNAPRAID_CAUCHY;
+	case EC_ENCODING_ISA_L:
+		return FFV2_ENCODING_HAMMERSPACE_ISA_L_RS;
+#endif
+	default:
+		return 0;
+	}
+}
+
+static int ec_layout_validate_request(const struct ec_layout *layout, int k,
+				      int m,
+				      enum ec_encoding_type encoding_type)
+{
+	if (k < 0 || m < 0 || k > INT_MAX - m)
+		return -EINVAL;
+	if (layout->el_layout_type != LAYOUT4_FLEX_FILES_V2)
+		return layout->el_nmirrors >= (uint32_t)(k + m) ? 0 : -EINVAL;
+	uint32_t wire_type = ec_wire_encoding(encoding_type);
+
+	if (wire_type == 0 || layout->el_coding_type != wire_type ||
+	    layout->el_k != (uint32_t)k || layout->el_m != (uint32_t)m ||
+	    layout->el_nstripes != 1 || layout->el_nlayout_mirrors != 1 ||
+	    layout->el_nmirrors != (uint32_t)(k + m))
+		return -EINVAL;
+	return 0;
+}
+
 /*
  * Return the write size for shard i.  For encodings with variable shard
  * sizes (Mojette non-systematic), parity shards may be larger than
@@ -857,6 +905,7 @@ static int ec_layout_refresh(struct ec_context *ctx, struct mds_session *ms,
 			     int attempt)
 {
 	struct timespec delay = { 0, (long)(100 * 1000000) << (attempt - 1) };
+	struct ec_layout fresh = { 0 };
 	int ret;
 
 #ifdef __APPLE__
@@ -865,7 +914,6 @@ static int ec_layout_refresh(struct ec_context *ctx, struct mds_session *ms,
 	clock_nanosleep(CLOCK_MONOTONIC, 0, &delay, NULL);
 #endif
 
-	ec_layout_free(&ctx->ctx_layout);
 	/*
 	 * ec_layout_refresh is the recovery path inside ec_chunk_write
 	 * / ec_chunk_read after the DS rejected an op with -ESTALE.
@@ -879,16 +927,39 @@ static int ec_layout_refresh(struct ec_context *ctx, struct mds_session *ms,
 	 * end-to-end DS credential forwarding.
 	 */
 	ret = mds_layout_get(ms, &ctx->ctx_file, iomode, layout_type, NULL,
-			     &ctx->ctx_layout);
+			     &fresh);
 	if (ret) {
 		ec_log("ec_layout_refresh: LAYOUTGET failed: %d\n", ret);
 		return ret;
 	}
-	if (ctx->ctx_layout.el_nmirrors < (uint32_t)(ctx->ctx_k + ctx->ctx_m)) {
-		ec_log("ec_layout_refresh: insufficient mirrors %u\n",
-		       ctx->ctx_layout.el_nmirrors);
+	/* Existing DS sessions may be reused only for the same ordered pool. */
+	bool same = fresh.el_layout_type == ctx->ctx_layout.el_layout_type &&
+		    fresh.el_nmirrors == ctx->ctx_layout.el_nmirrors &&
+		    fresh.el_coding_type == ctx->ctx_layout.el_coding_type &&
+		    fresh.el_k == ctx->ctx_layout.el_k &&
+		    fresh.el_m == ctx->ctx_layout.el_m &&
+		    fresh.el_nstripes == ctx->ctx_layout.el_nstripes &&
+		    fresh.el_nlayout_mirrors ==
+			    ctx->ctx_layout.el_nlayout_mirrors;
+
+	if (same) {
+		for (uint32_t i = 0; i < fresh.el_nmirrors; i++) {
+			if (memcmp(fresh.el_mirrors[i].em_deviceid,
+				   ctx->ctx_layout.el_mirrors[i].em_deviceid,
+				   sizeof(deviceid4)) != 0) {
+				same = false;
+				break;
+			}
+		}
+	}
+	if (!same) {
+		ec_log("ec_layout_refresh: layout shape or DS pool changed\n");
+		(void)mds_layout_return(ms, &ctx->ctx_file, NULL, &fresh);
+		ec_layout_free(&fresh);
 		return -EINVAL;
 	}
+	ec_layout_free(&ctx->ctx_layout);
+	ctx->ctx_layout = fresh;
 
 	/*
 	 * Reuse the existing DS sessions (and their slot-sequence-ID
@@ -979,9 +1050,9 @@ int ec_write_encoding_with_file(struct mds_session *ms, struct mds_file *mf,
 	ec_log("ec_write: LAYOUTGET ok: %u mirrors, type=%u\n",
 	       ctx.ctx_layout.el_nmirrors, ctx.ctx_layout.el_layout_type);
 
-	if (ctx.ctx_layout.el_nmirrors < (uint32_t)(k + m)) {
-		ec_log("ec_write: need %d mirrors, got %u\n", k + m,
-		       ctx.ctx_layout.el_nmirrors);
+	if (ec_layout_validate_request(&ctx.ctx_layout, k, m,
+				       encoding_type)) {
+		ec_log("ec_write: layout encoding/geometry mismatch\n");
 		ret = -EINVAL;
 		goto out_layout;
 	}
@@ -1450,9 +1521,9 @@ int ec_write_stripe_with_file(struct mds_session *ms, struct mds_file *mf,
 			goto out_encoding;
 		}
 
-		if (ctx.ctx_layout.el_nmirrors < (uint32_t)(k + m)) {
-			ec_log("ec_write_stripe: need %d mirrors, got %u\n",
-			       k + m, ctx.ctx_layout.el_nmirrors);
+		if (ec_layout_validate_request(&ctx.ctx_layout, k, m,
+					       encoding_type)) {
+			ec_log("ec_write_stripe: layout encoding/geometry mismatch\n");
 			ret = -EINVAL;
 			goto out_layout;
 		}
@@ -1795,9 +1866,9 @@ int ec_read_stripe_with_file(struct mds_session *ms, struct mds_file *mf,
 			goto out_encoding;
 		}
 
-		if (ctx.ctx_layout.el_nmirrors < (uint32_t)(k + m)) {
-			ec_log("ec_read_stripe: need %d mirrors, got %u\n",
-			       k + m, ctx.ctx_layout.el_nmirrors);
+		if (ec_layout_validate_request(&ctx.ctx_layout, k, m,
+					       encoding_type)) {
+			ec_log("ec_read_stripe: layout encoding/geometry mismatch\n");
 			ret = -EINVAL;
 			goto out_layout;
 		}
@@ -2072,7 +2143,8 @@ int ec_read_encoding_with_file(struct mds_session *ms, struct mds_file *mf,
 	if (ret)
 		goto out_encoding;
 
-	if (ctx.ctx_layout.el_nmirrors < (uint32_t)(k + m)) {
+	if (ec_layout_validate_request(&ctx.ctx_layout, k, m,
+				       encoding_type)) {
 		ret = -EINVAL;
 		goto out_layout;
 	}
@@ -2391,9 +2463,9 @@ int ec_write_encoding_range(struct mds_session *ms, const char *path,
 		goto out_encoding;
 	}
 
-	if (ctx.ctx_layout.el_nmirrors < (uint32_t)(k + m)) {
-		ec_log("ec_write_range: need %d mirrors, got %u\n", k + m,
-		       ctx.ctx_layout.el_nmirrors);
+	if (ec_layout_validate_request(&ctx.ctx_layout, k, m,
+				       encoding_type)) {
+		ec_log("ec_write_range: layout encoding/geometry mismatch\n");
 		ret = -EINVAL;
 		goto out_layout;
 	}
@@ -2618,9 +2690,9 @@ int ec_read_encoding_range(struct mds_session *ms, const char *path,
 		goto out_encoding;
 	}
 
-	if (ctx.ctx_layout.el_nmirrors < (uint32_t)(k + m)) {
-		ec_log("ec_read_range: need %d mirrors, got %u\n", k + m,
-		       ctx.ctx_layout.el_nmirrors);
+	if (ec_layout_validate_request(&ctx.ctx_layout, k, m,
+				       encoding_type)) {
+		ec_log("ec_read_range: layout encoding/geometry mismatch\n");
 		ret = -EINVAL;
 		goto out_layout;
 	}
@@ -2730,7 +2802,8 @@ int ec_repair_encoding(struct mds_session *ms, const char *path, int k, int m,
 	if (ret)
 		goto rc_encoding;
 
-	if (ctx.ctx_layout.el_nmirrors < (uint32_t)(k + m)) {
+	if (ec_layout_validate_request(&ctx.ctx_layout, k, m,
+				       encoding_type)) {
 		ret = -EINVAL;
 		goto rc_layout;
 	}

@@ -652,6 +652,10 @@ struct ec_layout {
 	uint32_t el_stripe_unit; /* v1: ffl_stripe_unit */
 	uint32_t el_chunk_size; /* v2: ffm_striping_unit_size */
 	uint32_t el_coding_type; /* v2: ffv2_encoding_type4 */
+	uint32_t el_k; /* v2: declared data-shard count */
+	uint32_t el_m; /* v2: declared parity-shard count */
+	uint32_t el_nstripes; /* v2: stripes in the selected mirror */
+	uint32_t el_nlayout_mirrors; /* v2: outer FFV2 mirror count */
 	uint32_t el_nmirrors;
 	struct ec_mirror *el_mirrors;
 };
