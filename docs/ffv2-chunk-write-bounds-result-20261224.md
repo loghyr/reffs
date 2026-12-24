@@ -26,6 +26,12 @@ Validation in `/home/loghyr/obj/reffs-spec-split-sync-20261224-build/`:
   (`chunk-write-bounds-test-build-20261224.log`).
 - `ec_pipeline_dispatch_test`: 18/18
   (`chunk-write-bounds-test-20261224.log`).
+- Caller regression suites after the committed patch:
+  `ps_proxy_pipeline_write_test` 13/13,
+  `ps_proxy_pipeline_commit_test` 11/11,
+  `ec_pipeline_range_test` 14/14, and
+  `ec_pipeline_stripe_test` 17/17. Their logs use the
+  `chunk-write-bounds-<suite>-20261224.log` names.
 - `git diff --check`: exit 0.
 
 These are offline representation checks, not live DS or cross-peer
