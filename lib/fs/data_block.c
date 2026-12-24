@@ -39,15 +39,20 @@ static void data_block_release(struct urcu_ref *ref)
 	call_rcu(&db->db_rcu, data_block_free_rcu);
 }
 
-struct data_block *data_block_alloc(struct inode *inode, const char *buffer,
-				    size_t size, off_t offset)
+struct data_block *data_block_alloc_with_error(struct inode *inode,
+					const char *buffer, size_t size,
+					off_t offset, int *error)
 {
 	struct data_block *db;
 	struct super_block *sb = inode->i_sb;
 
+	if (error)
+		*error = 0;
 	db = calloc(1, sizeof(*db));
 	if (!db) {
 		LOG("Could not alloc a db");
+		if (error)
+			*error = -ENOMEM;
 		return NULL;
 	}
 
@@ -58,6 +63,8 @@ struct data_block *data_block_alloc(struct inode *inode, const char *buffer,
 		int ret = db->db_ops->db_alloc(db, inode, buffer, size, offset);
 		if (ret != 0) {
 			free(db);
+			if (error)
+				*error = ret < 0 ? ret : -EIO;
 			return NULL;
 		}
 	}
@@ -66,6 +73,12 @@ struct data_block *data_block_alloc(struct inode *inode, const char *buffer,
 	urcu_ref_init(&db->db_ref);
 
 	return db;
+}
+
+struct data_block *data_block_alloc(struct inode *inode, const char *buffer,
+				    size_t size, off_t offset)
+{
+	return data_block_alloc_with_error(inode, buffer, size, offset, NULL);
 }
 
 struct data_block *data_block_get(struct data_block *db)

@@ -32,6 +32,10 @@ struct inode;
 
 struct data_block *data_block_alloc(struct inode *inode, const char *buffer,
 				    size_t size, off_t offset);
+/* On failure, *error receives a negative errno; on success it is zero. */
+struct data_block *data_block_alloc_with_error(struct inode *inode,
+				const char *buffer, size_t size, off_t offset,
+				int *error);
 struct data_block *data_block_get(struct data_block *db);
 void data_block_put(struct data_block *db);
 ssize_t data_block_read(struct data_block *db, char *buffer, size_t size,
