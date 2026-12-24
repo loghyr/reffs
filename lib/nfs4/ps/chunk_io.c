@@ -285,6 +285,34 @@ int ds_chunk_write(struct mds_session *ds, const uint8_t *fh, uint32_t fh_len,
 				ret = -EAGAIN;
 			else
 				ret = -EIO;
+		} else {
+			CHUNK_WRITE4resok *ok = &res_slot->nfs_resop4_u
+				.opchunk_write.CHUNK_WRITE4res_u.cwr_resok4;
+
+			if (ok->cwr_count != nchunks ||
+			    ok->cwr_committed != FILE_SYNC4 ||
+			    ok->cwr_block_status.cwr_block_status_len != nchunks ||
+			    !ok->cwr_block_status.cwr_block_status_val ||
+			    ok->cwr_block_activated.cwr_block_activated_len != nchunks ||
+			    !ok->cwr_block_activated.cwr_block_activated_val ||
+			    ok->cwr_owners.cwr_owners_len != nchunks ||
+			    !ok->cwr_owners.cwr_owners_val) {
+				ret = -EIO;
+			} else {
+				for (uint32_t i = 0; i < nchunks; i++) {
+					chunk_owner4 *owner =
+						&ok->cwr_owners.cwr_owners_val[i];
+
+					if (ok->cwr_block_status
+						    .cwr_block_status_val[i] != NFS4_OK ||
+					    owner->co_cohort_id != cohort_id ||
+					    owner->co_client_id != cwa->cwa_client_id ||
+					    owner->co_id != owner_id + i) {
+						ret = -EIO;
+						break;
+					}
+				}
+			}
 		}
 	}
 
@@ -467,6 +495,25 @@ int ds_chunk_write_repair(struct mds_session *ds, const uint8_t *fh,
 				ret = -EAGAIN;
 			else
 				ret = -EIO;
+		} else {
+			CHUNK_WRITE_REPAIR4resok *ok = &res_slot->nfs_resop4_u
+				.opchunk_write_repair.CHUNK_WRITE_REPAIR4res_u
+				.cwrr_resok4;
+
+			if (ok->cwrr_count != nchunks ||
+			    ok->cwrr_committed != FILE_SYNC4 ||
+			    ok->cwrr_status.cwrr_status_len != nchunks ||
+			    !ok->cwrr_status.cwrr_status_val) {
+				ret = -EIO;
+			} else {
+				for (uint32_t i = 0; i < nchunks; i++) {
+					if (ok->cwrr_status.cwrr_status_val[i] !=
+					    NFS4_OK) {
+						ret = -EIO;
+						break;
+					}
+				}
+			}
 		}
 	}
 

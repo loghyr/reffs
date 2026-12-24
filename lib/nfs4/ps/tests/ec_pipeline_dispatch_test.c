@@ -81,6 +81,16 @@ static uint32_t g_mock_read_chunk_count = 1;
 static bool g_repair_stateid_seen;
 static stateid4 g_repair_stateid;
 static uint32_t g_repair_count;
+enum write_reply_case {
+	WRITE_REPLY_NONE,
+	WRITE_REPLY_FULL,
+	WRITE_REPLY_SHORT,
+	WRITE_REPLY_ARRAY_SHORT,
+	WRITE_REPLY_BLOCK_ERROR,
+	WRITE_REPLY_WRONG_OWNER,
+	WRITE_REPLY_WEAK_STABLE,
+};
+static enum write_reply_case g_write_reply_case;
 
 int mds_compound_send_with_auth(struct mds_compound *mc,
 				struct mds_session *ms __attribute__((unused)),
@@ -88,6 +98,85 @@ int mds_compound_send_with_auth(struct mds_compound *mc,
 				__attribute__((unused)))
 {
 	g_rpc_send_calls++;
+	if (g_write_reply_case != WRITE_REPLY_NONE &&
+	    mc->mc_args.argarray.argarray_len == 3) {
+		nfs_argop4 *request = &mc->mc_args.argarray.argarray_val[2];
+		bool repair = request->argop == OP_CHUNK_WRITE_REPAIR;
+		uint32_t count;
+		nfs_resop4 *reply;
+
+		if (request->argop != OP_CHUNK_WRITE && !repair)
+			return -EIO;
+		count = repair ? request->nfs_argop4_u.opchunk_write_repair
+					.cwra_co_ids.cwra_co_ids_len :
+				 request->nfs_argop4_u.opchunk_write
+					.cwa_co_ids.cwa_co_ids_len;
+		mc->mc_res.resarray.resarray_len = 3;
+		mc->mc_res.resarray.resarray_val = calloc(3, sizeof(nfs_resop4));
+		ck_assert_ptr_nonnull(mc->mc_res.resarray.resarray_val);
+		mc->mc_res.resarray.resarray_val[0].resop = OP_SEQUENCE;
+		mc->mc_res.resarray.resarray_val[1].resop = OP_PUTFH;
+		reply = &mc->mc_res.resarray.resarray_val[2];
+		reply->resop = request->argop;
+		if (repair) {
+			CHUNK_WRITE_REPAIR4resok *ok = &reply->nfs_resop4_u
+				.opchunk_write_repair.CHUNK_WRITE_REPAIR4res_u
+				.cwrr_resok4;
+
+			ok->cwrr_count = g_write_reply_case == WRITE_REPLY_SHORT ?
+				count - 1 : count;
+			ok->cwrr_committed =
+				g_write_reply_case == WRITE_REPLY_WEAK_STABLE ?
+				UNSTABLE4 : FILE_SYNC4;
+			ok->cwrr_status.cwrr_status_len =
+				g_write_reply_case == WRITE_REPLY_ARRAY_SHORT ?
+				count - 1 : count;
+			ok->cwrr_status.cwrr_status_val =
+				calloc(count, sizeof(nfsstat4));
+			ck_assert_ptr_nonnull(ok->cwrr_status.cwrr_status_val);
+			if (g_write_reply_case == WRITE_REPLY_BLOCK_ERROR)
+				ok->cwrr_status.cwrr_status_val[count - 1] =
+					NFS4ERR_DELAY;
+		} else {
+			CHUNK_WRITE4args *args =
+				&request->nfs_argop4_u.opchunk_write;
+			CHUNK_WRITE4resok *ok = &reply->nfs_resop4_u
+				.opchunk_write.CHUNK_WRITE4res_u.cwr_resok4;
+
+			ok->cwr_count = g_write_reply_case == WRITE_REPLY_SHORT ?
+				count - 1 : count;
+			ok->cwr_committed =
+				g_write_reply_case == WRITE_REPLY_WEAK_STABLE ?
+				UNSTABLE4 : FILE_SYNC4;
+			ok->cwr_block_status.cwr_block_status_len =
+				g_write_reply_case == WRITE_REPLY_ARRAY_SHORT ?
+				count - 1 : count;
+			ok->cwr_block_status.cwr_block_status_val =
+				calloc(count, sizeof(nfsstat4));
+			ok->cwr_block_activated.cwr_block_activated_len = count;
+			ok->cwr_block_activated.cwr_block_activated_val =
+				calloc(count, sizeof(bool_t));
+			ok->cwr_owners.cwr_owners_len = count;
+			ok->cwr_owners.cwr_owners_val =
+				calloc(count, sizeof(chunk_owner4));
+			ck_assert_ptr_nonnull(ok->cwr_block_status.cwr_block_status_val);
+			ck_assert_ptr_nonnull(ok->cwr_block_activated.cwr_block_activated_val);
+			ck_assert_ptr_nonnull(ok->cwr_owners.cwr_owners_val);
+			for (uint32_t i = 0; i < count; i++) {
+				ok->cwr_owners.cwr_owners_val[i] = (chunk_owner4){
+					.co_cohort_id = args->cwa_cohort_id,
+					.co_client_id = args->cwa_client_id,
+					.co_id = args->cwa_co_ids.cwa_co_ids_val[i],
+				};
+			}
+			if (g_write_reply_case == WRITE_REPLY_BLOCK_ERROR)
+				ok->cwr_block_status.cwr_block_status_val[count - 1] =
+					NFS4ERR_DELAY;
+			if (g_write_reply_case == WRITE_REPLY_WRONG_OWNER)
+				ok->cwr_owners.cwr_owners_val[count - 1].co_id++;
+		}
+		return 0;
+	}
 	if (mc->mc_args.argarray.argarray_len == 3 &&
 	    mc->mc_args.argarray.argarray_val[2].argop == OP_CHUNK_WRITE_REPAIR) {
 		g_repair_stateid = mc->mc_args.argarray.argarray_val[2]
@@ -297,6 +386,7 @@ static void dispatch_setup(void)
 	g_repair_stateid_seen = false;
 	memset(&g_repair_stateid, 0, sizeof(g_repair_stateid));
 	g_repair_count = 0;
+	g_write_reply_case = WRITE_REPLY_NONE;
 }
 
 static void dispatch_teardown(void)
@@ -598,6 +688,52 @@ START_TEST(test_repair_carrier_checks_chunk_plan_before_rpc)
 	ck_assert_uint_eq(g_rpc_send_calls, 1);
 	ck_assert(g_repair_stateid_seen);
 	ck_assert_uint_eq(g_repair_count, 2);
+}
+END_TEST
+
+START_TEST(test_chunk_write_reply_requires_all_chunks_and_owners)
+{
+	uint8_t fh = 0xAA;
+	uint8_t payload[16] = { 0 };
+	const enum write_reply_case cases[] = {
+		WRITE_REPLY_FULL, WRITE_REPLY_SHORT, WRITE_REPLY_ARRAY_SHORT,
+		WRITE_REPLY_BLOCK_ERROR, WRITE_REPLY_WRONG_OWNER,
+		WRITE_REPLY_WEAK_STABLE,
+	};
+
+	for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+		int expected = cases[i] == WRITE_REPLY_FULL ? 0 : -EIO;
+
+		g_write_reply_case = cases[i];
+		ck_assert_int_eq(ds_chunk_write(g_ds_sess[0], &fh, 1, 0, 8,
+				payload, sizeof(payload), 1, 10, 1,
+				CHECKSUM_ALG_CRC32, NULL, NULL), expected);
+		ck_assert_uint_eq(g_rpc_send_calls, i + 1);
+	}
+}
+END_TEST
+
+START_TEST(test_repair_reply_requires_all_chunks)
+{
+	uint8_t fh = 0xAA;
+	uint8_t payload[16] = { 0 };
+	stateid4 token = { 0 };
+	const enum write_reply_case cases[] = {
+		WRITE_REPLY_FULL, WRITE_REPLY_SHORT,
+		WRITE_REPLY_ARRAY_SHORT, WRITE_REPLY_BLOCK_ERROR,
+		WRITE_REPLY_WEAK_STABLE,
+	};
+
+	token.other[0] = 0x56;
+	for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+		int expected = cases[i] == WRITE_REPLY_FULL ? 0 : -EIO;
+
+		g_write_reply_case = cases[i];
+		ck_assert_int_eq(ds_chunk_write_repair(g_ds_sess[0], &fh, 1,
+				0, 8, payload, sizeof(payload), 1, 10, 1,
+				CHECKSUM_ALG_CRC32, &token), expected);
+		ck_assert_uint_eq(g_rpc_send_calls, i + 1);
+	}
 }
 END_TEST
 
@@ -1026,6 +1162,8 @@ static Suite *ec_pipeline_dispatch_suite(void)
 	tcase_add_test(tc, test_v2_chunk_io_uses_paired_data_token);
 	tcase_add_test(tc, test_repair_selects_paired_data_token_or_refuses);
 	tcase_add_test(tc, test_repair_carrier_checks_chunk_plan_before_rpc);
+	tcase_add_test(tc, test_chunk_write_reply_requires_all_chunks_and_owners);
+	tcase_add_test(tc, test_repair_reply_requires_all_chunks);
 	tcase_add_test(tc, test_v2_file_info_stateid_matches_selected_coupling);
 	tcase_add_test(tc, test_v2_tight_io_refuses_missing_data_token);
 	tcase_add_test(tc, test_v1_tight_io_keeps_common_stateid);
