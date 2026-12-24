@@ -154,6 +154,46 @@ START_TEST(test_checked_read_block_offset)
 }
 END_TEST
 
+START_TEST(test_checked_chunk_read_buffer_rounding)
+{
+	size_t allocated = 19;
+	uint32_t blocks = 23;
+
+	ck_assert_int_eq(ec_checked_chunk_read_size(8192, 4096,
+						   &allocated, &blocks), 0);
+	ck_assert(allocated == 8192);
+	ck_assert_uint_eq(blocks, 2);
+	ck_assert_int_eq(ec_checked_chunk_read_size(4097, 4096,
+						   &allocated, &blocks), 0);
+	ck_assert(allocated == 8192);
+	ck_assert_uint_eq(blocks, 2);
+	ck_assert_int_eq(ec_checked_chunk_read_size(1, UINT32_MAX,
+						   &allocated, &blocks), 0);
+	ck_assert(allocated == UINT32_MAX);
+	ck_assert_uint_eq(blocks, 1);
+	ck_assert_int_eq(ec_checked_chunk_read_size(0, 4096,
+						   &allocated, &blocks), -EINVAL);
+	ck_assert_int_eq(ec_checked_chunk_read_size(1, 0,
+						   &allocated, &blocks), -EINVAL);
+	ck_assert_int_eq(ec_checked_chunk_read_size(1, 4096,
+						   NULL, &blocks), -EINVAL);
+	ck_assert(allocated == UINT32_MAX);
+	ck_assert_uint_eq(blocks, 1);
+#if SIZE_MAX > UINT32_MAX
+	ck_assert_int_eq(ec_checked_chunk_read_size((size_t)UINT32_MAX + 1,
+						   1, &allocated, &blocks),
+			 -EOVERFLOW);
+#else
+	ck_assert_int_eq(ec_checked_chunk_read_size(UINT32_MAX,
+						   UINT32_MAX - 1,
+						   &allocated, &blocks),
+			 -EOVERFLOW);
+#endif
+	ck_assert(allocated == UINT32_MAX);
+	ck_assert_uint_eq(blocks, 1);
+}
+END_TEST
+
 /* ------------------------------------------------------------------ */
 /* Padding tests                                                       */
 /* ------------------------------------------------------------------ */
@@ -407,6 +447,7 @@ static Suite *ec_io_suite(void)
 	tcase_add_test(tc, test_checked_block_plan_boundaries);
 	tcase_add_test(tc, test_checked_range_block_base);
 	tcase_add_test(tc, test_checked_read_block_offset);
+	tcase_add_test(tc, test_checked_chunk_read_buffer_rounding);
 	tcase_add_test(tc, test_pad_exact_stripe);
 	tcase_add_test(tc, test_pad_one_byte);
 	tcase_add_test(tc, test_pad_one_byte_over);

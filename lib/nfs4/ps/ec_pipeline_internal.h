@@ -96,6 +96,10 @@ struct ec_context {
 int ec_stripe_round_up(size_t length, size_t stripe_size,
 		       size_t *stripe_count, size_t *padded_length);
 
+/* Exact CHUNK read reply capacity and wire block count, with no overflow. */
+int ec_checked_chunk_read_size(size_t shard_bytes, uint32_t chunk_size,
+			       size_t *allocated_bytes, uint32_t *block_count);
+
 /* A uint64_t loss mask cannot select shard positions above 63. */
 bool ec_shard_mask_has(uint64_t mask, size_t index);
 

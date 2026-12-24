@@ -740,6 +740,32 @@ START_TEST(test_replicated_read_tolerates_missing_replica)
 }
 END_TEST
 
+#if SIZE_MAX > UINT32_MAX
+START_TEST(test_whole_file_read_offset_refuses_before_ds_io)
+{
+	struct mds_file mf = { 0 };
+	char fh = 0x5A;
+	uint8_t byte = 0;
+	size_t out_len = 77;
+
+	mf.mf_fh.nfs_fh4_val = &fh;
+	mf.mf_fh.nfs_fh4_len = 1;
+	reset_fixture(false, LAYOUT_VALID);
+	ck_assert_int_eq(ec_read_encoding_with_file(
+		&g_mds, &mf, &byte, SIZE_MAX, &out_len,
+		TEST_K, TEST_M, EC_ENCODING_RS, LAYOUT4_FLEX_FILES_V2,
+		0, 64, NULL, NULL), -EOVERFLOW);
+	ck_assert(out_len == 77);
+	ck_assert_uint_eq(g_layouts, 1);
+	ck_assert_uint_eq(g_devices, TEST_N);
+	ck_assert_uint_eq(g_created, TEST_N);
+	ck_assert_uint_eq(g_destroyed, TEST_N);
+	ck_assert_uint_eq(g_reads, 0);
+	ck_assert_uint_eq(g_returns, 1);
+}
+END_TEST
+#endif
+
 START_TEST(test_wrong_encoding_refused_before_device_resolution)
 {
 	uint32_t data_len;
@@ -857,6 +883,9 @@ int main(void)
 	tcase_add_test(tc, test_replicated_partial_write_refuses_missing_guard);
 	tcase_add_test(tc, test_replicated_partial_write_refuses_divergent_replicas);
 	tcase_add_test(tc, test_replicated_read_tolerates_missing_replica);
+#if SIZE_MAX > UINT32_MAX
+	tcase_add_test(tc, test_whole_file_read_offset_refuses_before_ds_io);
+#endif
 	tcase_add_test(tc, test_wrong_encoding_refused_before_device_resolution);
 	tcase_add_test(tc, test_wrong_geometry_refused_before_device_resolution);
 	tcase_add_test(tc, test_extra_stripe_refused_before_device_resolution);
