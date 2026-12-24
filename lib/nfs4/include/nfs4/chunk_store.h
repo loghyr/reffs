@@ -238,7 +238,8 @@ struct chunk_store {
  * chunk_store_get -- get or create the chunk store for an inode.
  * If a persisted metadata file exists, loads it.
  * state_dir may be NULL (skip disk load, in-memory only).
- * Returns NULL on allocation failure.
+ * Returns NULL on allocation failure or a present but invalid/unreadable
+ * metadata file; only ENOENT permits a fresh store.
  */
 struct chunk_store *chunk_store_get(struct inode *inode, const char *state_dir);
 
@@ -351,9 +352,13 @@ int chunk_store_persist(struct chunk_store *cs, const char *state_dir,
 /*
  * chunk_store_load -- load metadata from disk into a new chunk_store.
  *
- * Returns a populated chunk_store on success, NULL if the file does
- * not exist or is corrupt (caller should create a fresh store).
+ * The checked form returns -ENOENT only when no metadata file exists.
+ * A present but invalid or unreadable file returns an error and must not
+ * be replaced with a fresh store. The legacy pointer form is retained for
+ * callers that need only a best-effort inspection.
  */
+int chunk_store_load_checked(const char *state_dir, uint64_t inode_ino,
+			     struct chunk_store **out);
 struct chunk_store *chunk_store_load(const char *state_dir, uint64_t inode_ino);
 
 /*

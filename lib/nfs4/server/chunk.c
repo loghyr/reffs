@@ -1371,8 +1371,15 @@ uint32_t nfs4_op_chunk_read(struct compound *compound)
 	struct chunk_store *cs = compound->c_inode->i_chunk_store;
 
 	if (!cs && compound->c_server_state->ss_state_dir) {
-		cs = chunk_store_load(compound->c_server_state->ss_state_dir,
-				      compound->c_inode->i_ino);
+		int load_error = chunk_store_load_checked(
+			compound->c_server_state->ss_state_dir,
+			compound->c_inode->i_ino, &cs);
+
+		if (load_error != 0 && load_error != -ENOENT) {
+			pthread_mutex_unlock(&compound->c_inode->i_attr_mutex);
+			*status = load_error == -ENOMEM ? NFS4ERR_DELAY : NFS4ERR_IO;
+			return 0;
+		}
 		if (cs)
 			compound->c_inode->i_chunk_store = cs;
 	}

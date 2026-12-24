@@ -356,12 +356,17 @@ struct chunk_store *chunk_store_get(struct inode *inode, const char *state_dir)
 
 	/* Try loading persisted metadata from disk. */
 	if (state_dir) {
-		struct chunk_store *cs =
-			chunk_store_load(state_dir, inode->i_ino);
-		if (cs) {
+		struct chunk_store *cs = NULL;
+		int ret = chunk_store_load_checked(state_dir, inode->i_ino,
+						   &cs);
+
+		if (ret == 0) {
 			inode->i_chunk_store = cs;
 			return cs;
 		}
+		/* A present but unreadable store must not become a fresh store. */
+		if (ret != -ENOENT)
+			return NULL;
 	}
 
 	/* No persisted state -- create a fresh in-memory store. */
@@ -696,17 +701,24 @@ err_unlink:
 	return ret;
 }
 
-struct chunk_store *chunk_store_load(const char *state_dir, uint64_t inode_ino)
+int chunk_store_load_checked(const char *state_dir, uint64_t inode_ino,
+			     struct chunk_store **out)
 {
 	char path[512];
+	int ret;
 
-	if (chunk_meta_path(path, sizeof(path), state_dir, inode_ino))
-		return NULL;
+	if (!out || !state_dir)
+		return -EINVAL;
+	*out = NULL;
+
+	ret = chunk_meta_path(path, sizeof(path), state_dir, inode_ino);
+	if (ret)
+		return ret;
 
 	int fd = open(path, O_RDONLY);
 
 	if (fd < 0)
-		return NULL;
+		return -errno;
 
 	struct chunk_store_header hdr;
 	ssize_t n = read(fd, &hdr, sizeof(hdr));
@@ -721,7 +733,7 @@ struct chunk_store *chunk_store_load(const char *state_dir, uint64_t inode_ino)
 		TRACE("chunk_store_load: bad header for ino %" PRIu64,
 		      inode_ino);
 		close(fd);
-		return NULL;
+		return -EIO;
 	}
 
 	uint64_t nblocks = hdr.csh_nblocks;
@@ -735,14 +747,14 @@ struct chunk_store *chunk_store_load(const char *state_dir, uint64_t inode_ino)
 
 	if (!cs) {
 		close(fd);
-		return NULL;
+		return -ENOMEM;
 	}
 
 	cs->cs_blocks = calloc((size_t)alloc, sizeof(*cs->cs_blocks));
 	if (!cs->cs_blocks) {
 		free(cs);
 		close(fd);
-		return NULL;
+		return -ENOMEM;
 	}
 
 	cs->cs_nblocks = alloc;
@@ -757,7 +769,7 @@ struct chunk_store *chunk_store_load(const char *state_dir, uint64_t inode_ino)
 		if (!cs->cs_escrows) {
 			chunk_store_destroy(cs);
 			close(fd);
-			return NULL;
+			return -ENOMEM;
 		}
 	}
 
@@ -770,7 +782,7 @@ struct chunk_store *chunk_store_load(const char *state_dir, uint64_t inode_ino)
 			      i);
 			chunk_store_destroy(cs);
 			close(fd);
-			return NULL;
+			return -EIO;
 		}
 		disk_to_block(&dsk, &cs->cs_blocks[i]);
 	}
@@ -785,7 +797,7 @@ struct chunk_store *chunk_store_load(const char *state_dir, uint64_t inode_ino)
 			      i);
 			chunk_store_destroy(cs);
 			close(fd);
-			return NULL;
+			return -EIO;
 		}
 		escrow_range_from_disk(&dsk, range);
 		if (!escrow_range_valid(range->cer_offset, range->cer_count,
@@ -795,12 +807,21 @@ struct chunk_store *chunk_store_load(const char *state_dir, uint64_t inode_ino)
 			TRACE("chunk_store_load: invalid escrow range %u", i);
 			chunk_store_destroy(cs);
 			close(fd);
-			return NULL;
+			return -EIO;
 		}
 	}
 
 	close(fd);
 	cs->cs_dirty = false;
+	*out = cs;
+	return 0;
+}
+
+struct chunk_store *chunk_store_load(const char *state_dir, uint64_t inode_ino)
+{
+	struct chunk_store *cs = NULL;
+
+	chunk_store_load_checked(state_dir, inode_ino, &cs);
 	return cs;
 }
 

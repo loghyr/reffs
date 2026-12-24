@@ -2935,6 +2935,33 @@ out:
 	return status;
 }
 
+/* A corrupt persisted store must be refused before SETATTR can change the
+ * inode or start a data-server truncate fanout. */
+static nfsstat4
+nfs4_check_chunk_store_before_truncate(struct compound *compound,
+				       const struct nfsv42_attr *nattr,
+				       const bitmap4 *attrmask)
+{
+	struct inode *inode = compound->c_inode;
+	const char *state_dir = compound->c_server_state->ss_state_dir;
+	struct chunk_store *cs = NULL;
+	int ret = 0;
+
+	if (!bitmap4_attribute_is_set(attrmask, FATTR4_SIZE) || nattr->size != 0 ||
+	    !state_dir)
+		return NFS4_OK;
+	pthread_mutex_lock(&inode->i_attr_mutex);
+	if (!inode->i_chunk_store) {
+		ret = chunk_store_load_checked(state_dir, inode->i_ino, &cs);
+		if (ret == 0)
+			inode->i_chunk_store = cs;
+	}
+	pthread_mutex_unlock(&inode->i_attr_mutex);
+	if (ret == 0 || ret == -ENOENT)
+		return NFS4_OK;
+	return ret == -ENOMEM ? NFS4ERR_DELAY : NFS4ERR_IO;
+}
+
 /*
  * A size-zero SETATTR starts a new chunk-file incarnation.  The DS fanout
  * has already truncated the payload file, so retaining old CHUNK metadata
@@ -2958,8 +2985,13 @@ nfs4_clear_chunk_store_on_truncate(struct compound *compound,
 
 	pthread_mutex_lock(&inode->i_attr_mutex);
 	cs = inode->i_chunk_store;
-	if (!cs && state_dir)
-		cs = chunk_store_load(state_dir, inode->i_ino);
+	if (!cs && state_dir) {
+		ret = chunk_store_load_checked(state_dir, inode->i_ino, &cs);
+		if (ret != 0 && ret != -ENOENT) {
+			pthread_mutex_unlock(&inode->i_attr_mutex);
+			return ret == -ENOMEM ? NFS4ERR_DELAY : NFS4ERR_IO;
+		}
+	}
 	if (!cs) {
 		pthread_mutex_unlock(&inode->i_attr_mutex);
 		return NFS4_OK;
@@ -4499,6 +4531,9 @@ static uint32_t nfs4_op_setattr_resume(struct rpc_trans *rt)
 
 	*status = nattr_from_fattr4(fattr, &nattr);
 	if (*status == NFS4_OK)
+		*status = nfs4_check_chunk_store_before_truncate(
+			compound, &nattr, &fattr->attrmask);
+	if (*status == NFS4_OK)
 		*status = nattr_to_inode(&nattr, &fattr->attrmask,
 					 &res->attrsset, compound->c_inode,
 					 &compound->c_ap, false);
@@ -4629,6 +4664,12 @@ uint32_t nfs4_op_setattr(struct compound *compound)
 		*status = nattr_from_fattr4(fattr, &nattr);
 		if (*status)
 			goto out;
+		*status = nfs4_check_chunk_store_before_truncate(
+			compound, &nattr, &fattr->attrmask);
+		if (*status) {
+			nattr_release(&nattr);
+			goto out;
+		}
 
 		struct layout_segments *lss =
 			compound->c_inode->i_layout_segments;
@@ -4705,6 +4746,10 @@ uint32_t nfs4_op_setattr(struct compound *compound)
 	if (*status)
 		goto out;
 	nattr_valid = true;
+	*status = nfs4_check_chunk_store_before_truncate(
+		compound, &nattr, &fattr->attrmask);
+	if (*status)
+		goto out;
 
 	*status = nattr_to_inode(&nattr, &fattr->attrmask, &res->attrsset,
 				 compound->c_inode, &compound->c_ap,
