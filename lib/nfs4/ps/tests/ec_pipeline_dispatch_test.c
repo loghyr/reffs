@@ -346,6 +346,39 @@ START_TEST(test_local_read_refuses_unrepresentable_byte_offset)
 }
 END_TEST
 
+START_TEST(test_chunk_read_span_bounds_before_dispatch)
+{
+	struct ec_context ctx = build_ctx(true, true);
+	uint8_t shard[16] = { 0 };
+	uint32_t nread = 99;
+	const uint64_t last_fitting_block = (UINT64_MAX - 9) / 10;
+
+	g_mirrors[0].em_local = true;
+	ck_assert_int_eq(ec_chunk_read(&ctx, 0, UINT64_MAX / 10, 1,
+					shard, 10, 10, &nread, NULL, NULL),
+			 -EOVERFLOW);
+	ck_assert_uint_eq(nread, 0);
+	ck_assert_uint_eq(g_sc_read_calls, 0);
+	ck_assert_uint_eq(pls_counter(), 0);
+
+	ck_assert_int_eq(ec_chunk_read(&ctx, 0, last_fitting_block, 1,
+					shard, 10, 10, &nread, NULL, NULL), 0);
+	ck_assert_uint_eq(nread, 1);
+	ck_assert_uint_eq(g_sc_read_calls, 1);
+	ck_assert_uint_eq(g_sc_read_record.byte_off,
+			  last_fitting_block * 10);
+
+	/* The wire offset is in blocks; its final block must also fit. */
+	g_mirrors[1].em_local = false;
+	nread = 99;
+	ck_assert_int_eq(ec_chunk_read(&ctx, 1, UINT64_MAX, 2,
+					shard, 10, 20, &nread, NULL, NULL),
+			 -EOVERFLOW);
+	ck_assert_uint_eq(nread, 0);
+	ck_assert_uint_eq(g_rpc_send_calls, 0);
+}
+END_TEST
+
 /* ------------------------------------------------------------------ */
 /* Tests                                                               */
 /* ------------------------------------------------------------------ */
@@ -843,6 +876,7 @@ static Suite *ec_pipeline_dispatch_suite(void)
 	tcase_add_checked_fixture(tc, dispatch_setup, dispatch_teardown);
 	tcase_add_test(tc, test_dispatch_local_mirror_writes_via_stub);
 	tcase_add_test(tc, test_local_read_refuses_unrepresentable_byte_offset);
+	tcase_add_test(tc, test_chunk_read_span_bounds_before_dispatch);
 	tcase_add_test(tc, test_v2_chunk_io_uses_paired_data_token);
 	tcase_add_test(tc, test_v2_file_info_stateid_matches_selected_coupling);
 	tcase_add_test(tc, test_v2_tight_io_refuses_missing_data_token);
