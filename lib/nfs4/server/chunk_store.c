@@ -341,8 +341,6 @@ static void disk_to_block(const struct chunk_block_disk *dsk,
 	blk->cb_payload_id = dsk->cbd_payload_id;
 	blk->cb_checksum_algorithm = dsk->cbd_checksum_algorithm;
 	blk->cb_checksum_len = dsk->cbd_checksum_len;
-	if (blk->cb_checksum_len > sizeof(blk->cb_checksum_value))
-		blk->cb_checksum_len = sizeof(blk->cb_checksum_value);
 	memcpy(blk->cb_checksum_value, dsk->cbd_checksum_value,
 	       sizeof(blk->cb_checksum_value));
 	blk->cb_chunk_size = dsk->cbd_chunk_size;
@@ -808,6 +806,14 @@ int chunk_store_load_checked(const char *state_dir, uint64_t inode_ino,
 		n = read(fd, &dsk, sizeof(dsk));
 		if (n != (ssize_t)sizeof(dsk)) {
 			TRACE("chunk_store_load: short read at block %" PRIu64,
+			      i);
+			chunk_store_destroy(cs);
+			close(fd);
+			return -EIO;
+		}
+		if (dsk.cbd_state > CHUNK_STATE_COMMITTED ||
+		    dsk.cbd_checksum_len > CHUNK_VALUE_MAX) {
+			TRACE("chunk_store_load: invalid block record at %" PRIu64,
 			      i);
 			chunk_store_destroy(cs);
 			close(fd);
