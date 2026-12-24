@@ -65,6 +65,11 @@ static unsigned int g_destroyed;
 static unsigned int g_reads;
 static unsigned int g_returns;
 static unsigned int g_errors;
+static uint8_t g_passthrough_blocks[PASSTHROUGH_K][4096];
+static unsigned int g_passthrough_stages[PASSTHROUGH_K];
+static unsigned int g_writes;
+static unsigned int g_finalizes;
+static unsigned int g_commits;
 
 static void reset_fixture(bool terminal, enum layout_variant variant)
 {
@@ -75,6 +80,10 @@ static void reset_fixture(bool terminal, enum layout_variant variant)
 	g_variant = variant;
 	g_layouts = g_devices = g_created = g_destroyed = 0;
 	g_reads = g_returns = g_errors = 0;
+	g_writes = g_finalizes = g_commits = 0;
+	memset(g_passthrough_stages, 0, sizeof(g_passthrough_stages));
+	memset(g_passthrough_blocks[0], 0x3A, 4096);
+	memset(g_passthrough_blocks[1], 0xC7, 4096);
 }
 
 /* mds_layout_get itself remains real; supply its successful wire body. */
@@ -248,6 +257,89 @@ void __wrap_mds_session_destroy(struct mds_session *ms __attribute__((unused)))
 	g_destroyed++;
 }
 
+static unsigned int ds_index(const struct mds_session *ds)
+{
+	unsigned int index;
+	const char *tag = strstr(ds->ms_owner, ":ds");
+
+	ck_assert_ptr_nonnull(tag);
+	ck_assert_int_eq(sscanf(tag + 1, "ds%u-", &index), 1);
+	ck_assert_uint_lt(index, g_variant == LAYOUT_PASSTHROUGH ?
+			  PASSTHROUGH_K : TEST_N);
+	return index;
+}
+
+int __wrap_ds_chunk_write(struct mds_session *ds,
+			  const uint8_t *fh __attribute__((unused)),
+			  uint32_t fh_len __attribute__((unused)),
+			  uint64_t block_offset, uint32_t chunk_size,
+			  const uint8_t *data, uint32_t data_len,
+			  uint64_t cohort_id __attribute__((unused)),
+			  uint32_t owner_id __attribute__((unused)),
+			  uint32_t layout_client_id,
+			  uint32_t checksum_algorithm __attribute__((unused)),
+			  const stateid4 *stateid __attribute__((unused)),
+			  const chunk_guard4 *guard __attribute__((unused)))
+{
+	unsigned int index = ds_index(ds);
+
+	ck_assert_int_eq(g_variant, LAYOUT_PASSTHROUGH);
+	ck_assert(block_offset == 0);
+	ck_assert_uint_eq(chunk_size, 4096);
+	ck_assert_uint_eq(data_len, 4096);
+	ck_assert_uint_eq(layout_client_id, 42);
+	ck_assert_uint_eq(g_passthrough_stages[index], 0);
+	memcpy(g_passthrough_blocks[index], data, data_len);
+	g_passthrough_stages[index] = 1;
+	g_writes++;
+	return 0;
+}
+
+int __wrap_ds_chunk_finalize(struct mds_session *ds,
+			     const uint8_t *fh __attribute__((unused)),
+			     uint32_t fh_len __attribute__((unused)),
+			     uint64_t block_offset, uint32_t count,
+			     uint64_t cohort_id __attribute__((unused)),
+			     uint32_t layout_client_id,
+			     uint32_t owner_id __attribute__((unused)))
+{
+	unsigned int index = ds_index(ds);
+
+	ck_assert_int_eq(g_variant, LAYOUT_PASSTHROUGH);
+	ck_assert(block_offset == 0);
+	ck_assert_uint_eq(count, 1);
+	ck_assert_uint_eq(layout_client_id, 42);
+	ck_assert_uint_eq(g_writes, PASSTHROUGH_K);
+	ck_assert_uint_eq(g_passthrough_stages[index], 1);
+	g_passthrough_stages[index] = 2;
+	g_finalizes++;
+	return 0;
+}
+
+int __wrap_ds_chunk_commit(struct mds_session *ds,
+			   const uint8_t *fh __attribute__((unused)),
+			   uint32_t fh_len __attribute__((unused)),
+			   uint64_t block_offset, uint32_t count,
+			   uint64_t cohort_id __attribute__((unused)),
+			   uint32_t layout_client_id,
+			   uint32_t owner_id __attribute__((unused)),
+			   uint8_t writeverf_out[8])
+{
+	unsigned int index = ds_index(ds);
+
+	ck_assert_int_eq(g_variant, LAYOUT_PASSTHROUGH);
+	ck_assert(block_offset == 0);
+	ck_assert_uint_eq(count, 1);
+	ck_assert_uint_eq(layout_client_id, 42);
+	ck_assert_uint_eq(g_finalizes, PASSTHROUGH_K);
+	ck_assert_uint_eq(g_passthrough_stages[index], 2);
+	if (writeverf_out)
+		memset(writeverf_out, 0xD4, 8);
+	g_passthrough_stages[index] = 3;
+	g_commits++;
+	return 0;
+}
+
 int __wrap_ds_chunk_read(struct mds_session *ds, const uint8_t *fh
 			 __attribute__((unused)), uint32_t fh_len
 			 __attribute__((unused)), uint64_t block_offset
@@ -259,12 +351,7 @@ int __wrap_ds_chunk_read(struct mds_session *ds, const uint8_t *fh
 			 chunk_owner4 *out_owners __attribute__((unused)),
 			 chunk_guard4 *out_guards __attribute__((unused)))
 {
-	unsigned int index;
-	const char *tag = strstr(ds->ms_owner, ":ds");
-	ck_assert_ptr_nonnull(tag);
-	ck_assert_int_eq(sscanf(tag + 1, "ds%u-", &index), 1);
-	ck_assert_uint_lt(index, g_variant == LAYOUT_PASSTHROUGH ?
-			  PASSTHROUGH_K : TEST_N);
+	unsigned int index = ds_index(ds);
 	ck_assert_uint_eq(expected_bytes, 4096);
 	if (g_variant == LAYOUT_TIGHT_TOKEN) {
 		ck_assert_ptr_nonnull(stateid);
@@ -277,7 +364,9 @@ int __wrap_ds_chunk_read(struct mds_session *ds, const uint8_t *fh
 	*nread = 0;
 	if (g_variant == LAYOUT_PASSTHROUGH) {
 		ck_assert_uint_eq(count, 1);
-		memset(out_data, index == 0 ? 0x3A : 0xC7, chunk_size);
+		if (g_writes)
+			ck_assert_uint_eq(g_passthrough_stages[index], 3);
+		memcpy(out_data, g_passthrough_blocks[index], chunk_size);
 		*nread = count;
 		return 0;
 	}
@@ -424,6 +513,41 @@ START_TEST(test_passthrough_range_read_joins_distinct_shards)
 }
 END_TEST
 
+START_TEST(test_passthrough_range_write_read_round_trip)
+{
+	uint8_t input[PASSTHROUGH_BYTES];
+	uint8_t output[PASSTHROUGH_BYTES] = { 0 };
+
+	memset(input, 0x27, 4096);
+	memset(input + 4096, 0xE1, 4096);
+	reset_fixture(false, LAYOUT_PASSTHROUGH);
+	ck_assert_int_eq(ec_write_encoding_range(
+		&g_mds, "synthetic-passthrough", input, sizeof(input), 0,
+		PASSTHROUGH_K, 0, EC_ENCODING_STRIPE,
+		LAYOUT4_FLEX_FILES_V2, 4096), 0);
+	ck_assert_uint_eq(g_writes, PASSTHROUGH_K);
+	ck_assert_uint_eq(g_finalizes, PASSTHROUGH_K);
+	ck_assert_uint_eq(g_commits, PASSTHROUGH_K);
+	for (size_t i = 0; i < PASSTHROUGH_K; i++) {
+		ck_assert_uint_eq(g_passthrough_stages[i], 3);
+		ck_assert_int_eq(memcmp(g_passthrough_blocks[i],
+					input + i * 4096, 4096), 0);
+	}
+	ck_assert_int_eq(ec_read_encoding_range(
+		&g_mds, "synthetic-passthrough", output,
+		sizeof(output), 0, PASSTHROUGH_K, 0,
+		EC_ENCODING_STRIPE, LAYOUT4_FLEX_FILES_V2, 4096), 0);
+	ck_assert_int_eq(memcmp(output, input, sizeof(output)), 0);
+	ck_assert_uint_eq(g_layouts, 2);
+	ck_assert_uint_eq(g_devices, 2 * PASSTHROUGH_K);
+	ck_assert_uint_eq(g_created, 2 * PASSTHROUGH_K);
+	ck_assert_uint_eq(g_destroyed, 2 * PASSTHROUGH_K);
+	ck_assert_uint_eq(g_reads, PASSTHROUGH_K);
+	ck_assert_uint_eq(g_returns, 2);
+	ck_assert_uint_eq(g_errors, 0);
+}
+END_TEST
+
 START_TEST(test_wrong_encoding_refused_before_device_resolution)
 {
 	uint32_t data_len;
@@ -535,6 +659,7 @@ int main(void)
 	tcase_add_test(tc, test_terminal_shard_reaches_nfs_read_result);
 	tcase_add_test(tc, test_ordinary_shard_failure_remains_reconstructable);
 	tcase_add_test(tc, test_passthrough_range_read_joins_distinct_shards);
+	tcase_add_test(tc, test_passthrough_range_write_read_round_trip);
 	tcase_add_test(tc, test_wrong_encoding_refused_before_device_resolution);
 	tcase_add_test(tc, test_wrong_geometry_refused_before_device_resolution);
 	tcase_add_test(tc, test_extra_stripe_refused_before_device_resolution);
