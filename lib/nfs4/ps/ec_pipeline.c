@@ -69,9 +69,6 @@ __attribute__((format(printf, 1, 2))) static void ec_log(const char *fmt, ...)
  */
 #define PLAIN_RPC_CHUNK (4 * 1024)
 
-/* Ceiling division -- needed for chunk block counts with variable-size shards. */
-#define DIV_CEIL(a, b) (((a) + (b) - 1) / (b))
-
 int ec_stripe_round_up(size_t length, size_t stripe_size,
 		       size_t *stripe_count, size_t *padded_length)
 {
@@ -85,6 +82,24 @@ int ec_stripe_round_up(size_t length, size_t stripe_size,
 	*stripe_count = count;
 	if (padded_length)
 		*padded_length = count * stripe_size;
+	return 0;
+}
+
+int ec_checked_chunk_read_size(size_t shard_bytes, uint32_t chunk_size,
+			       size_t *allocated_bytes, uint32_t *block_count)
+{
+	size_t count;
+
+	if (!shard_bytes || !chunk_size || !allocated_bytes || !block_count)
+		return -EINVAL;
+	if (shard_bytes > UINT32_MAX)
+		return -EOVERFLOW; /* CHUNK expected_bytes is uint32_t */
+	count = shard_bytes / chunk_size +
+		(shard_bytes % chunk_size != 0);
+	if (count > UINT32_MAX || count > SIZE_MAX / chunk_size)
+		return -EOVERFLOW;
+	*allocated_bytes = count * chunk_size;
+	*block_count = (uint32_t)count;
 	return 0;
 }
 
@@ -1529,10 +1544,9 @@ retry_stripe:
 	/* FINALIZE + COMMIT for CHUNK ops (v2). */
 	if (ret == 0 && ctx.ctx_ds_sess) {
 		/*
-		 * Per-stripe block stride is DIV_CEIL(ds_stride, chunk_sz)
-		 * (matches the write-side offset arithmetic at lines 656 +
-		 * 689).  This range covers the *file space* the parity-
-		 * largest shard occupies; sparse-writing shards (data
+		 * Per-stripe block stride is the checked ceiling of
+		 * ds_stride / chunk_sz. This range covers the file space
+		 * the largest parity shard occupies; sparse-writing shards (data
 		 * shards under Mojette systematic, which write 1 block
 		 * per stride; parity[0] which writes 3 of 4) leave holes
 		 * within this range.  chunk_store_transition skips
@@ -2083,8 +2097,14 @@ int ec_read_stripe_with_file(struct mds_session *ms, struct mds_file *mf,
 		 * v2 CHUNK reads return whole blocks; round up to a chunk
 		 * boundary like ec_read_encoding_with_file does.
 		 */
-		if (ctx.ctx_ds_sess)
-			sz = DIV_CEIL(sz, rd_chunk_sz) * rd_chunk_sz;
+		if (ctx.ctx_ds_sess) {
+			uint32_t nblk;
+
+			ret = ec_checked_chunk_read_size(sz, rd_chunk_sz,
+						 &sz, &nblk);
+			if (ret)
+				goto out_shards;
+		}
 
 		shards[i] = calloc(1, sz);
 		if (!shards[i]) {
@@ -2119,7 +2139,8 @@ retry_stripe_read: {
 		uint32_t err_opnum = OP_READ;
 
 		if (ctx.ctx_ds_sess) {
-			uint32_t nblk = DIV_CEIL(rsz, rd_chunk_sz);
+			uint32_t nblk = rsz / rd_chunk_sz +
+				(rsz % rd_chunk_sz != 0);
 			/*
 			 * Capture the first block's chunk_owner4 per shard
 			 * when we have a shared ctx and the geometry fits.
@@ -2384,8 +2405,26 @@ int ec_read_encoding_with_file(struct mds_session *ms, struct mds_file *mf,
 	if (rd_chunk_sz == 0)
 		rd_chunk_sz = (uint32_t)shard_size;
 
-	/* Allocate shard buffers. */
 	int total = k + m;
+	size_t ds_stride = shard_size;
+	size_t total_read = 0;
+
+	for (int i = 0; i < total; i++) {
+		size_t sz = shard_write_size(ctx.ctx_encoding, i, shard_size);
+
+		if (sz > ds_stride)
+			ds_stride = sz;
+	}
+	if (ctx.ctx_ds_sess && nstripes > 0) {
+		uint64_t last_block;
+
+		ret = ec_checked_read_block_offset(nstripes - 1, ds_stride,
+						   rd_chunk_sz, &last_block);
+		if (ret)
+			goto out_conns;
+	}
+
+	/* Allocate shard buffers. */
 	uint8_t **shards = calloc(total, sizeof(uint8_t *));
 	bool *present = calloc(total, sizeof(bool));
 
@@ -2403,35 +2442,34 @@ int ec_read_encoding_with_file(struct mds_session *ms, struct mds_file *mf,
 		 * For v2 CHUNK reads, the server returns whole blocks,
 		 * so the buffer must be rounded up to a chunk boundary.
 		 */
-		if (ctx.ctx_ds_sess)
-			sz = DIV_CEIL(sz, rd_chunk_sz) * rd_chunk_sz;
+		if (ctx.ctx_ds_sess) {
+			uint32_t nblk;
+
+			ret = ec_checked_chunk_read_size(sz, rd_chunk_sz,
+						 &sz, &nblk);
+			if (ret)
+				goto out_free_shards;
+		}
 
 		shards[i] = calloc(1, sz);
 		if (!shards[i]) {
-			for (int j = 0; j < i; j++)
-				free(shards[j]);
-			free(shards);
-			free(present);
 			ret = -ENOMEM;
-			goto out_conns;
+			goto out_free_shards;
 		}
-	}
-
-	size_t total_read = 0;
-
-	/* Match the write path's offset stride for variable-size shards. */
-	size_t ds_stride = shard_size;
-
-	for (int i = 0; i < total; i++) {
-		size_t sz = shard_write_size(ctx.ctx_encoding, i, shard_size);
-
-		if (sz > ds_stride)
-			ds_stride = sz;
 	}
 
 	for (size_t s = 0; s < nstripes && total_read < buf_len; s++) {
 		int outer_retry = 0;
 		bool stale_seen;
+		uint64_t stripe_block_offset = 0;
+
+		if (ctx.ctx_ds_sess) {
+			ret = ec_checked_read_block_offset(s, ds_stride,
+						   rd_chunk_sz,
+						   &stripe_block_offset);
+			if (ret)
+				break;
+		}
 
 retry_stripe_read:
 		stale_seen = false;
@@ -2450,7 +2488,8 @@ retry_stripe_read:
 			uint32_t err_opnum = OP_READ;
 
 			if (ctx.ctx_ds_sess) {
-				uint32_t nblk = DIV_CEIL(rsz, rd_chunk_sz);
+				uint32_t nblk = rsz / rd_chunk_sz +
+					(rsz % rd_chunk_sz != 0);
 
 				err_opnum = OP_CHUNK_READ;
 				/* ec_read_encoding_with_file is the whole-file
@@ -2458,8 +2497,7 @@ retry_stripe_read:
 				 * capture chunk_owner4 for a guard. */
 				ret = ec_chunk_read(
 					&ctx, i,
-					(uint64_t)s * DIV_CEIL(ds_stride,
-							       rd_chunk_sz),
+					stripe_block_offset,
 					nblk, shards[i], rd_chunk_sz, rsz,
 					&nread,
 					NULL, NULL);
@@ -2533,6 +2571,7 @@ retry_stripe_read:
 		}
 	}
 
+out_free_shards:
 	for (int i = 0; i < total; i++)
 		free(shards[i]);
 	free(shards);
@@ -3123,15 +3162,16 @@ int ec_repair_encoding(struct mds_session *ms, const char *path, int k, int m,
 
 		if (sz > ds_stride)
 			ds_stride = sz;
-		sz = DIV_CEIL(sz, rd_chunk_sz) * rd_chunk_sz;
+		uint32_t nblk;
+
+		ret = ec_checked_chunk_read_size(sz, rd_chunk_sz,
+						 &sz, &nblk);
+		if (ret)
+			goto rc_free_shards;
 		shards[i] = calloc(1, sz);
 		if (!shards[i]) {
-			for (int j = 0; j < i; j++)
-				free(shards[j]);
-			free(shards);
-			free(present);
 			ret = -ENOMEM;
-			goto rc_conns;
+			goto rc_free_shards;
 		}
 	}
 	uint32_t blocks_per_stripe;
@@ -3148,7 +3188,8 @@ int ec_repair_encoding(struct mds_session *ms, const char *path, int k, int m,
 		for (int i = 0; i < total; i++) {
 			uint32_t rsz = (uint32_t)shard_write_size(
 				ctx.ctx_encoding, i, shard_size);
-			uint32_t nblk = DIV_CEIL(rsz, rd_chunk_sz);
+			uint32_t nblk = rsz / rd_chunk_sz +
+				(rsz % rd_chunk_sz != 0);
 			uint32_t nread = 0;
 
 			if (ec_shard_mask_has(shard_loss_mask, i)) {
