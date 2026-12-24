@@ -2358,6 +2358,49 @@ START_TEST(test_chunk_cold_open_refuses_corrupt_metadata)
 }
 END_TEST
 
+START_TEST(test_chunk_cold_open_refuses_invalid_block_record)
+{
+	struct cm_ctx *cm = cm_alloc(1);
+	const char *state_dir = cm->compound->c_server_state->ss_state_dir;
+	struct chunk_store *cs;
+	struct chunk_store *loaded = NULL;
+	struct stat before, after;
+	char path[512];
+	int len;
+
+	cm_set_inode(cm, g_inode);
+	cs = chunk_store_get(g_inode, state_dir);
+	ck_assert_ptr_nonnull(cs);
+	cs->cs_high_water = 1;
+	cs->cs_blocks[0].cb_state = (enum chunk_state)(CHUNK_STATE_COMMITTED + 1);
+	cs->cs_dirty = true;
+	ck_assert_int_eq(chunk_store_persist(cs, state_dir, g_inode->i_ino), 0);
+	len = snprintf(path, sizeof(path), "%s/chunks/%" PRIu64 ".meta",
+		       state_dir, g_inode->i_ino);
+	ck_assert_int_ge(len, 0);
+	ck_assert_uint_lt((size_t)len, sizeof(path));
+	ck_assert_int_eq(chunk_store_load_checked(state_dir, g_inode->i_ino,
+					     &loaded), -EIO);
+	ck_assert_ptr_null(loaded);
+
+	cs->cs_blocks[0].cb_state = CHUNK_STATE_PENDING;
+	cs->cs_blocks[0].cb_checksum_len = CHUNK_VALUE_MAX + 1;
+	cs->cs_dirty = true;
+	ck_assert_int_eq(chunk_store_persist(cs, state_dir, g_inode->i_ino), 0);
+	ck_assert_int_eq(stat(path, &before), 0);
+	ck_assert_int_eq(chunk_store_load_checked(state_dir, g_inode->i_ino,
+					     &loaded), -EIO);
+	ck_assert_ptr_null(loaded);
+	chunk_store_destroy(cs);
+	g_inode->i_chunk_store = NULL;
+	ck_assert_ptr_null(chunk_store_get(g_inode, state_dir));
+	ck_assert_ptr_null(g_inode->i_chunk_store);
+	ck_assert_int_eq(stat(path, &after), 0);
+	ck_assert_int_eq(after.st_size, before.st_size);
+	cm_free(cm);
+}
+END_TEST
+
 START_TEST(test_chunk_read_request_count_maximum)
 {
 	struct cm_ctx *cm = cm_alloc(1);
@@ -5416,6 +5459,7 @@ static Suite *chunk_suite(void)
 	tcase_add_checked_fixture(tc_e, chunk_setup, chunk_teardown);
 	tcase_add_test(tc_e, test_chunk_read_no_store);
 	tcase_add_test(tc_e, test_chunk_cold_open_refuses_corrupt_metadata);
+	tcase_add_test(tc_e, test_chunk_cold_open_refuses_invalid_block_record);
 	tcase_add_test(tc_e, test_chunk_read_request_count_maximum);
 	tcase_add_test(tc_e, test_chunk_read_beyond_high_water_is_empty_eof);
 	tcase_add_test(tc_e,
