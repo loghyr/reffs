@@ -95,6 +95,26 @@ relevant change history directly.
    own additional XDR declarations and changed mixed-encoding and
    loose-coupling behavior. The existing Reffs proxy path and absent
    CHUNK_XOR_DELTA path have not been qualified against them.
+6. **Checksum coverage and retained data.** Chunks `checksum4` now
+   requires the same header-plus-payload coverage for every registered
+   algorithm, with the checksum field zeroed during computation.
+   Reffs `chunk_checksum_pack_data()` and `chunk_checksum_verify()`
+   currently take payload bytes alone; the PS write path and DS read
+   path call them that way. The CHUNK_READ synthetic-hole response also
+   uses payload-only coverage. Changing the calculation on one side
+   would reject existing persisted checksums and break its peer. A
+   complete migration needs an exact header serialization contract,
+   compatibility policy for retained chunks, and coordinated writer,
+   store, and reader changes. The draft's conceptual header description
+   and CHUNK_WRITE guard assignment must be reconciled before encoding
+   a new checksum input. No header-coverage conformance is claimed.
+7. **Per-chunk read status.** `ds_chunk_read()` currently verifies a
+   checksum and increments its returned count without switching on
+   `read_chunk4.cr_status`. The new Chunks text distinguishes an EMPTY
+   synthetic `NOENT` chunk from `PAYLOAD_NOT_ATOMIC` and terminal
+   `PAYLOAD_LOST`. The caller needs a status-aware result path so it
+   cannot treat an error entry as a usable shard. This is an observed
+   source gap, not a claim that a particular error response was tested.
 
 None of the declaration changes enables wire LOCK/UNLOCK, a trusted
 control session, a new loose-coupling path, or runtime qualification.
