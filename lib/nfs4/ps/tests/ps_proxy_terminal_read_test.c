@@ -1,0 +1,281 @@
+/* SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> */
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+
+#ifdef HAVE_CONFIG_H
+#include "config.h" // IWYU pragma: keep
+#endif
+
+/*
+ * Offline LAYOUTGET -> EC CHUNK_READ -> proxy READ -> NFS READ result.
+ * The layout XDR is decoded by production mds_layout_get. Linker wrappers
+ * replace only the external device/session/CHUNK transports, so no NFS
+ * service or data server is contacted.
+ */
+
+#include <check.h>
+#include <errno.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <urcu.h>
+
+#include "ec_client.h"
+#include "nfs4/compound.h"
+#include "nfs4/ops.h"
+#include "ps_inode.h"
+#include "ps_sb.h"
+#include "ps_state.h"
+#include "reffs/inode.h"
+#include "reffs/super_block.h"
+#include "ffv2_status.h"
+
+#define TEST_K 4
+#define TEST_M 2
+#define TEST_N (TEST_K + TEST_M)
+#define TEST_LISTENER 7
+
+static struct mds_session g_mds;
+static bool g_terminal;
+static unsigned int g_layouts;
+static unsigned int g_devices;
+static unsigned int g_created;
+static unsigned int g_destroyed;
+static unsigned int g_reads;
+static unsigned int g_returns;
+static unsigned int g_errors;
+
+static void reset_fixture(bool terminal)
+{
+	memset(&g_mds, 0, sizeof(g_mds));
+	memset(g_mds.ms_sessionid, 0xA5, sizeof(g_mds.ms_sessionid));
+	g_mds.ms_slot_seqid = 1;
+	g_terminal = terminal;
+	g_layouts = g_devices = g_created = g_destroyed = 0;
+	g_reads = g_returns = g_errors = 0;
+}
+
+/* mds_layout_get itself remains real; supply its successful wire body. */
+int mds_compound_send_with_auth(struct mds_compound *mc,
+				struct mds_session *ms __attribute__((unused)),
+				const struct authunix_parms *creds __attribute__((unused)))
+{
+	ck_assert_uint_eq(mc->mc_count, 3);
+	if (mc->mc_args.argarray.argarray_val[2].argop == OP_LAYOUTERROR) {
+		g_errors++;
+		return 0;
+	}
+	ck_assert_int_eq(mc->mc_args.argarray.argarray_val[2].argop,
+			 OP_LAYOUTGET);
+	g_layouts++;
+
+	ffv2_layout4 layout = { 0 };
+	ffv2_mirror4 mirror = { 0 };
+	ffv2_stripes4 stripe = { 0 };
+	ffv2_data_server4 servers[TEST_N] = { 0 };
+	ffv2_file_info4 infos[TEST_N] = { 0 };
+	char handles[TEST_N];
+
+	layout.ffv2l_mirrors.ffv2l_mirrors_len = 1;
+	layout.ffv2l_mirrors.ffv2l_mirrors_val = &mirror;
+	mirror.ffv2m_coding_type = FFV2_ENCODING_RS_VANDERMONDE;
+	mirror.ffv2m_protection.ffv2dp_data = TEST_K;
+	mirror.ffv2m_protection.ffv2dp_parity = TEST_M;
+	mirror.ffv2m_striping = FFV2_STRIPING_DENSE;
+	mirror.ffv2m_striping_unit_size = 4096;
+	mirror.ffv2m_client_id = 42;
+	mirror.ffv2m_checksum_algorithm = CHECKSUM_ALG_CRC32;
+	mirror.ffv2m_stripes.ffv2m_stripes_len = 1;
+	mirror.ffv2m_stripes.ffv2m_stripes_val = &stripe;
+	stripe.ffv2s_data_servers.ffv2s_data_servers_len = TEST_N;
+	stripe.ffv2s_data_servers.ffv2s_data_servers_val = servers;
+	for (int i = 0; i < TEST_N; i++) {
+		servers[i].ffv2ds_deviceid[0] = (char)(i + 1);
+		servers[i].ffv2ds_flags = i < TEST_K ?
+			FFV2_DS_FLAGS_ACTIVE : FFV2_DS_FLAGS_PARITY;
+		servers[i].ffv2ds_file_info.ffv2ds_file_info_len = 1;
+		servers[i].ffv2ds_file_info.ffv2ds_file_info_val = &infos[i];
+		handles[i] = (char)(i + 1);
+		infos[i].ffv2fi_fh_vers.nfs_fh4_len = 1;
+		infos[i].ffv2fi_fh_vers.nfs_fh4_val = &handles[i];
+	}
+
+	u_long body_len = xdr_sizeof((xdrproc_t)xdr_ffv2_layout4, &layout);
+	ck_assert(body_len > 0);
+	char *body = calloc(1, body_len);
+	ck_assert_ptr_nonnull(body);
+	XDR xdrs;
+
+	xdrmem_create(&xdrs, body, body_len, XDR_ENCODE);
+	ck_assert(xdr_ffv2_layout4(&xdrs, &layout));
+	xdr_destroy(&xdrs);
+
+	mc->mc_res.status = NFS4_OK;
+	mc->mc_res.resarray.resarray_len = 3;
+	mc->mc_res.resarray.resarray_val = calloc(3, sizeof(nfs_resop4));
+	ck_assert_ptr_nonnull(mc->mc_res.resarray.resarray_val);
+	nfs_resop4 *op = &mc->mc_res.resarray.resarray_val[2];
+	op->resop = OP_LAYOUTGET;
+	LAYOUTGET4res *result = &op->nfs_resop4_u.oplayoutget;
+	result->logr_status = NFS4_OK;
+	LAYOUTGET4resok *ok = &result->LAYOUTGET4res_u.logr_resok4;
+	ok->logr_layout.logr_layout_len = 1;
+	ok->logr_layout.logr_layout_val = calloc(1, sizeof(layout4));
+	ck_assert_ptr_nonnull(ok->logr_layout.logr_layout_val);
+	layout_content4 *content =
+		&ok->logr_layout.logr_layout_val[0].lo_content;
+	content->loc_type = LAYOUT4_FLEX_FILES_V2;
+	content->loc_body.loc_body_len = (u_int)body_len;
+	content->loc_body.loc_body_val = body;
+	return 0;
+}
+
+int __wrap_mds_getdeviceinfo(struct mds_session *ms __attribute__((unused)),
+			     const deviceid4 deviceid,
+			     layouttype4 layout_type __attribute__((unused)),
+			     struct ec_device *dev)
+{
+	memset(dev, 0, sizeof(*dev));
+	g_devices++;
+	snprintf(dev->ed_host, sizeof(dev->ed_host), "127.0.0.%u",
+		 (unsigned char)deviceid[0]);
+	dev->ed_port = 2049;
+	return 0;
+}
+
+int __wrap_mds_session_create(struct mds_session *ms,
+			      const char *host __attribute__((unused)))
+{
+	g_created++;
+	memset(ms->ms_sessionid, 0xB6, sizeof(ms->ms_sessionid));
+	ms->ms_slot_seqid = 1;
+	return 0;
+}
+
+void __wrap_mds_session_destroy(struct mds_session *ms __attribute__((unused)))
+{
+	g_destroyed++;
+}
+
+int __wrap_ds_chunk_read(struct mds_session *ds, const uint8_t *fh
+			 __attribute__((unused)), uint32_t fh_len
+			 __attribute__((unused)), uint64_t block_offset
+			 __attribute__((unused)), uint32_t count, uint8_t *out_data,
+			 uint32_t chunk_size, uint32_t checksum_algorithm
+			 __attribute__((unused)), uint32_t *nread,
+			 const stateid4 *stateid __attribute__((unused)),
+			 chunk_owner4 *out_owners __attribute__((unused)),
+			 chunk_guard4 *out_guards __attribute__((unused)))
+{
+	unsigned int index;
+	const char *tag = strstr(ds->ms_owner, ":ds");
+	ck_assert_ptr_nonnull(tag);
+	ck_assert_int_eq(sscanf(tag + 1, "ds%u-", &index), 1);
+	ck_assert_uint_lt(index, TEST_N);
+	g_reads++;
+	*nread = 0;
+	if (index == 0)
+		return g_terminal ? FFV2_ERR_PAYLOAD_LOST : -EIO;
+	memset(out_data, 0, (size_t)count * chunk_size);
+	*nread = count;
+	return 0;
+}
+
+int __wrap_mds_layout_return(struct mds_session *ms __attribute__((unused)),
+			     struct mds_file *mf __attribute__((unused)),
+			     const struct authunix_parms *creds
+			     __attribute__((unused)),
+			     struct ec_layout *layout __attribute__((unused)))
+{
+	g_returns++;
+	return 0;
+}
+
+static nfsstat4 run_proxy_nfs_read(bool terminal, uint32_t *data_len)
+{
+	reset_fixture(terminal);
+	rcu_register_thread();
+	ps_state_init();
+	struct reffs_proxy_mds_config cfg = { 0 };
+	cfg.id = TEST_LISTENER;
+	cfg.port = 4098;
+	cfg.mds_port = 2049;
+	cfg.mds_probe = 20490;
+	strncpy(cfg.address, "10.0.0.1", sizeof(cfg.address) - 1);
+	ck_assert_int_eq(ps_state_register(&cfg), 0);
+	ck_assert_int_eq(ps_state_set_session(TEST_LISTENER, &g_mds), 0);
+	struct ps_sb_binding binding = {
+		.psb_listener_id = TEST_LISTENER,
+		.psb_mds_fh_len = 1,
+		.psb_mds_fh = { 0xCC },
+	};
+	struct super_block sb = { .sb_proxy_binding = &binding };
+	struct inode inode = { .i_mode = S_IFREG | 0644, .i_sb = &sb };
+	sb.sb_root_inode = &inode;
+	struct compound compound = { 0 };
+	COMPOUND4args args = { 0 };
+	COMPOUND4res res = { 0 };
+	nfs_argop4 argop = { .argop = OP_READ };
+	nfs_resop4 resop = { .resop = OP_READ };
+
+	argop.nfs_argop4_u.opread.count = 4096;
+	args.argarray.argarray_len = 1;
+	args.argarray.argarray_val = &argop;
+	res.resarray.resarray_len = 1;
+	res.resarray.resarray_val = &resop;
+	compound.c_args = &args;
+	compound.c_res = &res;
+	compound.c_inode = &inode;
+	compound.c_curr_nfh.nfh_ino = 1;
+	ck_assert_uint_eq(nfs4_op_read(&compound), 0);
+	READ4res *read = &resop.nfs_resop4_u.opread;
+	nfsstat4 status = read->status;
+	*data_len = status == NFS4_OK ?
+		read->READ4res_u.resok4.data.data_len : 0;
+	if (status == NFS4_OK)
+		free(read->READ4res_u.resok4.data.data_val);
+	ck_assert_uint_eq(g_layouts, 1);
+	ck_assert_uint_eq(g_devices, TEST_N);
+	ck_assert_uint_eq(g_created, TEST_N);
+	ck_assert_uint_eq(g_destroyed, TEST_N);
+	ck_assert_uint_eq(g_returns, 1);
+	ck_assert_uint_eq(g_reads, terminal ? 1 : TEST_N);
+	ck_assert_uint_eq(g_errors, terminal ? 0 : 1);
+	ck_assert_int_eq(ps_state_set_session(TEST_LISTENER, NULL), 0);
+	ps_state_fini();
+	rcu_unregister_thread();
+	return status;
+}
+
+START_TEST(test_terminal_shard_reaches_nfs_read_result)
+{
+	uint32_t data_len;
+	ck_assert_int_eq(run_proxy_nfs_read(true, &data_len),
+			 NFS4ERR_PAYLOAD_LOST);
+	ck_assert_uint_eq(data_len, 0);
+}
+END_TEST
+
+START_TEST(test_ordinary_shard_failure_remains_reconstructable)
+{
+	uint32_t data_len;
+	ck_assert_int_eq(run_proxy_nfs_read(false, &data_len), NFS4_OK);
+	ck_assert_uint_eq(data_len, 4096);
+}
+END_TEST
+
+int main(void)
+{
+	Suite *suite = suite_create("ps_proxy_terminal_read");
+	TCase *tc = tcase_create("offline-layout");
+	tcase_add_test(tc, test_terminal_shard_reaches_nfs_read_result);
+	tcase_add_test(tc, test_ordinary_shard_failure_remains_reconstructable);
+	suite_add_tcase(suite, tc);
+	SRunner *runner = srunner_create(suite);
+	srunner_run_all(runner, CK_NORMAL);
+	int failed = srunner_ntests_failed(runner);
+	srunner_free(runner);
+	return failed ? EXIT_FAILURE : EXIT_SUCCESS;
+}
