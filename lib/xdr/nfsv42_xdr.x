@@ -3799,7 +3799,8 @@ struct CHUNK_WRITE_REPAIR4resok {
     count4          cwrr_count;
     stable_how4     cwrr_committed;
     verifier4       cwrr_writeverf;
-    nfsstat4        cwrr_status<>;
+    nfsstat4        cwrr_block_status<>;
+    chunk_owner4    cwrr_owners<>;
 };
 
 union CHUNK_WRITE_REPAIR4res switch (nfsstat4 cwrr_status) {
