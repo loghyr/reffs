@@ -535,7 +535,7 @@ int ec_chunk_write(struct ec_context *ctx, int mirror_idx,
 			return -EOVERFLOW;
 		uint64_t byte_off = block_offset * (uint64_t)chunk_sz;
 
-		if (byte_off > UINT64_MAX - (uint64_t)(wsz - 1))
+		if (byte_off > (uint64_t)INT64_MAX - (uint64_t)(wsz - 1))
 			return -EOVERFLOW;
 		ps_listener_record_shortcircuit(ctx->ctx_pls);
 		return ctx->ctx_pls->pls_sc_write_fn(em->em_fh, em->em_fh_len,
@@ -621,7 +621,8 @@ int ec_chunk_read(struct ec_context *ctx, int mirror_idx, uint64_t block_offset,
 		uint32_t bytes_read = 0;
 		int ret;
 
-		if (byte_off > UINT64_MAX - (uint64_t)(expected_bytes - 1))
+		if (byte_off > (uint64_t)INT64_MAX -
+			       (uint64_t)(expected_bytes - 1))
 			return -EOVERFLOW;
 		ps_listener_record_shortcircuit(ctx->ctx_pls);
 		ret = ctx->ctx_pls->pls_sc_read_fn(em->em_fh, em->em_fh_len,

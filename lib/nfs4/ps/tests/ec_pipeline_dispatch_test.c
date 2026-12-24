@@ -351,10 +351,11 @@ START_TEST(test_chunk_read_span_bounds_before_dispatch)
 	struct ec_context ctx = build_ctx(true, true);
 	uint8_t shard[16] = { 0 };
 	uint32_t nread = 99;
-	const uint64_t last_fitting_block = (UINT64_MAX - 9) / 10;
+	const uint64_t last_fitting_block = ((uint64_t)INT64_MAX - 9) / 10;
 
 	g_mirrors[0].em_local = true;
-	ck_assert_int_eq(ec_chunk_read(&ctx, 0, UINT64_MAX / 10, 1,
+	ck_assert_int_eq(ec_chunk_read(&ctx, 0,
+					(uint64_t)INT64_MAX / 10, 1,
 					shard, 10, 10, &nread, NULL, NULL),
 			 -EOVERFLOW);
 	ck_assert_uint_eq(nread, 0);
@@ -408,10 +409,11 @@ START_TEST(test_chunk_write_refuses_unrepresentable_local_span)
 {
 	struct ec_context ctx = build_ctx(true, true);
 	uint8_t payload[16] = { 0 };
-	const uint64_t last_fitting_block = (UINT64_MAX - 9) / 10;
+	const uint64_t last_fitting_block = ((uint64_t)INT64_MAX - 9) / 10;
 
 	g_mirrors[0].em_local = true;
-	ck_assert_int_eq(ec_chunk_write(&ctx, 0, UINT64_MAX / 10,
+	ck_assert_int_eq(ec_chunk_write(&ctx, 0,
+					  (uint64_t)INT64_MAX / 10,
 					 10, payload, 10, 1, 0, NULL),
 			 -EOVERFLOW);
 	ck_assert_uint_eq(g_sc_write_calls, 0);
