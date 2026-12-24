@@ -2165,8 +2165,13 @@ int ec_read_encoding_with_file(struct mds_session *ms, struct mds_file *mf,
 	struct ec_context ctx;
 	int ret;
 	/* Count only bits in the valid range [0, k+m). */
-	uint64_t valid_mask = (k + m < 64) ? (1ULL << (k + m)) - 1 : ~0ULL;
-	int nskip = __builtin_popcountll(skip_ds_mask & valid_mask);
+	uint64_t valid_mask;
+	int nskip;
+
+	if (k < 1 || m < 0 || m >= 255 || k > 255 - m)
+		return -EINVAL;
+	valid_mask = (k + m < 64) ? (1ULL << (k + m)) - 1 : ~0ULL;
+	nskip = __builtin_popcountll(skip_ds_mask & valid_mask);
 
 	if (!mf) {
 		ec_log("ec_read_with_file: NULL mds_file\n");
