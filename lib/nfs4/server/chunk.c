@@ -154,6 +154,72 @@ static nfsstat4 chunk_write_response_preflight(struct compound *compound,
 	return NFS4_OK;
 }
 
+/* FINALIZE/COMMIT have one fixed-width status per owner; ROLLBACK has only
+ * a verifier.  Measure the complete successful reply before transitioning
+ * any chunk state. */
+static nfsstat4 chunk_lifecycle_response_preflight(struct compound *compound,
+						  nfs_opnum4 op,
+						  uint32_t nowners)
+{
+	COMPOUND4res trial;
+	nfs_resop4 *slots;
+	nfsstat4 *statuses = NULL;
+	uint32_t count;
+	u_long encoded_size;
+
+	if (!compound->c_session)
+		return NFS4_OK;
+	if (!compound->c_res || !compound->c_res->resarray.resarray_val ||
+	    compound->c_curr_op >= compound->c_res->resarray.resarray_len)
+		return NFS4ERR_SERVERFAULT;
+	if (op != OP_CHUNK_FINALIZE && op != OP_CHUNK_COMMIT &&
+	    op != OP_CHUNK_ROLLBACK)
+		return NFS4ERR_SERVERFAULT;
+
+	count = compound->c_curr_op + 1;
+	slots = calloc(count, sizeof(*slots));
+	if (!slots)
+		return NFS4ERR_DELAY;
+	memcpy(slots, compound->c_res->resarray.resarray_val,
+	       count * sizeof(*slots));
+	trial = *compound->c_res;
+	trial.status = NFS4_OK;
+	trial.resarray.resarray_len = count;
+	trial.resarray.resarray_val = slots;
+	memset(&slots[count - 1], 0, sizeof(*slots));
+	slots[count - 1].resop = op;
+
+	if (op != OP_CHUNK_ROLLBACK) {
+		statuses = calloc(nowners, sizeof(*statuses));
+		if (!statuses) {
+			free(slots);
+			return NFS4ERR_DELAY;
+		}
+		if (op == OP_CHUNK_FINALIZE) {
+			CHUNK_FINALIZE4resok *ok =
+				&slots[count - 1].nfs_resop4_u.opchunk_finalize
+					 .CHUNK_FINALIZE4res_u.cfr_resok4;
+			ok->cfr_status.cfr_status_len = nowners;
+			ok->cfr_status.cfr_status_val = statuses;
+		} else {
+			CHUNK_COMMIT4resok *ok =
+				&slots[count - 1].nfs_resop4_u.opchunk_commit
+					 .CHUNK_COMMIT4res_u.ccr_resok4;
+			ok->ccr_status.ccr_status_len = nowners;
+			ok->ccr_status.ccr_status_val = statuses;
+		}
+	}
+
+	encoded_size = xdr_sizeof((xdrproc_t)xdr_COMPOUND4res, &trial);
+	free(statuses);
+	free(slots);
+	if (encoded_size == 0)
+		return NFS4ERR_SERVERFAULT;
+	if (encoded_size > compound->c_session->ns_maxresponsesize)
+		return NFS4ERR_TOOSMALL;
+	return NFS4_OK;
+}
+
 /*
  * Reject client-supplied cg_client_id sentinels.  Per draft-haynes-
  * nfsv4-flexfiles-v2 sec-chunk_guard_none and sec-chunk_guard_mds,
@@ -1494,6 +1560,14 @@ uint32_t nfs4_op_chunk_finalize(struct compound *compound)
 	 * The cfa_chunks array lists the chunk_owner4 entries to finalize.
 	 */
 	uint32_t nowners = args->cfa_chunks.cfa_chunks_len;
+	nfsstat4 size_err = chunk_lifecycle_response_preflight(
+		compound, OP_CHUNK_FINALIZE, nowners);
+
+	if (size_err != NFS4_OK) {
+		pthread_mutex_unlock(&compound->c_inode->i_attr_mutex);
+		*status = size_err;
+		return 0;
+	}
 
 	resok->cfr_status.cfr_status_val = calloc(nowners, sizeof(nfsstat4));
 	if (!resok->cfr_status.cfr_status_val) {
@@ -1639,6 +1713,14 @@ uint32_t nfs4_op_chunk_commit(struct compound *compound)
 	}
 
 	uint32_t nowners = args->cca_chunks.cca_chunks_len;
+	nfsstat4 size_err = chunk_lifecycle_response_preflight(
+		compound, OP_CHUNK_COMMIT, nowners);
+
+	if (size_err != NFS4_OK) {
+		pthread_mutex_unlock(&compound->c_inode->i_attr_mutex);
+		*status = size_err;
+		return 0;
+	}
 
 	resok->ccr_status.ccr_status_val = calloc(nowners, sizeof(nfsstat4));
 	if (!resok->ccr_status.ccr_status_val) {
@@ -2395,6 +2477,14 @@ uint32_t nfs4_op_chunk_rollback(struct compound *compound)
 			*status = NFS4ERR_CHUNK_LOCKED;
 			return 0;
 		}
+	}
+	nfsstat4 size_err = chunk_lifecycle_response_preflight(
+		compound, OP_CHUNK_ROLLBACK, nowners);
+
+	if (size_err != NFS4_OK) {
+		pthread_mutex_unlock(&compound->c_inode->i_attr_mutex);
+		*status = size_err;
+		return 0;
 	}
 
 	for (uint32_t i = 0; i < nowners; i++) {
