@@ -107,9 +107,19 @@ int posix_data_db_alloc(struct data_block *db, struct inode *inode,
 	}
 
 	if (buffer && size > 0) {
-		if (pwrite(priv->pd_fd, buffer, size, offset) !=
-		    (ssize_t)size) {
-			int saved_errno = errno;
+		size_t done = 0;
+
+		while (done < size) {
+			ssize_t n = pwrite(priv->pd_fd, buffer + done,
+					   size - done, offset + (off_t)done);
+
+			if (n > 0) {
+				done += (size_t)n;
+				continue;
+			}
+			if (n < 0 && errno == EINTR)
+				continue;
+			int saved_errno = n == 0 ? EIO : errno;
 
 			LOG("Initial write to %s failed: %s", path,
 			    strerror(saved_errno));
