@@ -50,8 +50,10 @@
 #include "reffs/settings.h"
 #include "ec_client.h"
 #include "ec_pipeline_internal.h"
+#include "ffv2_status.h"
 #include "nfs4/chunk_checksum.h"
 #include "ps_state.h"
+#include "reffs/ec.h"
 
 /* ------------------------------------------------------------------ */
 /* Strong override of mds_compound_send_with_auth.                     */
@@ -71,6 +73,8 @@
 
 static int g_rpc_send_calls;
 static int g_mock_read_status = -1;
+static int g_mock_read_op_status = -1;
+static int g_mock_compound_status = -1;
 static bool g_mock_read_nonzero_hole;
 
 int mds_compound_send_with_auth(struct mds_compound *mc,
@@ -79,7 +83,11 @@ int mds_compound_send_with_auth(struct mds_compound *mc,
 				__attribute__((unused)))
 {
 	g_rpc_send_calls++;
-	if (g_mock_read_status >= 0) {
+	if (g_mock_compound_status >= 0) {
+		mc->mc_res.status = (nfsstat4)g_mock_compound_status;
+		return -EREMOTEIO;
+	}
+	if (g_mock_read_status >= 0 || g_mock_read_op_status >= 0) {
 		mc->mc_res.resarray.resarray_len = 3;
 		mc->mc_res.resarray.resarray_val =
 			calloc(3, sizeof(nfs_resop4));
@@ -88,6 +96,11 @@ int mds_compound_send_with_auth(struct mds_compound *mc,
 		ops[0].resop = OP_SEQUENCE;
 		ops[1].resop = OP_PUTFH;
 		ops[2].resop = OP_CHUNK_READ;
+		if (g_mock_read_op_status >= 0) {
+			ops[2].nfs_resop4_u.opchunk_read.crr_status =
+				(nfsstat4)g_mock_read_op_status;
+			return 0;
+		}
 		CHUNK_READ4resok *ok =
 			&ops[2].nfs_resop4_u.opchunk_read.CHUNK_READ4res_u.crr_resok4;
 		ok->crr_chunks.crr_chunks_len = 1;
@@ -95,6 +108,8 @@ int mds_compound_send_with_auth(struct mds_compound *mc,
 		ck_assert_ptr_nonnull(ok->crr_chunks.crr_chunks_val);
 		read_chunk4 *chunk = ok->crr_chunks.crr_chunks_val;
 		chunk->cr_status = (nfsstat4)g_mock_read_status;
+		if (chunk->cr_status == NFS4ERR_PAYLOAD_LOST)
+			return 0; /* terminal entry carries no payload */
 		chunk->cr_effective_len = 16;
 		chunk->cr_chunk.cr_chunk_len = 16;
 		chunk->cr_chunk.cr_chunk_val = calloc(1, 16);
@@ -247,6 +262,8 @@ static void dispatch_setup(void)
 	g_sc_write_calls = 0;
 	g_sc_read_calls = 0;
 	g_mock_read_status = -1;
+	g_mock_read_op_status = -1;
+	g_mock_compound_status = -1;
 	g_mock_read_nonzero_hole = false;
 }
 
@@ -345,6 +362,52 @@ START_TEST(test_dispatch_local_mirror_writes_via_stub)
 }
 END_TEST
 
+/* A terminal shard stops the stripe before parity can hide the loss. */
+START_TEST(test_stripe_read_stops_on_terminal_payload)
+{
+	struct ec_context ctx = build_ctx(false, false);
+	struct mds_file mf = { 0 };
+	uint8_t output[16];
+
+	ctx.ctx_k = 1;
+	ctx.ctx_m = 1;
+	ctx.ctx_layout.el_chunk_size = sizeof(output);
+	ctx.ctx_encoding = ec_rs_create(1, 1);
+	ck_assert_ptr_nonnull(ctx.ctx_encoding);
+	g_mock_read_status = NFS4ERR_PAYLOAD_LOST;
+	memset(output, 0xa5, sizeof(output));
+
+	ck_assert_int_eq(ec_read_stripe_with_file(
+		NULL, &mf, 0, output, sizeof(output), 1, 1,
+		EC_ENCODING_RS, LAYOUT4_FLEX_FILES_V2, sizeof(output),
+		NULL, NULL, &ctx), FFV2_ERR_PAYLOAD_LOST);
+	ck_assert_uint_eq(g_rpc_send_calls, 1);
+	ck_assert_uint_eq(output[0], 0xa5);
+	ck_assert(!ctx.ctx_read_owners_valid);
+	ec_encoding_destroy(ctx.ctx_encoding);
+}
+END_TEST
+
+START_TEST(test_proxy_operation_status_preserves_terminal_payload)
+{
+	ck_assert_int_eq(ffv2_proxy_error_status(FFV2_ERR_PAYLOAD_LOST,
+						     OP_READ),
+			 NFS4ERR_PAYLOAD_LOST);
+	ck_assert_int_eq(ffv2_proxy_error_status(FFV2_ERR_PAYLOAD_LOST,
+						     OP_WRITE),
+			 NFS4ERR_PAYLOAD_LOST);
+	ck_assert_int_eq(ffv2_proxy_error_status(FFV2_ERR_PAYLOAD_LOST,
+						     OP_COMMIT),
+			 NFS4ERR_PAYLOAD_LOST);
+	ck_assert_int_eq(ffv2_proxy_error_status(-EIO, OP_READ), NFS4ERR_IO);
+	ck_assert(nfs4_error_valid_for_op(OP_READ, NFS4ERR_PAYLOAD_LOST));
+	ck_assert(nfs4_error_valid_for_op(OP_WRITE, NFS4ERR_PAYLOAD_LOST));
+	ck_assert(nfs4_error_valid_for_op(OP_COMMIT, NFS4ERR_PAYLOAD_LOST));
+	ck_assert(nfs4_error_valid_for_op(OP_CHUNK_READ,
+					    NFS4ERR_PAYLOAD_LOST));
+}
+END_TEST
+
 /* An EMPTY entry is a full zero chunk; error entries are not shards. */
 START_TEST(test_rpc_read_per_chunk_status)
 {
@@ -373,7 +436,33 @@ START_TEST(test_rpc_read_per_chunk_status)
 	g_mock_read_status = NFS4ERR_PAYLOAD_LOST;
 	ck_assert_int_eq(ds_chunk_read(&ds, fh, sizeof(fh), 0, 1, data,
 				    sizeof(data), CHECKSUM_ALG_CRC32,
-				    &nread, NULL, NULL, NULL), -EIO);
+				    &nread, NULL, NULL, NULL),
+			 FFV2_ERR_PAYLOAD_LOST);
+	ck_assert_uint_eq(nread, 0);
+	ck_assert_uint_eq(data[0], 0xa5);
+
+	g_mock_read_status = -1;
+	g_mock_read_op_status = NFS4ERR_PAYLOAD_LOST;
+	ck_assert_int_eq(ds_chunk_read(&ds, fh, sizeof(fh), 0, 1, data,
+				    sizeof(data), CHECKSUM_ALG_CRC32,
+				    &nread, NULL, NULL, NULL),
+			 FFV2_ERR_PAYLOAD_LOST);
+	ck_assert_uint_eq(nread, 0);
+
+	g_mock_read_op_status = -1;
+	g_mock_compound_status = NFS4ERR_PAYLOAD_LOST;
+	ck_assert_int_eq(ds_chunk_read(&ds, fh, sizeof(fh), 0, 1, data,
+				    sizeof(data), CHECKSUM_ALG_CRC32,
+				    &nread, NULL, NULL, NULL),
+			 FFV2_ERR_PAYLOAD_LOST);
+	ck_assert_uint_eq(nread, 0);
+
+	g_mock_compound_status = -1;
+	g_mock_read_status = NFS4ERR_PAYLOAD_LOST;
+	struct ec_context ctx = build_ctx(false, false);
+	ck_assert_int_eq(ec_chunk_read(&ctx, 1, TEST_BLOCK_OFFSET, 1,
+				    data, sizeof(data), &nread, NULL, NULL),
+			 FFV2_ERR_PAYLOAD_LOST);
 	ck_assert_uint_eq(nread, 0);
 
 	g_mock_read_status = NFS4ERR_NOENT;
@@ -573,6 +662,8 @@ static Suite *ec_pipeline_dispatch_suite(void)
 	tcase_add_test(tc, test_dispatch_null_sc_fn_skips_stub);
 	tcase_add_test(tc, test_dispatch_read_path_mirrors_write);
 	tcase_add_test(tc, test_rpc_read_per_chunk_status);
+	tcase_add_test(tc, test_stripe_read_stops_on_terminal_payload);
+	tcase_add_test(tc, test_proxy_operation_status_preserves_terminal_payload);
 	suite_add_tcase(s, tc);
 	return s;
 }

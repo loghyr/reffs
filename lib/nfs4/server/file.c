@@ -50,6 +50,7 @@
 #include "ps_sb.h"
 #include "ps_security.h"
 #include "ps_state.h"
+#include "ffv2_status.h"
 
 /* Maximum bytes we'll service in a single READ or WRITE. */
 #define NFS4_MAX_RW_SIZE (1u << 20) /* 1 MiB */
@@ -1764,7 +1765,7 @@ uint32_t nfs4_op_read(struct compound *compound)
 			req_count, &compound->c_ap, &reply);
 		ps_listener_session_release(binding->psb_listener_id);
 		if (fret < 0) {
-			*status = errno_to_nfs4(fret, OP_READ);
+			*status = ffv2_proxy_error_status(fret, OP_READ);
 			goto out;
 		}
 
@@ -2272,7 +2273,7 @@ uint32_t nfs4_op_write(struct compound *compound)
 			&compound->c_ap, &wreply);
 		ps_listener_session_release(binding->psb_listener_id);
 		if (fret < 0) {
-			*status = errno_to_nfs4(fret, OP_WRITE);
+			*status = ffv2_proxy_error_status(fret, OP_WRITE);
 			goto out;
 		}
 
@@ -2592,7 +2593,7 @@ uint32_t nfs4_op_commit(struct compound *compound)
 						&creply);
 		ps_listener_session_release(binding->psb_listener_id);
 		if (fret < 0) {
-			*status = errno_to_nfs4(fret, OP_COMMIT);
+			*status = ffv2_proxy_error_status(fret, OP_COMMIT);
 			goto out;
 		}
 

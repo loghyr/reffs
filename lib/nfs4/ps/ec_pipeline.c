@@ -34,6 +34,7 @@
 
 #include "nfsv42_xdr.h"
 #include "ec_client.h"
+#include "ffv2_status.h"
 #include "ps_local_addr.h"
 #include "ps_state.h"
 #include "reffs/ec.h"
@@ -1883,6 +1884,8 @@ retry_stripe_read: {
 				capture_arg,
 				capture_arg ? &guard_capture : NULL);
 			present[i] = (ret == 0 && nread == nblk);
+			if (ret == FFV2_ERR_PAYLOAD_LOST)
+				goto out_shards;
 
 			if (capture_arg && ret == 0) {
 				ctx.ctx_read_owners[i] = owner_capture;
@@ -2175,6 +2178,8 @@ retry_stripe_read:
 				ec_log("ec_read: stripe %zu shard[%d] CHUNK_READ rsz=%u nblk=%u rd_chunk_sz=%u ret=%d nread=%u present=%d\n",
 				       s, i, rsz, nblk, rd_chunk_sz, ret, nread,
 				       (int)present[i]);
+				if (ret == FFV2_ERR_PAYLOAD_LOST)
+					break;
 			} else {
 				ret = ds_read(&ctx.ctx_conns[i], em->em_fh,
 					      em->em_fh_len, s * ds_stride,
@@ -2188,6 +2193,8 @@ retry_stripe_read:
 			if (!present[i])
 				ec_report_ds_error(&ctx, i, err_opnum);
 		}
+		if (ret == FFV2_ERR_PAYLOAD_LOST)
+			break;
 
 		/* RS-decode to reconstruct any missing shards. */
 		ret = ctx.ctx_encoding->ec_decode(ctx.ctx_encoding, shards,
@@ -2787,8 +2794,12 @@ int ec_repair_encoding(struct mds_session *ms, const char *path, int k, int m,
 					    nblk, shards[i], rd_chunk_sz,
 					    &nread, NULL, NULL);
 			present[i] = (ret == 0 && nread == nblk);
+			if (ret == FFV2_ERR_PAYLOAD_LOST)
+				break;
 			ret = 0;
 		}
+		if (ret == FFV2_ERR_PAYLOAD_LOST)
+			break;
 		stats.total_read_ns += repair_now_ns() - t_read;
 
 		uint64_t t_dec = repair_now_ns();
