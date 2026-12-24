@@ -2633,6 +2633,13 @@ uint32_t chunk_rollback_for_client(uint64_t writer_clientid,
  * MDS-side counter that the OP_CHUNK_REPAIRED handler bumps when a
 	 * client tells the MDS the repair landed.
  */
+static void chunk_repair_status_discard(CHUNK_WRITE_REPAIR4resok *resok)
+{
+	free(resok->cwrr_status.cwrr_status_val);
+	resok->cwrr_status.cwrr_status_val = NULL;
+	resok->cwrr_status.cwrr_status_len = 0;
+}
+
 uint32_t nfs4_op_chunk_write_repair(struct compound *compound)
 {
 	CHUNK_WRITE_REPAIR4args *args =
@@ -2722,7 +2729,6 @@ uint32_t nfs4_op_chunk_write_repair(struct compound *compound)
 			return 0;
 		}
 	}
-
 	/*
 	 * Per-file algorithm consistency -- same rule as CHUNK_WRITE:
 	 * the first write on a file establishes the checksum algorithm;
@@ -2730,18 +2736,30 @@ uint32_t nfs4_op_chunk_write_repair(struct compound *compound)
 	 * incoming repair-write with a different algorithm is a wire-
 	 * level inconsistency and gets NFS4ERR_INVAL.
 	 */
-	if (nchecksums > 0) {
-		if (cs->cs_checksum_algorithm == 0) {
-			cs->cs_checksum_algorithm = wire_algo;
-			cs->cs_dirty = true;
-		} else if (cs->cs_checksum_algorithm != wire_algo) {
+	if (nchecksums > 0 && cs->cs_checksum_algorithm != 0 &&
+	    cs->cs_checksum_algorithm != wire_algo) {
 			TRACE("CHUNK_WRITE_REPAIR: per-file algorithm mismatch "
 			      "(file=%u wire=%u)",
 			      cs->cs_checksum_algorithm, wire_algo);
 			pthread_mutex_unlock(&compound->c_inode->i_attr_mutex);
 			*status = NFS4ERR_INVAL;
 			return 0;
-		}
+	}
+	if (chunk_store_reserve(cs, args->cwra_offset + nchunks - 1) != 0) {
+		pthread_mutex_unlock(&compound->c_inode->i_attr_mutex);
+		*status = NFS4ERR_DELAY;
+		return 0;
+	}
+	resok->cwrr_status.cwrr_status_val = calloc(nchunks, sizeof(nfsstat4));
+	if (!resok->cwrr_status.cwrr_status_val) {
+		pthread_mutex_unlock(&compound->c_inode->i_attr_mutex);
+		*status = NFS4ERR_DELAY;
+		return 0;
+	}
+	resok->cwrr_status.cwrr_status_len = nchunks;
+	if (nchecksums > 0 && cs->cs_checksum_algorithm == 0) {
+		cs->cs_checksum_algorithm = wire_algo;
+		cs->cs_dirty = true;
 	}
 
 	if (cs->cs_chunk_size == 0)
@@ -2759,6 +2777,7 @@ uint32_t nfs4_op_chunk_write_repair(struct compound *compound)
 			args->cwra_chunks.cwra_chunks_len,
 			(off_t)args->cwra_offset * chunk_size);
 		if (!compound->c_inode->i_db) {
+			chunk_repair_status_discard(resok);
 			pthread_rwlock_unlock(&compound->c_inode->i_db_rwlock);
 			pthread_mutex_unlock(&compound->c_inode->i_attr_mutex);
 			*status = NFS4ERR_NOSPC;
@@ -2772,6 +2791,7 @@ uint32_t nfs4_op_chunk_write_repair(struct compound *compound)
 					 (off_t)args->cwra_offset * chunk_size);
 
 		if (wret != (ssize_t)args->cwra_chunks.cwra_chunks_len) {
+			chunk_repair_status_discard(resok);
 			pthread_rwlock_unlock(&compound->c_inode->i_db_rwlock);
 			pthread_mutex_unlock(&compound->c_inode->i_attr_mutex);
 			*status = NFS4ERR_IO;
@@ -2857,6 +2877,7 @@ uint32_t nfs4_op_chunk_write_repair(struct compound *compound)
 		}
 
 		if (chunk_store_write(cs, args->cwra_offset + i, &blk) < 0) {
+			chunk_repair_status_discard(resok);
 			pthread_mutex_unlock(&compound->c_inode->i_attr_mutex);
 			*status = NFS4ERR_DELAY;
 			return 0;
@@ -2869,13 +2890,6 @@ uint32_t nfs4_op_chunk_write_repair(struct compound *compound)
 	resok->cwrr_committed = (args->cwra_stable == FILE_SYNC4) ? FILE_SYNC4 :
 								    UNSTABLE4;
 	chunk_write_verf(compound->c_server_state, resok->cwrr_writeverf);
-
-	resok->cwrr_status.cwrr_status_val = calloc(nchunks, sizeof(nfsstat4));
-	if (!resok->cwrr_status.cwrr_status_val) {
-		*status = NFS4ERR_DELAY;
-		return 0;
-	}
-	resok->cwrr_status.cwrr_status_len = nchunks;
 
 	return 0;
 }
