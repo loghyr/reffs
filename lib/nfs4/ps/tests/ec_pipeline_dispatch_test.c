@@ -410,6 +410,30 @@ START_TEST(test_v2_chunk_io_uses_paired_data_token)
 }
 END_TEST
 
+START_TEST(test_v2_file_info_stateid_matches_selected_coupling)
+{
+	stateid4 stateid = { 0 };
+
+	ck_assert(ec_v2_data_stateid_matches_coupling(&stateid, false));
+	ck_assert(!ec_v2_data_stateid_matches_coupling(&stateid, true));
+	ck_assert(!ec_v2_data_stateid_matches_coupling(NULL, false));
+	ck_assert(!ec_v2_data_stateid_matches_coupling(NULL, true));
+
+	stateid.seqid = 1;
+	ck_assert(!ec_v2_data_stateid_matches_coupling(&stateid, false));
+	ck_assert(!ec_v2_data_stateid_matches_coupling(&stateid, true));
+	stateid.other[0] = 0x56;
+	ck_assert(!ec_v2_data_stateid_matches_coupling(&stateid, false));
+	ck_assert(ec_v2_data_stateid_matches_coupling(&stateid, true));
+
+	stateid.seqid = 0;
+	ck_assert(ec_v2_data_stateid_matches_coupling(&stateid, true));
+	memset(stateid.other, 0xff, sizeof(stateid.other));
+	ck_assert(!ec_v2_data_stateid_matches_coupling(&stateid, true));
+	ck_assert(!ec_v2_data_stateid_matches_coupling(&stateid, false));
+}
+END_TEST
+
 START_TEST(test_v2_tight_io_refuses_missing_data_token)
 {
 	struct ec_context ctx = build_ctx(true, true);
@@ -805,6 +829,7 @@ static Suite *ec_pipeline_dispatch_suite(void)
 	tcase_add_checked_fixture(tc, dispatch_setup, dispatch_teardown);
 	tcase_add_test(tc, test_dispatch_local_mirror_writes_via_stub);
 	tcase_add_test(tc, test_v2_chunk_io_uses_paired_data_token);
+	tcase_add_test(tc, test_v2_file_info_stateid_matches_selected_coupling);
 	tcase_add_test(tc, test_v2_tight_io_refuses_missing_data_token);
 	tcase_add_test(tc, test_v1_tight_io_keeps_common_stateid);
 	tcase_add_test(tc, test_dispatch_remote_mirror_skips_stub);

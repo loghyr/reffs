@@ -91,6 +91,10 @@ struct ec_context {
 	bool ctx_read_owners_valid;
 };
 
+/* Validate the file-info stateid for the selected v2 coupling tuple. */
+bool ec_v2_data_stateid_matches_coupling(const stateid4 *stateid,
+					 bool trusted_stateid);
+
 /*
  * Per-mirror CHUNK_WRITE.  Short-circuit dispatch lives
  * at the top of this function (em_local && ctx_pls &&
