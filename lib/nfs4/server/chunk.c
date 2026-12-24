@@ -727,7 +727,7 @@ uint32_t nfs4_op_chunk_write(struct compound *compound)
 					 args->cwa_chunks.cwa_chunks_val,
 					 args->cwa_chunks.cwa_chunks_len,
 					 (off_t)args->cwa_offset * chunk_size);
-		if (wret < 0) {
+		if (wret != (ssize_t)args->cwa_chunks.cwa_chunks_len) {
 			pthread_rwlock_unlock(&compound->c_inode->i_db_rwlock);
 			pthread_mutex_unlock(&compound->c_inode->i_attr_mutex);
 			*status = NFS4ERR_IO;
