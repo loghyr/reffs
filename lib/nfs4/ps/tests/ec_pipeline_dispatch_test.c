@@ -332,6 +332,20 @@ static uint64_t pls_counter(void)
 				    memory_order_relaxed);
 }
 
+START_TEST(test_local_read_refuses_unrepresentable_byte_offset)
+{
+	struct ec_context ctx = build_ctx(true, true);
+	uint8_t shard[16] = { 0 };
+	uint32_t nread = 0;
+
+	g_mirrors[0].em_local = true;
+	ck_assert_int_eq(ec_chunk_read(&ctx, 0, UINT64_MAX, 1, shard,
+					16, 16, &nread, NULL, NULL), -EOVERFLOW);
+	ck_assert_uint_eq(g_sc_read_calls, 0);
+	ck_assert_uint_eq(pls_counter(), 0);
+}
+END_TEST
+
 /* ------------------------------------------------------------------ */
 /* Tests                                                               */
 /* ------------------------------------------------------------------ */
@@ -828,6 +842,7 @@ static Suite *ec_pipeline_dispatch_suite(void)
 
 	tcase_add_checked_fixture(tc, dispatch_setup, dispatch_teardown);
 	tcase_add_test(tc, test_dispatch_local_mirror_writes_via_stub);
+	tcase_add_test(tc, test_local_read_refuses_unrepresentable_byte_offset);
 	tcase_add_test(tc, test_v2_chunk_io_uses_paired_data_token);
 	tcase_add_test(tc, test_v2_file_info_stateid_matches_selected_coupling);
 	tcase_add_test(tc, test_v2_tight_io_refuses_missing_data_token);
