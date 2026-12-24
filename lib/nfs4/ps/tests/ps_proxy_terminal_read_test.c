@@ -53,6 +53,7 @@ enum layout_variant {
 	LAYOUT_MISSING_FILE_INFO,
 	LAYOUT_MULTIPLE_FILE_INFO,
 	LAYOUT_PASSTHROUGH,
+	LAYOUT_REPLICATED,
 };
 
 static struct mds_session g_mds;
@@ -70,6 +71,9 @@ static unsigned int g_passthrough_stages[PASSTHROUGH_K];
 static unsigned int g_writes;
 static unsigned int g_finalizes;
 static unsigned int g_commits;
+static uint8_t g_mirror_blocks[PASSTHROUGH_K][2][4096];
+static unsigned int g_mirror_stages[PASSTHROUGH_K][2];
+static bool g_mirror_fail_read;
 
 static void reset_fixture(bool terminal, enum layout_variant variant)
 {
@@ -84,6 +88,12 @@ static void reset_fixture(bool terminal, enum layout_variant variant)
 	memset(g_passthrough_stages, 0, sizeof(g_passthrough_stages));
 	memset(g_passthrough_blocks[0], 0x3A, 4096);
 	memset(g_passthrough_blocks[1], 0xC7, 4096);
+	for (size_t i = 0; i < PASSTHROUGH_K; i++) {
+		memset(g_mirror_blocks[i][0], 0x3A, 4096);
+		memset(g_mirror_blocks[i][1], 0xC7, 4096);
+	}
+	memset(g_mirror_stages, 0, sizeof(g_mirror_stages));
+	g_mirror_fail_read = false;
 }
 
 /* mds_layout_get itself remains real; supply its successful wire body. */
@@ -118,8 +128,10 @@ int mds_compound_send_with_auth(struct mds_compound *mc,
 	ffv2_file_info4 infos[TEST_N] = { 0 };
 	ffv2_file_info4 extra_infos[2] = { 0 };
 	char handles[TEST_N];
-	int k = variant == LAYOUT_PASSTHROUGH ? PASSTHROUGH_K : TEST_K;
-	int m = variant == LAYOUT_PASSTHROUGH ? 0 : TEST_M;
+	bool simple = variant == LAYOUT_PASSTHROUGH ||
+		variant == LAYOUT_REPLICATED;
+	int k = simple ? PASSTHROUGH_K : TEST_K;
+	int m = simple ? 0 : TEST_M;
 	int n = k + m;
 
 	layout.ffv2l_mirrors.ffv2l_mirrors_len =
@@ -129,12 +141,18 @@ int mds_compound_send_with_auth(struct mds_compound *mc,
 		variant == LAYOUT_WRONG_ENCODING ?
 		FFV2_ENCODING_MOJETTE_SYSTEMATIC :
 		variant == LAYOUT_PASSTHROUGH ?
-		FFV2_ENCODING_PASSTHROUGH : FFV2_ENCODING_RS_VANDERMONDE;
+		FFV2_ENCODING_PASSTHROUGH :
+		variant == LAYOUT_REPLICATED ?
+		FFV2_ENCODING_REPLICATED : FFV2_ENCODING_RS_VANDERMONDE;
 	ffv2_data_protection4 *protection =
 		variant == LAYOUT_PASSTHROUGH ?
 		&mirror->ffv2m_encoding_type_data
 			.ffv2_encoding_type_data4_u
 			.ffv2etd_passthrough_protection :
+		variant == LAYOUT_REPLICATED ?
+		&mirror->ffv2m_encoding_type_data
+			.ffv2_encoding_type_data4_u
+			.ffv2etd_replicated_protection :
 		&mirror->ffv2m_encoding_type_data
 			.ffv2_encoding_type_data4_u.ffv2etd_protection;
 	protection->ffv2dp_data =
@@ -264,7 +282,8 @@ static unsigned int ds_index(const struct mds_session *ds)
 
 	ck_assert_ptr_nonnull(tag);
 	ck_assert_int_eq(sscanf(tag + 1, "ds%u-", &index), 1);
-	ck_assert_uint_lt(index, g_variant == LAYOUT_PASSTHROUGH ?
+	ck_assert_uint_lt(index, g_variant == LAYOUT_PASSTHROUGH ||
+			  g_variant == LAYOUT_REPLICATED ?
 			  PASSTHROUGH_K : TEST_N);
 	return index;
 }
@@ -279,18 +298,30 @@ int __wrap_ds_chunk_write(struct mds_session *ds,
 			  uint32_t layout_client_id,
 			  uint32_t checksum_algorithm __attribute__((unused)),
 			  const stateid4 *stateid __attribute__((unused)),
-			  const chunk_guard4 *guard __attribute__((unused)))
+			  const chunk_guard4 *guard)
 {
 	unsigned int index = ds_index(ds);
 
-	ck_assert_int_eq(g_variant, LAYOUT_PASSTHROUGH);
-	ck_assert(block_offset == 0);
+	ck_assert(g_variant == LAYOUT_PASSTHROUGH ||
+		  g_variant == LAYOUT_REPLICATED);
+	ck_assert(block_offset < (g_variant == LAYOUT_REPLICATED ? 2 : 1));
 	ck_assert_uint_eq(chunk_size, 4096);
 	ck_assert_uint_eq(data_len, 4096);
 	ck_assert_uint_eq(layout_client_id, 42);
-	ck_assert_uint_eq(g_passthrough_stages[index], 0);
-	memcpy(g_passthrough_blocks[index], data, data_len);
-	g_passthrough_stages[index] = 1;
+	if (g_variant == LAYOUT_REPLICATED) {
+		if (g_reads) {
+			ck_assert_ptr_nonnull(guard);
+			ck_assert_uint_eq(guard->cg_gen_id, 7);
+			ck_assert_uint_eq(guard->cg_client_id, 42);
+		}
+		ck_assert_uint_eq(g_mirror_stages[index][block_offset], 0);
+		memcpy(g_mirror_blocks[index][block_offset], data, data_len);
+		g_mirror_stages[index][block_offset] = 1;
+	} else {
+		ck_assert_uint_eq(g_passthrough_stages[index], 0);
+		memcpy(g_passthrough_blocks[index], data, data_len);
+		g_passthrough_stages[index] = 1;
+	}
 	g_writes++;
 	return 0;
 }
@@ -305,13 +336,21 @@ int __wrap_ds_chunk_finalize(struct mds_session *ds,
 {
 	unsigned int index = ds_index(ds);
 
-	ck_assert_int_eq(g_variant, LAYOUT_PASSTHROUGH);
-	ck_assert(block_offset == 0);
+	ck_assert(g_variant == LAYOUT_PASSTHROUGH ||
+		  g_variant == LAYOUT_REPLICATED);
+	ck_assert(block_offset < (g_variant == LAYOUT_REPLICATED ? 2 : 1));
 	ck_assert_uint_eq(count, 1);
 	ck_assert_uint_eq(layout_client_id, 42);
-	ck_assert_uint_eq(g_writes, PASSTHROUGH_K);
-	ck_assert_uint_eq(g_passthrough_stages[index], 1);
-	g_passthrough_stages[index] = 2;
+	if (g_variant == LAYOUT_REPLICATED) {
+		ck_assert_uint_ge(g_mirror_stages[0][block_offset], 1);
+		ck_assert_uint_ge(g_mirror_stages[1][block_offset], 1);
+		ck_assert_uint_eq(g_mirror_stages[index][block_offset], 1);
+		g_mirror_stages[index][block_offset] = 2;
+	} else {
+		ck_assert_uint_eq(g_writes, PASSTHROUGH_K);
+		ck_assert_uint_eq(g_passthrough_stages[index], 1);
+		g_passthrough_stages[index] = 2;
+	}
 	g_finalizes++;
 	return 0;
 }
@@ -327,29 +366,37 @@ int __wrap_ds_chunk_commit(struct mds_session *ds,
 {
 	unsigned int index = ds_index(ds);
 
-	ck_assert_int_eq(g_variant, LAYOUT_PASSTHROUGH);
-	ck_assert(block_offset == 0);
+	ck_assert(g_variant == LAYOUT_PASSTHROUGH ||
+		  g_variant == LAYOUT_REPLICATED);
+	ck_assert(block_offset < (g_variant == LAYOUT_REPLICATED ? 2 : 1));
 	ck_assert_uint_eq(count, 1);
 	ck_assert_uint_eq(layout_client_id, 42);
-	ck_assert_uint_eq(g_finalizes, PASSTHROUGH_K);
-	ck_assert_uint_eq(g_passthrough_stages[index], 2);
+	if (g_variant == LAYOUT_REPLICATED) {
+		ck_assert_uint_ge(g_mirror_stages[0][block_offset], 2);
+		ck_assert_uint_ge(g_mirror_stages[1][block_offset], 2);
+		ck_assert_uint_eq(g_mirror_stages[index][block_offset], 2);
+		g_mirror_stages[index][block_offset] = 3;
+	} else {
+		ck_assert_uint_eq(g_finalizes, PASSTHROUGH_K);
+		ck_assert_uint_eq(g_passthrough_stages[index], 2);
+		g_passthrough_stages[index] = 3;
+	}
 	if (writeverf_out)
 		memset(writeverf_out, 0xD4, 8);
-	g_passthrough_stages[index] = 3;
 	g_commits++;
 	return 0;
 }
 
 int __wrap_ds_chunk_read(struct mds_session *ds, const uint8_t *fh
 			 __attribute__((unused)), uint32_t fh_len
-			 __attribute__((unused)), uint64_t block_offset
-			 __attribute__((unused)), uint32_t count, uint8_t *out_data,
+			 __attribute__((unused)), uint64_t block_offset,
+			 uint32_t count, uint8_t *out_data,
 			 uint32_t chunk_size, uint32_t checksum_algorithm
 			 __attribute__((unused)), uint32_t expected_bytes,
 			 uint32_t *nread,
 			 const stateid4 *stateid,
-			 chunk_owner4 *out_owners __attribute__((unused)),
-			 chunk_guard4 *out_guards __attribute__((unused)))
+			 chunk_owner4 *out_owners,
+			 chunk_guard4 *out_guards)
 {
 	unsigned int index = ds_index(ds);
 	ck_assert_uint_eq(expected_bytes, 4096);
@@ -367,6 +414,24 @@ int __wrap_ds_chunk_read(struct mds_session *ds, const uint8_t *fh
 		if (g_writes)
 			ck_assert_uint_eq(g_passthrough_stages[index], 3);
 		memcpy(out_data, g_passthrough_blocks[index], chunk_size);
+		*nread = count;
+		return 0;
+	}
+	if (g_variant == LAYOUT_REPLICATED) {
+		ck_assert_uint_eq(count, 1);
+		ck_assert(block_offset < 2);
+		if (g_mirror_fail_read && index == 1)
+			return -EIO;
+		memcpy(out_data, g_mirror_blocks[index][block_offset],
+		       chunk_size);
+		if (out_owners) {
+			out_owners->co_client_id = 42;
+			out_owners->co_id = (uint32_t)block_offset;
+		}
+		if (out_guards) {
+			out_guards->cg_gen_id = 7;
+			out_guards->cg_client_id = 42;
+		}
 		*nread = count;
 		return 0;
 	}
@@ -548,6 +613,112 @@ START_TEST(test_passthrough_range_write_read_round_trip)
 }
 END_TEST
 
+START_TEST(test_replicated_range_uses_same_offset_copies)
+{
+	uint8_t input[8192];
+	uint8_t output[8192] = { 0 };
+
+	memset(input, 0x27, 4096);
+	memset(input + 4096, 0xE1, 4096);
+	reset_fixture(false, LAYOUT_REPLICATED);
+	ck_assert_int_eq(ec_write_encoding_range(
+		&g_mds, "synthetic-passthrough", input, sizeof(input), 0,
+		PASSTHROUGH_K, 0, EC_ENCODING_REPLICATED,
+		LAYOUT4_FLEX_FILES_V2, 4096), 0);
+	ck_assert_uint_eq(g_writes, 4);
+	ck_assert_uint_eq(g_finalizes, 4);
+	ck_assert_uint_eq(g_commits, 4);
+	for (size_t ds = 0; ds < PASSTHROUGH_K; ds++)
+		for (size_t block = 0; block < 2; block++) {
+			ck_assert_uint_eq(g_mirror_stages[ds][block], 3);
+			ck_assert_int_eq(memcmp(g_mirror_blocks[ds][block],
+						input + block * 4096, 4096), 0);
+		}
+	ck_assert_int_eq(ec_read_encoding_range(
+		&g_mds, "synthetic-passthrough", output,
+		sizeof(output), 0, PASSTHROUGH_K, 0,
+		EC_ENCODING_REPLICATED, LAYOUT4_FLEX_FILES_V2, 4096), 0);
+	ck_assert_int_eq(memcmp(output, input, sizeof(output)), 0);
+	ck_assert_uint_eq(g_layouts, 2);
+	ck_assert_uint_eq(g_devices, 2 * PASSTHROUGH_K);
+	ck_assert_uint_eq(g_created, 2 * PASSTHROUGH_K);
+	ck_assert_uint_eq(g_destroyed, 2 * PASSTHROUGH_K);
+	ck_assert_uint_eq(g_reads, 4);
+	ck_assert_uint_eq(g_returns, 2);
+	ck_assert_uint_eq(g_errors, 0);
+}
+END_TEST
+
+START_TEST(test_replicated_partial_range_updates_both_copies)
+{
+	uint8_t patch[8] = { 0x10, 0x11, 0x12, 0x13,
+			     0x14, 0x15, 0x16, 0x17 };
+	uint8_t output[16] = { 0 };
+
+	reset_fixture(false, LAYOUT_REPLICATED);
+	ck_assert_int_eq(ec_write_encoding_range(
+		&g_mds, "synthetic-passthrough", patch, sizeof(patch),
+		4092, PASSTHROUGH_K, 0, EC_ENCODING_REPLICATED,
+		LAYOUT4_FLEX_FILES_V2, 4096), 0);
+	ck_assert_uint_eq(g_reads, 4);
+	ck_assert_uint_eq(g_writes, 4);
+	ck_assert_uint_eq(g_finalizes, 4);
+	ck_assert_uint_eq(g_commits, 4);
+	for (size_t ds = 0; ds < PASSTHROUGH_K; ds++) {
+		ck_assert_uint_eq(g_mirror_stages[ds][0], 3);
+		ck_assert_uint_eq(g_mirror_stages[ds][1], 3);
+		ck_assert_int_eq(memcmp(g_mirror_blocks[ds][0] + 4092,
+						patch, 4), 0);
+		ck_assert_int_eq(memcmp(g_mirror_blocks[ds][1], patch + 4,
+						4), 0);
+		ck_assert_uint_eq(g_mirror_blocks[ds][0][4091], 0x3A);
+		ck_assert_uint_eq(g_mirror_blocks[ds][1][4], 0xC7);
+	}
+	ck_assert_int_eq(ec_read_encoding_range(
+		&g_mds, "synthetic-passthrough", output,
+		sizeof(output), 4088, PASSTHROUGH_K, 0,
+		EC_ENCODING_REPLICATED, LAYOUT4_FLEX_FILES_V2, 4096), 0);
+	ck_assert_uint_eq(output[0], 0x3A);
+	ck_assert_int_eq(memcmp(output + 4, patch, sizeof(patch)), 0);
+	ck_assert_uint_eq(output[12], 0xC7);
+}
+END_TEST
+
+START_TEST(test_replicated_partial_write_refuses_missing_guard)
+{
+	uint8_t patch = 0x21;
+
+	reset_fixture(false, LAYOUT_REPLICATED);
+	g_mirror_fail_read = true;
+	ck_assert_int_eq(ec_write_encoding_range(
+		&g_mds, "synthetic-passthrough", &patch, 1, 0,
+		PASSTHROUGH_K, 0, EC_ENCODING_REPLICATED,
+		LAYOUT4_FLEX_FILES_V2, 4096), -EIO);
+	ck_assert_uint_eq(g_writes, 0);
+	ck_assert_uint_eq(g_finalizes, 0);
+	ck_assert_uint_eq(g_commits, 0);
+	ck_assert_uint_eq(g_mirror_blocks[0][0][0], 0x3A);
+	ck_assert_uint_eq(g_mirror_blocks[1][0][0], 0x3A);
+}
+END_TEST
+
+START_TEST(test_replicated_read_tolerates_missing_replica)
+{
+	uint8_t output[4096] = { 0 };
+
+	reset_fixture(false, LAYOUT_REPLICATED);
+	g_mirror_fail_read = true;
+	ck_assert_int_eq(ec_read_encoding_range(
+		&g_mds, "synthetic-passthrough", output,
+		sizeof(output), 0, PASSTHROUGH_K, 0,
+		EC_ENCODING_REPLICATED, LAYOUT4_FLEX_FILES_V2, 4096), 0);
+	for (size_t i = 0; i < sizeof(output); i++)
+		ck_assert_uint_eq(output[i], 0x3A);
+	ck_assert_uint_eq(g_reads, PASSTHROUGH_K);
+	ck_assert_uint_ge(g_errors, 1);
+}
+END_TEST
+
 START_TEST(test_wrong_encoding_refused_before_device_resolution)
 {
 	uint32_t data_len;
@@ -660,6 +831,10 @@ int main(void)
 	tcase_add_test(tc, test_ordinary_shard_failure_remains_reconstructable);
 	tcase_add_test(tc, test_passthrough_range_read_joins_distinct_shards);
 	tcase_add_test(tc, test_passthrough_range_write_read_round_trip);
+	tcase_add_test(tc, test_replicated_range_uses_same_offset_copies);
+	tcase_add_test(tc, test_replicated_partial_range_updates_both_copies);
+	tcase_add_test(tc, test_replicated_partial_write_refuses_missing_guard);
+	tcase_add_test(tc, test_replicated_read_tolerates_missing_replica);
 	tcase_add_test(tc, test_wrong_encoding_refused_before_device_resolution);
 	tcase_add_test(tc, test_wrong_geometry_refused_before_device_resolution);
 	tcase_add_test(tc, test_extra_stripe_refused_before_device_resolution);
