@@ -1268,9 +1268,9 @@ int ec_write_encoding_with_file(struct mds_session *ms, struct mds_file *mf,
 
 	/* Allocate shard pointer arrays. */
 	uint8_t **data_shards = calloc(k, sizeof(uint8_t *));
-	uint8_t **parity_shards = calloc(m, sizeof(uint8_t *));
+	uint8_t **parity_shards = m ? calloc(m, sizeof(uint8_t *)) : NULL;
 
-	if (!data_shards || !parity_shards) {
+	if (!data_shards || (m && !parity_shards)) {
 		free(data_shards);
 		free(parity_shards);
 		free(padded);
@@ -1651,7 +1651,7 @@ int ec_write_stripe_with_file(struct mds_session *ms, struct mds_file *mf,
 		return -EINVAL;
 	}
 
-	if (k <= 0 || m <= 0)
+	if (k <= 0 || m < 0 || (m == 0 && encoding_type != EC_ENCODING_STRIPE))
 		return -EINVAL;
 	if (stripe_len != (size_t)k * shard_size) {
 		/*
@@ -1706,8 +1706,8 @@ int ec_write_stripe_with_file(struct mds_session *ms, struct mds_file *mf,
 	ctx.ctx_cohort_id = ec_alloc_cohort_id();
 
 	data_shards = calloc(k, sizeof(uint8_t *));
-	parity_shards = calloc(m, sizeof(uint8_t *));
-	if (!data_shards || !parity_shards) {
+	parity_shards = m ? calloc(m, sizeof(uint8_t *)) : NULL;
+	if (!data_shards || (m && !parity_shards)) {
 		ret = -ENOMEM;
 		goto out_shards;
 	}
@@ -1997,7 +1997,7 @@ int ec_read_stripe_with_file(struct mds_session *ms, struct mds_file *mf,
 		return -EINVAL;
 	}
 
-	if (k <= 0 || m <= 0)
+	if (k <= 0 || m < 0 || (m == 0 && encoding_type != EC_ENCODING_STRIPE))
 		return -EINVAL;
 
 	if (shard_size == 0 || (shard_size % sizeof(uint64_t)) != 0 ||
