@@ -28,6 +28,10 @@ Two isolated fixtures first write a full chunk, then submit a request
 with a different nominal size through the same ordinary or repair
 writer. They check refusal, unchanged retained size and block record,
 unchanged inode length, and the original data bytes in the backend.
+The ordinary writer fixture also persists and reloads its first block
+record before the second request, so its guard witness covers the cold
+metadata-load path. This is a synthetic persisted PENDING record, not a
+crash-recovery claim.
 After a top-level library rebuild and explicit fixture relink,
 `chunk_test` passed **90/90** and `chunk_repair_test` passed **34/34**;
 the ordinary build passed. Build and per-suite logs are retained under
@@ -37,6 +41,10 @@ the ordinary build passed. Build and per-suite logs are retained under
 the earlier passing pre-correction logs are preserved. `git diff --check`
 passed.
 
-These are same-process host fixtures, not a cold-restart proof of
+The added cold-load assertion was then compiled and run against the same
+library: `chunk_test` remained **90/90**. Its separate logs are
+`chunk-file-stride-cold-{build,test}-20261224.log`.
+
+These are host fixtures, not a process-restart proof of
 geometry or a mixed-peer test. The authorization/custody, retained
 generation, checksum-byte, successful repair and runtime gates remain.
