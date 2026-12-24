@@ -48,3 +48,7 @@ library: `chunk_test` remained **90/90**. Its separate logs are
 These are host fixtures, not a process-restart proof of
 geometry or a mixed-peer test. The authorization/custody, retained
 generation, checksum-byte, successful repair and runtime gates remain.
+An older empty V3 store could already contain a policy field set by a
+failed write under the previous ordering; this patch does not rewrite or
+silently clear such retained metadata. A retained-store inventory would
+be needed before claiming an automatic migration policy.
