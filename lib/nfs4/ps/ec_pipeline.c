@@ -281,6 +281,31 @@ struct ec_context {
 	bool ctx_read_owners_valid;
 };
 
+int ec_repair_data_stateid(const struct ec_context *ctx, int mirror_idx,
+			   const stateid4 **out)
+{
+	const struct ec_mirror *em;
+
+	if (!ctx || !out || mirror_idx < 0 ||
+	    (uint32_t)mirror_idx >= ctx->ctx_layout.el_nmirrors ||
+	    !ctx->ctx_layout.el_mirrors)
+		return -EINVAL;
+	*out = NULL;
+	em = &ctx->ctx_layout.el_mirrors[mirror_idx];
+	if (ctx->ctx_layout.el_layout_type != LAYOUT4_FLEX_FILES_V2) {
+		*out = &ctx->ctx_layout.el_stateid;
+		return 0;
+	}
+	/* The current DS repair handler rejects anonymous stateids. */
+	if (!em->em_tight_coupled)
+		return -EOPNOTSUPP;
+	if (!em->em_data_stateid_present ||
+	    ec_data_stateid_is_special(&em->em_data_stateid))
+		return -EINVAL;
+	*out = &em->em_data_stateid;
+	return 0;
+}
+
 /*
  * Forward declaration so ec_resolve_mirrors' failure unwind can
  * reach the cleanup helper (defined below).
@@ -3239,16 +3264,20 @@ int ec_repair_encoding(struct mds_session *ms, const char *path, int k, int m,
 			if (!ec_shard_mask_has(shard_loss_mask, i))
 				continue;
 			struct ec_mirror *em = &ctx.ctx_layout.el_mirrors[i];
+			const stateid4 *repair_stateid;
 			uint32_t rsz = (uint32_t)shard_write_size(
 				ctx.ctx_encoding, i, shard_size);
 			uint64_t blk_off = (uint64_t)s * blocks_per_stripe;
 
+			ret = ec_repair_data_stateid(&ctx, i, &repair_stateid);
+			if (ret)
+				break;
 			ret = ds_chunk_write_repair(
 				ctx.ctx_ds_sess[i], em->em_fh, em->em_fh_len,
 				blk_off, rd_chunk_sz, shards[i], rsz,
 				ctx.ctx_cohort_id, (uint32_t)blk_off,
 				em->em_client_id, em->em_checksum_algorithm,
-				&ctx.ctx_layout.el_stateid);
+				repair_stateid);
 			if (ret)
 				break;
 			stats.shards_repaired++;

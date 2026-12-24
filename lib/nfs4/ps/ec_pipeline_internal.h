@@ -159,4 +159,8 @@ int ec_chunk_read(struct ec_context *ctx, int mirror_idx, uint64_t block_offset,
 		  uint32_t *nread, chunk_owner4 *out_owners,
 		  chunk_guard4 *out_guards);
 
+/* Select a repair write's data authorization, or refuse an unsupported pair. */
+int ec_repair_data_stateid(const struct ec_context *ctx, int mirror_idx,
+			   const stateid4 **out);
+
 #endif /* EC_PIPELINE_INTERNAL_H */
