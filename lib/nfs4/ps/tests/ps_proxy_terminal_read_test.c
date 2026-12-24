@@ -37,8 +37,19 @@
 #define TEST_N (TEST_K + TEST_M)
 #define TEST_LISTENER 7
 
+enum layout_variant {
+	LAYOUT_VALID,
+	LAYOUT_WRONG_ENCODING,
+	LAYOUT_WRONG_GEOMETRY,
+	LAYOUT_EXTRA_STRIPE,
+	LAYOUT_EXTRA_MIRROR,
+	LAYOUT_REFRESH_WRONG_GEOMETRY,
+	LAYOUT_REFRESH_WRONG_DEVICE,
+};
+
 static struct mds_session g_mds;
 static bool g_terminal;
+static enum layout_variant g_variant;
 static unsigned int g_layouts;
 static unsigned int g_devices;
 static unsigned int g_created;
@@ -47,12 +58,13 @@ static unsigned int g_reads;
 static unsigned int g_returns;
 static unsigned int g_errors;
 
-static void reset_fixture(bool terminal)
+static void reset_fixture(bool terminal, enum layout_variant variant)
 {
 	memset(&g_mds, 0, sizeof(g_mds));
 	memset(g_mds.ms_sessionid, 0xA5, sizeof(g_mds.ms_sessionid));
 	g_mds.ms_slot_seqid = 1;
 	g_terminal = terminal;
+	g_variant = variant;
 	g_layouts = g_devices = g_created = g_destroyed = 0;
 	g_reads = g_returns = g_errors = 0;
 }
@@ -69,33 +81,46 @@ int mds_compound_send_with_auth(struct mds_compound *mc,
 	}
 	ck_assert_int_eq(mc->mc_args.argarray.argarray_val[2].argop,
 			 OP_LAYOUTGET);
+	enum layout_variant variant = g_variant;
+	bool changed_device = variant == LAYOUT_REFRESH_WRONG_DEVICE &&
+		g_layouts != 0;
+	if (variant == LAYOUT_REFRESH_WRONG_GEOMETRY)
+		variant = g_layouts == 0 ? LAYOUT_VALID :
+			LAYOUT_WRONG_GEOMETRY;
 	g_layouts++;
 
 	ffv2_layout4 layout = { 0 };
-	ffv2_mirror4 mirror = { 0 };
-	ffv2_stripes4 stripe = { 0 };
+	ffv2_mirror4 mirrors[2] = { 0 };
+	ffv2_mirror4 *mirror = &mirrors[0];
+	ffv2_stripes4 stripes[2] = { 0 };
 	ffv2_data_server4 servers[TEST_N] = { 0 };
 	ffv2_file_info4 infos[TEST_N] = { 0 };
 	char handles[TEST_N];
 
-	layout.ffv2l_mirrors.ffv2l_mirrors_len = 1;
-	layout.ffv2l_mirrors.ffv2l_mirrors_val = &mirror;
-	mirror.ffv2m_encoding_type_data.ffv2etd_encoding =
+	layout.ffv2l_mirrors.ffv2l_mirrors_len =
+		variant == LAYOUT_EXTRA_MIRROR ? 2 : 1;
+	layout.ffv2l_mirrors.ffv2l_mirrors_val = mirrors;
+	mirror->ffv2m_encoding_type_data.ffv2etd_encoding =
+		variant == LAYOUT_WRONG_ENCODING ?
+		FFV2_ENCODING_MOJETTE_SYSTEMATIC :
 		FFV2_ENCODING_RS_VANDERMONDE;
-	mirror.ffv2m_encoding_type_data.ffv2_encoding_type_data4_u
-		.ffv2etd_protection.ffv2dp_data = TEST_K;
-	mirror.ffv2m_encoding_type_data.ffv2_encoding_type_data4_u
+	mirror->ffv2m_encoding_type_data.ffv2_encoding_type_data4_u
+		.ffv2etd_protection.ffv2dp_data =
+		variant == LAYOUT_WRONG_GEOMETRY ? TEST_K - 1 : TEST_K;
+	mirror->ffv2m_encoding_type_data.ffv2_encoding_type_data4_u
 		.ffv2etd_protection.ffv2dp_parity = TEST_M;
-	mirror.ffv2m_striping = FFV2_STRIPING_DENSE;
-	mirror.ffv2m_striping_unit_size = 4096;
-	mirror.ffv2m_client_id = 42;
-	mirror.ffv2m_checksum_algorithm = CHECKSUM_ALG_CRC32;
-	mirror.ffv2m_stripes.ffv2m_stripes_len = 1;
-	mirror.ffv2m_stripes.ffv2m_stripes_val = &stripe;
-	stripe.ffv2s_data_servers.ffv2s_data_servers_len = TEST_N;
-	stripe.ffv2s_data_servers.ffv2s_data_servers_val = servers;
+	mirror->ffv2m_striping = FFV2_STRIPING_DENSE;
+	mirror->ffv2m_striping_unit_size = 4096;
+	mirror->ffv2m_client_id = 42;
+	mirror->ffv2m_checksum_algorithm = CHECKSUM_ALG_CRC32;
+	mirror->ffv2m_stripes.ffv2m_stripes_len =
+		variant == LAYOUT_EXTRA_STRIPE ? 2 : 1;
+	mirror->ffv2m_stripes.ffv2m_stripes_val = stripes;
+	stripes[0].ffv2s_data_servers.ffv2s_data_servers_len = TEST_N;
+	stripes[0].ffv2s_data_servers.ffv2s_data_servers_val = servers;
 	for (int i = 0; i < TEST_N; i++) {
-		servers[i].ffv2ds_deviceid[0] = (char)(i + 1);
+		servers[i].ffv2ds_deviceid[0] =
+			(char)(i + 1 + (changed_device && i == 0 ? 10 : 0));
 		servers[i].ffv2ds_flags = i < TEST_K ?
 			FFV2_DS_FLAGS_ACTIVE : FFV2_DS_FLAGS_PARITY;
 		servers[i].ffv2ds_file_info.ffv2ds_file_info_len = 1;
@@ -179,6 +204,9 @@ int __wrap_ds_chunk_read(struct mds_session *ds, const uint8_t *fh
 	ck_assert_uint_lt(index, TEST_N);
 	g_reads++;
 	*nread = 0;
+	if ((g_variant == LAYOUT_REFRESH_WRONG_GEOMETRY ||
+	     g_variant == LAYOUT_REFRESH_WRONG_DEVICE) && index < 3)
+		return -ESTALE;
 	if (index == 0)
 		return g_terminal ? FFV2_ERR_PAYLOAD_LOST : -EIO;
 	memset(out_data, 0, (size_t)count * chunk_size);
@@ -196,9 +224,10 @@ int __wrap_mds_layout_return(struct mds_session *ms __attribute__((unused)),
 	return 0;
 }
 
-static nfsstat4 run_proxy_nfs_read(bool terminal, uint32_t *data_len)
+static nfsstat4 run_proxy_nfs_read(bool terminal, enum layout_variant variant,
+				   uint32_t *data_len)
 {
-	reset_fixture(terminal);
+	reset_fixture(terminal, variant);
 	rcu_register_thread();
 	ps_state_init();
 	struct reffs_proxy_mds_config cfg = { 0 };
@@ -239,13 +268,27 @@ static nfsstat4 run_proxy_nfs_read(bool terminal, uint32_t *data_len)
 		read->READ4res_u.resok4.data.data_len : 0;
 	if (status == NFS4_OK)
 		free(read->READ4res_u.resok4.data.data_val);
-	ck_assert_uint_eq(g_layouts, 1);
-	ck_assert_uint_eq(g_devices, TEST_N);
-	ck_assert_uint_eq(g_created, TEST_N);
-	ck_assert_uint_eq(g_destroyed, TEST_N);
-	ck_assert_uint_eq(g_returns, 1);
-	ck_assert_uint_eq(g_reads, terminal ? 1 : TEST_N);
-	ck_assert_uint_eq(g_errors, terminal ? 0 : 1);
+	else {
+		ck_assert_uint_eq(read->READ4res_u.resok4.data.data_len, 0);
+		ck_assert_ptr_null(read->READ4res_u.resok4.data.data_val);
+	}
+	bool refresh = variant == LAYOUT_REFRESH_WRONG_GEOMETRY ||
+		variant == LAYOUT_REFRESH_WRONG_DEVICE;
+	bool resolved = variant == LAYOUT_VALID || refresh;
+	ck_assert_uint_eq(g_layouts, refresh ? 2 : 1);
+	ck_assert_uint_eq(g_devices, resolved ? TEST_N : 0);
+	ck_assert_uint_eq(g_created, resolved ? TEST_N : 0);
+	ck_assert_uint_eq(g_destroyed, resolved ? TEST_N : 0);
+	ck_assert_uint_eq(g_returns, refresh ? 2 : 1);
+	if (refresh) {
+		ck_assert_uint_eq(g_reads, 18);
+		ck_assert_uint_ge(g_errors, 3);
+	} else {
+		ck_assert_uint_eq(g_reads, variant == LAYOUT_VALID ?
+				  (terminal ? 1 : TEST_N) : 0);
+		ck_assert_uint_eq(g_errors,
+				  variant == LAYOUT_VALID && !terminal ? 1 : 0);
+	}
 	ck_assert_int_eq(ps_state_set_session(TEST_LISTENER, NULL), 0);
 	ps_state_fini();
 	rcu_unregister_thread();
@@ -255,7 +298,7 @@ static nfsstat4 run_proxy_nfs_read(bool terminal, uint32_t *data_len)
 START_TEST(test_terminal_shard_reaches_nfs_read_result)
 {
 	uint32_t data_len;
-	ck_assert_int_eq(run_proxy_nfs_read(true, &data_len),
+	ck_assert_int_eq(run_proxy_nfs_read(true, LAYOUT_VALID, &data_len),
 			 NFS4ERR_PAYLOAD_LOST);
 	ck_assert_uint_eq(data_len, 0);
 }
@@ -264,8 +307,65 @@ END_TEST
 START_TEST(test_ordinary_shard_failure_remains_reconstructable)
 {
 	uint32_t data_len;
-	ck_assert_int_eq(run_proxy_nfs_read(false, &data_len), NFS4_OK);
+	ck_assert_int_eq(run_proxy_nfs_read(false, LAYOUT_VALID, &data_len),
+			 NFS4_OK);
 	ck_assert_uint_eq(data_len, 4096);
+}
+END_TEST
+
+START_TEST(test_wrong_encoding_refused_before_device_resolution)
+{
+	uint32_t data_len;
+	ck_assert_int_eq(run_proxy_nfs_read(false, LAYOUT_WRONG_ENCODING,
+					 &data_len), NFS4ERR_INVAL);
+	ck_assert_uint_eq(data_len, 0);
+}
+END_TEST
+
+START_TEST(test_wrong_geometry_refused_before_device_resolution)
+{
+	uint32_t data_len;
+	ck_assert_int_eq(run_proxy_nfs_read(false, LAYOUT_WRONG_GEOMETRY,
+					 &data_len), NFS4ERR_INVAL);
+	ck_assert_uint_eq(data_len, 0);
+}
+END_TEST
+
+START_TEST(test_extra_stripe_refused_before_device_resolution)
+{
+	uint32_t data_len;
+	ck_assert_int_eq(run_proxy_nfs_read(false, LAYOUT_EXTRA_STRIPE,
+					 &data_len), NFS4ERR_INVAL);
+	ck_assert_uint_eq(data_len, 0);
+}
+END_TEST
+
+START_TEST(test_extra_mirror_refused_before_device_resolution)
+{
+	uint32_t data_len;
+	ck_assert_int_eq(run_proxy_nfs_read(false, LAYOUT_EXTRA_MIRROR,
+					 &data_len), NFS4ERR_INVAL);
+	ck_assert_uint_eq(data_len, 0);
+}
+END_TEST
+
+START_TEST(test_refresh_geometry_change_refuses_reused_sessions)
+{
+	uint32_t data_len;
+	nfsstat4 status = run_proxy_nfs_read(
+		false, LAYOUT_REFRESH_WRONG_GEOMETRY, &data_len);
+	ck_assert_int_ne(status, NFS4_OK);
+	ck_assert_uint_eq(data_len, 0);
+}
+END_TEST
+
+START_TEST(test_refresh_device_change_refuses_reused_sessions)
+{
+	uint32_t data_len;
+	nfsstat4 status = run_proxy_nfs_read(
+		false, LAYOUT_REFRESH_WRONG_DEVICE, &data_len);
+	ck_assert_int_ne(status, NFS4_OK);
+	ck_assert_uint_eq(data_len, 0);
 }
 END_TEST
 
@@ -275,6 +375,13 @@ int main(void)
 	TCase *tc = tcase_create("offline-layout");
 	tcase_add_test(tc, test_terminal_shard_reaches_nfs_read_result);
 	tcase_add_test(tc, test_ordinary_shard_failure_remains_reconstructable);
+	tcase_add_test(tc, test_wrong_encoding_refused_before_device_resolution);
+	tcase_add_test(tc, test_wrong_geometry_refused_before_device_resolution);
+	tcase_add_test(tc, test_extra_stripe_refused_before_device_resolution);
+	tcase_add_test(tc, test_extra_mirror_refused_before_device_resolution);
+	tcase_add_test(tc, test_refresh_geometry_change_refuses_reused_sessions);
+	tcase_add_test(tc, test_refresh_device_change_refuses_reused_sessions);
+	tcase_set_timeout(tc, 15);
 	suite_add_tcase(suite, tc);
 	SRunner *runner = srunner_create(suite);
 	srunner_run_all(runner, CK_NORMAL);

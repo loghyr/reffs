@@ -189,6 +189,30 @@ int mds_layout_get(struct mds_session *ms, struct mds_file *mf,
 
 		layout->el_coding_type =
 			m0->ffv2m_encoding_type_data.ffv2etd_encoding;
+		ffv2_data_protection4 *protection;
+
+		switch (layout->el_coding_type) {
+		case FFV2_ENCODING_PASSTHROUGH:
+			protection = &m0->ffv2m_encoding_type_data
+					       .ffv2_encoding_type_data4_u
+					       .ffv2etd_passthrough_protection;
+			break;
+		case FFV2_ENCODING_REPLICATED:
+			protection = &m0->ffv2m_encoding_type_data
+					       .ffv2_encoding_type_data4_u
+					       .ffv2etd_replicated_protection;
+			break;
+		default:
+			protection = &m0->ffv2m_encoding_type_data
+					       .ffv2_encoding_type_data4_u
+					       .ffv2etd_protection;
+			break;
+		}
+		layout->el_k = protection->ffv2dp_data;
+		layout->el_m = protection->ffv2dp_parity;
+		layout->el_nstripes = m0->ffv2m_stripes.ffv2m_stripes_len;
+		layout->el_nlayout_mirrors =
+			ffl.ffv2l_mirrors.ffv2l_mirrors_len;
 		layout->el_chunk_size = m0->ffv2m_striping_unit_size;
 		layout->el_stripe_unit = m0->ffv2m_striping_unit_size;
 
