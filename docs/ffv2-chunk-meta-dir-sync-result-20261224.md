@@ -20,6 +20,13 @@ state directory and its `chunks/` subdirectory. Logs are under
 `chunk-meta-dir-sync-*` names. The error branches were source-reviewed;
 no directory-sync failure was injected in this run.
 
+The existing ASan/UBSan build first stopped on the inherited
+`lib/io/handler.c` unused-global warning under `-Werror`; its original
+`chunk-meta-dir-sync-asan-build-20261224.log` is preserved. Rebuilding with
+only that warning's error promotion disabled succeeded, and the instrumented
+`chunk_test` passed **88/88** without a reported sanitizer diagnostic.
+Those logs are under `/home/loghyr/obj/reffs-rs-md-vector-asan-20261224/`.
+
 This improves the metadata rename boundary only. It does not atomically
 publish payload bytes, inode length, metadata and operation result; it does
 not supply retained predecessor generations, rollback, live DS recovery, or
