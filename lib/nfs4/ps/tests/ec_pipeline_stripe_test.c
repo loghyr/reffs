@@ -15,12 +15,15 @@
  */
 
 #include <check.h>
+#include <errno.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
+#include "ec_pipeline_internal.h"
+
 /*
- * The shard size and padding logic from ec_io.c.  We replicate the
- * formula here to test it in isolation.
+ * Use the production rounding helper with the test's fixed shard size.
  */
 #define EC_SHARD_SIZE (64 * 1024)
 
@@ -28,17 +31,41 @@ static size_t stripe_padded_len(size_t data_len, int k)
 {
 	size_t shard_size = EC_SHARD_SIZE;
 	size_t stripe_data = (size_t)k * shard_size;
+	size_t count, padded;
 
-	return ((data_len + stripe_data - 1) / stripe_data) * stripe_data;
+	ck_assert_int_eq(ec_stripe_round_up(data_len, stripe_data, &count,
+					     &padded), 0);
+	return padded;
 }
 
 static size_t stripe_count(size_t data_len, int k)
 {
 	size_t shard_size = EC_SHARD_SIZE;
 	size_t stripe_data = (size_t)k * shard_size;
+	size_t count;
 
-	return (data_len + stripe_data - 1) / stripe_data;
+	ck_assert_int_eq(ec_stripe_round_up(data_len, stripe_data, &count,
+					     NULL), 0);
+	return count;
 }
+
+START_TEST(test_round_up_arithmetic_bounds)
+{
+	size_t count = 7, padded = 7;
+
+	ck_assert_int_eq(ec_stripe_round_up(SIZE_MAX - 7, 8, &count,
+					     &padded), 0);
+	ck_assert(padded == SIZE_MAX - 7);
+	ck_assert_int_eq(ec_stripe_round_up(SIZE_MAX - 6, 8, &count,
+					     &padded), -EOVERFLOW);
+	ck_assert(padded == SIZE_MAX - 7);
+	ck_assert_int_eq(ec_stripe_round_up(SIZE_MAX, 1, &count,
+					     &padded), 0);
+	ck_assert(count == SIZE_MAX);
+	ck_assert(padded == SIZE_MAX);
+	ck_assert_int_eq(ec_stripe_round_up(1, 0, &count, &padded), -EINVAL);
+}
+END_TEST
 
 /* ------------------------------------------------------------------ */
 /* Padding tests                                                       */
@@ -288,6 +315,7 @@ static Suite *ec_io_suite(void)
 	TCase *tc = tcase_create("stripe_math");
 
 	tcase_add_test(tc, test_pad_zero_length);
+	tcase_add_test(tc, test_round_up_arithmetic_bounds);
 	tcase_add_test(tc, test_pad_exact_stripe);
 	tcase_add_test(tc, test_pad_one_byte);
 	tcase_add_test(tc, test_pad_one_byte_over);

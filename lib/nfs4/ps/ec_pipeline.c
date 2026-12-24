@@ -25,6 +25,7 @@
 
 #include <errno.h>
 #include <limits.h>
+#include <stdint.h>
 #include <stdatomic.h>
 #include <stdarg.h>
 #include <stdbool.h>
@@ -70,6 +71,22 @@ __attribute__((format(printf, 1, 2))) static void ec_log(const char *fmt, ...)
 
 /* Ceiling division -- needed for chunk block counts with variable-size shards. */
 #define DIV_CEIL(a, b) (((a) + (b) - 1) / (b))
+
+int ec_stripe_round_up(size_t length, size_t stripe_size,
+		       size_t *stripe_count, size_t *padded_length)
+{
+	size_t count;
+
+	if (!stripe_size || !stripe_count)
+		return -EINVAL;
+	count = length / stripe_size + (length % stripe_size != 0);
+	if (padded_length && count > SIZE_MAX / stripe_size)
+		return -EOVERFLOW;
+	*stripe_count = count;
+	if (padded_length)
+		*padded_length = count * stripe_size;
+	return 0;
+}
 
 /* ------------------------------------------------------------------ */
 /* Resolve all mirrors to DS connections                                */
@@ -1068,6 +1085,7 @@ int ec_write_encoding_with_file(struct mds_session *ms, struct mds_file *mf,
 				struct ps_listener_state *pls)
 {
 	struct ec_context ctx;
+	size_t stripe_data, padded_len, nstripes;
 	int ret;
 
 	if (!mf) {
@@ -1114,6 +1132,11 @@ int ec_write_encoding_with_file(struct mds_session *ms, struct mds_file *mf,
 		ret = -EINVAL;
 		goto out_encoding;
 	}
+	stripe_data = is_mirror ? shard_size : (size_t)k * shard_size;
+	ret = ec_stripe_round_up(data_len, stripe_data, &nstripes,
+				 &padded_len);
+	if (ret)
+		goto out_encoding;
 
 	ret = mds_layout_get(ms, &ctx.ctx_file, LAYOUTIOMODE4_RW, layout_type,
 			     creds, &ctx.ctx_layout);
@@ -1147,9 +1170,6 @@ int ec_write_encoding_with_file(struct mds_session *ms, struct mds_file *mf,
 	 * one chunk's worth of bytes replicated to N data servers, so
 	 * stripe_data = shard_size.
 	 */
-	size_t stripe_data = is_mirror ? shard_size : (size_t)k * shard_size;
-	size_t padded_len =
-		((data_len + stripe_data - 1) / stripe_data) * stripe_data;
 	uint8_t *padded = calloc(1, padded_len);
 
 	if (!padded) {
@@ -1238,7 +1258,6 @@ int ec_write_encoding_with_file(struct mds_session *ms, struct mds_file *mf,
 	}
 
 	/* Encode and write each stripe. */
-	size_t nstripes = padded_len / stripe_data;
 	uint32_t chunk_sz = ctx.ctx_layout.el_chunk_size;
 
 	if (chunk_sz == 0)
@@ -2163,6 +2182,7 @@ int ec_read_encoding_with_file(struct mds_session *ms, struct mds_file *mf,
 			       struct ps_listener_state *pls)
 {
 	struct ec_context ctx;
+	size_t stripe_data, nstripes;
 	int ret;
 	/* Count only bits in the valid range [0, k+m). */
 	uint64_t valid_mask;
@@ -2229,6 +2249,10 @@ int ec_read_encoding_with_file(struct mds_session *ms, struct mds_file *mf,
 		ret = -EINVAL;
 		goto out_encoding;
 	}
+	stripe_data = is_mirror ? shard_size : (size_t)k * shard_size;
+	ret = ec_stripe_round_up(buf_len, stripe_data, &nstripes, NULL);
+	if (ret)
+		goto out_encoding;
 
 	ret = mds_layout_get(ms, &ctx.ctx_file, LAYOUTIOMODE4_READ, layout_type,
 			     creds, &ctx.ctx_layout);
@@ -2245,16 +2269,12 @@ int ec_read_encoding_with_file(struct mds_session *ms, struct mds_file *mf,
 	if (ret)
 		goto out_layout;
 
-	size_t stripe_data = is_mirror ? shard_size : (size_t)k * shard_size;
-
 	/*
 	 * We don't know the original data length, so we read as many
 	 * stripes as fit in buf_len (rounded up).  For MIRROR each
 	 * stripe is one chunk worth of bytes; for striping encodings
 	 * each stripe is k * shard_size bytes split across k shards.
 	 */
-	size_t nstripes = (buf_len + stripe_data - 1) / stripe_data;
-
 	uint32_t rd_chunk_sz = ctx.ctx_layout.el_chunk_size;
 
 	if (rd_chunk_sz == 0)
@@ -2869,6 +2889,7 @@ int ec_repair_encoding(struct mds_session *ms, const char *path, int k, int m,
 	struct ec_repair_stats stats = { 0 };
 	struct ec_context ctx;
 	struct mds_file mf;
+	size_t stripe_data, nstripes;
 	int ret;
 	uint64_t valid_mask;
 	int nlost;
@@ -2883,6 +2904,10 @@ int ec_repair_encoding(struct mds_session *ms, const char *path, int k, int m,
 	    (shard_size % sizeof(uint64_t)) != 0 ||
 	    shard_size > EC_SHARD_SIZE_MAX || file_len == 0)
 		return -EINVAL;
+	stripe_data = (size_t)k * shard_size;
+	ret = ec_stripe_round_up(file_len, stripe_data, &nstripes, NULL);
+	if (ret)
+		return ret;
 
 	ret = mds_file_open(ms, path, &mf, NULL);
 	if (ret)
@@ -2928,8 +2953,6 @@ int ec_repair_encoding(struct mds_session *ms, const char *path, int k, int m,
 		rd_chunk_sz = (uint32_t)shard_size;
 
 	int total = k + m;
-	size_t stripe_data = (size_t)k * shard_size;
-	size_t nstripes = (file_len + stripe_data - 1) / stripe_data;
 	size_t ds_stride = shard_size;
 	uint8_t **shards = calloc(total, sizeof(uint8_t *));
 	bool *present = calloc(total, sizeof(bool));
