@@ -101,5 +101,7 @@ ps_proxy_terminal_read_test_LDFLAGS = \
 	-Wl,--wrap=mds_getdeviceinfo \
 	-Wl,--wrap=mds_session_create \
 	-Wl,--wrap=mds_session_destroy \
+	-Wl,--wrap=mds_file_open \
+	-Wl,--wrap=mds_file_close \
 	-Wl,--wrap=ds_chunk_read \
 	-Wl,--wrap=mds_layout_return

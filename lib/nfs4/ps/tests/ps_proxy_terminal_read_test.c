@@ -36,6 +36,8 @@
 #define TEST_M 2
 #define TEST_N (TEST_K + TEST_M)
 #define TEST_LISTENER 7
+#define PASSTHROUGH_K 2
+#define PASSTHROUGH_BYTES (PASSTHROUGH_K * 4096)
 
 enum layout_variant {
 	LAYOUT_VALID,
@@ -50,6 +52,7 @@ enum layout_variant {
 	LAYOUT_SPECIAL_TIGHT_TOKEN,
 	LAYOUT_MISSING_FILE_INFO,
 	LAYOUT_MULTIPLE_FILE_INFO,
+	LAYOUT_PASSTHROUGH,
 };
 
 static struct mds_session g_mds;
@@ -106,6 +109,9 @@ int mds_compound_send_with_auth(struct mds_compound *mc,
 	ffv2_file_info4 infos[TEST_N] = { 0 };
 	ffv2_file_info4 extra_infos[2] = { 0 };
 	char handles[TEST_N];
+	int k = variant == LAYOUT_PASSTHROUGH ? PASSTHROUGH_K : TEST_K;
+	int m = variant == LAYOUT_PASSTHROUGH ? 0 : TEST_M;
+	int n = k + m;
 
 	layout.ffv2l_mirrors.ffv2l_mirrors_len =
 		variant == LAYOUT_EXTRA_MIRROR ? 2 : 1;
@@ -113,12 +119,18 @@ int mds_compound_send_with_auth(struct mds_compound *mc,
 	mirror->ffv2m_encoding_type_data.ffv2etd_encoding =
 		variant == LAYOUT_WRONG_ENCODING ?
 		FFV2_ENCODING_MOJETTE_SYSTEMATIC :
-		FFV2_ENCODING_RS_VANDERMONDE;
-	mirror->ffv2m_encoding_type_data.ffv2_encoding_type_data4_u
-		.ffv2etd_protection.ffv2dp_data =
-		variant == LAYOUT_WRONG_GEOMETRY ? TEST_K - 1 : TEST_K;
-	mirror->ffv2m_encoding_type_data.ffv2_encoding_type_data4_u
-		.ffv2etd_protection.ffv2dp_parity = TEST_M;
+		variant == LAYOUT_PASSTHROUGH ?
+		FFV2_ENCODING_PASSTHROUGH : FFV2_ENCODING_RS_VANDERMONDE;
+	ffv2_data_protection4 *protection =
+		variant == LAYOUT_PASSTHROUGH ?
+		&mirror->ffv2m_encoding_type_data
+			.ffv2_encoding_type_data4_u
+			.ffv2etd_passthrough_protection :
+		&mirror->ffv2m_encoding_type_data
+			.ffv2_encoding_type_data4_u.ffv2etd_protection;
+	protection->ffv2dp_data =
+		variant == LAYOUT_WRONG_GEOMETRY ? TEST_K - 1 : k;
+	protection->ffv2dp_parity = m;
 	mirror->ffv2m_striping = FFV2_STRIPING_DENSE;
 	mirror->ffv2m_striping_unit_size = 4096;
 	mirror->ffv2m_client_id = 42;
@@ -126,12 +138,12 @@ int mds_compound_send_with_auth(struct mds_compound *mc,
 	mirror->ffv2m_stripes.ffv2m_stripes_len =
 		variant == LAYOUT_EXTRA_STRIPE ? 2 : 1;
 	mirror->ffv2m_stripes.ffv2m_stripes_val = stripes;
-	stripes[0].ffv2s_data_servers.ffv2s_data_servers_len = TEST_N;
+	stripes[0].ffv2s_data_servers.ffv2s_data_servers_len = n;
 	stripes[0].ffv2s_data_servers.ffv2s_data_servers_val = servers;
-	for (int i = 0; i < TEST_N; i++) {
+	for (int i = 0; i < n; i++) {
 		servers[i].ffv2ds_deviceid[0] =
 			(char)(i + 1 + (changed_device && i == 0 ? 10 : 0));
-		servers[i].ffv2ds_flags = i < TEST_K ?
+		servers[i].ffv2ds_flags = i < k ?
 			FFV2_DS_FLAGS_ACTIVE : FFV2_DS_FLAGS_PARITY;
 		servers[i].ffv2ds_file_info.ffv2ds_file_info_len = 1;
 		servers[i].ffv2ds_file_info.ffv2ds_file_info_val = &infos[i];
@@ -211,6 +223,26 @@ int __wrap_mds_session_create(struct mds_session *ms,
 	return 0;
 }
 
+int __wrap_mds_file_open(struct mds_session *ms __attribute__((unused)),
+			 const char *path, struct mds_file *mf,
+			 const struct authunix_parms *creds
+			 __attribute__((unused)))
+{
+	static char fh = 0x5A;
+
+	ck_assert_str_eq(path, "synthetic-passthrough");
+	memset(mf, 0, sizeof(*mf));
+	mf->mf_fh.nfs_fh4_val = &fh;
+	mf->mf_fh.nfs_fh4_len = 1;
+	return 0;
+}
+
+int __wrap_mds_file_close(struct mds_session *ms __attribute__((unused)),
+			  struct mds_file *mf __attribute__((unused)))
+{
+	return 0;
+}
+
 void __wrap_mds_session_destroy(struct mds_session *ms __attribute__((unused)))
 {
 	g_destroyed++;
@@ -231,7 +263,8 @@ int __wrap_ds_chunk_read(struct mds_session *ds, const uint8_t *fh
 	const char *tag = strstr(ds->ms_owner, ":ds");
 	ck_assert_ptr_nonnull(tag);
 	ck_assert_int_eq(sscanf(tag + 1, "ds%u-", &index), 1);
-	ck_assert_uint_lt(index, TEST_N);
+	ck_assert_uint_lt(index, g_variant == LAYOUT_PASSTHROUGH ?
+			  PASSTHROUGH_K : TEST_N);
 	ck_assert_uint_eq(expected_bytes, 4096);
 	if (g_variant == LAYOUT_TIGHT_TOKEN) {
 		ck_assert_ptr_nonnull(stateid);
@@ -242,6 +275,12 @@ int __wrap_ds_chunk_read(struct mds_session *ds, const uint8_t *fh
 	}
 	g_reads++;
 	*nread = 0;
+	if (g_variant == LAYOUT_PASSTHROUGH) {
+		ck_assert_uint_eq(count, 1);
+		memset(out_data, index == 0 ? 0x3A : 0xC7, chunk_size);
+		*nread = count;
+		return 0;
+	}
 	if ((g_variant == LAYOUT_REFRESH_WRONG_GEOMETRY ||
 	     g_variant == LAYOUT_REFRESH_WRONG_DEVICE) && index < 3)
 		return -ESTALE;
@@ -355,6 +394,36 @@ START_TEST(test_ordinary_shard_failure_remains_reconstructable)
 }
 END_TEST
 
+START_TEST(test_passthrough_range_read_joins_distinct_shards)
+{
+	uint8_t data[PASSTHROUGH_BYTES] = { 0 };
+	uint8_t boundary[12] = { 0 };
+
+	reset_fixture(false, LAYOUT_PASSTHROUGH);
+	ck_assert_int_eq(ec_read_encoding_range(
+		&g_mds, "synthetic-passthrough", data, sizeof(data), 0,
+		PASSTHROUGH_K, 0, EC_ENCODING_STRIPE,
+		LAYOUT4_FLEX_FILES_V2, 4096), 0);
+	for (size_t i = 0; i < 4096; i++) {
+		ck_assert_uint_eq(data[i], 0x3A);
+		ck_assert_uint_eq(data[4096 + i], 0xC7);
+	}
+	ck_assert_int_eq(ec_read_encoding_range(
+		&g_mds, "synthetic-passthrough", boundary,
+		sizeof(boundary), 4092, PASSTHROUGH_K, 0,
+		EC_ENCODING_STRIPE, LAYOUT4_FLEX_FILES_V2, 4096), 0);
+	for (size_t i = 0; i < sizeof(boundary); i++)
+		ck_assert_uint_eq(boundary[i], i < 4 ? 0x3A : 0xC7);
+	ck_assert_uint_eq(g_layouts, 2);
+	ck_assert_uint_eq(g_devices, 2 * PASSTHROUGH_K);
+	ck_assert_uint_eq(g_created, 2 * PASSTHROUGH_K);
+	ck_assert_uint_eq(g_destroyed, 2 * PASSTHROUGH_K);
+	ck_assert_uint_eq(g_reads, 2 * PASSTHROUGH_K);
+	ck_assert_uint_eq(g_returns, 2);
+	ck_assert_uint_eq(g_errors, 0);
+}
+END_TEST
+
 START_TEST(test_wrong_encoding_refused_before_device_resolution)
 {
 	uint32_t data_len;
@@ -465,6 +534,7 @@ int main(void)
 	TCase *tc = tcase_create("offline-layout");
 	tcase_add_test(tc, test_terminal_shard_reaches_nfs_read_result);
 	tcase_add_test(tc, test_ordinary_shard_failure_remains_reconstructable);
+	tcase_add_test(tc, test_passthrough_range_read_joins_distinct_shards);
 	tcase_add_test(tc, test_wrong_encoding_refused_before_device_resolution);
 	tcase_add_test(tc, test_wrong_geometry_refused_before_device_resolution);
 	tcase_add_test(tc, test_extra_stripe_refused_before_device_resolution);
