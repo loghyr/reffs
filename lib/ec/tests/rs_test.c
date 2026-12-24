@@ -11,6 +11,7 @@
 
 #include <check.h>
 #include <errno.h>
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -41,6 +42,13 @@ START_TEST(test_init_invalid)
 	ck_assert_ptr_null(ec_rs_create(0, 2));
 	ck_assert_ptr_null(ec_rs_create(4, 0));
 	ck_assert_ptr_null(ec_rs_create(200, 200)); /* k+m > 255 */
+	ck_assert_ptr_null(ec_rs_create(INT_MAX, 1));
+	ck_assert_ptr_null(ec_rs_create(1, INT_MAX));
+	ck_assert_ptr_null(ec_rs_create(INT_MAX, INT_MAX));
+	ck_assert_ptr_null(ec_rs_create(1, 255));
+	struct ec_encoding *last_valid = ec_rs_create(1, 254);
+	ck_assert_ptr_nonnull(last_valid);
+	ec_encoding_destroy(last_valid);
 }
 END_TEST
 

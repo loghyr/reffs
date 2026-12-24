@@ -495,7 +495,8 @@ struct ec_encoding *ec_rs_create(int k, int m)
 	struct ec_encoding *encoding = NULL;
 	struct rs_private *rsp = NULL;
 
-	if (k < 1 || m < 1 || k + m > 255)
+	/* Bound both operands before adding them to form matrix dimensions. */
+	if (k < 1 || m < 1 || m >= 255 || k > 255 - m)
 		return NULL;
 
 	gf_init();
