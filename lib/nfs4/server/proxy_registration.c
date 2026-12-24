@@ -9,17 +9,16 @@
  * PROXY_REGISTRATION validates the session identity and records the
  * registration; PROXY_PROGRESS reports queued work assignments:
  *
- *   - PROXY_REGISTRATION wires the bare flag-bit and
- *     session-context validation, sets nc_is_registered_ps on the
+ *   - PROXY_REGISTRATION validates the dedicated proxy session role
+ *     and identity, then sets nc_is_registered_ps on the
  *     calling client, and rejects any GSS principal absent from the
  *     [[allowed_ps]] allowlist.  SQUAT-GUARD +
  *     RENEWAL + TLS-vs-AUTH_SYS distinction are handled by the
  *     corresponding protocol paths along with the bypass wiring and
  *     audit logs that consume nc_is_registered_ps.
  *
- *   - PROXY_PROGRESS is wire-allocated (op number 94) but its
- *     handler is a NFS4ERR_NOTSUPP stub until the assignment queue
- *     is enabled.
+ *   - PROXY_PROGRESS (op 97) reports queued assignments to a
+ *     registered proxy session.
  */
 
 #ifdef HAVE_CONFIG_H
@@ -109,14 +108,15 @@ uint32_t nfs4_op_proxy_registration(struct compound *compound)
 	}
 
 	/*
-	 * Per the data-mover draft (sec-PROXY_REGISTRATION) the PS's
-	 * MDS-facing session is created with EXCHGID4_FLAG_USE_NON_PNFS
-	 * -- the PS is a regular NFSv4 client of the MDS, NOT a peer
-	 * MDS or DS.  A session whose EXCHANGE_ID set USE_PNFS_MDS or
-	 * USE_PNFS_DS is not eligible for the proxy privilege.
+	 * The split Proxy Server draft requires a dedicated proxy role.
+	 * The proxy session may not also request the ordinary client role.
 	 */
-	if (!(compound->c_nfs4_client->nc_exchgid_flags &
-	      EXCHGID4_FLAG_USE_NON_PNFS)) {
+	uint32_t role = compound->c_nfs4_client->nc_exchgid_flags;
+
+	if (!(role & EXCHGID4_FLAG_USE_PROXY_SERVER) ||
+	    (role & (EXCHGID4_FLAG_USE_NON_PNFS |
+		     EXCHGID4_FLAG_USE_PNFS_MDS |
+		     EXCHGID4_FLAG_USE_PNFS_DS))) {
 		*status = NFS4ERR_PERM;
 		return 0;
 	}

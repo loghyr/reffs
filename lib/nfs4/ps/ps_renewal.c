@@ -68,6 +68,7 @@ static int ps_listener_reconnect(struct ps_listener_state *pls)
 
 	snprintf(owner, sizeof(owner), "reffs-ps-%u", pls->pls_listener_id);
 	mds_session_set_owner(new_ms, owner);
+	new_ms->ms_exchgid_flags = EXCHGID4_FLAG_USE_PROXY_SERVER;
 
 	int ret = mds_session_create_tls(new_ms, pls->pls_upstream,
 					 pls->pls_upstream_port,

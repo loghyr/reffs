@@ -18,6 +18,7 @@
 
 #include <check.h>
 #include <errno.h>
+#include <string.h>
 
 #include "nfsv42_xdr.h"
 #include "ec_client.h"
@@ -79,6 +80,28 @@ START_TEST(test_unmapped_default_eio)
 }
 END_TEST
 
+START_TEST(test_registration_requires_proxy_session_role)
+{
+	struct mds_session ms;
+	const uint32_t invalid[] = {
+		0,
+		EXCHGID4_FLAG_USE_NON_PNFS,
+		EXCHGID4_FLAG_USE_PNFS_MDS,
+		EXCHGID4_FLAG_USE_PROXY_SERVER |
+			EXCHGID4_FLAG_USE_NON_PNFS,
+		EXCHGID4_FLAG_USE_PROXY_SERVER |
+			EXCHGID4_FLAG_USE_PNFS_DS,
+	};
+
+	for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); i++) {
+		memset(&ms, 0, sizeof(ms));
+		ms.ms_exchgid_flags = invalid[i];
+		ck_assert_int_eq(mds_session_send_proxy_registration(&ms, NULL, 0),
+				 -EPERM);
+	}
+}
+END_TEST
+
 static Suite *proxy_reg_status_suite(void)
 {
 	Suite *s = suite_create("proxy_reg_status");
@@ -92,6 +115,7 @@ static Suite *proxy_reg_status_suite(void)
 	tcase_add_test(tc, test_badxdr_maps_to_ebadmsg);
 	tcase_add_test(tc, test_op_not_in_session_maps_to_eproto);
 	tcase_add_test(tc, test_unmapped_default_eio);
+	tcase_add_test(tc, test_registration_requires_proxy_session_role);
 	suite_add_tcase(s, tc);
 	return s;
 }
