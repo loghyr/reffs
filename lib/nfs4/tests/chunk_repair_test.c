@@ -69,6 +69,8 @@ struct cm_ctx {
 	struct nfs4_client *nc;
 };
 
+static void cm_reset_slot(struct cm_ctx *cm, unsigned int idx);
+
 /*
  * cm_alloc uses a stable clientid (0xC0DEC0DE).  Per-fixture teardown
  * destroys the client hash table; nfs4_client_alloc-with-same-cid
@@ -768,6 +770,51 @@ START_TEST(test_repair_single_block_empty)
 }
 END_TEST
 
+START_TEST(test_repair_refuses_changed_file_stride)
+{
+	char first[CHUNK_SZ], second[CHUNK_SZ / 2], observed[CHUNK_SZ];
+	struct cm_ctx *cm = cm_alloc(1);
+	stateid4 stid = make_stateid(0xC9);
+	struct chunk_store *cs;
+	struct chunk_block saved;
+	int64_t saved_size;
+
+	memset(first, 0x4a, sizeof(first));
+	memset(second, 0x5b, sizeof(second));
+	cm_set_inode(cm, g_inode);
+	register_trust(&stid, g_inode->i_ino, 0xDEAD0001, LAYOUTIOMODE4_RW,
+		       future_expire_ns());
+	set_repair_args(cm, &stid, first, sizeof(first), CHUNK_SZ, 0, NULL, 0);
+	nfs4_op_chunk_write_repair(cm->compound);
+	ck_assert_int_eq(cm->compound->c_res->resarray.resarray_val[0]
+				 .nfs_resop4_u.opchunk_write_repair.cwrr_status,
+			 NFS4_OK);
+	cs = g_inode->i_chunk_store;
+	ck_assert_ptr_nonnull(cs);
+	saved = cs->cs_blocks[0];
+	saved_size = g_inode->i_size;
+	free_repair_res(cm);
+	free_repair_args(cm);
+	cm_reset_slot(cm, 0);
+
+	set_repair_args(cm, &stid, second, sizeof(second), CHUNK_SZ / 2, 0,
+			NULL, 0);
+	nfs4_op_chunk_write_repair(cm->compound);
+	ck_assert_int_eq(cm->compound->c_res->resarray.resarray_val[0]
+				 .nfs_resop4_u.opchunk_write_repair.cwrr_status,
+			 NFS4ERR_INVAL);
+	ck_assert_uint_eq(cs->cs_chunk_size, CHUNK_SZ);
+	ck_assert_int_eq(g_inode->i_size, saved_size);
+	ck_assert_int_eq(memcmp(&cs->cs_blocks[0], &saved, sizeof(saved)), 0);
+	ck_assert_int_eq(data_block_read(g_inode->i_db, observed,
+					 sizeof(observed), 0), sizeof(observed));
+	ck_assert_int_eq(memcmp(observed, first, sizeof(first)), 0);
+	free_repair_args(cm);
+	trust_stateid_revoke(&stid);
+	cm_free(cm);
+}
+END_TEST
+
 /*
  * Multi-block repair: 4 blocks written; each gets REPAIR_PROVENANCE;
  * all per-chunk statuses are NFS4_OK; counter bumps once per call (not
@@ -1118,6 +1165,7 @@ static int failing_repair_db_alloc(
 START_TEST(test_repair_initial_alloc_error_status)
 {
 	static char buf[CHUNK_SZ];
+	uint32_t crc = (uint32_t)crc32(0L, (const Bytef *)buf, sizeof(buf));
 	static const struct {
 		int error;
 		nfsstat4 status;
@@ -1142,7 +1190,7 @@ START_TEST(test_repair_initial_alloc_error_status)
 		injected_repair_alloc_error = cases[i].error;
 		cm_reset_slot(cm, 0);
 		set_repair_args(cm, &stid, buf, sizeof(buf), CHUNK_SZ, 0,
-				NULL, 0);
+				&crc, 1);
 		nfs4_op_chunk_write_repair(cm->compound);
 		CHUNK_WRITE_REPAIR4res *res =
 			&cm->compound->c_res->resarray.resarray_val[0]
@@ -1151,6 +1199,10 @@ START_TEST(test_repair_initial_alloc_error_status)
 		ck_assert_int_eq(res->cwrr_status, cases[i].status);
 		ck_assert_ptr_null(g_inode->i_db);
 		ck_assert_int_eq(g_inode->i_size, 0);
+		ck_assert_ptr_nonnull(g_inode->i_chunk_store);
+		ck_assert_uint_eq(g_inode->i_chunk_store->cs_chunk_size, 0);
+		ck_assert_uint_eq(g_inode->i_chunk_store->cs_checksum_algorithm, 0);
+		ck_assert(!g_inode->i_chunk_store->cs_dirty);
 		free_repair_args(cm);
 	}
 	g_sb->sb_ops = saved_ops;
@@ -1873,6 +1925,7 @@ static Suite *chunk_repair_suite(void)
 	TCase *tc_c = tcase_create("happy_path");
 	tcase_add_checked_fixture(tc_c, repair_setup, repair_teardown);
 	tcase_add_test(tc_c, test_repair_single_block_empty);
+	tcase_add_test(tc_c, test_repair_refuses_changed_file_stride);
 	tcase_add_test(tc_c, test_repair_multi_block);
 	tcase_add_test(tc_c, test_repair_short_backend_write_is_not_success);
 	tcase_add_test(tc_c, test_repair_initial_alloc_error_status);

@@ -1096,6 +1096,7 @@ static int failing_chunk_db_alloc(
 START_TEST(test_chunk_write_initial_alloc_error_status)
 {
 	static char buf[CHUNK_SZ];
+	uint32_t crc = (uint32_t)crc32(0L, (const Bytef *)buf, sizeof(buf));
 	static const struct {
 		int error;
 		nfsstat4 status;
@@ -1116,7 +1117,7 @@ START_TEST(test_chunk_write_initial_alloc_error_status)
 	for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
 		injected_chunk_alloc_error = cases[i].error;
 		cm_reset_slot(cm, 0);
-		set_write_args(cm, buf, sizeof(buf), CHUNK_SZ, 0, NULL, 0);
+		set_write_args(cm, buf, sizeof(buf), CHUNK_SZ, 0, &crc, 1);
 		nfs4_op_chunk_write(cm->compound);
 		CHUNK_WRITE4res *res =
 			&cm->compound->c_res->resarray.resarray_val[0]
@@ -1125,6 +1126,10 @@ START_TEST(test_chunk_write_initial_alloc_error_status)
 		ck_assert_int_eq(res->cwr_status, cases[i].status);
 		ck_assert_ptr_null(g_inode->i_db);
 		ck_assert_int_eq(g_inode->i_size, 0);
+		ck_assert_ptr_nonnull(g_inode->i_chunk_store);
+		ck_assert_uint_eq(g_inode->i_chunk_store->cs_chunk_size, 0);
+		ck_assert_uint_eq(g_inode->i_chunk_store->cs_checksum_algorithm, 0);
+		ck_assert(!g_inode->i_chunk_store->cs_dirty);
 		free_write_args(cm);
 	}
 	g_sb->sb_ops = saved_ops;
@@ -1277,6 +1282,45 @@ START_TEST(test_chunk_write_single_block)
 	ck_assert_uint_eq(blk->cb_owner_id, 99);
 
 	free_write_res(cm);
+	cm_free(cm);
+}
+END_TEST
+
+START_TEST(test_chunk_write_refuses_changed_file_stride)
+{
+	char first[CHUNK_SZ], second[CHUNK_SZ / 2], observed[CHUNK_SZ];
+	struct cm_ctx *cm = cm_alloc(1);
+	struct chunk_store *cs;
+	struct chunk_block saved;
+	int64_t saved_size;
+
+	memset(first, 0x4a, sizeof(first));
+	memset(second, 0x5b, sizeof(second));
+	cm_set_inode(cm, g_inode);
+	set_write_args(cm, first, sizeof(first), CHUNK_SZ, 0, NULL, 0);
+	nfs4_op_chunk_write(cm->compound);
+	ck_assert_int_eq(cm->compound->c_res->resarray.resarray_val[0]
+				 .nfs_resop4_u.opchunk_write.cwr_status, NFS4_OK);
+	cs = g_inode->i_chunk_store;
+	ck_assert_ptr_nonnull(cs);
+	saved = cs->cs_blocks[0];
+	saved_size = g_inode->i_size;
+	free_write_res(cm);
+	free_write_args(cm);
+	cm_reset_slot(cm, 0);
+
+	set_write_args(cm, second, sizeof(second), CHUNK_SZ / 2, 0, NULL, 0);
+	nfs4_op_chunk_write(cm->compound);
+	ck_assert_int_eq(cm->compound->c_res->resarray.resarray_val[0]
+				 .nfs_resop4_u.opchunk_write.cwr_status,
+			 NFS4ERR_INVAL);
+	ck_assert_uint_eq(cs->cs_chunk_size, CHUNK_SZ);
+	ck_assert_int_eq(g_inode->i_size, saved_size);
+	ck_assert_int_eq(memcmp(&cs->cs_blocks[0], &saved, sizeof(saved)), 0);
+	ck_assert_int_eq(data_block_read(g_inode->i_db, observed,
+					 sizeof(observed), 0), sizeof(observed));
+	ck_assert_int_eq(memcmp(observed, first, sizeof(first)), 0);
+	free_write_args(cm);
 	cm_free(cm);
 }
 END_TEST
@@ -5430,6 +5474,7 @@ static Suite *chunk_suite(void)
 	TCase *tc_b = tcase_create("chunk_write");
 	tcase_add_checked_fixture(tc_b, chunk_setup, chunk_teardown);
 	tcase_add_test(tc_b, test_chunk_write_single_block);
+	tcase_add_test(tc_b, test_chunk_write_refuses_changed_file_stride);
 	tcase_add_test(tc_b, test_chunk_write_multi_block);
 	tcase_add_test(tc_b, test_chunk_write_updates_inode_size);
 	tcase_add_test(tc_b, test_chunk_write_valid_crc);
