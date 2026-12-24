@@ -1242,29 +1242,29 @@ uint32_t nfs4_op_chunk_read(struct compound *compound)
 		 * the per-block actual size.  The last block may be shorter
 		 * than the stride (Mojette variable projections).
 		 */
-		if (compound->c_inode->i_db) {
-			data_block_read(compound->c_inode->i_db,
-					rc->cr_chunk.cr_chunk_val,
-					blk->cb_chunk_size,
-					(off_t)(off * cs->cs_chunk_size));
+		if (!cs->cs_chunk_size ||
+		    off > ((uint64_t)INT64_MAX - blk->cb_chunk_size) /
+			   cs->cs_chunk_size ||
+		    !compound->c_inode->i_db ||
+		    data_block_read(compound->c_inode->i_db,
+				    rc->cr_chunk.cr_chunk_val,
+				    blk->cb_chunk_size,
+				    (off_t)(off * cs->cs_chunk_size)) !=
+			    (ssize_t)blk->cb_chunk_size) {
+			chunk_read_discard(resok);
+			pthread_rwlock_unlock(&compound->c_inode->i_db_rwlock);
+			pthread_mutex_unlock(&compound->c_inode->i_attr_mutex);
+			*status = NFS4ERR_IO;
+			return 0;
 		}
 
 		/*
 		 * Verify the stored checksum against data read from disk.
 		 * Detects silent data corruption (bit rot).
 		 *
-		 * On mismatch we PRESERVE the stored checksum on the wire
-		 * (do NOT repack with the disk-derived CRC).  A client-side
-		 * integrity check that recomputes over received bytes MUST see
-		 * the checksum the CHUNK_WRITE committed, otherwise the
-		 * client happily verifies corrupted disk bytes against a
-		 * checksum synthesised from those same corrupted bytes and
-		 * a RMW round-trip silently laundries the corruption into
-		 * a guarded CHUNK_WRITE that reshapes the entire stripe.
-		 * Preserving the stored checksum turns bit rot into a
-		 * hard client-visible integrity error and prevents the
-		 * launder path.  LOG remains so operators still see the
-		 * disk error and can drive scrub.
+		 * On mismatch, keep the stored checksum identity but return
+		 * PAYLOAD_NOT_ATOMIC with no payload. A reader must not accept
+		 * the damaged bytes or turn them into a guarded rewrite.
 		 *
 		 */
 		checksum4 stored = {
@@ -1279,9 +1279,12 @@ uint32_t nfs4_op_chunk_read(struct compound *compound)
 			    &stored, (const uint8_t *)rc->cr_chunk.cr_chunk_val,
 			    blk->cb_chunk_size) != 0) {
 			LOG("CHUNK_READ: checksum mismatch block %" PRIu64
-			    " algorithm %u (preserving stored checksum on wire; "
-			    "client verification will fail-closed)",
+			    " algorithm %u (returning PAYLOAD_NOT_ATOMIC)",
 			    off, blk->cb_checksum_algorithm);
+			rc->cr_status = NFS4ERR_PAYLOAD_NOT_ATOMIC;
+			free(rc->cr_chunk.cr_chunk_val);
+			rc->cr_chunk.cr_chunk_val = NULL;
+			rc->cr_chunk.cr_chunk_len = 0;
 		}
 	}
 

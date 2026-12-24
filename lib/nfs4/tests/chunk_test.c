@@ -39,6 +39,7 @@
 #include <zlib.h>
 
 #include "nfsv42_xdr.h"
+#include "reffs/data_block.h"
 #include "reffs/filehandle.h"
 #include "reffs/inode.h"
 #include "reffs/server.h"
@@ -2013,22 +2014,6 @@ START_TEST(test_chunk_read_pending_returns_delay)
 END_TEST
 
 /*
- * Bit-rot preservation contract: on stored-vs-disk CRC mismatch,
- * CHUNK_READ MUST return the STORED checksum on the wire, not a
- * recomputed CRC over the corrupted disk bytes.  A client-side
- * CRC verification then catches the rot as an integrity failure.
- * Repacking the CRC
- * over corrupted bytes would let the client happily verify and
- * launder the rot through an RMW round-trip.
- *
- * Test: write + finalize a chunk with a known payload and correct
- * CRC.  Simulate bit rot by mutating the stored cb_checksum_value
- * so it no longer matches the on-disk bytes (equivalent to the
- * on-disk bytes rotting, since the code path compares stored vs.
- * disk-computed).  READ and verify the wire cs_value equals the
- * mutated stored value, not the disk-derived CRC.
- */
-/*
  * Attribute-90 SETATTR gate.
  *
  * This is the path that was silently dead for a commit: S1.1's
@@ -2702,6 +2687,7 @@ START_TEST(test_chunk_write_stale_guard_rejected)
 }
 END_TEST
 
+/* A checksum mismatch keeps the stored checksum but exposes no payload. */
 START_TEST(test_chunk_read_bit_rot_preserves_stored_checksum)
 {
 	static char buf[CHUNK_SZ]; /* zero-filled */
@@ -2743,9 +2729,8 @@ START_TEST(test_chunk_read_bit_rot_preserves_stored_checksum)
 	 * diverges from the actual disk bytes.  From the CHUNK_READ
 	 * handler's perspective this is indistinguishable from the
 	 * disk bytes rotting under a still-correct stored checksum:
-	 * both scenarios yield stored != disk-computed.  Preservation
-	 * of the stored value on the wire is the load-bearing
-	 * property the client CRC verify relies on.
+	 * both scenarios yield stored != disk-computed.  The read result
+	 * retains the stored checksum but does not expose damaged bytes.
 	 */
 	struct chunk_block *blk = chunk_store_lookup(g_inode->i_chunk_store, 0);
 
@@ -2756,7 +2741,7 @@ START_TEST(test_chunk_read_bit_rot_preserves_stored_checksum)
 
 	memcpy(blk->cb_checksum_value, rotted, 4);
 
-	/* READ and verify wire cs_value == rotted (stored), not disk_crc. */
+	/* READ and verify per-chunk refusal, empty bytes and checksum. */
 	cm_reset_slot(cm, 0);
 	cm_set_op(cm, 0, OP_CHUNK_READ);
 	{
@@ -2777,6 +2762,12 @@ START_TEST(test_chunk_read_bit_rot_preserves_stored_checksum)
 		CHUNK_READ4resok *resok = &res->CHUNK_READ4res_u.crr_resok4;
 
 		ck_assert_uint_eq(resok->crr_chunks.crr_chunks_len, 1);
+		ck_assert_int_eq(resok->crr_chunks.crr_chunks_val[0].cr_status,
+				 NFS4ERR_PAYLOAD_NOT_ATOMIC);
+		ck_assert_uint_eq(resok->crr_chunks.crr_chunks_val[0]
+					.cr_chunk.cr_chunk_len, 0);
+		ck_assert_ptr_null(resok->crr_chunks.crr_chunks_val[0]
+					.cr_chunk.cr_chunk_val);
 		checksum4 *cs =
 			&resok->crr_chunks.crr_chunks_val[0].cr_checksum;
 		ck_assert_uint_eq(cs->cs_algorithm, CHECKSUM_ALG_CRC32);
@@ -2797,6 +2788,41 @@ START_TEST(test_chunk_read_bit_rot_preserves_stored_checksum)
 				 0);
 	}
 	free_read_res(cm);
+	cm_free(cm);
+}
+END_TEST
+
+START_TEST(test_chunk_read_short_backend_payload_returns_io)
+{
+	static char buf[CHUNK_SZ];
+	uint32_t crc = (uint32_t)crc32(0L, (const Bytef *)buf, CHUNK_SZ);
+	chunk_owner4 owner = { .co_client_id = 0xBEEF, .co_id = 99 };
+	struct cm_ctx *cm = cm_alloc(1);
+	CHUNK_READ4res *res;
+
+	cm_set_inode(cm, g_inode);
+	gen_write(cm, buf, crc, NULL, NFS4_OK);
+	gen_finalize(cm, &owner);
+	ck_assert_ptr_nonnull(g_inode->i_db);
+	ck_assert_int_eq(data_block_resize(g_inode->i_db, CHUNK_SZ / 2),
+			 CHUNK_SZ / 2);
+
+	cm_reset_slot(cm, 0);
+	cm_set_op(cm, 0, OP_CHUNK_READ);
+	CHUNK_READ4args *args =
+		&cm->compound->c_args->argarray.argarray_val[0]
+			 .nfs_argop4_u.opchunk_read;
+	args->cra_stateid = cm->chunk_stateid;
+	args->cra_offset = 0;
+	args->cra_count = 1;
+	nfs4_op_chunk_read(cm->compound);
+	res = &cm->compound->c_res->resarray.resarray_val[0]
+					.nfs_resop4_u.opchunk_read;
+	ck_assert_int_eq(res->crr_status, NFS4ERR_IO);
+	ck_assert_uint_eq(res->CHUNK_READ4res_u.crr_resok4.crr_chunks
+				.crr_chunks_len, 0);
+	ck_assert_ptr_null(res->CHUNK_READ4res_u.crr_resok4.crr_chunks
+				.crr_chunks_val);
 	cm_free(cm);
 }
 END_TEST
@@ -4495,6 +4521,7 @@ static Suite *chunk_suite(void)
 	tcase_add_test(tc_e, test_chunk_read_count_zero_before_eof);
 	tcase_add_test(tc_e, test_chunk_read_pending_returns_delay);
 	tcase_add_test(tc_e, test_chunk_read_bit_rot_preserves_stored_checksum);
+	tcase_add_test(tc_e, test_chunk_read_short_backend_payload_returns_io);
 	suite_add_tcase(s, tc_e);
 
 	TCase *tc_f = tcase_create("full_cycle");
