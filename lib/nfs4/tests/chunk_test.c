@@ -2112,6 +2112,41 @@ START_TEST(test_chunk_read_no_store)
 }
 END_TEST
 
+START_TEST(test_chunk_read_request_count_maximum)
+{
+	struct cm_ctx *cm = cm_alloc(1);
+	CHUNK_READ4args *args;
+	CHUNK_READ4res *res;
+
+	cm_set_inode(cm, g_inode);
+	cm_set_op(cm, 0, OP_CHUNK_READ);
+	args = &cm->compound->c_args->argarray.argarray_val[0]
+			.nfs_argop4_u.opchunk_read;
+	args->cra_stateid = cm->chunk_stateid;
+	args->cra_count = CHUNK_MAX_CHUNKS_PER_OP + 1;
+	nfs4_op_chunk_read(cm->compound);
+	res = &cm->compound->c_res->resarray.resarray_val[0]
+			.nfs_resop4_u.opchunk_read;
+	ck_assert_int_eq(res->crr_status, NFS4ERR_INVAL);
+	ck_assert_ptr_null(g_inode->i_chunk_store);
+
+	cm_reset_slot(cm, 0);
+	cm_set_op(cm, 0, OP_CHUNK_READ);
+	args = &cm->compound->c_args->argarray.argarray_val[0]
+			.nfs_argop4_u.opchunk_read;
+	args->cra_stateid = cm->chunk_stateid;
+	args->cra_count = CHUNK_MAX_CHUNKS_PER_OP;
+	nfs4_op_chunk_read(cm->compound);
+	res = &cm->compound->c_res->resarray.resarray_val[0]
+			.nfs_resop4_u.opchunk_read;
+	ck_assert_int_eq(res->crr_status, NFS4_OK);
+	ck_assert_uint_eq(res->CHUNK_READ4res_u.crr_resok4.crr_chunks
+				.crr_chunks_len, 0);
+	ck_assert_ptr_null(g_inode->i_chunk_store);
+	cm_free(cm);
+}
+END_TEST
+
 START_TEST(test_chunk_read_beyond_high_water_is_empty_eof)
 {
 	static char buf[CHUNK_SZ];
@@ -4881,6 +4916,7 @@ static Suite *chunk_suite(void)
 	TCase *tc_e = tcase_create("chunk_read");
 	tcase_add_checked_fixture(tc_e, chunk_setup, chunk_teardown);
 	tcase_add_test(tc_e, test_chunk_read_no_store);
+	tcase_add_test(tc_e, test_chunk_read_request_count_maximum);
 	tcase_add_test(tc_e, test_chunk_read_beyond_high_water_is_empty_eof);
 	tcase_add_test(tc_e,
 		       test_chunk_read_short_projection_end_is_not_payload_lost);
