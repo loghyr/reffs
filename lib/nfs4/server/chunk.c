@@ -220,6 +220,46 @@ static nfsstat4 chunk_lifecycle_response_preflight(struct compound *compound,
 	return NFS4_OK;
 }
 
+/* These repair-state operations have status-only success results.  A nearly
+ * full preceding COMPOUND can still make that result too large, so check it
+ * before changing quarantine or layout flags. */
+static nfsstat4 chunk_repair_status_response_preflight(
+	struct compound *compound, nfs_opnum4 op)
+{
+	COMPOUND4res trial;
+	nfs_resop4 *slots;
+	uint32_t count;
+	u_long encoded_size;
+
+	if (!compound->c_session)
+		return NFS4_OK;
+	if (op != OP_CHUNK_ERROR && op != OP_CHUNK_REPAIRED)
+		return NFS4ERR_SERVERFAULT;
+	if (!compound->c_res || !compound->c_res->resarray.resarray_val ||
+	    compound->c_curr_op >= compound->c_res->resarray.resarray_len)
+		return NFS4ERR_SERVERFAULT;
+
+	count = compound->c_curr_op + 1;
+	slots = calloc(count, sizeof(*slots));
+	if (!slots)
+		return NFS4ERR_DELAY;
+	memcpy(slots, compound->c_res->resarray.resarray_val,
+	       count * sizeof(*slots));
+	trial = *compound->c_res;
+	trial.status = NFS4_OK;
+	trial.resarray.resarray_len = count;
+	trial.resarray.resarray_val = slots;
+	memset(&slots[count - 1], 0, sizeof(*slots));
+	slots[count - 1].resop = op;
+	encoded_size = xdr_sizeof((xdrproc_t)xdr_COMPOUND4res, &trial);
+	free(slots);
+	if (encoded_size == 0)
+		return NFS4ERR_SERVERFAULT;
+	if (encoded_size > compound->c_session->ns_maxresponsesize)
+		return NFS4ERR_TOOSMALL;
+	return NFS4_OK;
+}
+
 /*
  * Reject client-supplied cg_client_id sentinels.  Per draft-haynes-
  * nfsv4-flexfiles-v2 sec-chunk_guard_none and sec-chunk_guard_mds,
@@ -1849,6 +1889,12 @@ uint32_t nfs4_op_chunk_error(struct compound *compound)
 			return 0;
 		}
 	}
+	*status = chunk_repair_status_response_preflight(compound,
+							OP_CHUNK_ERROR);
+	if (*status != NFS4_OK) {
+		pthread_mutex_unlock(&compound->c_inode->i_attr_mutex);
+		return 0;
+	}
 
 	for (uint32_t i = 0; i < args->cea_count; i++) {
 		struct chunk_block *blk =
@@ -2292,6 +2338,7 @@ uint32_t nfs4_op_chunk_repaired(struct compound *compound)
 
 	struct chunk_store *cs = compound->c_inode->i_chunk_store;
 	uint32_t cleared_chunks = 0;
+	bool response_checked = false;
 
 	if (args->cpa_count > 0) {
 		if (chunk_lifecycle_check_range(args->cpa_offset,
@@ -2314,6 +2361,13 @@ uint32_t nfs4_op_chunk_repaired(struct compound *compound)
 				return 0;
 			}
 		}
+		*status = chunk_repair_status_response_preflight(
+			compound, OP_CHUNK_REPAIRED);
+		if (*status != NFS4_OK) {
+			pthread_mutex_unlock(&compound->c_inode->i_attr_mutex);
+			return 0;
+		}
+		response_checked = true;
 
 		for (uint32_t i = 0; i < args->cpa_count; i++) {
 			struct chunk_block *blk =
@@ -2338,6 +2392,14 @@ uint32_t nfs4_op_chunk_repaired(struct compound *compound)
 		}
 
 		cleared_chunks = args->cpa_count;
+	}
+	if (!response_checked) {
+		*status = chunk_repair_status_response_preflight(
+			compound, OP_CHUNK_REPAIRED);
+		if (*status != NFS4_OK) {
+			pthread_mutex_unlock(&compound->c_inode->i_attr_mutex);
+			return 0;
+		}
 	}
 
 	/*
