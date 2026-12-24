@@ -80,9 +80,12 @@ int mds_compound_send_with_auth(struct mds_compound *mc,
 
 	layout.ffv2l_mirrors.ffv2l_mirrors_len = 1;
 	layout.ffv2l_mirrors.ffv2l_mirrors_val = &mirror;
-	mirror.ffv2m_coding_type = FFV2_ENCODING_RS_VANDERMONDE;
-	mirror.ffv2m_protection.ffv2dp_data = TEST_K;
-	mirror.ffv2m_protection.ffv2dp_parity = TEST_M;
+	mirror.ffv2m_encoding_type_data.ffv2etd_encoding =
+		FFV2_ENCODING_RS_VANDERMONDE;
+	mirror.ffv2m_encoding_type_data.ffv2_encoding_type_data4_u
+		.ffv2etd_protection.ffv2dp_data = TEST_K;
+	mirror.ffv2m_encoding_type_data.ffv2_encoding_type_data4_u
+		.ffv2etd_protection.ffv2dp_parity = TEST_M;
 	mirror.ffv2m_striping = FFV2_STRIPING_DENSE;
 	mirror.ffv2m_striping_unit_size = 4096;
 	mirror.ffv2m_client_id = 42;

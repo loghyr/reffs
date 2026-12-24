@@ -1877,9 +1877,27 @@ nfsstat4 layoutget_build_v2(struct layout_segment *seg,
 	 * (RFC 8881 attribute 63) is the per-file mechanism that
 	 * supersedes the per-export default.
 	 */
-	mirror->ffv2m_coding_type = ffv2m_coding_type;
-	mirror->ffv2m_protection.ffv2dp_data = seg->ls_k;
-	mirror->ffv2m_protection.ffv2dp_parity = seg->ls_m;
+	ffv2_encoding_type_data4 *encoding =
+		&mirror->ffv2m_encoding_type_data;
+	ffv2_data_protection4 *protection;
+
+	encoding->ffv2etd_encoding = ffv2m_coding_type;
+	switch (ffv2m_coding_type) {
+	case FFV2_ENCODING_PASSTHROUGH:
+		protection = &encoding->ffv2_encoding_type_data4_u
+				      .ffv2etd_passthrough_protection;
+		break;
+	case FFV2_ENCODING_REPLICATED:
+		protection = &encoding->ffv2_encoding_type_data4_u
+				      .ffv2etd_replicated_protection;
+		break;
+	default:
+		protection = &encoding->ffv2_encoding_type_data4_u
+				      .ffv2etd_protection;
+		break;
+	}
+	protection->ffv2dp_data = seg->ls_k;
+	protection->ffv2dp_parity = seg->ls_m;
 
 	/*
 	 * The ffv2m_checksum_algorithm
