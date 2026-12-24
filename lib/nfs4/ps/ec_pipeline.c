@@ -662,6 +662,13 @@ ec_create_encoding(int k, int m, enum ec_encoding_type encoding_type)
 	}
 }
 
+/* A fixed-geometry codec must agree with the caller before LAYOUTGET. */
+static bool ec_codec_geometry_matches(const struct ec_encoding *encoding,
+				      int k, int m)
+{
+	return encoding->ec_k == k && encoding->ec_m == m;
+}
+
 /* Caller geometry must agree with the v2 layout before resolving any DS. */
 static uint32_t ec_wire_encoding(enum ec_encoding_type encoding_type)
 {
@@ -1103,6 +1110,10 @@ int ec_write_encoding_with_file(struct mds_session *ms, struct mds_file *mf,
 	ctx.ctx_encoding = ec_create_encoding(k, m, encoding_type);
 	if (!ctx.ctx_encoding)
 		return -ENOMEM;
+	if (!ec_codec_geometry_matches(ctx.ctx_encoding, k, m)) {
+		ret = -EINVAL;
+		goto out_encoding;
+	}
 
 	ret = mds_layout_get(ms, &ctx.ctx_file, LAYOUTIOMODE4_RW, layout_type,
 			     creds, &ctx.ctx_layout);
@@ -1577,6 +1588,10 @@ int ec_write_stripe_with_file(struct mds_session *ms, struct mds_file *mf,
 		ctx.ctx_encoding = ec_create_encoding(k, m, encoding_type);
 		if (!ctx.ctx_encoding)
 			return -ENOMEM;
+		if (!ec_codec_geometry_matches(ctx.ctx_encoding, k, m)) {
+			ret = -EINVAL;
+			goto out_encoding;
+		}
 
 		ret = mds_layout_get(ms, &ctx.ctx_file, LAYOUTIOMODE4_RW,
 				     layout_type, creds, &ctx.ctx_layout);
@@ -1922,6 +1937,10 @@ int ec_read_stripe_with_file(struct mds_session *ms, struct mds_file *mf,
 		ctx.ctx_encoding = ec_create_encoding(k, m, encoding_type);
 		if (!ctx.ctx_encoding)
 			return -ENOMEM;
+		if (!ec_codec_geometry_matches(ctx.ctx_encoding, k, m)) {
+			ret = -EINVAL;
+			goto out_encoding;
+		}
 
 		ret = mds_layout_get(ms, &ctx.ctx_file, LAYOUTIOMODE4_READ,
 				     layout_type, creds, &ctx.ctx_layout);
@@ -2201,6 +2220,10 @@ int ec_read_encoding_with_file(struct mds_session *ms, struct mds_file *mf,
 	ctx.ctx_encoding = ec_create_encoding(k, m, encoding_type);
 	if (!ctx.ctx_encoding)
 		return -ENOMEM;
+	if (!ec_codec_geometry_matches(ctx.ctx_encoding, k, m)) {
+		ret = -EINVAL;
+		goto out_encoding;
+	}
 
 	ret = mds_layout_get(ms, &ctx.ctx_file, LAYOUTIOMODE4_READ, layout_type,
 			     creds, &ctx.ctx_layout);
@@ -2520,6 +2543,10 @@ int ec_write_encoding_range(struct mds_session *ms, const char *path,
 		ret = -ENOMEM;
 		goto out_free;
 	}
+	if (!ec_codec_geometry_matches(ctx.ctx_encoding, k, m)) {
+		ret = -EINVAL;
+		goto out_encoding;
+	}
 
 	ret = mds_layout_get(ms, &ctx.ctx_file, LAYOUTIOMODE4_RW, layout_type,
 			     NULL, &ctx.ctx_layout);
@@ -2747,6 +2774,10 @@ int ec_read_encoding_range(struct mds_session *ms, const char *path,
 		ret = -ENOMEM;
 		goto out_free;
 	}
+	if (!ec_codec_geometry_matches(ctx.ctx_encoding, k, m)) {
+		ret = -EINVAL;
+		goto out_encoding;
+	}
 
 	ret = mds_layout_get(ms, &ctx.ctx_file, LAYOUTIOMODE4_READ, layout_type,
 			     NULL, &ctx.ctx_layout);
@@ -2857,6 +2888,10 @@ int ec_repair_encoding(struct mds_session *ms, const char *path, int k, int m,
 	if (!ctx.ctx_encoding) {
 		ret = -ENOMEM;
 		goto rc_close;
+	}
+	if (!ec_codec_geometry_matches(ctx.ctx_encoding, k, m)) {
+		ret = -EINVAL;
+		goto rc_encoding;
 	}
 
 	uint64_t t_lg = repair_now_ns();
