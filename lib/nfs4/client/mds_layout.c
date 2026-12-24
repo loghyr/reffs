@@ -266,6 +266,28 @@ int mds_layout_get(struct mds_session *ms, struct mds_file *mf,
 		xdr_free((xdrproc_t)xdr_ffv2_layout4, (caddr_t)&ffl);
 
 		/*
+		 * This client has neither proxy translation nor unavailable-shard
+		 * reconstruction.  A flagged position must not be treated as an
+		 * ordinary data server merely because its XDR decoded.  We do not
+		 * negotiate the trusted-stateid feature required for unavailable
+		 * positions, so a peer must not send one in our layout view.
+		 */
+		for (uint32_t i = 0; i < layout->el_nmirrors; i++) {
+			uint32_t flags = layout->el_mirrors[i].em_flags;
+
+			if (!(flags & ~(FFV2_DS_FLAGS_ACTIVE |
+					FFV2_DS_FLAGS_PARITY |
+					FFV2_DS_FLAGS_REPAIR)))
+				continue;
+			fprintf(stderr, "mds_layout_get: unsupported v2 data-server flags 0x%x at position %u\n",
+				flags, i);
+			(void)mds_layout_return(ms, mf, creds, layout);
+			ec_layout_free(layout);
+			mds_compound_fini(&mc);
+			return -ENOTSUP;
+		}
+
+		/*
 		 * Validate every mirror's
 		 * checksum algorithm against the client's supported set.
 		 * Cleaning up internally keeps the caller's contract

@@ -903,7 +903,7 @@ static int nfsv4_probe_tight_coupling(struct dstore *ds)
 	TRUST_STATEID4args *ta = &slot->nfs_argop4_u.optrust_stateid;
 
 	/* Anonymous stateid: seqid=0, other=all-zeros. */
-	memset(&ta->tsa_layout_stateid, 0, sizeof(ta->tsa_layout_stateid));
+	memset(&ta->tsa_stateid, 0, sizeof(ta->tsa_stateid));
 	ta->tsa_pnfs_clientid = 0;
 	ta->tsa_client_id = CHUNK_GUARD_CLIENT_ID_NONE;
 	ta->tsa_iomode = LAYOUTIOMODE4_READ;
@@ -984,8 +984,8 @@ static int nfsv4_trust_stateid(struct dstore *ds, const uint8_t *fh,
 
 	TRUST_STATEID4args *ta = &slot->nfs_argop4_u.optrust_stateid;
 
-	ta->tsa_layout_stateid.seqid = stid_seqid;
-	memcpy(ta->tsa_layout_stateid.other, stid_other, NFS4_OTHER_SIZE);
+	ta->tsa_stateid.seqid = stid_seqid;
+	memcpy(ta->tsa_stateid.other, stid_other, NFS4_OTHER_SIZE);
 	ta->tsa_pnfs_clientid = (clientid4)clientid;
 
 	/*
@@ -1051,8 +1051,8 @@ static int nfsv4_revoke_stateid(struct dstore *ds, const uint8_t *fh,
 
 	REVOKE_STATEID4args *ra = &slot->nfs_argop4_u.oprevoke_stateid;
 
-	ra->rsa_layout_stateid.seqid = stid_seqid;
-	memcpy(ra->rsa_layout_stateid.other, stid_other, NFS4_OTHER_SIZE);
+	ra->rsa_stateid.seqid = stid_seqid;
+	memcpy(ra->rsa_stateid.other, stid_other, NFS4_OTHER_SIZE);
 
 	ret = send_and_check_ds(&mc, ds, ms, &dead);
 	mds_compound_fini(&mc);

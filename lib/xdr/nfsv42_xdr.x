@@ -259,7 +259,8 @@ enum nfsstat4 {
  NFS4ERR_NO_ADOPTABLE_LOCK = 10104,/* CHUNK_LOCK adopt has no matching escrow */
  NFS4ERR_STALE_ESCROW   = 10105,/* CHUNK_ESCROW_RELEASE escrow identity mismatch */
  NFS4ERR_STALE_MDS_EPOCH = 10106,/* CHUNK_ESCROW_* metadata-server epoch stale */
- NFS4ERR_PARTIAL        = 10107/* CB_CHUNK_REPAIR per-range status: some ranges did not reach completion */
+ NFS4ERR_PARTIAL        = 10107,/* CB_CHUNK_REPAIR per-range status: some ranges did not reach completion */
+ NFS4ERR_TRUST_REQUIRED = 10112/* missing trusted-stateid recovery information */
 };
 
 /*
@@ -2566,7 +2567,9 @@ const EXCHGID4_FLAG_USE_PNFS_DS         = 0x00040000;
 
 const EXCHGID4_FLAG_MASK_PNFS           = 0x00070000;
 
+const EXCHGID4_FLAG_USE_TRUST_STATEID    = 0x00080000;
 const EXCHGID4_FLAG_USE_ERASURE_DS      = 0x00100000;
+const EXCHGID4_FLAG_USE_PNFS_CONTROL    = 0x00400000;
 
 const EXCHGID4_FLAG_UPD_CONFIRMED_REC_A = 0x40000000;
 const EXCHGID4_FLAG_CONFIRMED_R         = 0x80000000;
@@ -3919,7 +3922,7 @@ struct CHUNK_ESCROW_TAKEOVER4res {
  *
  * TRUST_STATEID: MDS registers a layout stateid in the DS trust table.
  *   Sent as: SEQUENCE + PUTFH(ds_fh) + TRUST_STATEID(...)
- *   Restricted to sessions with EXCHGID4_FLAG_USE_PNFS_MDS.
+ *   Restricted to authenticated, negotiated control-purpose sessions.
  *
  * REVOKE_STATEID: MDS removes a single stateid from the DS trust table.
  *   Sent as: SEQUENCE + PUTFH(ds_fh) + REVOKE_STATEID(...)
@@ -3931,7 +3934,7 @@ struct CHUNK_ESCROW_TAKEOVER4res {
 const TRUST_PRINCIPAL_MAX = 256;
 
 struct TRUST_STATEID4args {
-    stateid4      tsa_layout_stateid;
+    stateid4      tsa_stateid;
     clientid4     tsa_pnfs_clientid;
     uint32_t      tsa_client_id;
     layoutiomode4 tsa_iomode;
@@ -3943,7 +3946,7 @@ struct TRUST_STATEID4res {
 };
 
 struct REVOKE_STATEID4args {
-    stateid4  rsa_layout_stateid;
+    stateid4  rsa_stateid;
 };
 struct REVOKE_STATEID4res {
     nfsstat4  rsr_status;
@@ -5135,6 +5138,8 @@ const FFV2_DS_FLAGS_ACTIVE        = 0x00000001;
 /* 0x00000002 reserved (former FFV2_DS_FLAGS_SPARE, retired) */
 const FFV2_DS_FLAGS_PARITY        = 0x00000004;
 const FFV2_DS_FLAGS_REPAIR        = 0x00000008;
+const FFV2_DS_FLAGS_PROXY         = 0x00000010;
+const FFV2_DS_FLAGS_UNAVAILABLE   = 0x00000020;
 
 typedef uint32_t            ffv2_ds_flags4;
 

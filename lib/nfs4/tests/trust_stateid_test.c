@@ -842,7 +842,7 @@ START_TEST(test_op_trust_stateid_ok)
 	TRUST_STATEID4args *args =
 		&cm->compound->c_args->argarray.argarray_val[0]
 			 .nfs_argop4_u.optrust_stateid;
-	args->tsa_layout_stateid = make_stateid(0x11);
+	args->tsa_stateid = make_stateid(0x11);
 	args->tsa_pnfs_clientid = 0x123456789ULL;
 	args->tsa_client_id = 0x4321;
 	args->tsa_iomode = LAYOUTIOMODE4_RW;
@@ -861,7 +861,7 @@ START_TEST(test_op_trust_stateid_ok)
 	ck_assert_int_eq(res->tsr_status, NFS4_OK);
 
 	/* Entry must be findable in the trust table. */
-	struct trust_entry *te = trust_stateid_find(&args->tsa_layout_stateid);
+	struct trust_entry *te = trust_stateid_find(&args->tsa_stateid);
 	ck_assert_ptr_nonnull(te);
 	ck_assert_uint_eq(te->te_issuer_clientid, cm->nc->nc_client.c_id);
 	ck_assert_uint_eq(te->te_target_clientid, args->tsa_pnfs_clientid);
@@ -885,7 +885,7 @@ START_TEST(test_op_trust_stateid_not_from_mds)
 	TRUST_STATEID4args *args =
 		&cm->compound->c_args->argarray.argarray_val[0]
 			 .nfs_argop4_u.optrust_stateid;
-	args->tsa_layout_stateid = make_stateid(0x22);
+	args->tsa_stateid = make_stateid(0x22);
 	args->tsa_iomode = LAYOUTIOMODE4_RW;
 	struct timespec now;
 	clock_gettime(CLOCK_REALTIME, &now);
@@ -926,7 +926,7 @@ START_TEST(test_op_trust_stateid_plain_client_rejected)
 	TRUST_STATEID4args *args =
 		&cm->compound->c_args->argarray.argarray_val[0]
 			 .nfs_argop4_u.optrust_stateid;
-	args->tsa_layout_stateid = make_stateid(0x23);
+	args->tsa_stateid = make_stateid(0x23);
 	args->tsa_iomode = LAYOUTIOMODE4_RW;
 	struct timespec now;
 	clock_gettime(CLOCK_REALTIME, &now);
@@ -967,7 +967,7 @@ START_TEST(test_op_trust_stateid_anon_rejected)
 		&cm->compound->c_args->argarray.argarray_val[0]
 			 .nfs_argop4_u.optrust_stateid;
 	/* anonymous stateid: seqid=0, other=all-zeros */
-	memset(&args->tsa_layout_stateid, 0, sizeof(args->tsa_layout_stateid));
+	memset(&args->tsa_stateid, 0, sizeof(args->tsa_stateid));
 	args->tsa_iomode = LAYOUTIOMODE4_RW;
 	struct timespec now;
 	clock_gettime(CLOCK_REALTIME, &now);
@@ -997,7 +997,7 @@ START_TEST(test_op_trust_stateid_no_fh)
 	TRUST_STATEID4args *args =
 		&cm->compound->c_args->argarray.argarray_val[0]
 			 .nfs_argop4_u.optrust_stateid;
-	args->tsa_layout_stateid = make_stateid(0x33);
+	args->tsa_stateid = make_stateid(0x33);
 	args->tsa_iomode = LAYOUTIOMODE4_RW;
 	struct timespec now;
 	clock_gettime(CLOCK_REALTIME, &now);
@@ -1027,7 +1027,7 @@ START_TEST(test_op_trust_stateid_past_expire)
 	TRUST_STATEID4args *args =
 		&cm->compound->c_args->argarray.argarray_val[0]
 			 .nfs_argop4_u.optrust_stateid;
-	args->tsa_layout_stateid = make_stateid(0x44);
+	args->tsa_stateid = make_stateid(0x44);
 	args->tsa_pnfs_clientid = 0x44;
 	args->tsa_iomode = LAYOUTIOMODE4_RW;
 	/* expire at epoch = far in the past */
@@ -1059,7 +1059,7 @@ START_TEST(test_op_trust_stateid_principal_on_auth_sys)
 	TRUST_STATEID4args *args =
 		&cm->compound->c_args->argarray.argarray_val[0]
 			 .nfs_argop4_u.optrust_stateid;
-	args->tsa_layout_stateid = make_stateid(0x55);
+	args->tsa_stateid = make_stateid(0x55);
 	args->tsa_pnfs_clientid = 0x55;
 	args->tsa_iomode = LAYOUTIOMODE4_RW;
 	struct timespec now;
@@ -1106,7 +1106,7 @@ START_TEST(test_op_revoke_stateid_ok)
 	REVOKE_STATEID4args *args =
 		&cm->compound->c_args->argarray.argarray_val[0]
 			 .nfs_argop4_u.oprevoke_stateid;
-	args->rsa_layout_stateid = stid;
+	args->rsa_stateid = stid;
 
 	nfs4_op_revoke_stateid(cm->compound);
 
@@ -1143,7 +1143,7 @@ START_TEST(test_op_revoke_stateid_wrong_issuer_is_noop)
 	trust_entry_put(before);
 	cm_set_op(cm, 0, OP_REVOKE_STATEID);
 	cm->compound->c_args->argarray.argarray_val[0]
-		.nfs_argop4_u.oprevoke_stateid.rsa_layout_stateid = stid;
+		.nfs_argop4_u.oprevoke_stateid.rsa_stateid = stid;
 
 	nfs4_op_revoke_stateid(cm->compound);
 	ck_assert_int_eq(cm->compound->c_res->resarray.resarray_val[0]
@@ -1170,7 +1170,7 @@ START_TEST(test_op_revoke_stateid_not_from_mds)
 	REVOKE_STATEID4args *args =
 		&cm->compound->c_args->argarray.argarray_val[0]
 			 .nfs_argop4_u.oprevoke_stateid;
-	args->rsa_layout_stateid = make_stateid(0xBB);
+	args->rsa_stateid = make_stateid(0xBB);
 
 	nfs4_op_revoke_stateid(cm->compound);
 
@@ -1204,7 +1204,7 @@ START_TEST(test_op_revoke_stateid_plain_client_rejected)
 	REVOKE_STATEID4args *args =
 		&cm->compound->c_args->argarray.argarray_val[0]
 			 .nfs_argop4_u.oprevoke_stateid;
-	args->rsa_layout_stateid = stid;
+	args->rsa_stateid = stid;
 
 	nfs4_op_revoke_stateid(cm->compound);
 
@@ -1234,7 +1234,7 @@ START_TEST(test_op_revoke_stateid_special_stateid)
 	REVOKE_STATEID4args *args =
 		&cm->compound->c_args->argarray.argarray_val[0]
 			 .nfs_argop4_u.oprevoke_stateid;
-	memset(&args->rsa_layout_stateid, 0, sizeof(args->rsa_layout_stateid));
+	memset(&args->rsa_stateid, 0, sizeof(args->rsa_stateid));
 
 	nfs4_op_revoke_stateid(cm->compound);
 
@@ -1257,8 +1257,8 @@ START_TEST(test_op_revoke_stateid_nonanonymous_special_stateid)
 	REVOKE_STATEID4args *args =
 		&cm->compound->c_args->argarray.argarray_val[0]
 			 .nfs_argop4_u.oprevoke_stateid;
-	args->rsa_layout_stateid.seqid = UINT32_MAX;
-	memset(args->rsa_layout_stateid.other, 0xff, NFS4_OTHER_SIZE);
+	args->rsa_stateid.seqid = UINT32_MAX;
+	memset(args->rsa_stateid.other, 0xff, NFS4_OTHER_SIZE);
 
 	nfs4_op_revoke_stateid(cm->compound);
 
@@ -1282,7 +1282,7 @@ START_TEST(test_op_revoke_stateid_no_fh)
 	REVOKE_STATEID4args *args =
 		&cm->compound->c_args->argarray.argarray_val[0]
 			 .nfs_argop4_u.oprevoke_stateid;
-	args->rsa_layout_stateid = make_stateid(0xCC);
+	args->rsa_stateid = make_stateid(0xCC);
 
 	nfs4_op_revoke_stateid(cm->compound);
 
@@ -1304,7 +1304,7 @@ START_TEST(test_op_revoke_stateid_directory_rejected)
 	cm_set_inode(cm, g_op_inode);
 	cm_set_op(cm, 0, OP_REVOKE_STATEID);
 	cm->compound->c_args->argarray.argarray_val[0]
-		.nfs_argop4_u.oprevoke_stateid.rsa_layout_stateid =
+		.nfs_argop4_u.oprevoke_stateid.rsa_stateid =
 		make_stateid(0xBD);
 
 	nfs4_op_revoke_stateid(cm->compound);
@@ -1328,7 +1328,7 @@ START_TEST(test_op_revoke_stateid_nonchunked_rejected)
 	cm_set_inode(cm, g_op_inode);
 	cm_set_op(cm, 0, OP_REVOKE_STATEID);
 	cm->compound->c_args->argarray.argarray_val[0]
-		.nfs_argop4_u.oprevoke_stateid.rsa_layout_stateid =
+		.nfs_argop4_u.oprevoke_stateid.rsa_stateid =
 		make_stateid(0xBE);
 
 	nfs4_op_revoke_stateid(cm->compound);
