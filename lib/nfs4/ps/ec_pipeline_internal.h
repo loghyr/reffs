@@ -24,6 +24,7 @@
  */
 
 #include <stdint.h>
+#include <stddef.h>
 
 #include "nfsv42_xdr.h"
 #include "ec_client.h"
@@ -90,6 +91,10 @@ struct ec_context {
 	chunk_guard4 ctx_read_guards[EC_CTX_MAX_MIRRORS];
 	bool ctx_read_owners_valid;
 };
+
+/* Checked stripe count and optional padded byte length. */
+int ec_stripe_round_up(size_t length, size_t stripe_size,
+		       size_t *stripe_count, size_t *padded_length);
 
 /* Validate the file-info stateid for the selected v2 coupling tuple. */
 bool ec_v2_data_stateid_matches_coupling(const stateid4 *stateid,

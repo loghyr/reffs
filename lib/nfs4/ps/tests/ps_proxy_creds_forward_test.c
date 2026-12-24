@@ -775,6 +775,23 @@ START_TEST(test_repair_mask_rejects_unbounded_geometry)
 }
 END_TEST
 
+START_TEST(test_write_padding_overflow_refuses_before_layoutget)
+{
+	struct mds_file mf = { 0 };
+	uint8_t fh[] = { 0xA9 };
+	uint8_t data = 0;
+
+	mf.mf_fh.nfs_fh4_val = (char *)fh;
+	mf.mf_fh.nfs_fh4_len = sizeof(fh);
+	capture_reset();
+	ck_assert_int_eq(ec_write_encoding_with_file(
+		test_session(), &mf, &data, SIZE_MAX, 2, 0,
+		EC_ENCODING_STRIPE, LAYOUT4_FLEX_FILES_V2,
+		4096, NULL, NULL), -EOVERFLOW);
+	ck_assert_uint_eq(g_send_call_count, 0);
+}
+END_TEST
+
 /* ------------------------------------------------------------------ */
 /* Suite                                                               */
 /* ------------------------------------------------------------------ */
@@ -811,6 +828,7 @@ static Suite *ps_proxy_creds_forward_suite(void)
 	tcase_add_test(tc, test_fixed_codec_valid_geometry_reaches_layoutget);
 	tcase_add_test(tc, test_read_mask_rejects_unbounded_geometry);
 	tcase_add_test(tc, test_repair_mask_rejects_unbounded_geometry);
+	tcase_add_test(tc, test_write_padding_overflow_refuses_before_layoutget);
 
 	suite_add_tcase(s, tc);
 	return s;
