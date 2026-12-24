@@ -98,38 +98,42 @@ relevant change history directly.
    own additional XDR declarations and changed mixed-encoding and
    loose-coupling behavior. The existing Reffs proxy path and absent
    CHUNK_XOR_DELTA path have not been qualified against them.
-6. **Checksum coverage and retained data.** Chunks `checksum4` now
-   requires the same header-plus-payload coverage for every registered
-   algorithm, with the checksum field zeroed during computation.
+6. **Checksum coverage and retained data.** The author has resolved
+   the CHUNK_WRITE guard ambiguity by separating a client-computable
+   *request checksum* over canonical per-chunk request metadata and
+   payload from a *stored checksum* computed by the data server after
+   it assigns the new guard, over the actual stored header and payload.
+   CHUNK_READ verification uses the stored representation. The draft
+   still needs exact field selection, order, encoding, lengths, and
+   checksum-field treatment for both inputs before implementation.
    Reffs `chunk_checksum_pack_data()` and `chunk_checksum_verify()`
    currently take payload bytes alone; the PS write path and DS read
    path call them that way. Linux NFSD's private store
    `nfsd_ffv2_store_checksum_valid()` also hashes only `content`, and
    its prototype read/write paths use that helper. The CHUNK_READ
    synthetic-hole response also uses payload-only coverage.
-   Changing the calculation on one side
-   would reject existing persisted checksums and break its peer. A
-   complete migration needs an exact header serialization contract,
-   compatibility policy for retained chunks, and coordinated writer,
-   store, and reader changes. The draft's conceptual header description
-   and CHUNK_WRITE guard assignment must be reconciled before encoding
-   a new checksum input. No header-coverage conformance is claimed.
+   Changing the calculation on one side would reject existing persisted
+   checksums and break its peer. A complete migration needs a
+   compatibility policy for retained chunks and coordinated writer,
+   store, and reader changes. The request checksum rule must also cover
+   CHUNK_WRITE_REPAIR; the stored rule must say how synthetic EMPTY
+   chunks are represented. No new checksum conformance is claimed.
 7. **Terminal read status propagation.** The caller now refuses
    `PAYLOAD_NOT_ATOMIC` and `PAYLOAD_LOST` entries rather than treating
    either as a shard. It currently collapses both to `-EIO`; a later
    end-to-end change must preserve the terminal `PAYLOAD_LOST` meaning
    through the EC and NFS result paths without turning ordinary shard
    failures into terminal loss.
-8. **Cross-draft client-tag contradiction.** The standalone
-   trusted-stateids draft says in its `TRUST_STATEID` argument text that
-   `tsa_client_id` is zero for the Flexible File binding. The current
-   FFv2 core draft says in its trusted registration and
-   `ffv2m_client_id` text that `tsa_client_id` is the nonzero layout
-   writer ID. Reffs currently sends `ffv2_writer_id()` and compares
-   that value on CHUNK operations, following the core text. These two
-   normative descriptions cannot both hold for the same binding.
-   No wire or trust-table change should be made until the drafts
-   resolve this contradiction.
+8. **Client-tag scope resolved.** The author clarified that the
+   standalone trusted-stateids draft's zero tag applies to its RFC
+   8435/v1 Flexible File binding and the capability probe. Its generic
+   field permits a consuming specification to define a nonzero tag.
+   FFv2 does exactly that: `tsa_client_id` is the nonzero
+   `ffv2m_client_id`, checked against CHUNK writer fields. Reffs
+   currently sends `ffv2_writer_id()` and compares it on CHUNK
+   operations, so no code change follows from this clarification.
+   The standalone draft should qualify the phrase "Flexible File
+   binding" as the RFC 8435/v1 binding to remove the apparent conflict.
 
 None of the declaration changes enables wire LOCK/UNLOCK, a trusted
 control session, a new loose-coupling path, or runtime qualification.
