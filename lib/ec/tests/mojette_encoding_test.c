@@ -11,6 +11,7 @@
 
 #include <check.h>
 #include <errno.h>
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -90,6 +91,28 @@ START_TEST(test_sys_init)
 	ck_assert_int_eq(c->ec_m, TEST_M);
 	ck_assert_str_eq(c->ec_name, "mojette-systematic");
 	ck_assert(c->ec_shard_size != NULL);
+	ec_encoding_destroy(c);
+}
+END_TEST
+
+START_TEST(test_constructor_geometry_bounds)
+{
+	struct ec_encoding *c;
+
+	ck_assert_ptr_null(ec_mojette_sys_create(INT_MAX, 1));
+	ck_assert_ptr_null(ec_mojette_sys_create(1, INT_MAX));
+	ck_assert_ptr_null(ec_mojette_sys_create(INT_MAX, INT_MAX));
+	ck_assert_ptr_null(ec_mojette_nonsys_create(INT_MAX, 1));
+	ck_assert_ptr_null(ec_mojette_nonsys_create(1, INT_MAX));
+	ck_assert_ptr_null(ec_mojette_nonsys_create(INT_MAX, INT_MAX));
+	ck_assert_ptr_null(ec_mojette_sys_create(1, MOJ_MAX_STRIPE_WIDTH));
+	ck_assert_ptr_null(ec_mojette_nonsys_create(1, MOJ_MAX_STRIPE_WIDTH));
+
+	c = ec_mojette_sys_create(1, MOJ_MAX_STRIPE_WIDTH - 1);
+	ck_assert_ptr_nonnull(c);
+	ec_encoding_destroy(c);
+	c = ec_mojette_nonsys_create(1, MOJ_MAX_STRIPE_WIDTH - 1);
+	ck_assert_ptr_nonnull(c);
 	ec_encoding_destroy(c);
 }
 END_TEST
@@ -670,6 +693,7 @@ static Suite *mojette_encoding_suite(void)
 	TCase *tc_sys = tcase_create("systematic");
 
 	tcase_add_test(tc_sys, test_sys_init);
+	tcase_add_test(tc_sys, test_constructor_geometry_bounds);
 	tcase_add_test(tc_sys, test_sys_encode_decode_no_loss);
 	tcase_add_test(tc_sys, test_sys_one_data_loss);
 	tcase_add_test(tc_sys, test_sys_two_data_loss);
