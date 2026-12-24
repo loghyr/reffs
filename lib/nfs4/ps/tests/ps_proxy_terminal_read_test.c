@@ -45,6 +45,8 @@ enum layout_variant {
 	LAYOUT_EXTRA_MIRROR,
 	LAYOUT_REFRESH_WRONG_GEOMETRY,
 	LAYOUT_REFRESH_WRONG_DEVICE,
+	LAYOUT_TIGHT_TOKEN,
+	LAYOUT_MISSING_FILE_INFO,
 };
 
 static struct mds_session g_mds;
@@ -77,6 +79,10 @@ int mds_compound_send_with_auth(struct mds_compound *mc,
 	ck_assert_uint_eq(mc->mc_count, 3);
 	if (mc->mc_args.argarray.argarray_val[2].argop == OP_LAYOUTERROR) {
 		g_errors++;
+		return 0;
+	}
+	if (mc->mc_args.argarray.argarray_val[2].argop == OP_LAYOUTRETURN) {
+		g_returns++;
 		return 0;
 	}
 	ck_assert_int_eq(mc->mc_args.argarray.argarray_val[2].argop,
@@ -126,9 +132,13 @@ int mds_compound_send_with_auth(struct mds_compound *mc,
 		servers[i].ffv2ds_file_info.ffv2ds_file_info_len = 1;
 		servers[i].ffv2ds_file_info.ffv2ds_file_info_val = &infos[i];
 		handles[i] = (char)(i + 1);
+		infos[i].ffv2fi_stateid.seqid = (uint32_t)(0x100 + i);
+		infos[i].ffv2fi_stateid.other[0] = (char)(0x40 + i);
 		infos[i].ffv2fi_fh_vers.nfs_fh4_len = 1;
 		infos[i].ffv2fi_fh_vers.nfs_fh4_val = &handles[i];
 	}
+	if (variant == LAYOUT_MISSING_FILE_INFO)
+		servers[0].ffv2ds_file_info.ffv2ds_file_info_len = 0;
 
 	u_long body_len = xdr_sizeof((xdrproc_t)xdr_ffv2_layout4, &layout);
 	ck_assert(body_len > 0);
@@ -149,6 +159,7 @@ int mds_compound_send_with_auth(struct mds_compound *mc,
 	LAYOUTGET4res *result = &op->nfs_resop4_u.oplayoutget;
 	result->logr_status = NFS4_OK;
 	LAYOUTGET4resok *ok = &result->LAYOUTGET4res_u.logr_resok4;
+	ok->logr_stateid.seqid = 0xdead;
 	ok->logr_layout.logr_layout_len = 1;
 	ok->logr_layout.logr_layout_val = calloc(1, sizeof(layout4));
 	ck_assert_ptr_nonnull(ok->logr_layout.logr_layout_val);
@@ -170,6 +181,7 @@ int __wrap_mds_getdeviceinfo(struct mds_session *ms __attribute__((unused)),
 	snprintf(dev->ed_host, sizeof(dev->ed_host), "127.0.0.%u",
 		 (unsigned char)deviceid[0]);
 	dev->ed_port = 2049;
+	dev->ed_tight_coupled = g_variant == LAYOUT_TIGHT_TOKEN;
 	return 0;
 }
 
@@ -193,7 +205,7 @@ int __wrap_ds_chunk_read(struct mds_session *ds, const uint8_t *fh
 			 __attribute__((unused)), uint32_t count, uint8_t *out_data,
 			 uint32_t chunk_size, uint32_t checksum_algorithm
 			 __attribute__((unused)), uint32_t *nread,
-			 const stateid4 *stateid __attribute__((unused)),
+			 const stateid4 *stateid,
 			 chunk_owner4 *out_owners __attribute__((unused)),
 			 chunk_guard4 *out_guards __attribute__((unused)))
 {
@@ -202,6 +214,13 @@ int __wrap_ds_chunk_read(struct mds_session *ds, const uint8_t *fh
 	ck_assert_ptr_nonnull(tag);
 	ck_assert_int_eq(sscanf(tag + 1, "ds%u-", &index), 1);
 	ck_assert_uint_lt(index, TEST_N);
+	if (g_variant == LAYOUT_TIGHT_TOKEN) {
+		ck_assert_ptr_nonnull(stateid);
+		ck_assert_uint_eq(stateid->seqid, 0x100 + index);
+		ck_assert_uint_eq((unsigned char)stateid->other[0],
+				  0x40 + index);
+		ck_assert_uint_ne(stateid->seqid, 0xdead);
+	}
 	g_reads++;
 	*nread = 0;
 	if ((g_variant == LAYOUT_REFRESH_WRONG_GEOMETRY ||
@@ -274,7 +293,8 @@ static nfsstat4 run_proxy_nfs_read(bool terminal, enum layout_variant variant,
 	}
 	bool refresh = variant == LAYOUT_REFRESH_WRONG_GEOMETRY ||
 		variant == LAYOUT_REFRESH_WRONG_DEVICE;
-	bool resolved = variant == LAYOUT_VALID || refresh;
+	bool resolved = variant == LAYOUT_VALID ||
+		variant == LAYOUT_TIGHT_TOKEN || refresh;
 	ck_assert_uint_eq(g_layouts, refresh ? 2 : 1);
 	ck_assert_uint_eq(g_devices, resolved ? TEST_N : 0);
 	ck_assert_uint_eq(g_created, resolved ? TEST_N : 0);
@@ -284,10 +304,10 @@ static nfsstat4 run_proxy_nfs_read(bool terminal, enum layout_variant variant,
 		ck_assert_uint_eq(g_reads, 18);
 		ck_assert_uint_ge(g_errors, 3);
 	} else {
-		ck_assert_uint_eq(g_reads, variant == LAYOUT_VALID ?
+		ck_assert_uint_eq(g_reads, resolved ?
 				  (terminal ? 1 : TEST_N) : 0);
 		ck_assert_uint_eq(g_errors,
-				  variant == LAYOUT_VALID && !terminal ? 1 : 0);
+				  resolved && !terminal ? 1 : 0);
 	}
 	ck_assert_int_eq(ps_state_set_session(TEST_LISTENER, NULL), 0);
 	ps_state_fini();
@@ -369,6 +389,24 @@ START_TEST(test_refresh_device_change_refuses_reused_sessions)
 }
 END_TEST
 
+START_TEST(test_tight_chunk_read_uses_paired_data_token)
+{
+	uint32_t data_len;
+	ck_assert_int_eq(run_proxy_nfs_read(false, LAYOUT_TIGHT_TOKEN,
+					 &data_len), NFS4_OK);
+	ck_assert_uint_eq(data_len, 4096);
+}
+END_TEST
+
+START_TEST(test_missing_file_info_refused_before_device_resolution)
+{
+	uint32_t data_len;
+	ck_assert_int_eq(run_proxy_nfs_read(false, LAYOUT_MISSING_FILE_INFO,
+					 &data_len), NFS4ERR_INVAL);
+	ck_assert_uint_eq(data_len, 0);
+}
+END_TEST
+
 int main(void)
 {
 	Suite *suite = suite_create("ps_proxy_terminal_read");
@@ -381,6 +419,8 @@ int main(void)
 	tcase_add_test(tc, test_extra_mirror_refused_before_device_resolution);
 	tcase_add_test(tc, test_refresh_geometry_change_refuses_reused_sessions);
 	tcase_add_test(tc, test_refresh_device_change_refuses_reused_sessions);
+	tcase_add_test(tc, test_tight_chunk_read_uses_paired_data_token);
+	tcase_add_test(tc, test_missing_file_info_refused_before_device_resolution);
 	tcase_set_timeout(tc, 15);
 	suite_add_tcase(suite, tc);
 	SRunner *runner = srunner_create(suite);

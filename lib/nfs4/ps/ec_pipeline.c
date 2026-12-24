@@ -83,6 +83,18 @@ __attribute__((format(printf, 1, 2))) static void ec_log(const char *fmt, ...)
 
 static _Atomic uint64_t ec_next_cohort_id = 1;
 
+static bool ec_data_stateid_is_special(const stateid4 *stateid)
+{
+	bool all_zero = true;
+	bool all_ones = true;
+
+	for (size_t i = 0; i < sizeof(stateid->other); i++) {
+		all_zero &= (unsigned char)stateid->other[i] == 0;
+		all_ones &= (unsigned char)stateid->other[i] == 0xff;
+	}
+	return all_zero || all_ones;
+}
+
 static uint64_t ec_alloc_cohort_id(void)
 {
 	uint64_t cohort = atomic_fetch_add_explicit(&ec_next_cohort_id, 1,
@@ -369,7 +381,15 @@ int ec_chunk_write(struct ec_context *ctx, int mirror_idx,
 {
 	struct ec_mirror *em = &ctx->ctx_layout.el_mirrors[mirror_idx];
 	const stateid4 *stid =
-		em->em_tight_coupled ? &ctx->ctx_layout.el_stateid : NULL;
+		em->em_tight_coupled ?
+		(ctx->ctx_layout.el_layout_type == LAYOUT4_FLEX_FILES_V2 ?
+		 &em->em_data_stateid : &ctx->ctx_layout.el_stateid) : NULL;
+
+	if (em->em_tight_coupled &&
+	    ctx->ctx_layout.el_layout_type == LAYOUT4_FLEX_FILES_V2 &&
+	    (!em->em_data_stateid_present ||
+	     ec_data_stateid_is_special(&em->em_data_stateid)))
+		return -EINVAL;
 
 	/*
 	 * Phase 5 short-circuit: when the mirror lives on this same PS,
@@ -441,7 +461,15 @@ int ec_chunk_read(struct ec_context *ctx, int mirror_idx, uint64_t block_offset,
 {
 	struct ec_mirror *em = &ctx->ctx_layout.el_mirrors[mirror_idx];
 	const stateid4 *stid =
-		em->em_tight_coupled ? &ctx->ctx_layout.el_stateid : NULL;
+		em->em_tight_coupled ?
+		(ctx->ctx_layout.el_layout_type == LAYOUT4_FLEX_FILES_V2 ?
+		 &em->em_data_stateid : &ctx->ctx_layout.el_stateid) : NULL;
+
+	if (em->em_tight_coupled &&
+	    ctx->ctx_layout.el_layout_type == LAYOUT4_FLEX_FILES_V2 &&
+	    (!em->em_data_stateid_present ||
+	     ec_data_stateid_is_special(&em->em_data_stateid)))
+		return -EINVAL;
 
 	/*
 	 * Phase 5 short-circuit.  Mirrors the write-side hook:

@@ -271,12 +271,18 @@ int mds_layout_get(struct mds_session *ms, struct mds_file *mf,
 							 .ffv2ds_file_info_val[0];
 					nfs_fh4 *fh = &fi->ffv2fi_fh_vers;
 
-					em->em_fh_len = fh->nfs_fh4_len;
-					if (em->em_fh_len > sizeof(em->em_fh))
-						em->em_fh_len =
-							sizeof(em->em_fh);
-					memcpy(em->em_fh, fh->nfs_fh4_val,
-					       em->em_fh_len);
+					memcpy(&em->em_data_stateid,
+					       &fi->ffv2fi_stateid,
+					       sizeof(em->em_data_stateid));
+					em->em_data_stateid_present = true;
+					if (fh->nfs_fh4_len > 0 &&
+					    fh->nfs_fh4_len <= sizeof(em->em_fh) &&
+					    fh->nfs_fh4_val) {
+						em->em_fh_len = fh->nfs_fh4_len;
+						memcpy(em->em_fh,
+						       fh->nfs_fh4_val,
+						       em->em_fh_len);
+					}
 				}
 
 				em->em_uid = parse_owner_id(
@@ -298,7 +304,15 @@ int mds_layout_get(struct mds_session *ms, struct mds_file *mf,
 		 * positions, so a peer must not send one in our layout view.
 		 */
 		for (uint32_t i = 0; i < layout->el_nmirrors; i++) {
-			uint32_t flags = layout->el_mirrors[i].em_flags;
+			struct ec_mirror *em = &layout->el_mirrors[i];
+
+			if (!em->em_data_stateid_present || !em->em_fh_len) {
+				(void)mds_layout_return(ms, mf, creds, layout);
+				ec_layout_free(layout);
+				mds_compound_fini(&mc);
+				return -EINVAL;
+			}
+			uint32_t flags = em->em_flags;
 
 			if (!(flags & ~(FFV2_DS_FLAGS_ACTIVE |
 					FFV2_DS_FLAGS_PARITY |

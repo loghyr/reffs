@@ -147,6 +147,7 @@ static struct {
 	uint32_t uid;
 	uint32_t gid;
 	bool has_stid;
+	stateid4 stid;
 } g_sc_write_record;
 static struct {
 	uint8_t fh[64];
@@ -156,6 +157,7 @@ static struct {
 	uint32_t uid;
 	uint32_t gid;
 	bool has_stid;
+	stateid4 stid;
 } g_sc_read_record;
 
 static int recording_sc_write(const uint8_t *fh, uint32_t fh_len,
@@ -174,6 +176,8 @@ static int recording_sc_write(const uint8_t *fh, uint32_t fh_len,
 	g_sc_write_record.uid = uid;
 	g_sc_write_record.gid = gid;
 	g_sc_write_record.has_stid = (stid != NULL);
+	if (stid)
+		g_sc_write_record.stid = *stid;
 	return 0;
 }
 
@@ -193,6 +197,8 @@ static int recording_sc_read(const uint8_t *fh, uint32_t fh_len,
 	g_sc_read_record.uid = uid;
 	g_sc_read_record.gid = gid;
 	g_sc_read_record.has_stid = (stid != NULL);
+	if (stid)
+		g_sc_read_record.stid = *stid;
 	if (nread)
 		*nread = (uint32_t)buf_len;
 	return 0;
@@ -359,6 +365,86 @@ START_TEST(test_dispatch_local_mirror_writes_via_stub)
 	ck_assert_uint_eq(g_sc_write_record.data_len, sizeof(payload));
 	/* em_tight_coupled=false -> stid passed as NULL. */
 	ck_assert(!g_sc_write_record.has_stid);
+}
+END_TEST
+
+START_TEST(test_v2_chunk_io_uses_paired_data_token)
+{
+	struct ec_context ctx = build_ctx(true, true);
+	uint8_t payload[16] = { 0 };
+	uint8_t shard[16] = { 0 };
+	uint32_t nread = 0;
+
+	g_mirrors[0].em_local = true;
+	g_mirrors[0].em_tight_coupled = true;
+	g_mirrors[0].em_data_stateid_present = true;
+	g_mirrors[0].em_data_stateid.seqid = 0x1234;
+	g_mirrors[0].em_data_stateid.other[0] = 0x56;
+	ctx.ctx_layout.el_stateid.seqid = 0xdead;
+
+	ck_assert_int_eq(ec_chunk_write(&ctx, 0, 0, 16, payload,
+					 sizeof(payload), 1, 1, NULL), 0);
+	ck_assert(g_sc_write_record.has_stid);
+	ck_assert_uint_eq(g_sc_write_record.stid.seqid, 0x1234);
+	ck_assert_uint_eq((unsigned char)g_sc_write_record.stid.other[0],
+				  0x56);
+	ck_assert_uint_ne(g_sc_write_record.stid.seqid, 0xdead);
+
+	ck_assert_int_eq(ec_chunk_read(&ctx, 0, 0, 1, shard, 16,
+					 &nread, NULL, NULL), 0);
+	ck_assert(g_sc_read_record.has_stid);
+	ck_assert_uint_eq(g_sc_read_record.stid.seqid, 0x1234);
+	ck_assert_uint_eq((unsigned char)g_sc_read_record.stid.other[0],
+				  0x56);
+	ck_assert_uint_eq(nread, 16);
+}
+END_TEST
+
+START_TEST(test_v2_tight_io_refuses_missing_data_token)
+{
+	struct ec_context ctx = build_ctx(true, true);
+	uint8_t payload[16] = { 0 };
+	uint8_t shard[16] = { 0 };
+	uint32_t nread = 0;
+
+	g_mirrors[0].em_local = true;
+	g_mirrors[0].em_tight_coupled = true;
+	ck_assert_int_eq(ec_chunk_write(&ctx, 0, 0, 16, payload,
+					 sizeof(payload), 1, 1, NULL), -EINVAL);
+	ck_assert_int_eq(ec_chunk_read(&ctx, 0, 0, 1, shard, 16,
+					 &nread, NULL, NULL), -EINVAL);
+	g_mirrors[0].em_data_stateid_present = true;
+	g_mirrors[0].em_data_stateid.seqid = 1;
+	ck_assert_int_eq(ec_chunk_write(&ctx, 0, 0, 16, payload,
+					 sizeof(payload), 1, 1, NULL), -EINVAL);
+	ck_assert_int_eq(ec_chunk_read(&ctx, 0, 0, 1, shard, 16,
+					 &nread, NULL, NULL), -EINVAL);
+	ck_assert_int_eq(g_sc_write_calls, 0);
+	ck_assert_int_eq(g_sc_read_calls, 0);
+	ck_assert_int_eq(g_rpc_send_calls, 0);
+}
+END_TEST
+
+START_TEST(test_v1_tight_io_keeps_common_stateid)
+{
+	struct ec_context ctx = build_ctx(true, true);
+	uint8_t payload[16] = { 0 };
+	uint8_t shard[16] = { 0 };
+	uint32_t nread = 0;
+
+	ctx.ctx_layout.el_layout_type = LAYOUT4_FLEX_FILES;
+	ctx.ctx_layout.el_stateid.seqid = 0x1234;
+	ctx.ctx_layout.el_stateid.other[0] = 0x56;
+	g_mirrors[0].em_local = true;
+	g_mirrors[0].em_tight_coupled = true;
+	ck_assert_int_eq(ec_chunk_write(&ctx, 0, 0, 16, payload,
+					 sizeof(payload), 1, 1, NULL), 0);
+	ck_assert(g_sc_write_record.has_stid);
+	ck_assert_uint_eq(g_sc_write_record.stid.seqid, 0x1234);
+	ck_assert_int_eq(ec_chunk_read(&ctx, 0, 0, 1, shard, 16,
+					 &nread, NULL, NULL), 0);
+	ck_assert(g_sc_read_record.has_stid);
+	ck_assert_uint_eq(g_sc_read_record.stid.seqid, 0x1234);
 }
 END_TEST
 
@@ -657,6 +743,9 @@ static Suite *ec_pipeline_dispatch_suite(void)
 
 	tcase_add_checked_fixture(tc, dispatch_setup, dispatch_teardown);
 	tcase_add_test(tc, test_dispatch_local_mirror_writes_via_stub);
+	tcase_add_test(tc, test_v2_chunk_io_uses_paired_data_token);
+	tcase_add_test(tc, test_v2_tight_io_refuses_missing_data_token);
+	tcase_add_test(tc, test_v1_tight_io_keeps_common_stateid);
 	tcase_add_test(tc, test_dispatch_remote_mirror_skips_stub);
 	tcase_add_test(tc, test_dispatch_two_mirrors_partial_shortcircuit);
 	tcase_add_test(tc, test_dispatch_null_pls_skips_stub);

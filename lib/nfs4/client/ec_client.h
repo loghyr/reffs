@@ -606,6 +606,8 @@ struct ec_mirror {
 	uint32_t em_efficiency;
 	uint8_t em_fh[128]; /* NFSv3/NFSv4 filehandle */
 	uint32_t em_fh_len;
+	stateid4 em_data_stateid; /* v2 ffv2fi_stateid paired with em_fh */
+	bool em_data_stateid_present;
 	uint32_t em_uid;
 	uint32_t em_gid;
 	uint32_t em_flags; /* FFV2_DS_FLAGS_* (v2 only, 0 for v1) */
