@@ -42,6 +42,7 @@
 #include <zlib.h>
 
 #include "nfsv42_xdr.h"
+#include "reffs/data_block.h"
 #include "reffs/filehandle.h"
 #include "reffs/inode.h"
 #include "reffs/server.h"
@@ -835,6 +836,55 @@ static void cm_reset_slot(struct cm_ctx *cm, unsigned int idx)
 	       sizeof(nfs_resop4));
 }
 
+static ssize_t short_repair_db_write(
+	struct data_block *db __attribute__((unused)),
+	const char *buffer __attribute__((unused)), size_t size,
+	off_t offset __attribute__((unused)))
+{
+	return (ssize_t)(size / 2);
+}
+
+START_TEST(test_repair_short_backend_write_is_not_success)
+{
+	static char buf[CHUNK_SZ];
+	struct cm_ctx *cm = cm_alloc(1);
+	stateid4 stid = make_stateid(0xC5);
+	const struct reffs_storage_ops *saved_ops;
+	struct reffs_storage_ops short_ops;
+	CHUNK_WRITE_REPAIR4res *res;
+
+	cm_set_inode(cm, g_inode);
+	register_trust(&stid, g_inode->i_ino, 0xDEAD0001,
+		       LAYOUTIOMODE4_RW, future_expire_ns());
+	set_repair_args(cm, &stid, buf, sizeof(buf), CHUNK_SZ, 0, NULL, 0);
+	nfs4_op_chunk_write_repair(cm->compound);
+	res = &cm->compound->c_res->resarray.resarray_val[0]
+					.nfs_resop4_u.opchunk_write_repair;
+	ck_assert_int_eq(res->cwrr_status, NFS4_OK);
+	free_repair_res(cm);
+	free_repair_args(cm);
+	ck_assert_ptr_nonnull(g_inode->i_db);
+	ck_assert_int_eq(g_inode->i_size, CHUNK_SZ);
+
+	saved_ops = g_inode->i_db->db_ops;
+	short_ops = *saved_ops;
+	short_ops.db_write = short_repair_db_write;
+	g_inode->i_db->db_ops = &short_ops;
+	cm_reset_slot(cm, 0);
+	set_repair_args(cm, &stid, buf, sizeof(buf), CHUNK_SZ, 1, NULL, 0);
+	nfs4_op_chunk_write_repair(cm->compound);
+	res = &cm->compound->c_res->resarray.resarray_val[0]
+					.nfs_resop4_u.opchunk_write_repair;
+	ck_assert_int_eq(res->cwrr_status, NFS4ERR_IO);
+	g_inode->i_db->db_ops = saved_ops;
+	ck_assert_int_eq(g_inode->i_size, CHUNK_SZ);
+	ck_assert_ptr_null(chunk_store_lookup(g_inode->i_chunk_store, 1));
+	free_repair_args(cm);
+	trust_stateid_revoke(&stid);
+	cm_free(cm);
+}
+END_TEST
+
 START_TEST(test_repair_bypasses_pending_collision_gate)
 {
 	static char buf[CHUNK_SZ];
@@ -1494,6 +1544,7 @@ static Suite *chunk_repair_suite(void)
 	tcase_add_checked_fixture(tc_c, repair_setup, repair_teardown);
 	tcase_add_test(tc_c, test_repair_single_block_empty);
 	tcase_add_test(tc_c, test_repair_multi_block);
+	tcase_add_test(tc_c, test_repair_short_backend_write_is_not_success);
 	tcase_add_test(tc_c, test_repair_bypasses_pending_collision_gate);
 	suite_add_tcase(s, tc_c);
 
