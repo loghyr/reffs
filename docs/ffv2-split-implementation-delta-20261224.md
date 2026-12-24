@@ -55,6 +55,9 @@ relevant change history directly.
   EOF against that high-water mark rather than allocated capacity. A
   hole within that range is returned as a checksummed synthetic zero
   chunk with `NOENT` on the element, while the operation succeeds.
+- The Reffs PS CHUNK_READ caller now accepts the full-size, zero-filled
+  `NOENT` hole and rejects other per-chunk statuses and malformed
+  lengths before counting or copying an entry as a usable shard.
 - The Linux tree names FFv2 status values through 10112 in the local
   XDR, generated enum, and decoder, and names both feature bits in the
   UAPI header. Its existing EXCHANGE_ID argument mask still rejects
@@ -108,13 +111,12 @@ relevant change history directly.
    store, and reader changes. The draft's conceptual header description
    and CHUNK_WRITE guard assignment must be reconciled before encoding
    a new checksum input. No header-coverage conformance is claimed.
-7. **Per-chunk read status.** `ds_chunk_read()` currently verifies a
-   checksum and increments its returned count without switching on
-   `read_chunk4.cr_status`. The new Chunks text distinguishes an EMPTY
-   synthetic `NOENT` chunk from `PAYLOAD_NOT_ATOMIC` and terminal
-   `PAYLOAD_LOST`. The caller needs a status-aware result path so it
-   cannot treat an error entry as a usable shard. This is an observed
-   source gap, not a claim that a particular error response was tested.
+7. **Terminal read status propagation.** The caller now refuses
+   `PAYLOAD_NOT_ATOMIC` and `PAYLOAD_LOST` entries rather than treating
+   either as a shard. It currently collapses both to `-EIO`; a later
+   end-to-end change must preserve the terminal `PAYLOAD_LOST` meaning
+   through the EC and NFS result paths without turning ordinary shard
+   failures into terminal loss.
 
 None of the declaration changes enables wire LOCK/UNLOCK, a trusted
 control session, a new loose-coupling path, or runtime qualification.
@@ -128,7 +130,12 @@ build passed with the installed `xdr_parser` module exposed through
 `lib/io/handler.c`; the passing build disabled warning-as-error for
 that build only. `trust_stateid_test`,
 `getdeviceinfo_notify_test`, `mds_compound_test`, and `chunk_test` passed (4/4
-selected executables). The native Linux `fs/nfsd/`
+selected executables). The focused `ec_pipeline_dispatch_test` passed
+7/7 cases after the per-chunk status change when run directly.
+`make check TESTS=ec_pipeline_dispatch_test` still builds every PS test
+binary and stopped on an inherited unused-global warning in
+`ps_proxy_pipeline_commit_test.c` under the default warning-as-error
+flags; it did not run the selected test. The native Linux `fs/nfsd/`
 subtree built after placing temporary compiler files on `/home` to
 avoid the separate `/tmp` user quota. A 14-value source/header/decoder
 consistency check and `checkpatch.pl --strict` passed. The installed

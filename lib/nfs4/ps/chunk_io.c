@@ -559,12 +559,45 @@ int ds_chunk_read(struct mds_session *ds, const uint8_t *fh, uint32_t fh_len,
 
 	uint32_t got = resok->crr_chunks.crr_chunks_len;
 
+	if (got > count || (got && !resok->crr_chunks.crr_chunks_val)) {
+		ret = -EIO;
+		goto out;
+	}
+
 	for (uint32_t i = 0; i < got; i++) {
 		read_chunk4 *rc = &resok->crr_chunks.crr_chunks_val[i];
 		uint32_t copy = rc->cr_chunk.cr_chunk_len;
 
-		if (copy > chunk_size)
-			copy = chunk_size;
+		/* A per-chunk failure is not a usable erasure-code shard. */
+		if (rc->cr_status != NFS4_OK &&
+		    rc->cr_status != NFS4ERR_NOENT) {
+			ret = -EIO;
+			goto out;
+		}
+		if (copy > chunk_size || copy != rc->cr_effective_len ||
+		    (copy && !rc->cr_chunk.cr_chunk_val)) {
+			ret = -EIO;
+			goto out;
+		}
+		if (rc->cr_status == NFS4ERR_NOENT) {
+			/* EMPTY is a full-size, zero-filled synthetic chunk. */
+			if (copy != chunk_size || rc->cr_owner.co_cohort_id ||
+			    rc->cr_owner.co_id ||
+			    rc->cr_owner.co_client_id !=
+				CHUNK_GUARD_CLIENT_ID_NONE ||
+			    rc->cr_guard.cg_gen_id ||
+			    rc->cr_guard.cg_client_id !=
+				CHUNK_GUARD_CLIENT_ID_NONE) {
+				ret = -EIO;
+				goto out;
+			}
+			for (uint32_t byte = 0; byte < copy; byte++) {
+				if (rc->cr_chunk.cr_chunk_val[byte] != 0) {
+					ret = -EIO;
+					goto out;
+				}
+			}
+		}
 		memcpy(out_data + (size_t)i * chunk_size,
 		       rc->cr_chunk.cr_chunk_val, copy);
 
