@@ -21,3 +21,6 @@ This is one metadata durability boundary. It does not establish that an
 epoch and all lock/escrow decisions publish atomically, implement Linux
 NFSD lock activation, or qualify live recovery. No guest, kernel, or
 production service ran.
+The current production tree has no call to `chunk_mds_epoch_persist()`
+outside this implementation and test fixtures, so this patch does not by
+itself put an epoch-persist transition into a live control path.
