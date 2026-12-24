@@ -15,6 +15,10 @@ reservation, payload write, or block metadata update. An empty store
 whose retained size is zero can still establish its size on the first
 valid write. The guard does not change the stored format, re-stripe a
 file, or interpret a new layout generation.
+The draft's operation-error table currently omits `NFS4ERR_INVAL` for
+CHUNK_WRITE and CHUNK_WRITE_REPAIR despite using it in their validation
+rules; that [spec-author discrepancy](ffv2-chunk-result-shape-author-packet-20261224.md)
+still needs reconciliation before a conformance claim.
 
 Both writers previously set `cs_chunk_size` and the per-file checksum
 algorithm before the backend accepted a first payload. Those assignments
