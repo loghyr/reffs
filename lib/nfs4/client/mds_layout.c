@@ -529,7 +529,7 @@ int mds_getdeviceinfo(struct mds_session *ms, const deviceid4 devid,
 	 * Does this data server advertise tight coupling for NFSv4.2?
 	 * Only NFSv4 minor version 2 entries count, since CHUNK ops are
 	 * a v2-only path.  When it does, the client must present the
-	 * real layout stateid rather than the anonymous one on CHUNK
+	 * paired file-info data stateid rather than the anonymous one on CHUNK
 	 * I/O.
 	 *
 	 * v2 says so with the FFV2_COUPLING_TRUSTED_STATEID bit, which

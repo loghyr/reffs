@@ -76,6 +76,8 @@ static int g_mock_read_status = -1;
 static int g_mock_read_op_status = -1;
 static int g_mock_compound_status = -1;
 static bool g_mock_read_nonzero_hole;
+static uint32_t g_mock_read_chunk_len = 16;
+static uint32_t g_mock_read_chunk_count = 1;
 
 int mds_compound_send_with_auth(struct mds_compound *mc,
 				struct mds_session *ms __attribute__((unused)),
@@ -103,24 +105,30 @@ int mds_compound_send_with_auth(struct mds_compound *mc,
 		}
 		CHUNK_READ4resok *ok =
 			&ops[2].nfs_resop4_u.opchunk_read.CHUNK_READ4res_u.crr_resok4;
-		ok->crr_chunks.crr_chunks_len = 1;
-		ok->crr_chunks.crr_chunks_val = calloc(1, sizeof(read_chunk4));
+		ok->crr_chunks.crr_chunks_len = g_mock_read_chunk_count;
+		ok->crr_chunks.crr_chunks_val =
+			calloc(g_mock_read_chunk_count, sizeof(read_chunk4));
 		ck_assert_ptr_nonnull(ok->crr_chunks.crr_chunks_val);
-		read_chunk4 *chunk = ok->crr_chunks.crr_chunks_val;
-		chunk->cr_status = (nfsstat4)g_mock_read_status;
-		if (chunk->cr_status == NFS4ERR_PAYLOAD_LOST)
-			return 0; /* terminal entry carries no payload */
-		chunk->cr_effective_len = 16;
-		chunk->cr_chunk.cr_chunk_len = 16;
-		chunk->cr_chunk.cr_chunk_val = calloc(1, 16);
-		ck_assert_ptr_nonnull(chunk->cr_chunk.cr_chunk_val);
-		if (g_mock_read_nonzero_hole)
-			chunk->cr_chunk.cr_chunk_val[0] = 1;
-		ck_assert_int_eq(chunk_checksum_pack_data(
-					 &chunk->cr_checksum, CHECKSUM_ALG_CRC32,
-					 (const uint8_t *)chunk->cr_chunk.cr_chunk_val,
-					 16),
-				 0);
+		for (uint32_t i = 0; i < g_mock_read_chunk_count; i++) {
+			read_chunk4 *chunk = &ok->crr_chunks.crr_chunks_val[i];
+			uint32_t len = i + 1 == g_mock_read_chunk_count ?
+				g_mock_read_chunk_len : 16;
+
+			chunk->cr_status = (nfsstat4)g_mock_read_status;
+			if (chunk->cr_status == NFS4ERR_PAYLOAD_LOST)
+				continue;
+			chunk->cr_effective_len = len;
+			chunk->cr_chunk.cr_chunk_len = len;
+			chunk->cr_chunk.cr_chunk_val = calloc(1, len);
+			ck_assert_ptr_nonnull(chunk->cr_chunk.cr_chunk_val);
+			if (g_mock_read_nonzero_hole)
+				chunk->cr_chunk.cr_chunk_val[0] = 1;
+			ck_assert_int_eq(chunk_checksum_pack_data(
+					&chunk->cr_checksum,
+					CHECKSUM_ALG_CRC32,
+					(const uint8_t *)chunk->cr_chunk.cr_chunk_val,
+					len), 0);
+		}
 		return 0;
 	}
 	return -EIO;
@@ -271,6 +279,8 @@ static void dispatch_setup(void)
 	g_mock_read_op_status = -1;
 	g_mock_compound_status = -1;
 	g_mock_read_nonzero_hole = false;
+	g_mock_read_chunk_len = 16;
+	g_mock_read_chunk_count = 1;
 }
 
 static void dispatch_teardown(void)
@@ -390,13 +400,13 @@ START_TEST(test_v2_chunk_io_uses_paired_data_token)
 				  0x56);
 	ck_assert_uint_ne(g_sc_write_record.stid.seqid, 0xdead);
 
-	ck_assert_int_eq(ec_chunk_read(&ctx, 0, 0, 1, shard, 16,
+	ck_assert_int_eq(ec_chunk_read(&ctx, 0, 0, 1, shard, 16, 16,
 					 &nread, NULL, NULL), 0);
 	ck_assert(g_sc_read_record.has_stid);
 	ck_assert_uint_eq(g_sc_read_record.stid.seqid, 0x1234);
 	ck_assert_uint_eq((unsigned char)g_sc_read_record.stid.other[0],
 				  0x56);
-	ck_assert_uint_eq(nread, 16);
+	ck_assert_uint_eq(nread, 1);
 }
 END_TEST
 
@@ -411,13 +421,13 @@ START_TEST(test_v2_tight_io_refuses_missing_data_token)
 	g_mirrors[0].em_tight_coupled = true;
 	ck_assert_int_eq(ec_chunk_write(&ctx, 0, 0, 16, payload,
 					 sizeof(payload), 1, 1, NULL), -EINVAL);
-	ck_assert_int_eq(ec_chunk_read(&ctx, 0, 0, 1, shard, 16,
+	ck_assert_int_eq(ec_chunk_read(&ctx, 0, 0, 1, shard, 16, 16,
 					 &nread, NULL, NULL), -EINVAL);
 	g_mirrors[0].em_data_stateid_present = true;
 	g_mirrors[0].em_data_stateid.seqid = 1;
 	ck_assert_int_eq(ec_chunk_write(&ctx, 0, 0, 16, payload,
 					 sizeof(payload), 1, 1, NULL), -EINVAL);
-	ck_assert_int_eq(ec_chunk_read(&ctx, 0, 0, 1, shard, 16,
+	ck_assert_int_eq(ec_chunk_read(&ctx, 0, 0, 1, shard, 16, 16,
 					 &nread, NULL, NULL), -EINVAL);
 	ck_assert_int_eq(g_sc_write_calls, 0);
 	ck_assert_int_eq(g_sc_read_calls, 0);
@@ -441,7 +451,7 @@ START_TEST(test_v1_tight_io_keeps_common_stateid)
 					 sizeof(payload), 1, 1, NULL), 0);
 	ck_assert(g_sc_write_record.has_stid);
 	ck_assert_uint_eq(g_sc_write_record.stid.seqid, 0x1234);
-	ck_assert_int_eq(ec_chunk_read(&ctx, 0, 0, 1, shard, 16,
+	ck_assert_int_eq(ec_chunk_read(&ctx, 0, 0, 1, shard, 16, 16,
 					 &nread, NULL, NULL), 0);
 	ck_assert(g_sc_read_record.has_stid);
 	ck_assert_uint_eq(g_sc_read_record.stid.seqid, 0x1234);
@@ -507,7 +517,7 @@ START_TEST(test_rpc_read_per_chunk_status)
 	memset(data, 0xa5, sizeof(data));
 	ck_assert_int_eq(ds_chunk_read(&ds, fh, sizeof(fh), 0, 1, data,
 				    sizeof(data), CHECKSUM_ALG_CRC32,
-				    &nread, NULL, NULL, NULL), 0);
+				    sizeof(data), &nread, NULL, NULL, NULL), 0);
 	ck_assert_uint_eq(nread, 1);
 	for (size_t i = 0; i < sizeof(data); i++)
 		ck_assert_uint_eq(data[i], 0);
@@ -516,14 +526,14 @@ START_TEST(test_rpc_read_per_chunk_status)
 	memset(data, 0xa5, sizeof(data));
 	ck_assert_int_eq(ds_chunk_read(&ds, fh, sizeof(fh), 0, 1, data,
 				    sizeof(data), CHECKSUM_ALG_CRC32,
-				    &nread, NULL, NULL, NULL), -EIO);
+				    sizeof(data), &nread, NULL, NULL, NULL), -EIO);
 	ck_assert_uint_eq(nread, 0);
 	ck_assert_uint_eq(data[0], 0xa5);
 
 	g_mock_read_status = NFS4ERR_PAYLOAD_LOST;
 	ck_assert_int_eq(ds_chunk_read(&ds, fh, sizeof(fh), 0, 1, data,
 				    sizeof(data), CHECKSUM_ALG_CRC32,
-				    &nread, NULL, NULL, NULL),
+				    sizeof(data), &nread, NULL, NULL, NULL),
 			 FFV2_ERR_PAYLOAD_LOST);
 	ck_assert_uint_eq(nread, 0);
 	ck_assert_uint_eq(data[0], 0xa5);
@@ -532,7 +542,7 @@ START_TEST(test_rpc_read_per_chunk_status)
 	g_mock_read_op_status = NFS4ERR_PAYLOAD_LOST;
 	ck_assert_int_eq(ds_chunk_read(&ds, fh, sizeof(fh), 0, 1, data,
 				    sizeof(data), CHECKSUM_ALG_CRC32,
-				    &nread, NULL, NULL, NULL),
+				    sizeof(data), &nread, NULL, NULL, NULL),
 			 FFV2_ERR_PAYLOAD_LOST);
 	ck_assert_uint_eq(nread, 0);
 
@@ -540,7 +550,7 @@ START_TEST(test_rpc_read_per_chunk_status)
 	g_mock_compound_status = NFS4ERR_PAYLOAD_LOST;
 	ck_assert_int_eq(ds_chunk_read(&ds, fh, sizeof(fh), 0, 1, data,
 				    sizeof(data), CHECKSUM_ALG_CRC32,
-				    &nread, NULL, NULL, NULL),
+				    sizeof(data), &nread, NULL, NULL, NULL),
 			 FFV2_ERR_PAYLOAD_LOST);
 	ck_assert_uint_eq(nread, 0);
 
@@ -548,7 +558,8 @@ START_TEST(test_rpc_read_per_chunk_status)
 	g_mock_read_status = NFS4ERR_PAYLOAD_LOST;
 	struct ec_context ctx = build_ctx(false, false);
 	ck_assert_int_eq(ec_chunk_read(&ctx, 1, TEST_BLOCK_OFFSET, 1,
-				    data, sizeof(data), &nread, NULL, NULL),
+				    data, sizeof(data), sizeof(data), &nread,
+				    NULL, NULL),
 			 FFV2_ERR_PAYLOAD_LOST);
 	ck_assert_uint_eq(nread, 0);
 
@@ -556,7 +567,7 @@ START_TEST(test_rpc_read_per_chunk_status)
 	g_mock_read_nonzero_hole = true;
 	ck_assert_int_eq(ds_chunk_read(&ds, fh, sizeof(fh), 0, 1, data,
 				    sizeof(data), CHECKSUM_ALG_CRC32,
-				    &nread, NULL, NULL, NULL), -EIO);
+				    sizeof(data), &nread, NULL, NULL, NULL), -EIO);
 	ck_assert_uint_eq(nread, 0);
 }
 END_TEST
@@ -707,9 +718,11 @@ START_TEST(test_dispatch_read_path_mirrors_write)
 	g_mirrors[1].em_local = false;
 
 	int ret0 = ec_chunk_read(&ctx, 0, TEST_BLOCK_OFFSET, /* nblk */ 1,
-				 shard0, TEST_CHUNK_SZ, &nread0, NULL, NULL);
+				 shard0, TEST_CHUNK_SZ, TEST_CHUNK_SZ,
+				 &nread0, NULL, NULL);
 	int ret1 = ec_chunk_read(&ctx, 1, TEST_BLOCK_OFFSET, 1, shard1,
-				 TEST_CHUNK_SZ, &nread1, NULL, NULL);
+				 TEST_CHUNK_SZ, TEST_CHUNK_SZ,
+				 &nread1, NULL, NULL);
 
 	ck_assert_int_eq(ret0, 0);
 	ck_assert_int_eq(ret1, -EIO);
@@ -728,7 +741,55 @@ START_TEST(test_dispatch_read_path_mirrors_write)
 	 * the production helper's behaviour so the higher-level
 	 * encoding walk sees the right number of bytes.
 	 */
-	ck_assert_uint_eq(nread0, TEST_CHUNK_SZ);
+	ck_assert_uint_eq(nread0, 1);
+}
+END_TEST
+
+START_TEST(test_projection_final_chunk_requires_exact_bytes)
+{
+	struct mds_session ds = { 0 };
+	uint8_t fh = 1;
+	uint8_t data[32] = { 0 };
+	uint32_t nread = 0;
+
+	g_mock_read_status = NFS4_OK;
+	g_mock_read_chunk_len = 8;
+	ck_assert_int_eq(ds_chunk_read(&ds, &fh, 1, 0, 1, data, 16,
+					 CHECKSUM_ALG_CRC32, 8, &nread,
+					 NULL, NULL, NULL), 0);
+	ck_assert_uint_eq(nread, 1);
+
+	g_mock_read_chunk_len = 7;
+	ck_assert_int_eq(ds_chunk_read(&ds, &fh, 1, 0, 1, data, 16,
+					 CHECKSUM_ALG_CRC32, 8, &nread,
+					 NULL, NULL, NULL), -EIO);
+	ck_assert_uint_eq(nread, 0);
+
+	g_mock_read_chunk_len = 9;
+	ck_assert_int_eq(ds_chunk_read(&ds, &fh, 1, 0, 1, data, 16,
+					 CHECKSUM_ALG_CRC32, 8, &nread,
+					 NULL, NULL, NULL), -EIO);
+	ck_assert_uint_eq(nread, 0);
+
+	g_mock_read_chunk_count = 2;
+	g_mock_read_chunk_len = 8;
+	ck_assert_int_eq(ds_chunk_read(&ds, &fh, 1, 0, 2, data, 16,
+					 CHECKSUM_ALG_CRC32, 24, &nread,
+					 NULL, NULL, NULL), 0);
+	ck_assert_uint_eq(nread, 2);
+
+	g_mock_read_chunk_len = 7;
+	ck_assert_int_eq(ds_chunk_read(&ds, &fh, 1, 0, 2, data, 16,
+					 CHECKSUM_ALG_CRC32, 24, &nread,
+					 NULL, NULL, NULL), -EIO);
+	ck_assert_uint_eq(nread, 0);
+
+	g_mock_read_chunk_len = 16;
+	g_mock_read_chunk_count = 1;
+	ck_assert_int_eq(ds_chunk_read(&ds, &fh, 1, 0, 2, data, 16,
+					 CHECKSUM_ALG_CRC32, 24, &nread,
+					 NULL, NULL, NULL), 0);
+	ck_assert_uint_eq(nread, 1);
 }
 END_TEST
 
@@ -752,6 +813,7 @@ static Suite *ec_pipeline_dispatch_suite(void)
 	tcase_add_test(tc, test_dispatch_null_sc_fn_skips_stub);
 	tcase_add_test(tc, test_dispatch_read_path_mirrors_write);
 	tcase_add_test(tc, test_rpc_read_per_chunk_status);
+	tcase_add_test(tc, test_projection_final_chunk_requires_exact_bytes);
 	tcase_add_test(tc, test_stripe_read_stops_on_terminal_payload);
 	tcase_add_test(tc, test_proxy_operation_status_preserves_terminal_payload);
 	suite_add_tcase(s, tc);

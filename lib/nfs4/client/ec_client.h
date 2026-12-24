@@ -749,7 +749,7 @@ int ds_read(struct ds_conn *dc, const uint8_t *fh, uint32_t fh_len,
  * cohort_id: transaction identifier shared by all payload chunks.
  * owner_id: first per-chunk co_id; successive payload chunks use
  * owner_id + index.
- * stateid: layout stateid for tight coupling (NULL = anonymous stateid).
+ * stateid: selected data stateid for tight coupling (NULL = anonymous).
  * guard: when non-NULL, sets cwa_guard.cwg_check=TRUE and CAS-checks
  *   the existing block's {cg_gen_id, cg_client_id} against this guard
  *   on the server side.  Returns -EAGAIN on mismatch (NFS4ERR_DELAY on
@@ -822,8 +822,10 @@ struct ec_repair_stats {
  * ds_chunk_read -- CHUNK_READ from a data server.
  * block_offset: starting block number.
  * count: number of blocks to read.
- * out_data/out_len: output buffer (caller-allocated, chunk_size * count).
- * stateid: layout stateid for tight coupling (NULL = anonymous stateid).
+ * out_data: output buffer (caller-allocated, chunk_size * count).
+ * expected_bytes: exact, nonzero shard bytes for a complete response.
+ *   A short chunk count remains a short read, not a complete projection.
+ * stateid: selected data stateid for tight coupling (NULL = anonymous).
  * out_owners: when non-NULL, caller-allocated array of `count`
  *   chunk_owner4 entries.  Populated with the server's per-block
  *   chunk_owner4 (one per returned block).  Lets the RMW path
@@ -841,7 +843,8 @@ struct ec_repair_stats {
 int ds_chunk_read(struct mds_session *ds, const uint8_t *fh, uint32_t fh_len,
 		  uint64_t block_offset, uint32_t count, uint8_t *out_data,
 		  uint32_t chunk_size, uint32_t checksum_algorithm,
-		  uint32_t *nread, const stateid4 *stateid,
+		  uint32_t expected_bytes, uint32_t *nread,
+		  const stateid4 *stateid,
 		  chunk_owner4 *out_owners, chunk_guard4 *out_guards);
 
 /*
