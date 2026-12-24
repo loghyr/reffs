@@ -413,9 +413,10 @@ static struct ec_encoding *mojette_create(int k, int m, bool systematic)
 {
 	struct ec_encoding *encoding = NULL;
 	struct moj_encoding_private *mcp = NULL;
-	int n = k + m;
+	int n;
 
-	if (k < 1 || m < 1)
+	if (k < 1 || m < 1 || m >= MOJ_MAX_STRIPE_WIDTH ||
+	    k > MOJ_MAX_STRIPE_WIDTH - m)
 		return NULL;
 	/*
 	 * Encoder wrappers use k/m-sized stack VLAs (row-pointer arrays,
@@ -427,8 +428,7 @@ static struct ec_encoding *mojette_create(int k, int m, bool systematic)
 	 * deployments never approach this ceiling (typical stripe widths
 	 * are k <= 16, m <= 4).
 	 */
-	if (n > MOJ_MAX_STRIPE_WIDTH)
-		return NULL;
+	n = k + m;
 
 	encoding = calloc(1, sizeof(*encoding));
 	if (!encoding)
