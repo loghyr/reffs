@@ -47,6 +47,54 @@ START_TEST(test_init_invalid)
 }
 END_TEST
 
+START_TEST(test_split_draft_byte_vectors)
+{
+	/* Split XOR_PARITY draft interoperability table, k=3, m=1. */
+	static const struct {
+		uint8_t data[3];
+		uint8_t parity;
+	} vectors[] = {
+		{ { 0x00, 0x00, 0x00 }, 0x00 },
+		{ { 0x01, 0x00, 0x00 }, 0x01 },
+		{ { 0x01, 0x02, 0x04 }, 0x07 },
+		{ { 0x37, 0x91, 0xac }, 0x0a },
+		{ { 0xff, 0xff, 0x00 }, 0x00 },
+	};
+	struct ec_encoding *c = ec_xor_create(3);
+
+	ck_assert_ptr_nonnull(c);
+	for (size_t v = 0; v < sizeof(vectors) / sizeof(vectors[0]); v++) {
+		uint8_t shard[4] = {
+			vectors[v].data[0], vectors[v].data[1],
+			vectors[v].data[2], 0xa5
+		};
+		uint8_t *data[3] = { &shard[0], &shard[1], &shard[2] };
+		uint8_t *parity[1] = { &shard[3] };
+		uint8_t *all[4] = {
+			&shard[0], &shard[1], &shard[2], &shard[3]
+		};
+
+		ck_assert_int_eq(c->ec_encode(c, data, parity, 1), 0);
+		ck_assert_uint_eq(shard[3], vectors[v].parity);
+
+		for (size_t missing = 0; missing < 4; missing++) {
+			bool present[4] = { true, true, true, true };
+			uint8_t expected = shard[missing];
+
+			present[missing] = false;
+			shard[missing] = 0xa5;
+			ck_assert_int_eq(c->ec_decode(c, all, present, 1), 0);
+			ck_assert_uint_eq(shard[missing], expected);
+			ck_assert_uint_eq(shard[0], vectors[v].data[0]);
+			ck_assert_uint_eq(shard[1], vectors[v].data[1]);
+			ck_assert_uint_eq(shard[2], vectors[v].data[2]);
+			ck_assert_uint_eq(shard[3], vectors[v].parity);
+		}
+	}
+	ec_encoding_destroy(c);
+}
+END_TEST
+
 /* Round-trip helper: encode k data shards, drop 'nmiss' shards
  * (indexes in 'miss[]'), decode, check every original shard
  * recovers byte-for-byte. */
@@ -203,6 +251,7 @@ Suite *xor_suite(void)
 
 	tcase_add_test(tc, test_init_valid);
 	tcase_add_test(tc, test_init_invalid);
+	tcase_add_test(tc, test_split_draft_byte_vectors);
 	tcase_add_test(tc, test_roundtrip_no_loss);
 	tcase_add_test(tc, test_roundtrip_first_data_missing);
 	tcase_add_test(tc, test_roundtrip_middle_data_missing);
