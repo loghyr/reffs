@@ -12,8 +12,10 @@ feature bit in `lib/xdr/nfsv42_xdr.x`.
 bit. See `docs/ffv2-split-implementation-matrix-20261224.md`.
 
 Implement a coordinated Reffs client/server role migration only:
-declare the bit, send and acknowledge it on proxy sessions, require it
-and reject `USE_NON_PNFS` at registration, and update focused tests.
+declare the bit, send it on proxy sessions, accept it in EXCHANGE_ID,
+require it at registration, reject conflicting roles, and update
+focused tests. EXCHANGE_ID replies report the server role, so this
+draft does not require an echo of the proxy request bit.
 Preserve ordinary client and separate MDS-to-DS control session roles.
 Do not infer full Proxy semantics, enable new runtime paths, or promote
 source from this change alone.
