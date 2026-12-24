@@ -702,6 +702,27 @@ START_TEST(test_replicated_partial_write_refuses_missing_guard)
 }
 END_TEST
 
+START_TEST(test_replicated_partial_write_refuses_divergent_replicas)
+{
+	uint8_t patch = 0x21;
+
+	reset_fixture(false, LAYOUT_REPLICATED);
+	g_mirror_blocks[1][0][0] = 0xB4;
+	ck_assert_int_eq(ec_write_encoding_range(
+		&g_mds, "synthetic-passthrough", &patch, 1, 1,
+		PASSTHROUGH_K, 0, EC_ENCODING_REPLICATED,
+		LAYOUT4_FLEX_FILES_V2, 4096), -EIO);
+	ck_assert_uint_eq(g_reads, PASSTHROUGH_K);
+	ck_assert_uint_eq(g_writes, 0);
+	ck_assert_uint_eq(g_finalizes, 0);
+	ck_assert_uint_eq(g_commits, 0);
+	ck_assert_uint_eq(g_mirror_blocks[0][0][0], 0x3A);
+	ck_assert_uint_eq(g_mirror_blocks[1][0][0], 0xB4);
+	ck_assert_uint_eq(g_mirror_blocks[0][0][1], 0x3A);
+	ck_assert_uint_eq(g_mirror_blocks[1][0][1], 0x3A);
+}
+END_TEST
+
 START_TEST(test_replicated_read_tolerates_missing_replica)
 {
 	uint8_t output[4096] = { 0 };
@@ -834,6 +855,7 @@ int main(void)
 	tcase_add_test(tc, test_replicated_range_uses_same_offset_copies);
 	tcase_add_test(tc, test_replicated_partial_range_updates_both_copies);
 	tcase_add_test(tc, test_replicated_partial_write_refuses_missing_guard);
+	tcase_add_test(tc, test_replicated_partial_write_refuses_divergent_replicas);
 	tcase_add_test(tc, test_replicated_read_tolerates_missing_replica);
 	tcase_add_test(tc, test_wrong_encoding_refused_before_device_resolution);
 	tcase_add_test(tc, test_wrong_geometry_refused_before_device_resolution);
