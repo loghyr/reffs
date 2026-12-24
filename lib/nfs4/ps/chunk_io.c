@@ -22,6 +22,7 @@
 
 #include "nfsv42_xdr.h"
 #include "ec_client.h"
+#include "ffv2_status.h"
 #include "nfs4/chunk_checksum.h"
 
 /* ------------------------------------------------------------------ */
@@ -531,6 +532,8 @@ int ds_chunk_read(struct mds_session *ds, const uint8_t *fh, uint32_t fh_len,
 			ret = -ESTALE;
 		else if (mc.mc_res.status == NFS4ERR_DELAY)
 			ret = -EAGAIN;
+		else if (mc.mc_res.status == NFS4ERR_PAYLOAD_LOST)
+			ret = FFV2_ERR_PAYLOAD_LOST;
 	}
 	if (ret)
 		goto out;
@@ -549,6 +552,8 @@ int ds_chunk_read(struct mds_session *ds, const uint8_t *fh, uint32_t fh_len,
 			ret = -ESTALE;
 		else if (st == NFS4ERR_DELAY)
 			ret = -EAGAIN;
+		else if (st == NFS4ERR_PAYLOAD_LOST)
+			ret = FFV2_ERR_PAYLOAD_LOST;
 		else
 			ret = -EIO;
 		goto out;
@@ -571,7 +576,8 @@ int ds_chunk_read(struct mds_session *ds, const uint8_t *fh, uint32_t fh_len,
 		/* A per-chunk failure is not a usable erasure-code shard. */
 		if (rc->cr_status != NFS4_OK &&
 		    rc->cr_status != NFS4ERR_NOENT) {
-			ret = -EIO;
+			ret = rc->cr_status == NFS4ERR_PAYLOAD_LOST ?
+				FFV2_ERR_PAYLOAD_LOST : -EIO;
 			goto out;
 		}
 		if (copy > chunk_size || copy != rc->cr_effective_len ||

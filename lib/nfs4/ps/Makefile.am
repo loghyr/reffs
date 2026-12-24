@@ -10,6 +10,7 @@ AM_CFLAGS = -Im4 -I.				\
 	$(TIRPC_CFLAGS)
 
 noinst_LTLIBRARIES = libreffs_nfs4_ps.la libreffs_nfs4_ps_sb.la
+noinst_HEADERS = ffv2_status.h
 libreffs_nfs4_ps_la_SOURCES = \
 	chunk_io.c \
 	ds_io.c \
