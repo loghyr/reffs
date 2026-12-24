@@ -2870,11 +2870,16 @@ int ec_repair_encoding(struct mds_session *ms, const char *path, int k, int m,
 	struct ec_context ctx;
 	struct mds_file mf;
 	int ret;
-	uint64_t valid_mask = (k + m < 64) ? (1ULL << (k + m)) - 1 : ~0ULL;
-	int nlost = __builtin_popcountll(shard_loss_mask & valid_mask);
+	uint64_t valid_mask;
+	int nlost;
 	uint64_t t_start = repair_now_ns();
 
-	if (k < 1 || m < 1 || nlost == 0 || nlost > m || shard_size == 0 ||
+	if (k < 1 || m < 1 || m >= 255 || k > 255 - m)
+		return -EINVAL;
+	valid_mask = (k + m < 64) ? (1ULL << (k + m)) - 1 : ~0ULL;
+	nlost = __builtin_popcountll(shard_loss_mask & valid_mask);
+
+	if (nlost == 0 || nlost > m || shard_size == 0 ||
 	    (shard_size % sizeof(uint64_t)) != 0 ||
 	    shard_size > EC_SHARD_SIZE_MAX || file_len == 0)
 		return -EINVAL;
