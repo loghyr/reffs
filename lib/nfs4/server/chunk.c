@@ -320,7 +320,8 @@ chunk_write_validate_payload(struct compound *compound, uint32_t chunk_size,
 	 * produce variable-sized shards).
 	 */
 	uint32_t total_data = chunks_len;
-	uint32_t nchunks = (total_data + chunk_size - 1) / chunk_size;
+	uint32_t nchunks = total_data / chunk_size +
+		(total_data % chunk_size != 0);
 
 	if (nchunks == 0)
 		return NFS4ERR_INVAL;
@@ -407,6 +408,26 @@ static nfsstat4 chunk_validate_co_ids(const uint32_t *co_ids, uint32_t nco_ids,
 	return NFS4_OK;
 }
 
+/* The store uses block indices while the inode and data block use signed
+ * byte offsets. Refuse an extent that either representation cannot hold. */
+static nfsstat4 chunk_write_validate_extent(uint64_t block_offset,
+					    uint32_t chunk_size,
+					    uint32_t total_data,
+					    uint32_t nchunks,
+					    int64_t *new_end)
+{
+	uint64_t max_start;
+
+	if (!chunk_size || !total_data || !nchunks || !new_end ||
+	    block_offset > UINT64_MAX - (uint64_t)(nchunks - 1))
+		return NFS4ERR_INVAL;
+	max_start = (uint64_t)INT64_MAX - total_data;
+	if (block_offset > max_start / chunk_size)
+		return NFS4ERR_INVAL;
+	*new_end = (int64_t)(block_offset * chunk_size + total_data);
+	return NFS4_OK;
+}
+
 /* ------------------------------------------------------------------ */
 /* CHUNK_WRITE                                                         */
 /* ------------------------------------------------------------------ */
@@ -480,6 +501,7 @@ uint32_t nfs4_op_chunk_write(struct compound *compound)
 
 	uint32_t wire_algo;
 	uint32_t nchunks;
+	int64_t new_end;
 	nfsstat4 vs = chunk_write_validate_payload(
 		compound, args->cwa_chunk_size, args->cwa_chunks.cwa_chunks_val,
 		args->cwa_chunks.cwa_chunks_len, args->cwa_client_id,
@@ -494,6 +516,14 @@ uint32_t nfs4_op_chunk_write(struct compound *compound)
 
 	vs = chunk_validate_co_ids(args->cwa_co_ids.cwa_co_ids_val,
 				   args->cwa_co_ids.cwa_co_ids_len, nchunks);
+	if (vs != NFS4_OK) {
+		*status = vs;
+		return 0;
+	}
+	vs = chunk_write_validate_extent(args->cwa_offset,
+					 args->cwa_chunk_size,
+					 args->cwa_chunks.cwa_chunks_len,
+					 nchunks, &new_end);
 	if (vs != NFS4_OK) {
 		*status = vs;
 		return 0;
@@ -706,8 +736,6 @@ uint32_t nfs4_op_chunk_write(struct compound *compound)
 	}
 
 	/* Update inode size. */
-	int64_t new_end = (int64_t)args->cwa_offset * (int64_t)chunk_size +
-			  (int64_t)total_data;
 	if (new_end > compound->c_inode->i_size)
 		compound->c_inode->i_size = new_end;
 
