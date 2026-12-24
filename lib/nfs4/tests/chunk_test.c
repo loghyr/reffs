@@ -3478,6 +3478,8 @@ START_TEST(test_chunk_error_quarantines_committed_chunk)
 	static char wbuf[CHUNK_SZ];
 	chunk_owner4 owner = { .co_client_id = 0xBEEF, .co_id = 99 };
 	struct cm_ctx *cm = cm_alloc(1);
+	struct nfs4_session session = { 0 };
+	u_long encoded_size;
 
 	memset(wbuf, 0xC3, sizeof(wbuf));
 	cm_set_inode(cm, g_inode);
@@ -3522,6 +3524,9 @@ START_TEST(test_chunk_error_quarantines_committed_chunk)
 		chunk_store_lookup(g_inode->i_chunk_store, 0)->cb_flags &
 			CHUNK_BLOCK_ERROR,
 		0);
+	encoded_size = xdr_sizeof((xdrproc_t)xdr_COMPOUND4res,
+				  cm->compound->c_res);
+	ck_assert_uint_gt(encoded_size, 1);
 
 	cm_reset_slot(cm, 0);
 	cm_set_op(cm, 0, OP_CHUNK_ERROR);
@@ -3535,14 +3540,40 @@ START_TEST(test_chunk_error_quarantines_committed_chunk)
 		a->cea_error = NFS4ERR_PAYLOAD_NOT_ATOMIC;
 		a->cea_owner = owner;
 	}
+	session.ns_maxresponsesize = encoded_size - 1;
+	cm->compound->c_session = &session;
+	nfs4_op_chunk_error(cm->compound);
+	ck_assert_int_eq(cm->compound->c_res->resarray.resarray_val[0]
+			.nfs_resop4_u.opchunk_error.cer_status,
+			 NFS4ERR_TOOSMALL);
+	ck_assert_uint_eq(
+		chunk_store_lookup(g_inode->i_chunk_store, 0)->cb_flags &
+			CHUNK_BLOCK_ERROR, 0);
+
+	cm_reset_slot(cm, 0);
+	cm_set_op(cm, 0, OP_CHUNK_ERROR);
+	{
+		CHUNK_ERROR4args *a =
+			&cm->compound->c_args->argarray.argarray_val[0]
+				 .nfs_argop4_u.opchunk_error;
+		a->cea_stateid = cm->chunk_stateid;
+		a->cea_offset = 0;
+		a->cea_count = 1;
+		a->cea_error = NFS4ERR_PAYLOAD_NOT_ATOMIC;
+		a->cea_owner = owner;
+	}
+	session.ns_maxresponsesize = encoded_size;
 	nfs4_op_chunk_error(cm->compound);
 	ck_assert_int_eq(cm->compound->c_res->resarray.resarray_val[0]
 				 .nfs_resop4_u.opchunk_error.cer_status,
 			 NFS4_OK);
+	ck_assert_uint_eq(xdr_sizeof((xdrproc_t)xdr_COMPOUND4res,
+					   cm->compound->c_res), encoded_size);
 	ck_assert_uint_eq(
 		chunk_store_lookup(g_inode->i_chunk_store, 0)->cb_flags &
 			CHUNK_BLOCK_ERROR,
 		CHUNK_BLOCK_ERROR);
+	cm->compound->c_session = NULL;
 
 	/* CHUNK_ERROR must persist across a server restart. */
 	pthread_mutex_lock(&g_inode->i_attr_mutex);
