@@ -178,10 +178,9 @@ START_TEST(test_write_buffer_appends_in_order)
 
 	buf = peek_buffer(sid, fh, sizeof(fh));
 	ck_assert_uint_eq(buf->pwb_high_water, sizeof(first) + sizeof(second));
-	for (size_t i = 0; i < sizeof(first); i++)
-		ck_assert_uint_eq(buf->pwb_data[i], 0xAA);
-	for (size_t i = 0; i < sizeof(second); i++)
-		ck_assert_uint_eq(buf->pwb_data[sizeof(first) + i], 0xBB);
+	ck_assert_mem_eq(buf->pwb_data, first, sizeof(first));
+	ck_assert_mem_eq(buf->pwb_data + sizeof(first), second,
+			 sizeof(second));
 }
 END_TEST
 

@@ -33,13 +33,16 @@ claim full FFv2 read or repair conformance.
 - `ps_proxy_pipeline_commit_test`: 11/11 PASS after compiling that test
   with `-Wno-error=unused-but-set-global` to pass an existing unused
   test-global warning. Log `terminal-payload-commit-20261224.log`.
-- `ps_proxy_pipeline_write_test`: NOT PASS. The Check harness ended
-  with `Error in call to get_result` and no assertion result. The
-  `strace` record shows the Check timer sent SIGKILL to its child;
-  the specific test and cause are unresolved. Logs
+- `ps_proxy_pipeline_write_test`: initially stopped in the Check
+  harness with `Error in call to get_result` and no assertion result.
+  Isolating the cases found the 128 KiB byte-by-byte assertion loop
+  in `test_write_buffer_appends_in_order`. Two whole-buffer equality
+  checks retain exact coverage of both halves. The corrected suite
+  passes 13/13; log
+  `terminal-payload-write-fixed-20261224.log`. The original failure
+  and diagnostic logs remain preserved as
   `terminal-payload-write-20261224.log` and
-  `terminal-payload-write-strace-20261224.log` are preserved. This
-  candidate is not claimed to pass that suite.
+  `terminal-payload-write-strace-20261224.log`.
 
 No live NFS or interoperation test ran. The whole-file proxy READ path
 was inspected and built, but this fixture does not drive a synthetic
