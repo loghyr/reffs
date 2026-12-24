@@ -327,9 +327,9 @@ static void free_write_args(struct cm_ctx *cm)
  * cwr_block_status, cwr_block_activated, cwr_owners.  Each is calloc'd
  * once per op in nfs4_op_chunk_write; without this teardown the LSAN
  * pass on every happy-path test reports direct leaks. */
-static void free_write_res(struct cm_ctx *cm)
+static void free_write_res_at(struct cm_ctx *cm, unsigned int idx)
 {
-	CHUNK_WRITE4resok *ok = &cm->compound->c_res->resarray.resarray_val[0]
+	CHUNK_WRITE4resok *ok = &cm->compound->c_res->resarray.resarray_val[idx]
 					 .nfs_resop4_u.opchunk_write
 					 .CHUNK_WRITE4res_u.cwr_resok4;
 
@@ -344,6 +344,11 @@ static void free_write_res(struct cm_ctx *cm)
 	free(ok->cwr_owners.cwr_owners_val);
 	ok->cwr_owners.cwr_owners_val = NULL;
 	ok->cwr_owners.cwr_owners_len = 0;
+}
+
+static void free_write_res(struct cm_ctx *cm)
+{
+	free_write_res_at(cm, 0);
 }
 
 /* Free the per-owner status array from a CHUNK_FINALIZE result. */
@@ -408,6 +413,66 @@ static void cm_reset_slot(struct cm_ctx *cm, unsigned int idx)
 	memset(&cm->compound->c_res->resarray.resarray_val[idx], 0,
 	       sizeof(nfs_resop4));
 }
+
+START_TEST(test_chunk_write_preflight_counts_prior_result)
+{
+	static char buf[CHUNK_SZ];
+	struct cm_ctx *cm = cm_alloc(2);
+	struct nfs4_session session = { 0 };
+	nfs_argop4 write_arg;
+	COMPOUND4res single;
+	u_long full_size, single_size;
+	nfs_resop4 *slots;
+
+	cm_set_inode(cm, g_inode);
+	set_write_args(cm, buf, sizeof(buf), CHUNK_SZ, 0, NULL, 0);
+	write_arg = cm->compound->c_args->argarray.argarray_val[0];
+	cm_reset_slot(cm, 0);
+	cm_set_op(cm, 0, OP_PUTFH);
+	cm_set_op(cm, 1, OP_CHUNK_WRITE);
+	cm->compound->c_args->argarray.argarray_val[1] = write_arg;
+	slots = cm->compound->c_res->resarray.resarray_val;
+
+	/* Slot 0 stands for a completed, status-only preceding operation. */
+	nfs4_op_chunk_write(cm->compound);
+	ck_assert_int_eq(slots[1].nfs_resop4_u.opchunk_write.cwr_status,
+			 NFS4_OK);
+	full_size = xdr_sizeof((xdrproc_t)xdr_COMPOUND4res,
+			       cm->compound->c_res);
+	single = *cm->compound->c_res;
+	single.resarray.resarray_len = 1;
+	single.resarray.resarray_val = &slots[1];
+	single_size = xdr_sizeof((xdrproc_t)xdr_COMPOUND4res, &single);
+	ck_assert_uint_gt(full_size, single_size + 1);
+	free_write_res_at(cm, 1);
+
+	write_arg.nfs_argop4_u.opchunk_write.cwa_offset = 1;
+	write_arg.nfs_argop4_u.opchunk_write.cwa_co_ids.cwa_co_ids_val[0] = 100;
+	cm_reset_slot(cm, 1);
+	cm_set_op(cm, 1, OP_CHUNK_WRITE);
+	cm->compound->c_args->argarray.argarray_val[1] = write_arg;
+	session.ns_maxresponsesize = full_size - 1;
+	cm->compound->c_session = &session;
+	ck_assert_uint_ge(session.ns_maxresponsesize, single_size);
+	nfs4_op_chunk_write(cm->compound);
+	ck_assert_int_eq(slots[1].nfs_resop4_u.opchunk_write.cwr_status,
+			 NFS4ERR_TOOSMALL);
+	ck_assert_ptr_null(chunk_store_lookup(g_inode->i_chunk_store, 1));
+
+	cm_reset_slot(cm, 1);
+	cm_set_op(cm, 1, OP_CHUNK_WRITE);
+	cm->compound->c_args->argarray.argarray_val[1] = write_arg;
+	session.ns_maxresponsesize = full_size;
+	nfs4_op_chunk_write(cm->compound);
+	ck_assert_int_eq(slots[1].nfs_resop4_u.opchunk_write.cwr_status,
+			 NFS4_OK);
+	ck_assert_uint_eq(xdr_sizeof((xdrproc_t)xdr_COMPOUND4res,
+					   cm->compound->c_res), full_size);
+	ck_assert_ptr_nonnull(chunk_store_lookup(g_inode->i_chunk_store, 1));
+	free_write_res_at(cm, 1);
+	cm_free(cm);
+}
+END_TEST
 
 static void set_single_lifecycle_args(struct cm_ctx *cm, nfs_opnum4 op,
 				      uint64_t offset, chunk_owner4 *owner)
@@ -4982,6 +5047,7 @@ static Suite *chunk_suite(void)
 	tcase_add_test(tc_a, test_chunk_write_refuses_unrepresentable_extent);
 	tcase_add_test(tc_a, test_chunk_write_refuses_request_over_maxima);
 	tcase_add_test(tc_a, test_chunk_write_preflights_encoded_response);
+	tcase_add_test(tc_a, test_chunk_write_preflight_counts_prior_result);
 	tcase_add_test(tc_a, test_chunk_lifecycle_preflights_encoded_response);
 	tcase_add_test(tc_a, test_chunk_store_reserve_does_not_publish);
 	tcase_add_test(tc_a, test_chunk_write_capacity_refusal_preserves_payload);
