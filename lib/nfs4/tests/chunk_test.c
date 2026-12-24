@@ -637,6 +637,52 @@ START_TEST(test_chunk_write_refuses_unrepresentable_extent)
 }
 END_TEST
 
+START_TEST(test_chunk_write_refuses_request_over_maxima)
+{
+	static char too_many[CHUNK_MAX_CHUNKS_PER_OP + 1];
+	static char too_large[CHUNK_MAX_PAYLOAD_BYTES + 1];
+	struct cm_ctx *cm = cm_alloc(1);
+	CHUNK_WRITE4args *args;
+	CHUNK_WRITE4res *res;
+	uint32_t *co_ids;
+
+	cm_set_inode(cm, g_inode);
+	set_write_args(cm, too_many, sizeof(too_many), sizeof(too_many),
+		       0, NULL, 0);
+	args = &cm->compound->c_args->argarray.argarray_val[0]
+			.nfs_argop4_u.opchunk_write;
+	co_ids = calloc(CHUNK_MAX_CHUNKS_PER_OP + 1, sizeof(*co_ids));
+	ck_assert_ptr_nonnull(co_ids);
+	for (uint32_t i = 0; i < CHUNK_MAX_CHUNKS_PER_OP + 1; i++)
+		co_ids[i] = 99 + i;
+	args->cwa_chunk_size = 1;
+	args->cwa_co_ids.cwa_co_ids_len = CHUNK_MAX_CHUNKS_PER_OP + 1;
+	args->cwa_co_ids.cwa_co_ids_val = co_ids;
+	nfs4_op_chunk_write(cm->compound);
+	res = &cm->compound->c_res->resarray.resarray_val[0]
+			.nfs_resop4_u.opchunk_write;
+	ck_assert_int_eq(res->cwr_status, NFS4ERR_INVAL);
+	ck_assert_ptr_null(g_inode->i_db);
+	ck_assert_int_eq(g_inode->i_size, 0);
+	ck_assert_ptr_null(g_inode->i_chunk_store);
+	free(co_ids);
+	free_write_args(cm);
+
+	cm_reset_slot(cm, 0);
+	set_write_args(cm, too_large, sizeof(too_large),
+		       sizeof(too_large), 0, NULL, 0);
+	nfs4_op_chunk_write(cm->compound);
+	res = &cm->compound->c_res->resarray.resarray_val[0]
+			.nfs_resop4_u.opchunk_write;
+	ck_assert_int_eq(res->cwr_status, NFS4ERR_INVAL);
+	ck_assert_ptr_null(g_inode->i_db);
+	ck_assert_int_eq(g_inode->i_size, 0);
+	ck_assert_ptr_null(g_inode->i_chunk_store);
+	free_write_args(cm);
+	cm_free(cm);
+}
+END_TEST
+
 START_TEST(test_chunk_store_reserve_does_not_publish)
 {
 	struct chunk_store *cs = chunk_store_get(g_inode, NULL);
@@ -4568,6 +4614,7 @@ static Suite *chunk_suite(void)
 		       test_chunk_write_stateid_principal_mismatch_rejected);
 	tcase_add_test(tc_a, test_chunk_write_zero_chunk_size);
 	tcase_add_test(tc_a, test_chunk_write_refuses_unrepresentable_extent);
+	tcase_add_test(tc_a, test_chunk_write_refuses_request_over_maxima);
 	tcase_add_test(tc_a, test_chunk_store_reserve_does_not_publish);
 	tcase_add_test(tc_a, test_chunk_write_capacity_refusal_preserves_payload);
 	tcase_add_test(tc_a, test_chunk_write_short_backend_write_is_not_success);

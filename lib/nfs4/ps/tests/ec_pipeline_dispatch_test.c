@@ -509,8 +509,20 @@ START_TEST(test_chunk_write_plan_boundaries)
 	ck_assert_uint_eq(count, 2);
 	ck_assert_int_eq(ds_chunk_write_plan(0, 10, 21, 0, &count), 0);
 	ck_assert_uint_eq(count, 3);
-	ck_assert_int_eq(ds_chunk_write_plan(0, UINT32_MAX, UINT32_MAX,
+	ck_assert_int_eq(ds_chunk_write_plan(0, CHUNK_MAX_PAYLOAD_BYTES,
+					      CHUNK_MAX_PAYLOAD_BYTES, 0, &count), 0);
+	ck_assert_uint_eq(count, 1);
+	ck_assert_int_eq(ds_chunk_write_plan(0, 1, CHUNK_MAX_CHUNKS_PER_OP,
 					      0, &count), 0);
+	ck_assert_uint_eq(count, CHUNK_MAX_CHUNKS_PER_OP);
+	count = 1;
+	ck_assert_int_eq(ds_chunk_write_plan(0, CHUNK_MAX_PAYLOAD_BYTES + 1,
+					      CHUNK_MAX_PAYLOAD_BYTES + 1, 0,
+					      &count), -E2BIG);
+	ck_assert_uint_eq(count, 1);
+	ck_assert_int_eq(ds_chunk_write_plan(0, 1,
+					      CHUNK_MAX_CHUNKS_PER_OP + 1, 0,
+					      &count), -E2BIG);
 	ck_assert_uint_eq(count, 1);
 	ck_assert_int_eq(ds_chunk_write_plan(0, 0, 10, 0, &count), -EINVAL);
 	ck_assert_uint_eq(count, 1);

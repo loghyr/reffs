@@ -110,7 +110,11 @@ int ds_chunk_write_plan(uint64_t block_offset, uint32_t chunk_size,
 
 	if (!chunk_size || !data_len || !nchunks)
 		return -EINVAL;
+	if (data_len > CHUNK_MAX_PAYLOAD_BYTES)
+		return -E2BIG;
 	count = data_len / chunk_size + (data_len % chunk_size != 0);
+	if (count > CHUNK_MAX_CHUNKS_PER_OP)
+		return -E2BIG;
 	if (block_offset > UINT64_MAX - (uint64_t)(count - 1) ||
 	    owner_id > UINT32_MAX - (count - 1))
 		return -EOVERFLOW;
