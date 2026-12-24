@@ -761,6 +761,20 @@ START_TEST(test_read_mask_rejects_unbounded_geometry)
 }
 END_TEST
 
+START_TEST(test_repair_mask_rejects_unbounded_geometry)
+{
+	ck_assert_int_eq(ec_repair_encoding(
+		NULL, "unused", INT_MAX, 1, EC_ENCODING_RS,
+		LAYOUT4_FLEX_FILES_V2, 1, 4096, 4096, NULL), -EINVAL);
+	ck_assert_int_eq(ec_repair_encoding(
+		NULL, "unused", 1, INT_MAX, EC_ENCODING_RS,
+		LAYOUT4_FLEX_FILES_V2, 1, 4096, 4096, NULL), -EINVAL);
+	ck_assert_int_eq(ec_repair_encoding(
+		NULL, "unused", 1, 255, EC_ENCODING_RS,
+		LAYOUT4_FLEX_FILES_V2, 1, 4096, 4096, NULL), -EINVAL);
+}
+END_TEST
+
 /* ------------------------------------------------------------------ */
 /* Suite                                                               */
 /* ------------------------------------------------------------------ */
@@ -796,6 +810,7 @@ static Suite *ps_proxy_creds_forward_suite(void)
 	tcase_add_test(tc, test_fixed_codec_geometry_refuses_before_layoutget);
 	tcase_add_test(tc, test_fixed_codec_valid_geometry_reaches_layoutget);
 	tcase_add_test(tc, test_read_mask_rejects_unbounded_geometry);
+	tcase_add_test(tc, test_repair_mask_rejects_unbounded_geometry);
 
 	suite_add_tcase(s, tc);
 	return s;
