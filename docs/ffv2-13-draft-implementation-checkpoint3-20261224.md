@@ -9,6 +9,9 @@ The current Reffs source and reports are clean at
 `8912138ec0795510de94e69c0af595eb25c176c2`; Linux NFSD remains
 clean and unchanged in this block at
 `cc7b60d2c5c183bdf4e59e89087d755993b553ab`.
+The earlier [document matrix](ffv2-split-implementation-matrix-20261224.md)
+is a source snapshot at `34003d0a`; later fixes in this checkpoint
+supersede its stale implementation-status cells.
 
 ## Source and focused validation now available
 
@@ -19,6 +22,7 @@ clean and unchanged in this block at
 | CHUNK_WRITE request maxima | Server shared validator and PS planner enforce 4096 chunks, 4 MiB payload, and 4096 checksums. | [Maxima result](ffv2-chunk-write-request-maxima-result-20261224.md): CHUNK 81/81, repair 31/31, PS dispatch 22/22 after explicit rebuild. |
 | Mutating CHUNK reply size | WRITE/WRITE_REPAIR, FINALIZE/COMMIT/ROLLBACK, ERROR/REPAIRED, LOCK/UNLOCK, and ESCROW_INSTALL/RELEASE preflight the measured successful COMPOUND reply against the session cap before their selected state transition. | [Write](ffv2-chunk-write-response-preflight-result-20261224.md), [lifecycle](ffv2-chunk-lifecycle-response-preflight-result-20261224.md), [repair status](ffv2-repair-status-response-preflight-result-20261224.md), and [lock/escrow](ffv2-lock-escrow-response-preflight-result-20261224.md) reports. The [two-op fixture](ffv2-chunk-compound-prefix-preflight-result-20261224.md) passed CHUNK 85/85 and proves one preceding fixed-width result is counted. |
 | CHUNK_READ static request bounds | Server rejects more than 4096 requested chunks; PS caller rejects over-limit count and expected aggregate payload before RPC. | [Read bounds result](ffv2-chunk-read-static-bounds-result-20261224.md): CHUNK 84/84 and PS dispatch 23/23 after explicit rebuild. |
+| Terminal read status | An explicit `PAYLOAD_LOST` now remains distinct from ordinary shard `-EIO` through the Reffs EC and proxy NFS boundaries. This does not create a durable tombstone. | [Status result](ffv2-terminal-payload-status-result-20261224.md) and [synthetic proxy READ fixture](ffv2-proxy-terminal-read-fixture-result-20261224.md), whose focused run passed 2/2. |
 
 These are separate focused host executions, not a cumulative complete
 NFSD, Reffs, or mixed-peer qualification run. Earlier assertion and
