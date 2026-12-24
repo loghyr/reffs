@@ -102,6 +102,22 @@ static uint32_t chunk_writer_client_id(uint32_t layout_client_id)
 /* CHUNK_WRITE                                                         */
 /* ------------------------------------------------------------------ */
 
+int ds_chunk_write_plan(uint64_t block_offset, uint32_t chunk_size,
+			uint32_t data_len, uint32_t owner_id,
+			uint32_t *nchunks)
+{
+	uint32_t count;
+
+	if (!chunk_size || !data_len || !nchunks)
+		return -EINVAL;
+	count = data_len / chunk_size + (data_len % chunk_size != 0);
+	if (block_offset > UINT64_MAX - (uint64_t)(count - 1) ||
+	    owner_id > UINT32_MAX - (count - 1))
+		return -EOVERFLOW;
+	*nchunks = count;
+	return 0;
+}
+
 int ds_chunk_write(struct mds_session *ds, const uint8_t *fh, uint32_t fh_len,
 		   uint64_t block_offset, uint32_t chunk_size,
 		   const uint8_t *data, uint32_t data_len, uint64_t cohort_id,
@@ -112,6 +128,12 @@ int ds_chunk_write(struct mds_session *ds, const uint8_t *fh, uint32_t fh_len,
 	struct mds_compound mc;
 	nfs_argop4 *slot;
 	int ret;
+	uint32_t nchunks;
+
+	ret = ds_chunk_write_plan(block_offset, chunk_size, data_len,
+				  owner_id, &nchunks);
+	if (ret)
+		return ret;
 
 	/* SEQUENCE + PUTFH + CHUNK_WRITE = 3 ops */
 	ret = mds_compound_init(&mc, 3, "chunk_write");
@@ -184,7 +206,6 @@ int ds_chunk_write(struct mds_session *ds, const uint8_t *fh, uint32_t fh_len,
 	 * not a multiple (Mojette parity projections produce variable-
 	 * sized shards).
 	 */
-	uint32_t nchunks = (data_len + chunk_size - 1) / chunk_size;
 	cwa->cwa_co_ids.cwa_co_ids_len = nchunks;
 	cwa->cwa_co_ids.cwa_co_ids_val = calloc(nchunks, sizeof(uint32_t));
 	if (!cwa->cwa_co_ids.cwa_co_ids_val) {
