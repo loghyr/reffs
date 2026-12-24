@@ -1202,6 +1202,10 @@ uint32_t nfs4_op_chunk_read(struct compound *compound)
 	}
 
 	uint32_t count = (uint32_t)args->cra_count;
+	if (count > CHUNK_MAX_CHUNKS_PER_OP) {
+		*status = NFS4ERR_INVAL;
+		return 0;
+	}
 
 	/*
 	 * Trust table validation -- tightly-coupled DS.

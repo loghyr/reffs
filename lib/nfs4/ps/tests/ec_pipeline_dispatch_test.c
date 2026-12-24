@@ -501,6 +501,27 @@ START_TEST(test_chunk_read_span_bounds_before_dispatch)
 }
 END_TEST
 
+START_TEST(test_chunk_read_static_maxima_before_rpc)
+{
+	uint8_t data[1] = { 0 };
+	uint32_t nread = 99;
+
+	ck_assert_int_eq(ds_chunk_read(NULL, NULL, 0, 0,
+					 CHUNK_MAX_CHUNKS_PER_OP + 1, data,
+					 1, 0, CHUNK_MAX_CHUNKS_PER_OP + 1,
+					 &nread, NULL, NULL, NULL), -E2BIG);
+	ck_assert_uint_eq(nread, 0);
+	ck_assert_uint_eq(g_rpc_send_calls, 0);
+	nread = 99;
+	ck_assert_int_eq(ds_chunk_read(NULL, NULL, 0, 0, 1, data,
+					 CHUNK_MAX_PAYLOAD_BYTES + 1, 0,
+					 CHUNK_MAX_PAYLOAD_BYTES + 1,
+					 &nread, NULL, NULL, NULL), -E2BIG);
+	ck_assert_uint_eq(nread, 0);
+	ck_assert_uint_eq(g_rpc_send_calls, 0);
+}
+END_TEST
+
 START_TEST(test_chunk_write_plan_boundaries)
 {
 	uint32_t count = 77;
@@ -1185,6 +1206,7 @@ static Suite *ec_pipeline_dispatch_suite(void)
 	tcase_add_test(tc, test_dispatch_local_mirror_writes_via_stub);
 	tcase_add_test(tc, test_local_read_refuses_unrepresentable_byte_offset);
 	tcase_add_test(tc, test_chunk_read_span_bounds_before_dispatch);
+	tcase_add_test(tc, test_chunk_read_static_maxima_before_rpc);
 	tcase_add_test(tc, test_chunk_write_plan_boundaries);
 	tcase_add_test(tc, test_chunk_write_refuses_unrepresentable_local_span);
 	tcase_add_test(tc, test_v2_chunk_io_uses_paired_data_token);

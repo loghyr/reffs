@@ -570,6 +570,9 @@ int ds_chunk_read(struct mds_session *ds, const uint8_t *fh, uint32_t fh_len,
 	int ret;
 
 	*nread = 0;
+	if (count > CHUNK_MAX_CHUNKS_PER_OP ||
+	    expected_bytes > CHUNK_MAX_PAYLOAD_BYTES)
+		return -E2BIG;
 	if (!expected_bytes || !chunk_size || !count ||
 	    expected_bytes > (uint64_t)count * chunk_size ||
 	    expected_bytes <= (uint64_t)(count - 1) * chunk_size)
