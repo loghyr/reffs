@@ -355,9 +355,14 @@ int ds_chunk_write_repair(struct mds_session *ds, const uint8_t *fh,
 	struct mds_compound mc;
 	nfs_argop4 *slot;
 	int ret;
+	uint32_t nchunks;
 
 	if (!stateid)
 		return -EINVAL;
+	ret = ds_chunk_write_plan(block_offset, chunk_size, data_len,
+				  owner_id, &nchunks);
+	if (ret)
+		return ret;
 
 	/* SEQUENCE + PUTFH + CHUNK_WRITE_REPAIR = 3 ops */
 	ret = mds_compound_init(&mc, 3, "chunk_write_repair");
@@ -404,7 +409,6 @@ int ds_chunk_write_repair(struct mds_session *ds, const uint8_t *fh,
 	cwra->cwra_payload_id = 0;
 	cwra->cwra_chunk_size = chunk_size;
 
-	uint32_t nchunks = (data_len + chunk_size - 1) / chunk_size;
 	cwra->cwra_co_ids.cwra_co_ids_len = nchunks;
 	cwra->cwra_co_ids.cwra_co_ids_val = calloc(nchunks, sizeof(uint32_t));
 	if (!cwra->cwra_co_ids.cwra_co_ids_val) {

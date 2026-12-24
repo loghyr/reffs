@@ -80,6 +80,7 @@ static uint32_t g_mock_read_chunk_len = 16;
 static uint32_t g_mock_read_chunk_count = 1;
 static bool g_repair_stateid_seen;
 static stateid4 g_repair_stateid;
+static uint32_t g_repair_count;
 
 int mds_compound_send_with_auth(struct mds_compound *mc,
 				struct mds_session *ms __attribute__((unused)),
@@ -91,6 +92,9 @@ int mds_compound_send_with_auth(struct mds_compound *mc,
 	    mc->mc_args.argarray.argarray_val[2].argop == OP_CHUNK_WRITE_REPAIR) {
 		g_repair_stateid = mc->mc_args.argarray.argarray_val[2]
 			.nfs_argop4_u.opchunk_write_repair.cwra_stateid;
+		g_repair_count = mc->mc_args.argarray.argarray_val[2]
+			.nfs_argop4_u.opchunk_write_repair.cwra_co_ids
+			.cwra_co_ids_len;
 		g_repair_stateid_seen = true;
 		return -EIO;
 	}
@@ -292,6 +296,7 @@ static void dispatch_setup(void)
 	g_mock_read_chunk_count = 1;
 	g_repair_stateid_seen = false;
 	memset(&g_repair_stateid, 0, sizeof(g_repair_stateid));
+	g_repair_count = 0;
 }
 
 static void dispatch_teardown(void)
@@ -563,6 +568,36 @@ START_TEST(test_repair_selects_paired_data_token_or_refuses)
 	ck_assert_int_eq(ec_repair_data_stateid(&ctx, 1, &selected), 0);
 	ck_assert(selected == &ctx.ctx_layout.el_stateid);
 	ck_assert_int_eq(ec_repair_data_stateid(&ctx, 2, &selected), -EINVAL);
+}
+END_TEST
+
+START_TEST(test_repair_carrier_checks_chunk_plan_before_rpc)
+{
+	uint8_t fh = 0xAA;
+	uint8_t payload[16] = { 0 };
+	stateid4 token = { 0 };
+
+	token.other[0] = 0x56;
+	ck_assert_int_eq(ds_chunk_write_repair(g_ds_sess[0], &fh, 1,
+			0, 0, payload, 16, 1, 0, 1,
+			CHECKSUM_ALG_CRC32, &token), -EINVAL);
+	ck_assert_int_eq(ds_chunk_write_repair(g_ds_sess[0], &fh, 1,
+			0, 8, payload, 0, 1, 0, 1,
+			CHECKSUM_ALG_CRC32, &token), -EINVAL);
+	ck_assert_int_eq(ds_chunk_write_repair(g_ds_sess[0], &fh, 1,
+			UINT64_MAX, 8, payload, 16, 1, 0, 1,
+			CHECKSUM_ALG_CRC32, &token), -EOVERFLOW);
+	ck_assert_int_eq(ds_chunk_write_repair(g_ds_sess[0], &fh, 1,
+			0, 8, payload, 16, 1, UINT32_MAX, 1,
+			CHECKSUM_ALG_CRC32, &token), -EOVERFLOW);
+	ck_assert_uint_eq(g_rpc_send_calls, 0);
+
+	ck_assert_int_eq(ds_chunk_write_repair(g_ds_sess[0], &fh, 1,
+			0, 8, payload, 9, 1, 10, 1,
+			CHECKSUM_ALG_CRC32, &token), -EIO);
+	ck_assert_uint_eq(g_rpc_send_calls, 1);
+	ck_assert(g_repair_stateid_seen);
+	ck_assert_uint_eq(g_repair_count, 2);
 }
 END_TEST
 
@@ -990,6 +1025,7 @@ static Suite *ec_pipeline_dispatch_suite(void)
 	tcase_add_test(tc, test_chunk_write_refuses_unrepresentable_local_span);
 	tcase_add_test(tc, test_v2_chunk_io_uses_paired_data_token);
 	tcase_add_test(tc, test_repair_selects_paired_data_token_or_refuses);
+	tcase_add_test(tc, test_repair_carrier_checks_chunk_plan_before_rpc);
 	tcase_add_test(tc, test_v2_file_info_stateid_matches_selected_coupling);
 	tcase_add_test(tc, test_v2_tight_io_refuses_missing_data_token);
 	tcase_add_test(tc, test_v1_tight_io_keeps_common_stateid);
