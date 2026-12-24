@@ -99,6 +99,11 @@ int ec_stripe_round_up(size_t length, size_t stripe_size,
 /* A uint64_t loss mask cannot select shard positions above 63. */
 bool ec_shard_mask_has(uint64_t mask, size_t index);
 
+/* Checked v2 block stride and FINALIZE/COMMIT range count. */
+int ec_checked_block_plan(size_t stripe_count, size_t ds_stride,
+			  uint32_t chunk_size, uint32_t *blocks_per_stripe,
+			  uint32_t *total_blocks);
+
 /* Validate the file-info stateid for the selected v2 coupling tuple. */
 bool ec_v2_data_stateid_matches_coupling(const stateid4 *stateid,
 					 bool trusted_stateid);

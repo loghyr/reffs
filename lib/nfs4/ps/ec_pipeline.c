@@ -93,6 +93,24 @@ bool ec_shard_mask_has(uint64_t mask, size_t index)
 	return index < 64 && (mask & (1ULL << index)) != 0;
 }
 
+int ec_checked_block_plan(size_t stripe_count, size_t ds_stride,
+			  uint32_t chunk_size, uint32_t *blocks_per_stripe,
+			  uint32_t *total_blocks)
+{
+	size_t per_stripe;
+
+	if (!ds_stride || !chunk_size || !blocks_per_stripe || !total_blocks)
+		return -EINVAL;
+	per_stripe = ds_stride / chunk_size +
+		     (ds_stride % chunk_size != 0);
+	if (per_stripe > UINT32_MAX ||
+	    stripe_count > UINT32_MAX / per_stripe)
+		return -EOVERFLOW;
+	*blocks_per_stripe = (uint32_t)per_stripe;
+	*total_blocks = (uint32_t)(stripe_count * per_stripe);
+	return 0;
+}
+
 /* ------------------------------------------------------------------ */
 /* Resolve all mirrors to DS connections                                */
 /* ------------------------------------------------------------------ */
@@ -1282,6 +1300,15 @@ int ec_write_encoding_with_file(struct mds_session *ms, struct mds_file *mf,
 		if (sz > ds_stride)
 			ds_stride = sz;
 	}
+	uint32_t blocks_per_stripe = 0;
+	uint32_t total_blocks = 0;
+
+	if (ctx.ctx_ds_sess) {
+		ret = ec_checked_block_plan(nstripes, ds_stride, chunk_sz,
+					    &blocks_per_stripe, &total_blocks);
+		if (ret)
+			goto out_nonsys;
+	}
 
 	for (size_t s = 0; s < nstripes; s++) {
 		int outer_retry = 0;
@@ -1328,11 +1355,9 @@ retry_stripe:
 				/* Whole-file path: no RMW, no guard. */
 				ret = ec_chunk_write(
 					&ctx, i,
-					(uint64_t)s *
-						DIV_CEIL(ds_stride, chunk_sz),
+					(uint64_t)s * blocks_per_stripe,
 					chunk_sz, src, wsz, ctx.ctx_cohort_id,
-					(uint32_t)(s * DIV_CEIL(ds_stride,
-								chunk_sz)),
+					(uint32_t)(s * blocks_per_stripe),
 					NULL);
 			} else {
 				ret = ds_write(&ctx.ctx_conns[i], em->em_fh,
@@ -1404,12 +1429,10 @@ retry_stripe:
 				/* Whole-file path: no RMW, no guard. */
 				ret = ec_chunk_write(
 					&ctx, k + i,
-					(uint64_t)s *
-						DIV_CEIL(ds_stride, chunk_sz),
+					(uint64_t)s * blocks_per_stripe,
 					chunk_sz, parity_shards[i], wsz,
 					ctx.ctx_cohort_id,
-					(uint32_t)(s * DIV_CEIL(ds_stride,
-								chunk_sz)),
+					(uint32_t)(s * blocks_per_stripe),
 					NULL);
 			} else {
 				ret = ds_write(&ctx.ctx_conns[k + i], em->em_fh,
@@ -1474,9 +1497,6 @@ retry_stripe:
 		 * EMPTY blocks so the FINALIZE/COMMIT is correct for
 		 * sparse layouts as well as RS's contiguous layout.
 		 */
-		uint32_t total_blocks =
-			(uint32_t)(nstripes * DIV_CEIL(ds_stride, chunk_sz));
-
 		for (int i = 0; i < k + m && ret == 0; i++) {
 			struct ec_mirror *em = &ctx.ctx_layout.el_mirrors[i];
 
@@ -1495,6 +1515,7 @@ retry_stripe:
 		}
 	}
 
+out_nonsys:
 	if (nonsys) {
 		for (int i = 0; i < k; i++)
 			free(enc_data[i]);
@@ -2985,6 +3006,13 @@ int ec_repair_encoding(struct mds_session *ms, const char *path, int k, int m,
 			goto rc_conns;
 		}
 	}
+	uint32_t blocks_per_stripe;
+	uint32_t total_blocks;
+
+	ret = ec_checked_block_plan(nstripes, ds_stride, rd_chunk_sz,
+				    &blocks_per_stripe, &total_blocks);
+	if (ret)
+		goto rc_free_shards;
 
 	for (size_t s = 0; s < nstripes && ret == 0; s++) {
 		uint64_t t_read = repair_now_ns();
@@ -3000,8 +3028,7 @@ int ec_repair_encoding(struct mds_session *ms, const char *path, int k, int m,
 				continue;
 			}
 			ret = ec_chunk_read(&ctx, i,
-					    (uint64_t)s * DIV_CEIL(ds_stride,
-								   rd_chunk_sz),
+					    (uint64_t)s * blocks_per_stripe,
 					    nblk, shards[i], rd_chunk_sz, rsz,
 					    &nread, NULL, NULL);
 			present[i] = (ret == 0 && nread == nblk);
@@ -3029,8 +3056,7 @@ int ec_repair_encoding(struct mds_session *ms, const char *path, int k, int m,
 			struct ec_mirror *em = &ctx.ctx_layout.el_mirrors[i];
 			uint32_t rsz = (uint32_t)shard_write_size(
 				ctx.ctx_encoding, i, shard_size);
-			uint64_t blk_off =
-				(uint64_t)s * DIV_CEIL(ds_stride, rd_chunk_sz);
+			uint64_t blk_off = (uint64_t)s * blocks_per_stripe;
 
 			ret = ds_chunk_write_repair(
 				ctx.ctx_ds_sess[i], em->em_fh, em->em_fh_len,
@@ -3047,6 +3073,7 @@ int ec_repair_encoding(struct mds_session *ms, const char *path, int k, int m,
 		stats.stripes_processed++;
 	}
 
+rc_free_shards:
 	for (int i = 0; i < total; i++)
 		free(shards[i]);
 	free(shards);
@@ -3055,8 +3082,6 @@ int ec_repair_encoding(struct mds_session *ms, const char *path, int k, int m,
 	if (ret)
 		goto rc_conns;
 
-	uint32_t total_blocks =
-		(uint32_t)(nstripes * DIV_CEIL(ds_stride, rd_chunk_sz));
 	uint64_t t_fin = repair_now_ns();
 
 	for (int i = 0; i < total && ret == 0; i++) {

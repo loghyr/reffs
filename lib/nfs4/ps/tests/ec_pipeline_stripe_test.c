@@ -81,6 +81,31 @@ START_TEST(test_loss_mask_index_bounds)
 }
 END_TEST
 
+START_TEST(test_checked_block_plan_boundaries)
+{
+	uint32_t per_stripe = 17, total = 19;
+
+	ck_assert_int_eq(ec_checked_block_plan(3, 5000, 4096,
+					       &per_stripe, &total), 0);
+	ck_assert_uint_eq(per_stripe, 2);
+	ck_assert_uint_eq(total, 6);
+	ck_assert_int_eq(ec_checked_block_plan(UINT32_MAX / 2, 8192, 4096,
+					       &per_stripe, &total), 0);
+	ck_assert_uint_eq(total, UINT32_MAX - 1);
+	ck_assert_int_eq(ec_checked_block_plan(UINT32_MAX / 2 + 1ULL,
+					       8192, 4096, &per_stripe,
+					       &total), -EOVERFLOW);
+	ck_assert_uint_eq(total, UINT32_MAX - 1);
+	ck_assert_int_eq(ec_checked_block_plan(1, 8192, 0,
+					       &per_stripe, &total), -EINVAL);
+	ck_assert_uint_eq(total, UINT32_MAX - 1);
+#if SIZE_MAX > UINT32_MAX
+	ck_assert_int_eq(ec_checked_block_plan(1, (size_t)UINT32_MAX + 1,
+					       1, &per_stripe, &total), -EOVERFLOW);
+#endif
+}
+END_TEST
+
 /* ------------------------------------------------------------------ */
 /* Padding tests                                                       */
 /* ------------------------------------------------------------------ */
@@ -331,6 +356,7 @@ static Suite *ec_io_suite(void)
 	tcase_add_test(tc, test_pad_zero_length);
 	tcase_add_test(tc, test_round_up_arithmetic_bounds);
 	tcase_add_test(tc, test_loss_mask_index_bounds);
+	tcase_add_test(tc, test_checked_block_plan_boundaries);
 	tcase_add_test(tc, test_pad_exact_stripe);
 	tcase_add_test(tc, test_pad_one_byte);
 	tcase_add_test(tc, test_pad_one_byte_over);
