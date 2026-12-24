@@ -497,6 +497,13 @@ int ec_chunk_write(struct ec_context *ctx, int mirror_idx,
 		   const chunk_guard4 *guard)
 {
 	struct ec_mirror *em = &ctx->ctx_layout.el_mirrors[mirror_idx];
+	uint32_t nchunks;
+	int ret;
+
+	ret = ds_chunk_write_plan(block_offset, chunk_sz, wsz, owner_id,
+				  &nchunks);
+	if (ret)
+		return ret;
 	const stateid4 *stid =
 		em->em_tight_coupled ?
 		(ctx->ctx_layout.el_layout_type == LAYOUT4_FLEX_FILES_V2 ?
@@ -524,8 +531,12 @@ int ec_chunk_write(struct ec_context *ctx, int mirror_idx,
 	 * PS unit tests link that.
 	 */
 	if (em->em_local && ctx->ctx_pls && ctx->ctx_pls->pls_sc_write_fn) {
+		if (block_offset > UINT64_MAX / chunk_sz)
+			return -EOVERFLOW;
 		uint64_t byte_off = block_offset * (uint64_t)chunk_sz;
 
+		if (byte_off > UINT64_MAX - (uint64_t)(wsz - 1))
+			return -EOVERFLOW;
 		ps_listener_record_shortcircuit(ctx->ctx_pls);
 		return ctx->ctx_pls->pls_sc_write_fn(em->em_fh, em->em_fh_len,
 						     byte_off, src, wsz,

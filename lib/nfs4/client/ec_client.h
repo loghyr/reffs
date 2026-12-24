@@ -764,6 +764,11 @@ int ds_read(struct ds_conn *dc, const uint8_t *fh, uint32_t fh_len,
  * -EAGAIN if DS returns NFS4ERR_DELAY (typically a guard mismatch),
  * or other negative errno on failure.
  */
+/* Checked ordinary CHUNK_WRITE count and block/owner range. */
+int ds_chunk_write_plan(uint64_t block_offset, uint32_t chunk_size,
+			uint32_t data_len, uint32_t owner_id,
+			uint32_t *nchunks);
+
 int ds_chunk_write(struct mds_session *ds, const uint8_t *fh, uint32_t fh_len,
 		   uint64_t block_offset, uint32_t chunk_size,
 		   const uint8_t *data, uint32_t data_len, uint64_t cohort_id,

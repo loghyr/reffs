@@ -379,6 +379,60 @@ START_TEST(test_chunk_read_span_bounds_before_dispatch)
 }
 END_TEST
 
+START_TEST(test_chunk_write_plan_boundaries)
+{
+	uint32_t count = 77;
+
+	ck_assert_int_eq(ds_chunk_write_plan(0, 10, 20, 0, &count), 0);
+	ck_assert_uint_eq(count, 2);
+	ck_assert_int_eq(ds_chunk_write_plan(0, 10, 21, 0, &count), 0);
+	ck_assert_uint_eq(count, 3);
+	ck_assert_int_eq(ds_chunk_write_plan(0, UINT32_MAX, UINT32_MAX,
+					      0, &count), 0);
+	ck_assert_uint_eq(count, 1);
+	ck_assert_int_eq(ds_chunk_write_plan(0, 0, 10, 0, &count), -EINVAL);
+	ck_assert_uint_eq(count, 1);
+	ck_assert_int_eq(ds_chunk_write_plan(0, 10, 0, 0, &count), -EINVAL);
+	ck_assert_uint_eq(count, 1);
+	ck_assert_int_eq(ds_chunk_write_plan(0, 10, 10, 0, NULL), -EINVAL);
+	ck_assert_int_eq(ds_chunk_write_plan(UINT64_MAX, 10, 11, 0,
+					      &count), -EOVERFLOW);
+	ck_assert_uint_eq(count, 1);
+	ck_assert_int_eq(ds_chunk_write_plan(0, 10, 11, UINT32_MAX,
+					      &count), -EOVERFLOW);
+	ck_assert_uint_eq(count, 1);
+}
+END_TEST
+
+START_TEST(test_chunk_write_refuses_unrepresentable_local_span)
+{
+	struct ec_context ctx = build_ctx(true, true);
+	uint8_t payload[16] = { 0 };
+	const uint64_t last_fitting_block = (UINT64_MAX - 9) / 10;
+
+	g_mirrors[0].em_local = true;
+	ck_assert_int_eq(ec_chunk_write(&ctx, 0, UINT64_MAX / 10,
+					 10, payload, 10, 1, 0, NULL),
+			 -EOVERFLOW);
+	ck_assert_uint_eq(g_sc_write_calls, 0);
+	ck_assert_uint_eq(pls_counter(), 0);
+	ck_assert_int_eq(ec_chunk_write(&ctx, 0, last_fitting_block,
+					 10, payload, 10, 1, 0, NULL), 0);
+	ck_assert_uint_eq(g_sc_write_calls, 1);
+	ck_assert_uint_eq(g_sc_write_record.byte_off,
+			  last_fitting_block * 10);
+
+	ck_assert_int_eq(ec_chunk_write(&ctx, 0, 0, 0, payload, 10,
+					 1, 0, NULL), -EINVAL);
+	ck_assert_uint_eq(g_sc_write_calls, 1);
+	g_mirrors[1].em_local = false;
+	ck_assert_int_eq(ec_chunk_write(&ctx, 1, UINT64_MAX, 10,
+					 payload, 11, 1, 0, NULL),
+			 -EOVERFLOW);
+	ck_assert_uint_eq(g_rpc_send_calls, 0);
+}
+END_TEST
+
 /* ------------------------------------------------------------------ */
 /* Tests                                                               */
 /* ------------------------------------------------------------------ */
@@ -877,6 +931,8 @@ static Suite *ec_pipeline_dispatch_suite(void)
 	tcase_add_test(tc, test_dispatch_local_mirror_writes_via_stub);
 	tcase_add_test(tc, test_local_read_refuses_unrepresentable_byte_offset);
 	tcase_add_test(tc, test_chunk_read_span_bounds_before_dispatch);
+	tcase_add_test(tc, test_chunk_write_plan_boundaries);
+	tcase_add_test(tc, test_chunk_write_refuses_unrepresentable_local_span);
 	tcase_add_test(tc, test_v2_chunk_io_uses_paired_data_token);
 	tcase_add_test(tc, test_v2_file_info_stateid_matches_selected_coupling);
 	tcase_add_test(tc, test_v2_tight_io_refuses_missing_data_token);
