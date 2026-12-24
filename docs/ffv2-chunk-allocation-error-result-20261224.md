@@ -23,6 +23,11 @@ failures or errors. `git diff --check` passed. Logs are retained in
 `/home/loghyr/obj/reffs-spec-split-sync-20261224-build/` with the
 `chunk-alloc-error-` prefix.
 
+The existing `data_block_alloc()` entry point remains a wrapper around
+the new error-reporting form. An explicitly rebuilt `compose_test`
+passed **8/8** checks, including its POSIX data-block composition
+cases; its build and run logs share the same prefix.
+
 This patch does not make allocation atomic. The POSIX backend may have
 created or truncated a file before returning an error, and an existing
 block write can still leave partial bytes. The retained-generation and
