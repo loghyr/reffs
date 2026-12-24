@@ -103,8 +103,11 @@ relevant change history directly.
    algorithm, with the checksum field zeroed during computation.
    Reffs `chunk_checksum_pack_data()` and `chunk_checksum_verify()`
    currently take payload bytes alone; the PS write path and DS read
-   path call them that way. The CHUNK_READ synthetic-hole response also
-   uses payload-only coverage. Changing the calculation on one side
+   path call them that way. Linux NFSD's private store
+   `nfsd_ffv2_store_checksum_valid()` also hashes only `content`, and
+   its prototype read/write paths use that helper. The CHUNK_READ
+   synthetic-hole response also uses payload-only coverage.
+   Changing the calculation on one side
    would reject existing persisted checksums and break its peer. A
    complete migration needs an exact header serialization contract,
    compatibility policy for retained chunks, and coordinated writer,
