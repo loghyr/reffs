@@ -31,6 +31,7 @@
 
 #include "nfsv42_xdr.h"
 #include "reffs/data_block.h"
+#include "reffs/darwin_rpc_compat.h" /* xdr_sizeof shim on __APPLE__ */
 #include "reffs/fs.h"
 #include "reffs/inode.h"
 #include "reffs/layout_segment.h"
@@ -57,6 +58,100 @@ static void chunk_write_verf(struct server_state *ss, verifier4 out_verf)
 	uint16_t boot_seq = server_boot_seq(ss);
 
 	memcpy(out_verf + NFS4_VERIFIER_SIZE - 2, &boot_seq, 2);
+}
+
+/*
+ * Measure the actual successful COMPOUND reply, including preceding ops and
+ * the negotiated tag, before touching the store.  The write result arrays
+ * contain only fixed-width XDR elements, so zero-filled stand-ins encode to
+ * the same length as the eventual values.  Use a separate shallow copy of
+ * the preceding results: neither the live reply nor its ownership changes.
+ */
+static nfsstat4 chunk_write_response_preflight(struct compound *compound,
+					       uint32_t nchunks, bool repair)
+{
+	COMPOUND4res trial;
+	nfs_resop4 *slots;
+	uint32_t count;
+	u_long encoded_size;
+
+	if (!compound->c_session)
+		return NFS4_OK;
+	if (!compound->c_res || !compound->c_res->resarray.resarray_val ||
+	    compound->c_curr_op >= compound->c_res->resarray.resarray_len)
+		return NFS4ERR_SERVERFAULT;
+
+	count = compound->c_curr_op + 1;
+	slots = calloc(count, sizeof(*slots));
+	if (!slots)
+		return NFS4ERR_DELAY;
+	memcpy(slots, compound->c_res->resarray.resarray_val,
+	       count * sizeof(*slots));
+
+	trial = *compound->c_res;
+	trial.status = NFS4_OK;
+	trial.resarray.resarray_len = count;
+	trial.resarray.resarray_val = slots;
+	memset(&slots[count - 1], 0, sizeof(*slots));
+	if (repair) {
+		CHUNK_WRITE_REPAIR4resok *ok =
+			&slots[count - 1].nfs_resop4_u.opchunk_write_repair
+				 .CHUNK_WRITE_REPAIR4res_u.cwrr_resok4;
+
+		slots[count - 1].resop = OP_CHUNK_WRITE_REPAIR;
+		ok->cwrr_count = nchunks;
+		ok->cwrr_block_status.cwrr_block_status_len = nchunks;
+		ok->cwrr_block_status.cwrr_block_status_val =
+			calloc(nchunks, sizeof(nfsstat4));
+		ok->cwrr_owners.cwrr_owners_len = nchunks;
+		ok->cwrr_owners.cwrr_owners_val =
+			calloc(nchunks, sizeof(chunk_owner4));
+		if (!ok->cwrr_block_status.cwrr_block_status_val ||
+		    !ok->cwrr_owners.cwrr_owners_val) {
+			free(ok->cwrr_block_status.cwrr_block_status_val);
+			free(ok->cwrr_owners.cwrr_owners_val);
+			free(slots);
+			return NFS4ERR_DELAY;
+		}
+		encoded_size = xdr_sizeof((xdrproc_t)xdr_COMPOUND4res, &trial);
+		free(ok->cwrr_block_status.cwrr_block_status_val);
+		free(ok->cwrr_owners.cwrr_owners_val);
+	} else {
+		CHUNK_WRITE4resok *ok =
+			&slots[count - 1].nfs_resop4_u.opchunk_write
+				 .CHUNK_WRITE4res_u.cwr_resok4;
+
+		slots[count - 1].resop = OP_CHUNK_WRITE;
+		ok->cwr_count = nchunks;
+		ok->cwr_block_status.cwr_block_status_len = nchunks;
+		ok->cwr_block_status.cwr_block_status_val =
+			calloc(nchunks, sizeof(nfsstat4));
+		ok->cwr_block_activated.cwr_block_activated_len = nchunks;
+		ok->cwr_block_activated.cwr_block_activated_val =
+			calloc(nchunks, sizeof(bool_t));
+		ok->cwr_owners.cwr_owners_len = nchunks;
+		ok->cwr_owners.cwr_owners_val =
+			calloc(nchunks, sizeof(chunk_owner4));
+		if (!ok->cwr_block_status.cwr_block_status_val ||
+		    !ok->cwr_block_activated.cwr_block_activated_val ||
+		    !ok->cwr_owners.cwr_owners_val) {
+			free(ok->cwr_block_status.cwr_block_status_val);
+			free(ok->cwr_block_activated.cwr_block_activated_val);
+			free(ok->cwr_owners.cwr_owners_val);
+			free(slots);
+			return NFS4ERR_DELAY;
+		}
+		encoded_size = xdr_sizeof((xdrproc_t)xdr_COMPOUND4res, &trial);
+		free(ok->cwr_block_status.cwr_block_status_val);
+		free(ok->cwr_block_activated.cwr_block_activated_val);
+		free(ok->cwr_owners.cwr_owners_val);
+	}
+	free(slots);
+	if (encoded_size == 0)
+		return NFS4ERR_SERVERFAULT;
+	if (encoded_size > compound->c_session->ns_maxresponsesize)
+		return NFS4ERR_TOOSMALL;
+	return NFS4_OK;
 }
 
 /*
@@ -582,6 +677,11 @@ uint32_t nfs4_op_chunk_write(struct compound *compound)
 
 	if (trust_err != NFS4_OK) {
 		*status = trust_err;
+		return 0;
+	}
+	vs = chunk_write_response_preflight(compound, nchunks, false);
+	if (vs != NFS4_OK) {
+		*status = vs;
 		return 0;
 	}
 
@@ -2703,6 +2803,11 @@ uint32_t nfs4_op_chunk_write_repair(struct compound *compound)
 
 	if (trust_err != NFS4_OK) {
 		*status = trust_err;
+		return 0;
+	}
+	vs = chunk_write_response_preflight(compound, nchunks, true);
+	if (vs != NFS4_OK) {
+		*status = vs;
 		return 0;
 	}
 
