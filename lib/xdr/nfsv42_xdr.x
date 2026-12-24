@@ -4059,6 +4059,9 @@ enum proxy_op_kind4 {
 % */
 typedef stateid4 proxy_stateid4;
 
+const PROXY_MAX_DESCRIPTOR_BYTES = 4096;
+const PROXY_MAX_ASSIGNMENTS_PER_OP = 64;
+
 struct proxy_assignment4 {
     proxy_op_kind4  pa_kind;
     /*
@@ -4080,7 +4083,7 @@ struct proxy_assignment4 {
      * source DSes immediately without a second LAYOUTGET).  Empty
      * currently empty; future revisions may extend it.
      */
-    opaque          pa_descriptor<>;
+    opaque          pa_descriptor<PROXY_MAX_DESCRIPTOR_BYTES>;
 };
 
 struct PROXY_PROGRESS4args {
@@ -4105,7 +4108,7 @@ struct PROXY_PROGRESS4resok {
      * already created the in-flight migration record on its side
      * and committed the (file_FH, target_dstore_id) invariant.
      */
-    proxy_assignment4   ppr_assignments<>;
+    proxy_assignment4   ppr_assignments<PROXY_MAX_ASSIGNMENTS_PER_OP>;
 };
 
 union PROXY_PROGRESS4res switch (nfsstat4 ppr_status) {

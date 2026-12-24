@@ -14,6 +14,7 @@
 #endif
 
 #include <netinet/in.h>
+#include <arpa/inet.h>
 #include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -1371,6 +1372,79 @@ END_TEST
 /* Suite                                                               */
 /* ------------------------------------------------------------------ */
 
+START_TEST(test_proxy_progress_xdr_assignment_limit)
+{
+	PROXY_PROGRESS4resok src = {0}, dst = {0};
+	proxy_assignment4 assignments[PROXY_MAX_ASSIGNMENTS_PER_OP] = {0};
+	char wire[8192];
+	XDR xdr;
+	u_int wire_len;
+	uint32_t too_many = htonl(PROXY_MAX_ASSIGNMENTS_PER_OP + 1);
+
+	src.ppr_assignments.ppr_assignments_val = assignments;
+	src.ppr_assignments.ppr_assignments_len = PROXY_MAX_ASSIGNMENTS_PER_OP;
+	xdrmem_create(&xdr, wire, sizeof(wire), XDR_ENCODE);
+	ck_assert(xdr_PROXY_PROGRESS4resok(&xdr, &src));
+	wire_len = xdr_getpos(&xdr);
+	xdr_destroy(&xdr);
+
+	xdrmem_create(&xdr, wire, wire_len, XDR_DECODE);
+	ck_assert(xdr_PROXY_PROGRESS4resok(&xdr, &dst));
+	xdr_destroy(&xdr);
+	ck_assert_uint_eq(dst.ppr_assignments.ppr_assignments_len,
+			  PROXY_MAX_ASSIGNMENTS_PER_OP);
+	xdr_free((xdrproc_t)xdr_PROXY_PROGRESS4resok, (char *)&dst);
+
+	src.ppr_assignments.ppr_assignments_len++;
+	xdrmem_create(&xdr, wire, sizeof(wire), XDR_ENCODE);
+	ck_assert(!xdr_PROXY_PROGRESS4resok(&xdr, &src));
+	xdr_destroy(&xdr);
+
+	/* The wire count follows the four-byte lease field. */
+	memcpy(wire + sizeof(uint32_t), &too_many, sizeof(too_many));
+	xdrmem_create(&xdr, wire, wire_len, XDR_DECODE);
+	ck_assert(!xdr_PROXY_PROGRESS4resok(&xdr, &dst));
+	xdr_destroy(&xdr);
+}
+END_TEST
+
+START_TEST(test_proxy_progress_xdr_descriptor_limit)
+{
+	proxy_assignment4 src = {0}, dst = {0};
+	char descriptor[PROXY_MAX_DESCRIPTOR_BYTES] = {0};
+	char wire[8192];
+	XDR xdr;
+	u_int wire_len;
+	uint32_t too_long = htonl(PROXY_MAX_DESCRIPTOR_BYTES + 1);
+
+	src.pa_descriptor.pa_descriptor_val = descriptor;
+	src.pa_descriptor.pa_descriptor_len = PROXY_MAX_DESCRIPTOR_BYTES;
+	xdrmem_create(&xdr, wire, sizeof(wire), XDR_ENCODE);
+	ck_assert(xdr_proxy_assignment4(&xdr, &src));
+	wire_len = xdr_getpos(&xdr);
+	xdr_destroy(&xdr);
+
+	xdrmem_create(&xdr, wire, wire_len, XDR_DECODE);
+	ck_assert(xdr_proxy_assignment4(&xdr, &dst));
+	xdr_destroy(&xdr);
+	ck_assert_uint_eq(dst.pa_descriptor.pa_descriptor_len,
+			  PROXY_MAX_DESCRIPTOR_BYTES);
+	xdr_free((xdrproc_t)xdr_proxy_assignment4, (char *)&dst);
+
+	src.pa_descriptor.pa_descriptor_len++;
+	xdrmem_create(&xdr, wire, sizeof(wire), XDR_ENCODE);
+	ck_assert(!xdr_proxy_assignment4(&xdr, &src));
+	xdr_destroy(&xdr);
+
+	/* The descriptor's four-byte length immediately precedes its bytes. */
+	memcpy(wire + wire_len - PROXY_MAX_DESCRIPTOR_BYTES - sizeof(uint32_t),
+	       &too_long, sizeof(too_long));
+	xdrmem_create(&xdr, wire, wire_len, XDR_DECODE);
+	ck_assert(!xdr_proxy_assignment4(&xdr, &dst));
+	xdr_destroy(&xdr);
+}
+END_TEST
+
 static Suite *proxy_registration_suite(void)
 {
 	Suite *s = suite_create("proxy_registration");
@@ -1420,6 +1494,8 @@ static Suite *proxy_registration_suite(void)
 	tcase_add_test(tc, test_proxy_progress_pulls_one_assignment);
 	tcase_add_test(tc, test_proxy_progress_pulls_multi_assignments);
 	tcase_add_test(tc, test_proxy_progress_lease_remaining_set);
+	tcase_add_test(tc, test_proxy_progress_xdr_assignment_limit);
+	tcase_add_test(tc, test_proxy_progress_xdr_descriptor_limit);
 	suite_add_tcase(s, tc);
 
 	return s;
