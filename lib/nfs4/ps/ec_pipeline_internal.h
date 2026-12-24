@@ -104,6 +104,12 @@ int ec_checked_block_plan(size_t stripe_count, size_t ds_stride,
 			  uint32_t chunk_size, uint32_t *blocks_per_stripe,
 			  uint32_t *total_blocks);
 
+/* Byte overlap for a validated stripe and request range. */
+void ec_range_stripe_overlap(uint64_t stripe_no, size_t stripe_data,
+			  uint64_t offset, size_t length,
+			  size_t *sub_off_in_stripe,
+			  size_t *sub_off_in_data, size_t *sub_len);
+
 /* Validate the file-info stateid for the selected v2 coupling tuple. */
 bool ec_v2_data_stateid_matches_coupling(const stateid4 *stateid,
 					 bool trusted_stateid);

@@ -11,9 +11,8 @@
  * primitives ec_write_stripe_with_file / ec_read_stripe_with_file
  * are exercised against a live MDS by the existing PS pipeline
  * tests; what's new here is the byte-range -> stripe-list
- * arithmetic.  Replicating the formula in the test (the pattern
- * already used by ec_pipeline_stripe_test.c) avoids dragging an
- * MDS into a 2-second unit test.
+ * arithmetic.  The fixture calls the production overlap helper;
+ * no MDS is needed for these pure-math checks.
  *
  * Test matrix: aligned vs unaligned start / end, single-stripe
  * vs multi-stripe, prefix-only, suffix-only, prefix-and-suffix
@@ -24,6 +23,8 @@
 #include <check.h>
 #include <stdint.h>
 #include <stdlib.h>
+
+#include "ec_pipeline_internal.h"
 
 #define K 4
 #define SHARD_SIZE (4 * 1024)
@@ -38,8 +39,8 @@ struct stripe_op {
 };
 
 /*
- * Mirror of the per-stripe overlap helper in ec_pipeline.c
- * (range_stripe_overlap + the is_rmw branch).  Walks the range
+ * Walks the range with the production overlap helper and the same
+ * is_rmw branch as ec_pipeline.c.  The range covers
  * [offset, offset+length), one entry per stripe touched.
  * Returns the number of entries written into `out`; bounded by
  * `cap`.  Tests pass cap >= last_stripe - first_stripe + 1.
@@ -59,16 +60,14 @@ static size_t range_walk(uint64_t offset, size_t length, struct stripe_op *out,
 	last_stripe = (end - 1) / (uint64_t)STRIPE_DATA;
 
 	for (uint64_t s = first_stripe; s <= last_stripe && n < cap; s++) {
-		uint64_t base = s * (uint64_t)STRIPE_DATA;
-		uint64_t send = base + (uint64_t)STRIPE_DATA;
-		uint64_t sub_start = base > offset ? base : offset;
-		uint64_t sub_endx = send < end ? send : end;
-		size_t sub_off_stripe = (size_t)(sub_start - base);
-		size_t sub_len = (size_t)(sub_endx - sub_start);
+		size_t sub_off_stripe, sub_off_data, sub_len;
+
+		ec_range_stripe_overlap(s, STRIPE_DATA, offset, length,
+					&sub_off_stripe, &sub_off_data, &sub_len);
 
 		out[n].stripe_no = s;
 		out[n].sub_off_in_stripe = sub_off_stripe;
-		out[n].sub_off_in_data = (size_t)(sub_start - offset);
+		out[n].sub_off_in_data = sub_off_data;
 		out[n].sub_len = sub_len;
 		out[n].is_rmw =
 			!(sub_off_stripe == 0 && sub_len == STRIPE_DATA);
@@ -348,6 +347,20 @@ START_TEST(test_range_zero_length)
 }
 END_TEST
 
+START_TEST(test_range_partial_final_stripe_at_address_limit)
+{
+	struct stripe_op ops[2];
+	size_t n = range_walk(UINT64_MAX - 7, 7, ops, 2);
+
+	ck_assert_uint_eq(n, 1);
+	ck_assert(ops[0].stripe_no == (UINT64_MAX - 7) / STRIPE_DATA);
+	ck_assert_uint_eq(ops[0].sub_off_in_stripe, STRIPE_DATA - 8);
+	ck_assert_uint_eq(ops[0].sub_off_in_data, 0);
+	ck_assert_uint_eq(ops[0].sub_len, 7);
+	ck_assert_int_eq(ops[0].is_rmw, 1);
+}
+END_TEST
+
 /* ------------------------------------------------------------------ */
 
 static Suite *ec_range_suite(void)
@@ -368,6 +381,7 @@ static Suite *ec_range_suite(void)
 	tcase_add_test(tc, test_range_disjoint_writers);
 	tcase_add_test(tc, test_range_full_chunk_split);
 	tcase_add_test(tc, test_range_zero_length);
+	tcase_add_test(tc, test_range_partial_final_stripe_at_address_limit);
 
 	suite_add_tcase(s, tc);
 	return s;

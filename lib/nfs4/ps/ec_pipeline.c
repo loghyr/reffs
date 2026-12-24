@@ -2513,13 +2513,16 @@ int ec_read_encoding(struct mds_session *ms, const char *path, uint8_t *buf,
  * in stripe `s`.  Always non-zero for any stripe in
  * [first_stripe, last_stripe].
  */
-static void range_stripe_overlap(uint64_t s, size_t stripe_data,
-				 uint64_t offset, size_t length,
-				 size_t *sub_off_in_stripe,
-				 size_t *sub_off_in_data, size_t *sub_len)
+void ec_range_stripe_overlap(uint64_t s, size_t stripe_data,
+			  uint64_t offset, size_t length,
+			  size_t *sub_off_in_stripe,
+			  size_t *sub_off_in_data, size_t *sub_len)
 {
 	uint64_t stripe_base = s * (uint64_t)stripe_data;
-	uint64_t stripe_end = stripe_base + (uint64_t)stripe_data;
+	/* The mathematical stripe end may lie one past UINT64_MAX. */
+	uint64_t stripe_end =
+		stripe_base > UINT64_MAX - (uint64_t)stripe_data ?
+		UINT64_MAX : stripe_base + (uint64_t)stripe_data;
 	uint64_t range_end = offset + (uint64_t)length;
 	uint64_t sub_start = stripe_base > offset ? stripe_base : offset;
 	uint64_t sub_endx = stripe_end < range_end ? stripe_end : range_end;
@@ -2651,7 +2654,7 @@ int ec_write_encoding_range(struct mds_session *ms, const char *path,
 		const uint8_t *write_payload;
 		int rmw_attempt = 0;
 
-		range_stripe_overlap(s, stripe_data, offset, length,
+		ec_range_stripe_overlap(s, stripe_data, offset, length,
 				     &sub_off_stripe, &sub_off_data, &sub_len);
 
 rmw_retry:
@@ -2856,7 +2859,7 @@ int ec_read_encoding_range(struct mds_session *ms, const char *path,
 		size_t sub_off_data;
 		size_t sub_len;
 
-		range_stripe_overlap(s, stripe_data, offset, length,
+		ec_range_stripe_overlap(s, stripe_data, offset, length,
 				     &sub_off_stripe, &sub_off_data, &sub_len);
 
 		/* Reader path doesn't need per-shard owner capture --
