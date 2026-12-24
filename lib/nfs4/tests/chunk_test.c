@@ -1303,6 +1303,15 @@ START_TEST(test_chunk_write_refuses_changed_file_stride)
 				 .nfs_resop4_u.opchunk_write.cwr_status, NFS4_OK);
 	cs = g_inode->i_chunk_store;
 	ck_assert_ptr_nonnull(cs);
+	ck_assert_int_eq(chunk_store_persist(
+		cs, cm->compound->c_server_state->ss_state_dir,
+		g_inode->i_ino), 0);
+	chunk_store_destroy(cs);
+	g_inode->i_chunk_store = NULL;
+	cs = chunk_store_get(g_inode,
+		cm->compound->c_server_state->ss_state_dir);
+	ck_assert_ptr_nonnull(cs);
+	ck_assert_uint_eq(cs->cs_chunk_size, CHUNK_SZ);
 	saved = cs->cs_blocks[0];
 	saved_size = g_inode->i_size;
 	free_write_res(cm);
