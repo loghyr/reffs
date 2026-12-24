@@ -584,6 +584,8 @@ int ec_chunk_read(struct ec_context *ctx, int mirror_idx, uint64_t block_offset,
 	    nblk != ((uint64_t)expected_bytes + rd_chunk_sz - 1) /
 		    rd_chunk_sz)
 		return -EINVAL;
+	if (block_offset > UINT64_MAX - (uint64_t)(nblk - 1))
+		return -EOVERFLOW;
 	const stateid4 *stid =
 		em->em_tight_coupled ?
 		(ctx->ctx_layout.el_layout_type == LAYOUT4_FLEX_FILES_V2 ?
@@ -608,6 +610,8 @@ int ec_chunk_read(struct ec_context *ctx, int mirror_idx, uint64_t block_offset,
 		uint32_t bytes_read = 0;
 		int ret;
 
+		if (byte_off > UINT64_MAX - (uint64_t)(expected_bytes - 1))
+			return -EOVERFLOW;
 		ps_listener_record_shortcircuit(ctx->ctx_pls);
 		ret = ctx->ctx_pls->pls_sc_read_fn(em->em_fh, em->em_fh_len,
 						  byte_off, expected_bytes,
