@@ -1749,6 +1749,82 @@ START_TEST(test_chunk_read_beyond_high_water_is_empty_eof)
 }
 END_TEST
 
+/* A short final projection block is one chunk index, then normal EOF. */
+START_TEST(test_chunk_read_short_projection_end_is_not_payload_lost)
+{
+	static char projection[CHUNK_SZ / 2];
+	chunk_owner4 owner = { .co_client_id = 0xBEEF, .co_id = 99 };
+	struct cm_ctx *cm = cm_alloc(1);
+
+	memset(projection, 0x5a, sizeof(projection));
+	cm_set_inode(cm, g_inode);
+	set_write_args(cm, projection, sizeof(projection), CHUNK_SZ, 0,
+		       NULL, 0);
+	nfs4_op_chunk_write(cm->compound);
+	ck_assert_int_eq(cm->compound->c_res->resarray.resarray_val[0]
+				 .nfs_resop4_u.opchunk_write.cwr_status, NFS4_OK);
+	free_write_res(cm);
+
+	cm_reset_slot(cm, 0);
+	cm_set_op(cm, 0, OP_CHUNK_FINALIZE);
+	CHUNK_FINALIZE4args *fargs =
+		&cm->compound->c_args->argarray.argarray_val[0]
+			 .nfs_argop4_u.opchunk_finalize;
+	fargs->cfa_offset = 0;
+	fargs->cfa_count = 1;
+	fargs->cfa_chunks.cfa_chunks_val = &owner;
+	fargs->cfa_chunks.cfa_chunks_len = 1;
+	nfs4_op_chunk_finalize(cm->compound);
+	ck_assert_int_eq(cm->compound->c_res->resarray.resarray_val[0]
+				 .nfs_resop4_u.opchunk_finalize.cfr_status, NFS4_OK);
+	free_finalize_res(cm);
+
+	cm_reset_slot(cm, 0);
+	cm_set_op(cm, 0, OP_CHUNK_READ);
+	CHUNK_READ4args *rargs =
+		&cm->compound->c_args->argarray.argarray_val[0]
+			 .nfs_argop4_u.opchunk_read;
+	rargs->cra_stateid = cm->chunk_stateid;
+	rargs->cra_offset = 0;
+	rargs->cra_count = 3;
+	nfs4_op_chunk_read(cm->compound);
+	CHUNK_READ4res *res = &cm->compound->c_res->resarray.resarray_val[0]
+				       .nfs_resop4_u.opchunk_read;
+	CHUNK_READ4resok *ok = &res->CHUNK_READ4res_u.crr_resok4;
+	ck_assert_int_eq(res->crr_status, NFS4_OK);
+	ck_assert_int_eq(ok->crr_eof, TRUE);
+	ck_assert_uint_eq(ok->crr_chunks.crr_chunks_len, 1);
+	read_chunk4 *chunk = &ok->crr_chunks.crr_chunks_val[0];
+	ck_assert_int_eq(chunk->cr_status, NFS4_OK);
+	ck_assert_uint_eq(chunk->cr_effective_len, sizeof(projection));
+	ck_assert_uint_eq(chunk->cr_chunk.cr_chunk_len, sizeof(projection));
+	ck_assert_mem_eq(chunk->cr_chunk.cr_chunk_val, projection,
+			 sizeof(projection));
+	ck_assert_int_eq(chunk_checksum_verify(
+				 &chunk->cr_checksum,
+				 (const uint8_t *)chunk->cr_chunk.cr_chunk_val,
+				 sizeof(projection)), 0);
+	free_read_res(cm);
+
+	cm_reset_slot(cm, 0);
+	cm_set_op(cm, 0, OP_CHUNK_READ);
+	rargs = &cm->compound->c_args->argarray.argarray_val[0]
+			 .nfs_argop4_u.opchunk_read;
+	rargs->cra_stateid = cm->chunk_stateid;
+	rargs->cra_offset = 1;
+	rargs->cra_count = 1;
+	nfs4_op_chunk_read(cm->compound);
+	res = &cm->compound->c_res->resarray.resarray_val[0]
+			.nfs_resop4_u.opchunk_read;
+	ok = &res->CHUNK_READ4res_u.crr_resok4;
+	ck_assert_int_eq(res->crr_status, NFS4_OK);
+	ck_assert_int_eq(ok->crr_eof, TRUE);
+	ck_assert_uint_eq(ok->crr_chunks.crr_chunks_len, 0);
+	free_read_res(cm);
+	cm_free(cm);
+}
+END_TEST
+
 START_TEST(test_chunk_read_hole_before_eof_is_synthetic_zero)
 {
 	static char buf[CHUNK_SZ];
@@ -4379,6 +4455,8 @@ static Suite *chunk_suite(void)
 	tcase_add_checked_fixture(tc_e, chunk_setup, chunk_teardown);
 	tcase_add_test(tc_e, test_chunk_read_no_store);
 	tcase_add_test(tc_e, test_chunk_read_beyond_high_water_is_empty_eof);
+	tcase_add_test(tc_e,
+		       test_chunk_read_short_projection_end_is_not_payload_lost);
 	tcase_add_test(tc_e, test_chunk_read_hole_before_eof_is_synthetic_zero);
 	tcase_add_test(tc_e, test_chunk_read_count_zero);
 	tcase_add_test(tc_e, test_chunk_read_count_zero_before_eof);
