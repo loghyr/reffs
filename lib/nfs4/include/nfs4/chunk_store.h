@@ -257,6 +257,9 @@ struct chunk_block *chunk_store_lookup(struct chunk_store *cs, uint64_t offset);
 struct chunk_block *chunk_store_lookup_any(struct chunk_store *cs,
 					   uint64_t offset);
 
+/* Reserve a last block index without publishing content or high-water. */
+int chunk_store_reserve(struct chunk_store *cs, uint64_t last_offset);
+
 /*
  * chunk_store_write -- record a chunk write at the given block offset.
  * Grows the store if needed.  Stores metadata; caller writes data

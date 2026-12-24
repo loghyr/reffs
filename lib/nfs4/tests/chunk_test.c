@@ -26,6 +26,7 @@
 #include "config.h" // IWYU pragma: keep
 #endif
 
+#include <errno.h>
 #include <netinet/in.h>
 #include <stdatomic.h>
 #include <stdbool.h>
@@ -631,6 +632,50 @@ START_TEST(test_chunk_write_refuses_unrepresentable_extent)
 	ck_assert_int_eq(res->cwr_status, NFS4ERR_INVAL);
 	ck_assert_ptr_null(g_inode->i_db);
 	ck_assert_int_eq(g_inode->i_size, 0);
+	free_write_args(cm);
+	cm_free(cm);
+}
+END_TEST
+
+START_TEST(test_chunk_store_reserve_does_not_publish)
+{
+	struct chunk_store *cs = chunk_store_get(g_inode, NULL);
+
+	ck_assert_ptr_nonnull(cs);
+	ck_assert_int_eq(chunk_store_reserve(cs, 64), 0);
+	ck_assert(cs->cs_nblocks >= 65);
+	ck_assert_ptr_nonnull(chunk_store_lookup_any(cs, 64));
+	ck_assert_ptr_null(chunk_store_lookup(cs, 64));
+	ck_assert_int_eq(cs->cs_high_water, 0);
+	ck_assert(!cs->cs_dirty);
+	ck_assert_int_eq(chunk_store_reserve(cs, UINT64_MAX), -ENOMEM);
+	ck_assert_int_eq(cs->cs_high_water, 0);
+	ck_assert(!cs->cs_dirty);
+}
+END_TEST
+
+START_TEST(test_chunk_write_capacity_refusal_preserves_payload)
+{
+	static char buf[CHUNK_SZ];
+	struct cm_ctx *cm = cm_alloc(1);
+	struct chunk_store *cs;
+	CHUNK_WRITE4res *res;
+
+	cm_set_inode(cm, g_inode);
+	/* The store has 1024 * 1024 slots; this index is outside it. */
+	set_write_args(cm, buf, sizeof(buf), CHUNK_SZ, 1024 * 1024, NULL, 0);
+	nfs4_op_chunk_write(cm->compound);
+	res = &cm->compound->c_res->resarray.resarray_val[0]
+					.nfs_resop4_u.opchunk_write;
+	ck_assert_int_eq(res->cwr_status, NFS4ERR_DELAY);
+	ck_assert_ptr_null(g_inode->i_db);
+	ck_assert_int_eq(g_inode->i_size, 0);
+	cs = g_inode->i_chunk_store;
+	ck_assert_ptr_nonnull(cs);
+	ck_assert_int_eq(cs->cs_high_water, 0);
+	ck_assert(!cs->cs_dirty);
+	ck_assert_int_eq(cs->cs_chunk_size, 0);
+	ck_assert_ptr_null(res->CHUNK_WRITE4res_u.cwr_resok4.cwr_owners.cwr_owners_val);
 	free_write_args(cm);
 	cm_free(cm);
 }
@@ -4523,6 +4568,8 @@ static Suite *chunk_suite(void)
 		       test_chunk_write_stateid_principal_mismatch_rejected);
 	tcase_add_test(tc_a, test_chunk_write_zero_chunk_size);
 	tcase_add_test(tc_a, test_chunk_write_refuses_unrepresentable_extent);
+	tcase_add_test(tc_a, test_chunk_store_reserve_does_not_publish);
+	tcase_add_test(tc_a, test_chunk_write_capacity_refusal_preserves_payload);
 	tcase_add_test(tc_a, test_chunk_write_short_backend_write_is_not_success);
 	tcase_add_test(tc_a, test_chunk_write_crc_mismatch);
 	tcase_add_test(tc_a, test_chunk_write_not_regular_file);
