@@ -491,6 +491,42 @@ static bool chunk_lifecycle_test_delay(atomic_uint *budget)
 	return false;
 }
 
+static void chunk_write_results_discard(CHUNK_WRITE4resok *resok)
+{
+	free(resok->cwr_block_status.cwr_block_status_val);
+	free(resok->cwr_block_activated.cwr_block_activated_val);
+	free(resok->cwr_owners.cwr_owners_val);
+	resok->cwr_block_status.cwr_block_status_val = NULL;
+	resok->cwr_block_activated.cwr_block_activated_val = NULL;
+	resok->cwr_owners.cwr_owners_val = NULL;
+	resok->cwr_block_status.cwr_block_status_len = 0;
+	resok->cwr_block_activated.cwr_block_activated_len = 0;
+	resok->cwr_owners.cwr_owners_len = 0;
+}
+
+static int chunk_write_results_alloc(CHUNK_WRITE4resok *resok,
+				     uint32_t nchunks)
+{
+	/* XDR bool_t is wider than C bool: size each generated element. */
+	resok->cwr_block_status.cwr_block_status_val = calloc(
+		nchunks, sizeof(*resok->cwr_block_status.cwr_block_status_val));
+	resok->cwr_block_activated.cwr_block_activated_val = calloc(
+		nchunks,
+		sizeof(*resok->cwr_block_activated.cwr_block_activated_val));
+	resok->cwr_owners.cwr_owners_val =
+		calloc(nchunks, sizeof(*resok->cwr_owners.cwr_owners_val));
+	if (!resok->cwr_block_status.cwr_block_status_val ||
+	    !resok->cwr_block_activated.cwr_block_activated_val ||
+	    !resok->cwr_owners.cwr_owners_val) {
+		chunk_write_results_discard(resok);
+		return -ENOMEM;
+	}
+	resok->cwr_block_status.cwr_block_status_len = nchunks;
+	resok->cwr_block_activated.cwr_block_activated_len = nchunks;
+	resok->cwr_owners.cwr_owners_len = nchunks;
+	return 0;
+}
+
 uint32_t nfs4_op_chunk_write(struct compound *compound)
 {
 	CHUNK_WRITE4args *args = NFS4_OP_ARG_SETUP(compound, opchunk_write);
@@ -574,23 +610,15 @@ uint32_t nfs4_op_chunk_write(struct compound *compound)
 	 * A wire payload with no checksums (nchecksums == 0) leaves
 	 * the file's policy untouched.  Mismatches are NFS4ERR_INVAL.
 	 */
-	if (nchecksums > 0) {
-		if (cs->cs_checksum_algorithm == 0) {
-			cs->cs_checksum_algorithm = wire_algo;
-			cs->cs_dirty = true;
-		} else if (cs->cs_checksum_algorithm != wire_algo) {
+	if (nchecksums > 0 && cs->cs_checksum_algorithm != 0 &&
+	    cs->cs_checksum_algorithm != wire_algo) {
 			TRACE("CHUNK_WRITE: per-file algorithm mismatch "
 			      "(file=%u wire=%u)",
 			      cs->cs_checksum_algorithm, wire_algo);
 			pthread_mutex_unlock(&compound->c_inode->i_attr_mutex);
 			*status = NFS4ERR_INVAL;
 			return 0;
-		}
 	}
-
-	/* Record the nominal chunk size (disk stride for offset calc). */
-	if (cs->cs_chunk_size == 0)
-		cs->cs_chunk_size = chunk_size;
 
 	/*
 	 * Pull cstats up before the gate so the gate's reject path can
@@ -614,10 +642,8 @@ uint32_t nfs4_op_chunk_write(struct compound *compound)
 	 *
 	 * The check happens BEFORE data_block_write so we leave no half-
 	 * applied payload on disk on the reject path; the check happens
-	 * AFTER the cs lookup + algorithm-policy + chunk_size init because
-	 * those are setup steps the prior writer also paid for, and skipping
-	 * them on the reject path would diverge metadata between accept and
-	 * reject paths.
+	 * AFTER the cs lookup and algorithm consistency check.  New policy
+	 * and chunk size are published only after resource preflight.
 	 *
 	 * Per-owner identity matches on (co_client_id, co_id) from
 	 * chunk_owner4.  An idempotent retry from the SAME writer (same
@@ -707,6 +733,20 @@ uint32_t nfs4_op_chunk_write(struct compound *compound)
 		return 0;
 	}
 
+	/* Secure every metadata slot and result before modifying payload bytes. */
+	if (chunk_store_reserve(cs, args->cwa_offset + nchunks - 1) != 0 ||
+	    chunk_write_results_alloc(resok, nchunks) != 0) {
+		pthread_mutex_unlock(&compound->c_inode->i_attr_mutex);
+		*status = NFS4ERR_DELAY;
+		return 0;
+	}
+	if (nchecksums > 0 && cs->cs_checksum_algorithm == 0) {
+		cs->cs_checksum_algorithm = wire_algo;
+		cs->cs_dirty = true;
+	}
+	if (cs->cs_chunk_size == 0)
+		cs->cs_chunk_size = chunk_size;
+
 	/* Ensure the data block exists. */
 	pthread_rwlock_wrlock(&compound->c_inode->i_db_rwlock);
 	if (!compound->c_inode->i_db) {
@@ -715,6 +755,7 @@ uint32_t nfs4_op_chunk_write(struct compound *compound)
 			args->cwa_chunks.cwa_chunks_len,
 			(off_t)args->cwa_offset * chunk_size);
 		if (!compound->c_inode->i_db) {
+			chunk_write_results_discard(resok);
 			pthread_rwlock_unlock(&compound->c_inode->i_db_rwlock);
 			pthread_mutex_unlock(&compound->c_inode->i_attr_mutex);
 			*status = NFS4ERR_NOSPC;
@@ -728,6 +769,7 @@ uint32_t nfs4_op_chunk_write(struct compound *compound)
 					 args->cwa_chunks.cwa_chunks_len,
 					 (off_t)args->cwa_offset * chunk_size);
 		if (wret != (ssize_t)args->cwa_chunks.cwa_chunks_len) {
+			chunk_write_results_discard(resok);
 			pthread_rwlock_unlock(&compound->c_inode->i_db_rwlock);
 			pthread_mutex_unlock(&compound->c_inode->i_attr_mutex);
 			*status = NFS4ERR_IO;
@@ -740,47 +782,6 @@ uint32_t nfs4_op_chunk_write(struct compound *compound)
 		compound->c_inode->i_size = new_end;
 
 	pthread_rwlock_unlock(&compound->c_inode->i_db_rwlock);
-
-	/*
-	 * Allocate all three co-indexed per-chunk result arrays before the
-	 * loop.  Each array has one entry per chunk in the payload.  Populating
-	 * them in-loop lets us capture block_activated[i] from the first-write
-	 * detection while consolidating the chunk_store_lookup that used to sit
-	 * inside the cstats guard.
-	 *
-	 * Any calloc failure fails the whole op with NFS4ERR_DELAY (matches
-	 * the pre-existing failure treatment for cwr_block_status).
-	 */
-	/*
-	 * Size each calloc by the actual array-element type via sizeof(*ptr)
-	 * so it matches the rpcgen-generated struct's element size.  In
-	 * particular, XDR `bool` becomes tirpc `bool_t` = int = 4 bytes; a
-	 * plain sizeof(bool) (1 byte in C99) would under-allocate and cause
-	 * a heap-buffer-overflow on every store past index 0.
-	 */
-	resok->cwr_block_status.cwr_block_status_val = calloc(
-		nchunks, sizeof(*resok->cwr_block_status.cwr_block_status_val));
-	resok->cwr_block_activated.cwr_block_activated_val = calloc(
-		nchunks,
-		sizeof(*resok->cwr_block_activated.cwr_block_activated_val));
-	resok->cwr_owners.cwr_owners_val =
-		calloc(nchunks, sizeof(*resok->cwr_owners.cwr_owners_val));
-	if (!resok->cwr_block_status.cwr_block_status_val ||
-	    !resok->cwr_block_activated.cwr_block_activated_val ||
-	    !resok->cwr_owners.cwr_owners_val) {
-		free(resok->cwr_block_status.cwr_block_status_val);
-		free(resok->cwr_block_activated.cwr_block_activated_val);
-		free(resok->cwr_owners.cwr_owners_val);
-		resok->cwr_block_status.cwr_block_status_val = NULL;
-		resok->cwr_block_activated.cwr_block_activated_val = NULL;
-		resok->cwr_owners.cwr_owners_val = NULL;
-		pthread_mutex_unlock(&compound->c_inode->i_attr_mutex);
-		*status = NFS4ERR_DELAY;
-		return 0;
-	}
-	resok->cwr_block_status.cwr_block_status_len = nchunks;
-	resok->cwr_block_activated.cwr_block_activated_len = nchunks;
-	resok->cwr_owners.cwr_owners_len = nchunks;
 
 	/* Record per-block metadata.  Last block may be smaller. */
 	for (uint32_t i = 0; i < nchunks; i++) {
@@ -951,16 +952,7 @@ uint32_t nfs4_op_chunk_write(struct compound *compound)
 		}
 
 		if (chunk_store_write(cs, args->cwa_offset + i, &blk) < 0) {
-			free(resok->cwr_block_status.cwr_block_status_val);
-			free(resok->cwr_block_activated.cwr_block_activated_val);
-			free(resok->cwr_owners.cwr_owners_val);
-			resok->cwr_block_status.cwr_block_status_val = NULL;
-			resok->cwr_block_activated.cwr_block_activated_val =
-				NULL;
-			resok->cwr_owners.cwr_owners_val = NULL;
-			resok->cwr_block_status.cwr_block_status_len = 0;
-			resok->cwr_block_activated.cwr_block_activated_len = 0;
-			resok->cwr_owners.cwr_owners_len = 0;
+			chunk_write_results_discard(resok);
 			pthread_mutex_unlock(&compound->c_inode->i_attr_mutex);
 			*status = NFS4ERR_DELAY;
 			return 0;

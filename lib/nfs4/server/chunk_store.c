@@ -407,7 +407,7 @@ static int chunk_store_grow(struct chunk_store *cs, uint64_t new_cap)
 {
 	uint64_t cap = cs->cs_nblocks;
 
-	if (new_cap > CHUNK_STORE_MAX_BLOCKS)
+	if (new_cap >= CHUNK_STORE_MAX_BLOCKS)
 		return -ENOMEM;
 
 	if (cap == 0)
@@ -428,15 +428,24 @@ static int chunk_store_grow(struct chunk_store *cs, uint64_t new_cap)
 	return 0;
 }
 
+int chunk_store_reserve(struct chunk_store *cs, uint64_t last_offset)
+{
+	if (!cs)
+		return -EINVAL;
+	if (last_offset >= CHUNK_STORE_MAX_BLOCKS)
+		return -ENOMEM;
+	if (last_offset < cs->cs_nblocks)
+		return 0;
+	return chunk_store_grow(cs, last_offset);
+}
+
 int chunk_store_write(struct chunk_store *cs, uint64_t offset,
 		      const struct chunk_block *blk)
 {
-	if (offset >= cs->cs_nblocks) {
-		int ret = chunk_store_grow(cs, offset);
+	int ret = chunk_store_reserve(cs, offset);
 
-		if (ret)
-			return ret;
-	}
+	if (ret)
+		return ret;
 
 	cs->cs_blocks[offset] = *blk;
 	if (offset + 1 > cs->cs_high_water)
@@ -447,12 +456,10 @@ int chunk_store_write(struct chunk_store *cs, uint64_t offset,
 
 int chunk_store_touch(struct chunk_store *cs, uint64_t offset)
 {
-	if (offset >= cs->cs_nblocks) {
-		int ret = chunk_store_grow(cs, offset);
+	int ret = chunk_store_reserve(cs, offset);
 
-		if (ret)
-			return ret;
-	}
+	if (ret)
+		return ret;
 	if (offset + 1 > cs->cs_high_water)
 		cs->cs_high_water = offset + 1;
 	cs->cs_dirty = true;
