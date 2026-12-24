@@ -13,7 +13,7 @@
  * a dynamically-sized array indexed by block offset.
  *
  * Persistence: metadata is written to <state_dir>/chunks/<ino>.meta
- * using write-temp/fdatasync/rename.  Only non-EMPTY blocks are
+ * using write-temp/fdatasync/rename/directory-fsync.  Only non-EMPTY blocks are
  * written (sparse on disk).  On load, the file is read and the
  * in-memory array is populated.
  *
@@ -176,6 +176,18 @@ static int chunk_meta_path(char *buf, size_t bufsz, const char *state_dir,
 	return 0;
 }
 
+static int chunk_store_sync_dir(const char *path)
+{
+	int fd = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	int ret;
+
+	if (fd < 0)
+		return -errno;
+	ret = fsync(fd) == 0 ? 0 : -errno;
+	close(fd);
+	return ret;
+}
+
 static int ensure_chunks_dir(const char *state_dir)
 {
 	char dir[512];
@@ -185,7 +197,9 @@ static int ensure_chunks_dir(const char *state_dir)
 		return -ENAMETOOLONG;
 	if (mkdir(dir, 0700) && errno != EEXIST)
 		return -errno;
-	return 0;
+	/* Also make the first creation of chunks/ durable.  Syncing on a
+	 * retry covers a prior failure after mkdir but before this sync. */
+	return chunk_store_sync_dir(state_dir);
 }
 
 struct chunk_mds_epoch_disk {
@@ -682,13 +696,28 @@ int chunk_store_persist(struct chunk_store *cs, const char *state_dir,
 		goto err_close;
 	}
 
-	close(fd);
+	if (close(fd)) {
+		ret = -errno;
+		fd = -1;
+		goto err_unlink;
+	}
 	fd = -1;
 
 	if (rename(tmp, path)) {
 		LOG("chunk_store_persist: rename(%s, %s): %m", tmp, path);
 		ret = -errno;
 		goto err_unlink;
+	}
+	char dir[512];
+	int nlen = snprintf(dir, sizeof(dir), "%s/chunks", state_dir);
+
+	if (nlen < 0 || (size_t)nlen >= sizeof(dir))
+		return -ENAMETOOLONG;
+	ret = chunk_store_sync_dir(dir);
+	if (ret) {
+		LOG("chunk_store_persist: sync directory %s: %s", dir,
+		    strerror(-ret));
+		return ret;
 	}
 
 	cs->cs_dirty = false;
