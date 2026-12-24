@@ -708,8 +708,12 @@ int mds_layout_error(struct mds_session *ms, struct mds_file *mf,
 struct ec_device {
 	char ed_host[256];
 	uint16_t ed_port;
-	bool ed_tight_coupled; /* DS advertises ffdv_tightly_coupled */
+	bool ed_tight_coupled; /* selected trusted v2 bit or v1 tight bool */
 };
+
+/* This client supports only one v2 NFSv4.2 tuple and its file-info[0]. */
+int ec_v2_single_tuple_coupling(const ffv2_device_addr4 *addr,
+				bool *trusted_stateid);
 
 int mds_getdeviceinfo(struct mds_session *ms, const deviceid4 devid,
 		      layouttype4 layout_type, struct ec_device *dev);
