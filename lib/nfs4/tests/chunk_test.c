@@ -27,13 +27,17 @@
 #endif
 
 #include <errno.h>
+#include <fcntl.h>
+#include <inttypes.h>
 #include <netinet/in.h>
 #include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 #include <check.h>
 #include <urcu.h>
@@ -2250,6 +2254,8 @@ END_TEST
 /* Group E: CHUNK_READ                                                 */
 /* ------------------------------------------------------------------ */
 
+static void mark_chunked(struct inode *inode, enum inode_chunked_state st);
+
 /*
  * CHUNK_READ of an empty file succeeds with an empty result and EOF.
  */
@@ -2275,6 +2281,79 @@ START_TEST(test_chunk_read_no_store)
 	ck_assert_uint_eq(res->CHUNK_READ4res_u.crr_resok4.crr_chunks.crr_chunks_len,
 			  0);
 
+	cm_free(cm);
+}
+END_TEST
+
+START_TEST(test_chunk_cold_open_refuses_corrupt_metadata)
+{
+	struct cm_ctx *cm = cm_alloc(1);
+	const char *state_dir = cm->compound->c_server_state->ss_state_dir;
+	struct chunk_store *cs = NULL;
+	struct stat st;
+	char path[512], payload[CHUNK_SZ] = { 0 };
+	int len;
+
+	cm_set_inode(cm, g_inode);
+	mark_chunked(g_inode, INODE_CHUNKED_YES);
+	ck_assert_int_eq(chunk_store_load_checked(state_dir, g_inode->i_ino,
+						     &cs), -ENOENT);
+	ck_assert_ptr_null(cs);
+	cs = chunk_store_get(g_inode, state_dir);
+	ck_assert_ptr_nonnull(cs);
+	cs->cs_dirty = true;
+	ck_assert_int_eq(chunk_store_persist(cs, state_dir, g_inode->i_ino), 0);
+	len = snprintf(path, sizeof(path), "%s/chunks/%" PRIu64 ".meta",
+		       state_dir, g_inode->i_ino);
+	ck_assert_int_ge(len, 0);
+	ck_assert_uint_lt((size_t)len, sizeof(path));
+	ck_assert_int_eq(truncate(path, 1), 0);
+	chunk_store_destroy(cs);
+	g_inode->i_chunk_store = NULL;
+	cs = NULL;
+	ck_assert_int_eq(chunk_store_load_checked(state_dir, g_inode->i_ino,
+						     &cs), -EIO);
+	ck_assert_ptr_null(cs);
+	ck_assert_ptr_null(chunk_store_get(g_inode, state_dir));
+	ck_assert_ptr_null(g_inode->i_chunk_store);
+
+	cm_set_op(cm, 0, OP_CHUNK_READ);
+	CHUNK_READ4args *read = &cm->compound->c_args->argarray.argarray_val[0]
+					       .nfs_argop4_u.opchunk_read;
+	read->cra_stateid = cm->chunk_stateid;
+	read->cra_count = 1;
+	nfs4_op_chunk_read(cm->compound);
+	ck_assert_int_eq(cm->compound->c_res->resarray.resarray_val[0]
+				 .nfs_resop4_u.opchunk_read.crr_status,
+			 NFS4ERR_IO);
+	ck_assert_ptr_null(g_inode->i_chunk_store);
+
+	cm_reset_slot(cm, 0);
+	set_write_args(cm, payload, sizeof(payload), CHUNK_SZ, 0, NULL, 0);
+	nfs4_op_chunk_write(cm->compound);
+	ck_assert_int_eq(cm->compound->c_res->resarray.resarray_val[0]
+				 .nfs_resop4_u.opchunk_write.cwr_status,
+			 NFS4ERR_DELAY);
+	ck_assert_ptr_null(g_inode->i_chunk_store);
+
+	cm_reset_slot(cm, 0);
+	cm_set_op(cm, 0, OP_SETATTR);
+	uint32_t size_bit = 1U << FATTR4_SIZE;
+	char zero_size[8] = { 0 };
+	SETATTR4args *setattr = &cm->compound->c_args->argarray.argarray_val[0]
+						.nfs_argop4_u.opsetattr;
+	setattr->obj_attributes.attrmask.bitmap4_len = 1;
+	setattr->obj_attributes.attrmask.bitmap4_val = &size_bit;
+	setattr->obj_attributes.attr_vals.attrlist4_len = sizeof(zero_size);
+	setattr->obj_attributes.attr_vals.attrlist4_val = zero_size;
+	g_inode->i_size = 7;
+	nfs4_op_setattr(cm->compound);
+	ck_assert_int_eq(cm->compound->c_res->resarray.resarray_val[0]
+				 .nfs_resop4_u.opsetattr.status, NFS4ERR_IO);
+	ck_assert_int_eq(g_inode->i_size, 7);
+	ck_assert_ptr_null(g_inode->i_chunk_store);
+	ck_assert_int_eq(stat(path, &st), 0);
+	ck_assert_int_eq(st.st_size, 1);
 	cm_free(cm);
 }
 END_TEST
@@ -5336,6 +5415,7 @@ static Suite *chunk_suite(void)
 	TCase *tc_e = tcase_create("chunk_read");
 	tcase_add_checked_fixture(tc_e, chunk_setup, chunk_teardown);
 	tcase_add_test(tc_e, test_chunk_read_no_store);
+	tcase_add_test(tc_e, test_chunk_cold_open_refuses_corrupt_metadata);
 	tcase_add_test(tc_e, test_chunk_read_request_count_maximum);
 	tcase_add_test(tc_e, test_chunk_read_beyond_high_water_is_empty_eof);
 	tcase_add_test(tc_e,
