@@ -2645,6 +2645,7 @@ uint32_t nfs4_op_chunk_write_repair(struct compound *compound)
 
 	uint32_t wire_algo;
 	uint32_t nchunks;
+	int64_t new_end;
 	nfsstat4 vs = chunk_write_validate_payload(
 		compound, args->cwra_chunk_size,
 		args->cwra_chunks.cwra_chunks_val,
@@ -2657,9 +2658,16 @@ uint32_t nfs4_op_chunk_write_repair(struct compound *compound)
 		*status = vs;
 		return 0;
 	}
-
 	vs = chunk_validate_co_ids(args->cwra_co_ids.cwra_co_ids_val,
 				   args->cwra_co_ids.cwra_co_ids_len, nchunks);
+	if (vs != NFS4_OK) {
+		*status = vs;
+		return 0;
+	}
+	vs = chunk_write_validate_extent(args->cwra_offset,
+					 args->cwra_chunk_size,
+					 args->cwra_chunks.cwra_chunks_len,
+					 nchunks, &new_end);
 	if (vs != NFS4_OK) {
 		*status = vs;
 		return 0;
@@ -2770,9 +2778,6 @@ uint32_t nfs4_op_chunk_write_repair(struct compound *compound)
 			return 0;
 		}
 	}
-
-	int64_t new_end = (int64_t)args->cwra_offset * (int64_t)chunk_size +
-			  (int64_t)total_data;
 
 	if (new_end > compound->c_inode->i_size)
 		compound->c_inode->i_size = new_end;
