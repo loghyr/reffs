@@ -50,6 +50,11 @@ relevant change history directly.
   unexpected successful probe does not establish capability. The
   current legacy control session requests the old role, so this
   deliberately holds trusted coupling pending a full session migration.
+- Reffs CHUNK_READ now returns an empty successful EOF for an empty
+  store or a chunk index at or beyond its high-water mark, and computes
+  EOF against that high-water mark rather than allocated capacity. A
+  hole within that range is returned as a checksummed synthetic zero
+  chunk with `NOENT` on the element, while the operation succeeds.
 - The Linux tree names FFv2 status values through 10112 in the local
   XDR, generated enum, and decoder, and names both feature bits in the
   UAPI header. Its existing EXCHANGE_ID argument mask still rejects
@@ -82,8 +87,10 @@ relevant change history directly.
    degraded grants remain unimplemented.
 4. **Mojette EOF.** Chunks commit `ee0214b` clarifies that CHUNK_READ
    offsets are chunk indices; reading past a projection end alone
-   does not establish `PAYLOAD_LOST`. Current data-path behavior needs
-   a focused check against the short-read and repair rules.
+   does not establish `PAYLOAD_LOST`. The Reffs EOF boundary and
+   synthetic hole response are now corrected. The full Mojette
+   reconstruction and repair rules still need a focused implementation
+   check; this patch does not claim them.
 5. **Optional extensions.** The Proxy Server and Delta Writes drafts
    own additional XDR declarations and changed mixed-encoding and
    loose-coupling behavior. The existing Reffs proxy path and absent
@@ -100,7 +107,7 @@ build passed with the installed `xdr_parser` module exposed through
 `PYTHONPATH`. Its default build hit an existing clang warning in
 `lib/io/handler.c`; the passing build disabled warning-as-error for
 that build only. `trust_stateid_test`,
-`getdeviceinfo_notify_test`, and `mds_compound_test` passed (3/3
+`getdeviceinfo_notify_test`, `mds_compound_test`, and `chunk_test` passed (4/4
 selected executables). The native Linux `fs/nfsd/`
 subtree built after placing temporary compiler files on `/home` to
 avoid the separate `/tmp` user quota. A 14-value source/header/decoder

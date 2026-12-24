@@ -980,6 +980,16 @@ uint32_t nfs4_op_chunk_write(struct compound *compound)
 /* CHUNK_READ                                                          */
 /* ------------------------------------------------------------------ */
 
+static void chunk_read_discard(CHUNK_READ4resok *resok)
+{
+	for (uint32_t i = 0; i < resok->crr_chunks.crr_chunks_len; i++)
+		xdr_free((xdrproc_t)xdr_read_chunk4,
+			 (caddr_t)&resok->crr_chunks.crr_chunks_val[i]);
+	free(resok->crr_chunks.crr_chunks_val);
+	resok->crr_chunks.crr_chunks_val = NULL;
+	resok->crr_chunks.crr_chunks_len = 0;
+}
+
 uint32_t nfs4_op_chunk_read(struct compound *compound)
 {
 	CHUNK_READ4args *args = NFS4_OP_ARG_SETUP(compound, opchunk_read);
@@ -1004,13 +1014,6 @@ uint32_t nfs4_op_chunk_read(struct compound *compound)
 	}
 
 	uint32_t count = (uint32_t)args->cra_count;
-
-	if (count == 0) {
-		resok->crr_eof = TRUE;
-		resok->crr_chunks.crr_chunks_len = 0;
-		resok->crr_chunks.crr_chunks_val = NULL;
-		return 0;
-	}
 
 	/*
 	 * Trust table validation -- tightly-coupled DS.
@@ -1038,7 +1041,17 @@ uint32_t nfs4_op_chunk_read(struct compound *compound)
 
 	if (!cs) {
 		pthread_mutex_unlock(&compound->c_inode->i_attr_mutex);
-		*status = NFS4ERR_NOENT;
+		resok->crr_eof = TRUE;
+		resok->crr_chunks.crr_chunks_len = 0;
+		resok->crr_chunks.crr_chunks_val = NULL;
+		return 0;
+	}
+
+	if (count == 0 || args->cra_offset >= cs->cs_high_water) {
+		pthread_mutex_unlock(&compound->c_inode->i_attr_mutex);
+		resok->crr_eof = args->cra_offset >= cs->cs_high_water;
+		resok->crr_chunks.crr_chunks_len = 0;
+		resok->crr_chunks.crr_chunks_val = NULL;
 		return 0;
 	}
 
@@ -1074,11 +1087,13 @@ uint32_t nfs4_op_chunk_read(struct compound *compound)
 	uint32_t avail = 0;
 	bool pending_seen = false;
 
-	for (uint32_t i = 0; i < count; i++) {
+	for (uint32_t i = 0;
+	     i < count && i < cs->cs_high_water - args->cra_offset; i++) {
 		struct chunk_block *blk =
 			chunk_store_lookup(cs, args->cra_offset + i);
 
-		if (blk && blk->cb_state >= CHUNK_STATE_FINALIZED) {
+		if (!blk || blk->cb_state == CHUNK_STATE_EMPTY ||
+		    blk->cb_state >= CHUNK_STATE_FINALIZED) {
 			avail++;
 		} else if (blk && blk->cb_state == CHUNK_STATE_PENDING) {
 			pending_seen = true;
@@ -1109,9 +1124,38 @@ uint32_t nfs4_op_chunk_read(struct compound *compound)
 		struct chunk_block *blk = chunk_store_lookup(cs, off);
 		read_chunk4 *rc = &resok->crr_chunks.crr_chunks_val[i];
 
+		if (!blk || blk->cb_state == CHUNK_STATE_EMPTY) {
+			/* A hole inside the local range is a synthetic zero chunk. */
+			rc->cr_status = NFS4ERR_NOENT;
+			rc->cr_effective_len = cs->cs_chunk_size;
+			rc->cr_owner.co_client_id = CHUNK_GUARD_CLIENT_ID_NONE;
+			rc->cr_guard.cg_client_id = CHUNK_GUARD_CLIENT_ID_NONE;
+			rc->cr_chunk.cr_chunk_val = calloc(1, cs->cs_chunk_size);
+			if (!rc->cr_chunk.cr_chunk_val) {
+				chunk_read_discard(resok);
+				pthread_rwlock_unlock(&compound->c_inode->i_db_rwlock);
+				pthread_mutex_unlock(&compound->c_inode->i_attr_mutex);
+				*status = NFS4ERR_DELAY;
+				return 0;
+			}
+			rc->cr_chunk.cr_chunk_len = cs->cs_chunk_size;
+			if (chunk_checksum_pack_data(&rc->cr_checksum,
+						     cs->cs_checksum_algorithm,
+						     (const uint8_t *)rc->cr_chunk.cr_chunk_val,
+						     cs->cs_chunk_size) < 0) {
+				chunk_read_discard(resok);
+				pthread_rwlock_unlock(&compound->c_inode->i_db_rwlock);
+				pthread_mutex_unlock(&compound->c_inode->i_attr_mutex);
+				*status = NFS4ERR_DELAY;
+				return 0;
+			}
+			continue;
+		}
+
 		if (chunk_checksum_pack(
 			    &rc->cr_checksum, blk->cb_checksum_algorithm,
 			    blk->cb_checksum_value, blk->cb_checksum_len) < 0) {
+			chunk_read_discard(resok);
 			pthread_rwlock_unlock(&compound->c_inode->i_db_rwlock);
 			pthread_mutex_unlock(&compound->c_inode->i_attr_mutex);
 			*status = NFS4ERR_DELAY;
@@ -1213,13 +1257,14 @@ uint32_t nfs4_op_chunk_read(struct compound *compound)
 		}
 	}
 
-	uint64_t cs_nblocks = cs->cs_nblocks;
+	uint64_t high_water = cs->cs_high_water;
 
 	pthread_rwlock_unlock(&compound->c_inode->i_db_rwlock);
 	pthread_mutex_unlock(&compound->c_inode->i_attr_mutex);
 
-	resok->crr_eof = (args->cra_offset + avail >= cs_nblocks) ? TRUE :
-								    FALSE;
+	resok->crr_eof = (resok->crr_chunks.crr_chunks_len >=
+			    high_water - args->cra_offset) ? TRUE :
+									FALSE;
 
 	return 0;
 }

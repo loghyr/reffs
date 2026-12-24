@@ -1689,8 +1689,7 @@ END_TEST
 /* ------------------------------------------------------------------ */
 
 /*
- * CHUNK_READ without a prior write (no chunk store) must return
- * NFS4ERR_NOENT.
+ * CHUNK_READ of an empty file succeeds with an empty result and EOF.
  */
 START_TEST(test_chunk_read_no_store)
 {
@@ -1709,8 +1708,87 @@ START_TEST(test_chunk_read_no_store)
 
 	CHUNK_READ4res *res = &cm->compound->c_res->resarray.resarray_val[0]
 				       .nfs_resop4_u.opchunk_read;
-	ck_assert_int_eq(res->crr_status, NFS4ERR_NOENT);
+	ck_assert_int_eq(res->crr_status, NFS4_OK);
+	ck_assert_int_eq(res->CHUNK_READ4res_u.crr_resok4.crr_eof, TRUE);
+	ck_assert_uint_eq(res->CHUNK_READ4res_u.crr_resok4.crr_chunks.crr_chunks_len,
+			  0);
 
+	cm_free(cm);
+}
+END_TEST
+
+START_TEST(test_chunk_read_beyond_high_water_is_empty_eof)
+{
+	static char buf[CHUNK_SZ];
+	struct cm_ctx *cm = cm_alloc(1);
+
+	cm_set_inode(cm, g_inode);
+	set_write_args(cm, buf, CHUNK_SZ, CHUNK_SZ, 0, NULL, 0);
+	nfs4_op_chunk_write(cm->compound);
+	ck_assert_int_eq(cm->compound->c_res->resarray.resarray_val[0]
+				 .nfs_resop4_u.opchunk_write.cwr_status,
+			 NFS4_OK);
+	free_write_res(cm);
+	ck_assert_uint_eq(g_inode->i_chunk_store->cs_high_water, 1);
+
+	cm_reset_slot(cm, 0);
+	cm_set_op(cm, 0, OP_CHUNK_READ);
+	CHUNK_READ4args *args = &cm->compound->c_args->argarray.argarray_val[0]
+					 .nfs_argop4_u.opchunk_read;
+	args->cra_stateid = cm->chunk_stateid;
+	args->cra_offset = 1;
+	args->cra_count = 1;
+	nfs4_op_chunk_read(cm->compound);
+	CHUNK_READ4res *res = &cm->compound->c_res->resarray.resarray_val[0]
+				       .nfs_resop4_u.opchunk_read;
+	ck_assert_int_eq(res->crr_status, NFS4_OK);
+	ck_assert_int_eq(res->CHUNK_READ4res_u.crr_resok4.crr_eof, TRUE);
+	ck_assert_uint_eq(res->CHUNK_READ4res_u.crr_resok4.crr_chunks.crr_chunks_len,
+			  0);
+	cm_free(cm);
+}
+END_TEST
+
+START_TEST(test_chunk_read_hole_before_eof_is_synthetic_zero)
+{
+	static char buf[CHUNK_SZ];
+	struct cm_ctx *cm = cm_alloc(1);
+
+	cm_set_inode(cm, g_inode);
+	set_write_args(cm, buf, CHUNK_SZ, CHUNK_SZ, 4, NULL, 0);
+	nfs4_op_chunk_write(cm->compound);
+	ck_assert_int_eq(cm->compound->c_res->resarray.resarray_val[0]
+				 .nfs_resop4_u.opchunk_write.cwr_status,
+			 NFS4_OK);
+	free_write_res(cm);
+	ck_assert_uint_eq(g_inode->i_chunk_store->cs_high_water, 5);
+
+	cm_reset_slot(cm, 0);
+	cm_set_op(cm, 0, OP_CHUNK_READ);
+	CHUNK_READ4args *args = &cm->compound->c_args->argarray.argarray_val[0]
+					 .nfs_argop4_u.opchunk_read;
+	args->cra_stateid = cm->chunk_stateid;
+	args->cra_offset = 1;
+	args->cra_count = 1;
+	nfs4_op_chunk_read(cm->compound);
+	CHUNK_READ4res *res = &cm->compound->c_res->resarray.resarray_val[0]
+				       .nfs_resop4_u.opchunk_read;
+	CHUNK_READ4resok *ok = &res->CHUNK_READ4res_u.crr_resok4;
+
+	ck_assert_int_eq(res->crr_status, NFS4_OK);
+	ck_assert_int_eq(ok->crr_eof, FALSE);
+	ck_assert_uint_eq(ok->crr_chunks.crr_chunks_len, 1);
+	read_chunk4 *hole = &ok->crr_chunks.crr_chunks_val[0];
+	ck_assert_int_eq(hole->cr_status, NFS4ERR_NOENT);
+	ck_assert_uint_eq(hole->cr_effective_len, CHUNK_SZ);
+	ck_assert_uint_eq(hole->cr_owner.co_client_id, CHUNK_GUARD_CLIENT_ID_NONE);
+	ck_assert_uint_eq(hole->cr_guard.cg_client_id, CHUNK_GUARD_CLIENT_ID_NONE);
+	ck_assert_uint_eq(hole->cr_chunk.cr_chunk_len, CHUNK_SZ);
+	ck_assert_int_eq(memcmp(hole->cr_chunk.cr_chunk_val, buf, CHUNK_SZ), 0);
+	ck_assert_int_eq(chunk_checksum_verify(&hole->cr_checksum,
+						(const uint8_t *)hole->cr_chunk.cr_chunk_val,
+						CHUNK_SZ), 0);
+	free_read_res(cm);
 	cm_free(cm);
 }
 END_TEST
@@ -1741,6 +1819,37 @@ START_TEST(test_chunk_read_count_zero)
 	ck_assert_uint_eq(
 		res->CHUNK_READ4res_u.crr_resok4.crr_chunks.crr_chunks_len, 0);
 
+	cm_free(cm);
+}
+END_TEST
+
+START_TEST(test_chunk_read_count_zero_before_eof)
+{
+	static char buf[CHUNK_SZ];
+	struct cm_ctx *cm = cm_alloc(1);
+
+	cm_set_inode(cm, g_inode);
+	set_write_args(cm, buf, CHUNK_SZ, CHUNK_SZ, 0, NULL, 0);
+	nfs4_op_chunk_write(cm->compound);
+	ck_assert_int_eq(cm->compound->c_res->resarray.resarray_val[0]
+				 .nfs_resop4_u.opchunk_write.cwr_status,
+			 NFS4_OK);
+	free_write_res(cm);
+
+	cm_reset_slot(cm, 0);
+	cm_set_op(cm, 0, OP_CHUNK_READ);
+	CHUNK_READ4args *args = &cm->compound->c_args->argarray.argarray_val[0]
+					 .nfs_argop4_u.opchunk_read;
+	args->cra_stateid = cm->chunk_stateid;
+	args->cra_offset = 0;
+	args->cra_count = 0;
+	nfs4_op_chunk_read(cm->compound);
+	CHUNK_READ4res *res = &cm->compound->c_res->resarray.resarray_val[0]
+				       .nfs_resop4_u.opchunk_read;
+	ck_assert_int_eq(res->crr_status, NFS4_OK);
+	ck_assert_int_eq(res->CHUNK_READ4res_u.crr_resok4.crr_eof, FALSE);
+	ck_assert_uint_eq(res->CHUNK_READ4res_u.crr_resok4.crr_chunks.crr_chunks_len,
+			  0);
 	cm_free(cm);
 }
 END_TEST
@@ -4269,7 +4378,10 @@ static Suite *chunk_suite(void)
 	TCase *tc_e = tcase_create("chunk_read");
 	tcase_add_checked_fixture(tc_e, chunk_setup, chunk_teardown);
 	tcase_add_test(tc_e, test_chunk_read_no_store);
+	tcase_add_test(tc_e, test_chunk_read_beyond_high_water_is_empty_eof);
+	tcase_add_test(tc_e, test_chunk_read_hole_before_eof_is_synthetic_zero);
 	tcase_add_test(tc_e, test_chunk_read_count_zero);
+	tcase_add_test(tc_e, test_chunk_read_count_zero_before_eof);
 	tcase_add_test(tc_e, test_chunk_read_pending_returns_delay);
 	tcase_add_test(tc_e, test_chunk_read_bit_rot_preserves_stored_checksum);
 	suite_add_tcase(s, tc_e);
