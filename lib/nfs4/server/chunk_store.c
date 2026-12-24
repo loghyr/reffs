@@ -293,7 +293,7 @@ int chunk_mds_epoch_persist(const char *state_dir,
 		unlink(tmp);
 		return ret;
 	}
-	return 0;
+	return chunk_store_sync_dir(state_dir);
 }
 
 /* ------------------------------------------------------------------ */
