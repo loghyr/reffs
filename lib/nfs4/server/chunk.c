@@ -307,7 +307,9 @@ chunk_write_validate_payload(struct compound *compound, uint32_t chunk_size,
 	if (chunk_op_on_non_chunked(compound))
 		return NFS4ERR_NOTSUPP;
 
-	if (chunk_size == 0 || chunks_len == 0)
+	if (chunk_size == 0 || chunks_len == 0 ||
+	    chunks_len > CHUNK_MAX_PAYLOAD_BYTES ||
+	    nchecksums > CHUNK_MAX_CHECKSUMS_PER_OP)
 		return NFS4ERR_INVAL;
 
 	if (chunk_cid_is_reserved(co_client_id))
@@ -323,7 +325,7 @@ chunk_write_validate_payload(struct compound *compound, uint32_t chunk_size,
 	uint32_t nchunks = total_data / chunk_size +
 		(total_data % chunk_size != 0);
 
-	if (nchunks == 0)
+	if (nchunks == 0 || nchunks > CHUNK_MAX_CHUNKS_PER_OP)
 		return NFS4ERR_INVAL;
 
 	if (nchecksums > 0 && nchecksums != nchunks)

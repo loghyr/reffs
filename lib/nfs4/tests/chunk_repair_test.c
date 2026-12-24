@@ -912,6 +912,44 @@ START_TEST(test_repair_refuses_unrepresentable_extent)
 }
 END_TEST
 
+START_TEST(test_repair_refuses_request_over_maxima)
+{
+	static char too_many[CHUNK_MAX_CHUNKS_PER_OP + 1];
+	static char too_large[CHUNK_MAX_PAYLOAD_BYTES + 1];
+	struct cm_ctx *cm = cm_alloc(1);
+	stateid4 stid = make_stateid(0xC8);
+	CHUNK_WRITE_REPAIR4res *res;
+
+	cm_set_inode(cm, g_inode);
+	register_trust(&stid, g_inode->i_ino, 0xDEAD0001,
+		       LAYOUTIOMODE4_RW, future_expire_ns());
+	set_repair_args(cm, &stid, too_many, sizeof(too_many), 1,
+			0, NULL, 0);
+	nfs4_op_chunk_write_repair(cm->compound);
+	res = &cm->compound->c_res->resarray.resarray_val[0]
+			.nfs_resop4_u.opchunk_write_repair;
+	ck_assert_int_eq(res->cwrr_status, NFS4ERR_INVAL);
+	ck_assert_ptr_null(g_inode->i_db);
+	ck_assert_int_eq(g_inode->i_size, 0);
+	ck_assert_ptr_null(g_inode->i_chunk_store);
+	free_repair_args(cm);
+
+	cm_reset_slot(cm, 0);
+	set_repair_args(cm, &stid, too_large, sizeof(too_large),
+			sizeof(too_large), 0, NULL, 0);
+	nfs4_op_chunk_write_repair(cm->compound);
+	res = &cm->compound->c_res->resarray.resarray_val[0]
+			.nfs_resop4_u.opchunk_write_repair;
+	ck_assert_int_eq(res->cwrr_status, NFS4ERR_INVAL);
+	ck_assert_ptr_null(g_inode->i_db);
+	ck_assert_int_eq(g_inode->i_size, 0);
+	ck_assert_ptr_null(g_inode->i_chunk_store);
+	free_repair_args(cm);
+	trust_stateid_revoke(&stid);
+	cm_free(cm);
+}
+END_TEST
+
 START_TEST(test_repair_capacity_refusal_preserves_payload)
 {
 	static char buf[CHUNK_SZ];
@@ -1642,6 +1680,7 @@ static Suite *chunk_repair_suite(void)
 	tcase_add_test(tc_a, test_repair_reserved_client_id_mds);
 	tcase_add_test(tc_a, test_repair_crc_mismatch);
 	tcase_add_test(tc_a, test_repair_refuses_unrepresentable_extent);
+	tcase_add_test(tc_a, test_repair_refuses_request_over_maxima);
 	tcase_add_test(tc_a, test_repair_capacity_refusal_preserves_payload);
 	suite_add_tcase(s, tc_a);
 
