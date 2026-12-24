@@ -2209,6 +2209,15 @@ retry_stripe_read: {
 			for (int i = 0; i < k; i++)
 				if (!present[i])
 					ctx.ctx_read_owners_valid = false;
+			/* A partial write cannot choose a base from two
+			 * disagreeing replicas without an integrity/version
+			 * authority.  Leave independent degraded reads alone,
+			 * but withhold the RMW guard-ready flag. */
+			if (ctx.ctx_read_owners_valid)
+				for (int i = 1; i < k; i++)
+					if (memcmp(shards[0], shards[i],
+						   shard_size) != 0)
+						ctx.ctx_read_owners_valid = false;
 		}
 	}
 
