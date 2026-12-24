@@ -187,7 +187,8 @@ int mds_layout_get(struct mds_session *ms, struct mds_file *mf,
 
 		ffv2_mirror4 *m0 = &ffl.ffv2l_mirrors.ffv2l_mirrors_val[0];
 
-		layout->el_coding_type = m0->ffv2m_coding_type;
+		layout->el_coding_type =
+			m0->ffv2m_encoding_type_data.ffv2etd_encoding;
 		layout->el_chunk_size = m0->ffv2m_striping_unit_size;
 		layout->el_stripe_unit = m0->ffv2m_striping_unit_size;
 
