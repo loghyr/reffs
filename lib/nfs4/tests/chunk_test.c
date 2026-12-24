@@ -4223,15 +4223,33 @@ END_TEST
 START_TEST(test_chunk_lock_and_unlock_empty_range)
 {
 	struct cm_ctx *cm = cm_alloc(1);
+	struct nfs4_session session = { 0 };
 	struct chunk_block *blk;
+	u_long encoded_size;
 
 	cm_set_inode(cm, g_inode);
 	mark_chunked(g_inode, INODE_CHUNKED_YES);
 	set_chunk_lock_args(cm, 4, 2, 0x1234, 0xBEEF, 7, 0, false);
+	encoded_size = xdr_sizeof((xdrproc_t)xdr_COMPOUND4res,
+				  cm->compound->c_res);
+	ck_assert_uint_gt(encoded_size, 1);
+	session.ns_maxresponsesize = encoded_size - 1;
+	cm->compound->c_session = &session;
+	nfs4_op_chunk_lock(cm->compound);
+	ck_assert_int_eq(cm->compound->c_res->resarray.resarray_val[0]
+			.nfs_resop4_u.opchunk_lock.clr_status,
+			 NFS4ERR_TOOSMALL);
+	ck_assert_ptr_null(g_inode->i_chunk_store);
+
+	cm_reset_slot(cm, 0);
+	set_chunk_lock_args(cm, 4, 2, 0x1234, 0xBEEF, 7, 0, false);
+	session.ns_maxresponsesize = encoded_size;
 	nfs4_op_chunk_lock(cm->compound);
 	ck_assert_int_eq(cm->compound->c_res->resarray.resarray_val[0]
 				 .nfs_resop4_u.opchunk_lock.clr_status,
 			 NFS4_OK);
+	ck_assert_uint_eq(xdr_sizeof((xdrproc_t)xdr_COMPOUND4res,
+					   cm->compound->c_res), encoded_size);
 
 	blk = chunk_store_lookup_any(g_inode->i_chunk_store, 4);
 	ck_assert_ptr_nonnull(blk);
@@ -4245,6 +4263,20 @@ START_TEST(test_chunk_lock_and_unlock_empty_range)
 
 	cm_reset_slot(cm, 0);
 	set_chunk_unlock_args(cm, 4, 2, 0x1234, 0xBEEF, 7);
+	encoded_size = xdr_sizeof((xdrproc_t)xdr_COMPOUND4res,
+				  cm->compound->c_res);
+	session.ns_maxresponsesize = encoded_size - 1;
+	nfs4_op_chunk_unlock(cm->compound);
+	ck_assert_int_eq(cm->compound->c_res->resarray.resarray_val[0]
+			.nfs_resop4_u.opchunk_unlock.cur_status,
+			 NFS4ERR_TOOSMALL);
+	ck_assert_msg(chunk_store_lookup_any(g_inode->i_chunk_store, 4)
+			      ->cb_flags & CHUNK_BLOCK_LOCKED,
+		      "small reply cannot release the lock");
+
+	cm_reset_slot(cm, 0);
+	set_chunk_unlock_args(cm, 4, 2, 0x1234, 0xBEEF, 7);
+	session.ns_maxresponsesize = encoded_size;
 	nfs4_op_chunk_unlock(cm->compound);
 	ck_assert_int_eq(cm->compound->c_res->resarray.resarray_val[0]
 				 .nfs_resop4_u.opchunk_unlock.cur_status,
@@ -4253,7 +4285,10 @@ START_TEST(test_chunk_lock_and_unlock_empty_range)
 		chunk_store_lookup_any(g_inode->i_chunk_store, 4)->cb_flags &
 			CHUNK_BLOCK_LOCKED,
 		0);
+	ck_assert_uint_eq(xdr_sizeof((xdrproc_t)xdr_COMPOUND4res,
+					   cm->compound->c_res), encoded_size);
 
+	cm->compound->c_session = NULL;
 	cm_free(cm);
 }
 END_TEST
@@ -4349,7 +4384,9 @@ START_TEST(test_chunk_escrow_install_and_release)
 		.expires_at_ns = reffs_now_ns() + 60000000000ULL,
 	};
 	struct cm_ctx *cm = cm_alloc(1);
+	struct nfs4_session session = { 0 };
 	struct chunk_block *blk;
+	u_long encoded_size;
 
 	ck_assert_ptr_nonnull(ss);
 	ck_assert_int_eq(chunk_mds_epoch_persist(ss->ss_state_dir, &epoch), 0);
@@ -4375,11 +4412,30 @@ START_TEST(test_chunk_escrow_install_and_release)
 
 	cm_reset_slot(cm, 0);
 	set_chunk_escrow_install_args(cm, epoch.epoch, 6, 2, escrow);
+	encoded_size = xdr_sizeof((xdrproc_t)xdr_COMPOUND4res,
+				  cm->compound->c_res);
+	ck_assert_uint_gt(encoded_size, 1);
+	session.ns_maxresponsesize = encoded_size - 1;
+	cm->compound->c_session = &session;
+	nfs4_op_chunk_escrow_install(cm->compound);
+	ck_assert_int_eq(
+		cm->compound->c_res->resarray.resarray_val[0]
+			.nfs_resop4_u.opchunk_escrow_install.ceir_status,
+		NFS4ERR_TOOSMALL);
+	ck_assert_int_eq(
+		chunk_store_lookup_any(g_inode->i_chunk_store, 6)->cb_flags &
+			CHUNK_BLOCK_ESCROW, 0);
+
+	cm_reset_slot(cm, 0);
+	set_chunk_escrow_install_args(cm, epoch.epoch, 6, 2, escrow);
+	session.ns_maxresponsesize = encoded_size;
 	nfs4_op_chunk_escrow_install(cm->compound);
 	ck_assert_int_eq(
 		cm->compound->c_res->resarray.resarray_val[0]
 			.nfs_resop4_u.opchunk_escrow_install.ceir_status,
 		NFS4_OK);
+	ck_assert_uint_eq(xdr_sizeof((xdrproc_t)xdr_COMPOUND4res,
+					   cm->compound->c_res), encoded_size);
 	blk = chunk_store_lookup_any(g_inode->i_chunk_store, 6);
 	ck_assert_ptr_nonnull(blk);
 	ck_assert_msg((blk->cb_flags &
@@ -4419,17 +4475,35 @@ START_TEST(test_chunk_escrow_install_and_release)
 
 	cm_reset_slot(cm, 0);
 	set_chunk_escrow_release_args(cm, epoch.epoch, 6, 2, escrow);
+	encoded_size = xdr_sizeof((xdrproc_t)xdr_COMPOUND4res,
+				  cm->compound->c_res);
+	session.ns_maxresponsesize = encoded_size - 1;
+	nfs4_op_chunk_escrow_release(cm->compound);
+	ck_assert_int_eq(
+		cm->compound->c_res->resarray.resarray_val[0]
+			.nfs_resop4_u.opchunk_escrow_release.cerr_status,
+		NFS4ERR_TOOSMALL);
+	ck_assert_uint_eq(
+		chunk_store_lookup_any(g_inode->i_chunk_store, 6)->cb_flags &
+			CHUNK_BLOCK_ESCROW, CHUNK_BLOCK_ESCROW);
+
+	cm_reset_slot(cm, 0);
+	set_chunk_escrow_release_args(cm, epoch.epoch, 6, 2, escrow);
+	session.ns_maxresponsesize = encoded_size;
 	nfs4_op_chunk_escrow_release(cm->compound);
 	ck_assert_int_eq(
 		cm->compound->c_res->resarray.resarray_val[0]
 			.nfs_resop4_u.opchunk_escrow_release.cerr_status,
 		NFS4_OK);
+	ck_assert_uint_eq(xdr_sizeof((xdrproc_t)xdr_COMPOUND4res,
+					   cm->compound->c_res), encoded_size);
 	ck_assert_int_eq(
 		chunk_store_lookup_any(g_inode->i_chunk_store, 6)->cb_flags &
 			CHUNK_BLOCK_LOCKED,
 		0);
 	ck_assert_uint_eq(g_inode->i_chunk_store->cs_nescrows, 0);
 
+	cm->compound->c_session = NULL;
 	cm_free(cm);
 }
 END_TEST
