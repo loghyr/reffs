@@ -24,6 +24,11 @@ relink and passing test logs use the `chunk-record-validation-` prefix in
 override, guest, live service, or kernel test was used. `git diff --check`
 passed.
 
+The adjacent repair writer also calls `chunk_store_get()`, so its existing
+fixture was explicitly relinked against the same rebuilt library and passed
+**33/33**. The separate `chunk-record-validation-repair-{build,test}-20261224.log`
+files retain that result; it adds no invalid-record repair scenario.
+
 This validates only two V3 record fields. Other format invariants, absent
 metadata where prior custody is expected, in-place payload recovery,
 retained generations, and lease-expiry sweep completion remain separate
