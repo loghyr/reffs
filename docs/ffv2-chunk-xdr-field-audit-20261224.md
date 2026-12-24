@@ -42,12 +42,14 @@ requires a co-indexed owner array, including requested triples echoed
 for rejected slots. A declaration-only edit cannot satisfy these
 result contracts.
 
-This comparison covers the top-level operation declarations and the
-named `CHUNK_HEADER_READ_MAX4` bound. It does not prove nested type
-definitions, error-status validity, handler semantics, or peer
-interoperation. Field identifier spelling alone does not change XDR
-bytes. The status-only union/struct equivalence is specific to their
-current void arms; adding a non-void arm would require a new check.
+The directly used `chunk_owner4`, `chunk_guard4`, `optional_retained4`,
+`read_chunk4`, `write_chunk_guard4`, and `checksum4` declarations also
+match after whitespace normalization. This comparison does not prove
+every transitively nested type, error-status validity, handler
+conformance, or peer interoperation. Field identifier spelling alone
+does not change XDR bytes. The status-only union/struct equivalence
+is specific to their current void arms; adding a non-void arm would
+require a new check.
 
 The next design and patches should coordinate XDR and generated-type
 edits with per-entry server outcomes, client result parsing, and
