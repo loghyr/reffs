@@ -67,6 +67,20 @@ START_TEST(test_round_up_arithmetic_bounds)
 }
 END_TEST
 
+START_TEST(test_loss_mask_index_bounds)
+{
+	uint64_t mask = 1ULL | (1ULL << 63);
+
+	ck_assert(ec_shard_mask_has(mask, 0));
+	ck_assert(!ec_shard_mask_has(mask, 1));
+	ck_assert(ec_shard_mask_has(mask, 63));
+	ck_assert(!ec_shard_mask_has(mask, 64));
+	ck_assert(!ec_shard_mask_has(mask, 254));
+	ck_assert(!ec_shard_mask_has(mask, SIZE_MAX));
+	ck_assert(!ec_shard_mask_has(0, 63));
+}
+END_TEST
+
 /* ------------------------------------------------------------------ */
 /* Padding tests                                                       */
 /* ------------------------------------------------------------------ */
@@ -316,6 +330,7 @@ static Suite *ec_io_suite(void)
 
 	tcase_add_test(tc, test_pad_zero_length);
 	tcase_add_test(tc, test_round_up_arithmetic_bounds);
+	tcase_add_test(tc, test_loss_mask_index_bounds);
 	tcase_add_test(tc, test_pad_exact_stripe);
 	tcase_add_test(tc, test_pad_one_byte);
 	tcase_add_test(tc, test_pad_one_byte_over);

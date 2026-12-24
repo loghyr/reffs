@@ -88,6 +88,11 @@ int ec_stripe_round_up(size_t length, size_t stripe_size,
 	return 0;
 }
 
+bool ec_shard_mask_has(uint64_t mask, size_t index)
+{
+	return index < 64 && (mask & (1ULL << index)) != 0;
+}
+
 /* ------------------------------------------------------------------ */
 /* Resolve all mirrors to DS connections                                */
 /* ------------------------------------------------------------------ */
@@ -2338,7 +2343,7 @@ retry_stripe_read:
 			uint32_t rsz = (uint32_t)shard_write_size(
 				ctx.ctx_encoding, i, shard_size);
 
-			if (skip_ds_mask & (1ULL << i)) {
+			if (ec_shard_mask_has(skip_ds_mask, i)) {
 				present[i] = false;
 				continue;
 			}
@@ -2990,7 +2995,7 @@ int ec_repair_encoding(struct mds_session *ms, const char *path, int k, int m,
 			uint32_t nblk = DIV_CEIL(rsz, rd_chunk_sz);
 			uint32_t nread = 0;
 
-			if (shard_loss_mask & (1ULL << i)) {
+			if (ec_shard_mask_has(shard_loss_mask, i)) {
 				present[i] = false;
 				continue;
 			}
@@ -3019,7 +3024,7 @@ int ec_repair_encoding(struct mds_session *ms, const char *path, int k, int m,
 		uint64_t t_wr = repair_now_ns();
 
 		for (int i = 0; i < total; i++) {
-			if (!(shard_loss_mask & (1ULL << i)))
+			if (!ec_shard_mask_has(shard_loss_mask, i))
 				continue;
 			struct ec_mirror *em = &ctx.ctx_layout.el_mirrors[i];
 			uint32_t rsz = (uint32_t)shard_write_size(
@@ -3055,7 +3060,7 @@ int ec_repair_encoding(struct mds_session *ms, const char *path, int k, int m,
 	uint64_t t_fin = repair_now_ns();
 
 	for (int i = 0; i < total && ret == 0; i++) {
-		if (!(shard_loss_mask & (1ULL << i)))
+		if (!ec_shard_mask_has(shard_loss_mask, i))
 			continue;
 		struct ec_mirror *em = &ctx.ctx_layout.el_mirrors[i];
 
@@ -3070,7 +3075,7 @@ int ec_repair_encoding(struct mds_session *ms, const char *path, int k, int m,
 	uint64_t t_cmt = repair_now_ns();
 
 	for (int i = 0; i < total && ret == 0; i++) {
-		if (!(shard_loss_mask & (1ULL << i)))
+		if (!ec_shard_mask_has(shard_loss_mask, i))
 			continue;
 		struct ec_mirror *em = &ctx.ctx_layout.el_mirrors[i];
 
