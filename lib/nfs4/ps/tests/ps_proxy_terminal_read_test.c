@@ -47,6 +47,7 @@ enum layout_variant {
 	LAYOUT_REFRESH_WRONG_DEVICE,
 	LAYOUT_TIGHT_TOKEN,
 	LAYOUT_MISSING_FILE_INFO,
+	LAYOUT_MULTIPLE_FILE_INFO,
 };
 
 static struct mds_session g_mds;
@@ -101,6 +102,7 @@ int mds_compound_send_with_auth(struct mds_compound *mc,
 	ffv2_stripes4 stripes[2] = { 0 };
 	ffv2_data_server4 servers[TEST_N] = { 0 };
 	ffv2_file_info4 infos[TEST_N] = { 0 };
+	ffv2_file_info4 extra_infos[2] = { 0 };
 	char handles[TEST_N];
 
 	layout.ffv2l_mirrors.ffv2l_mirrors_len =
@@ -139,6 +141,13 @@ int mds_compound_send_with_auth(struct mds_compound *mc,
 	}
 	if (variant == LAYOUT_MISSING_FILE_INFO)
 		servers[0].ffv2ds_file_info.ffv2ds_file_info_len = 0;
+	if (variant == LAYOUT_MULTIPLE_FILE_INFO) {
+		extra_infos[0] = infos[0];
+		extra_infos[1] = infos[0];
+		servers[0].ffv2ds_file_info.ffv2ds_file_info_len = 2;
+		servers[0].ffv2ds_file_info.ffv2ds_file_info_val =
+			extra_infos;
+	}
 
 	u_long body_len = xdr_sizeof((xdrproc_t)xdr_ffv2_layout4, &layout);
 	ck_assert(body_len > 0);
@@ -409,6 +418,16 @@ START_TEST(test_missing_file_info_refused_before_device_resolution)
 }
 END_TEST
 
+START_TEST(test_multiple_file_info_refused_before_device_resolution)
+{
+	uint32_t data_len;
+	ck_assert_int_eq(run_proxy_nfs_read(false,
+					 LAYOUT_MULTIPLE_FILE_INFO,
+					 &data_len), NFS4ERR_INVAL);
+	ck_assert_uint_eq(data_len, 0);
+}
+END_TEST
+
 int main(void)
 {
 	Suite *suite = suite_create("ps_proxy_terminal_read");
@@ -423,6 +442,7 @@ int main(void)
 	tcase_add_test(tc, test_refresh_device_change_refuses_reused_sessions);
 	tcase_add_test(tc, test_tight_chunk_read_uses_paired_data_token);
 	tcase_add_test(tc, test_missing_file_info_refused_before_device_resolution);
+	tcase_add_test(tc, test_multiple_file_info_refused_before_device_resolution);
 	tcase_set_timeout(tc, 15);
 	suite_add_tcase(suite, tc);
 	SRunner *runner = srunner_create(suite);

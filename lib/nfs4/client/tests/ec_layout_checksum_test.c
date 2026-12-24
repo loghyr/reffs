@@ -141,6 +141,52 @@ START_TEST(test_validate_null_layout)
 }
 END_TEST
 
+START_TEST(test_v2_single_tuple_coupling_selection)
+{
+	ffv2_device_versions4 versions[2] = { 0 };
+	ffv2_device_addr4 addr = { 0 };
+	bool trusted = false;
+
+	versions[0].ffv2dv_version = 4;
+	versions[0].ffv2dv_minorversion = 2;
+	addr.ffv2da_versions.ffv2da_versions_len = 1;
+	addr.ffv2da_versions.ffv2da_versions_val = versions;
+	ck_assert_int_eq(ec_v2_single_tuple_coupling(&addr, &trusted), 0);
+	ck_assert(!trusted);
+
+	versions[0].ffv2dv_coupling = FFV2_COUPLING_TRUSTED_STATEID;
+	ck_assert_int_eq(ec_v2_single_tuple_coupling(&addr, &trusted), 0);
+	ck_assert(trusted);
+	versions[0].ffv2dv_coupling |= FFV2_COUPLING_TIGHTLY_COUPLED;
+	ck_assert_int_eq(ec_v2_single_tuple_coupling(&addr, &trusted), 0);
+	ck_assert(trusted);
+
+	versions[0].ffv2dv_coupling = FFV2_COUPLING_TIGHTLY_COUPLED;
+	ck_assert_int_eq(ec_v2_single_tuple_coupling(&addr, &trusted),
+			 -ENOTSUP);
+	versions[0].ffv2dv_coupling = 0x80000000;
+	ck_assert_int_eq(ec_v2_single_tuple_coupling(&addr, &trusted),
+			 -ENOTSUP);
+	versions[0].ffv2dv_coupling = 0;
+	versions[0].ffv2dv_version = 3;
+	versions[0].ffv2dv_minorversion = 0;
+	ck_assert_int_eq(ec_v2_single_tuple_coupling(&addr, &trusted),
+			 -ENOTSUP);
+	versions[0].ffv2dv_version = 4;
+	versions[0].ffv2dv_minorversion = 1;
+	ck_assert_int_eq(ec_v2_single_tuple_coupling(&addr, &trusted),
+			 -ENOTSUP);
+	versions[0].ffv2dv_minorversion = 2;
+	addr.ffv2da_versions.ffv2da_versions_len = 2;
+	ck_assert_int_eq(ec_v2_single_tuple_coupling(&addr, &trusted),
+			 -ENOTSUP);
+	addr.ffv2da_versions.ffv2da_versions_len = 1;
+	addr.ffv2da_versions.ffv2da_versions_val = NULL;
+	ck_assert_int_eq(ec_v2_single_tuple_coupling(&addr, &trusted),
+			 -ENOTSUP);
+}
+END_TEST
+
 static Suite *ec_layout_checksum_suite(void)
 {
 	Suite *s = suite_create("ec_layout_validate_checksums");
@@ -152,6 +198,7 @@ static Suite *ec_layout_checksum_suite(void)
 	tcase_add_test(tc, test_validate_second_mirror_unknown);
 	tcase_add_test(tc, test_validate_all_algorithms);
 	tcase_add_test(tc, test_validate_null_layout);
+	tcase_add_test(tc, test_v2_single_tuple_coupling_selection);
 	suite_add_tcase(s, tc);
 	return s;
 }

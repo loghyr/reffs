@@ -264,8 +264,9 @@ int mds_layout_get(struct mds_session *ms, struct mds_file *mf,
 					m0->ffv2m_checksum_algorithm;
 				em->em_client_id = m0->ffv2m_client_id;
 
-				if (ds->ffv2ds_file_info.ffv2ds_file_info_len >
-				    0) {
+				/* Only tuple index zero is supported by this client. */
+				if (ds->ffv2ds_file_info.ffv2ds_file_info_len ==
+				    1) {
 					ffv2_file_info4 *fi =
 						&ds->ffv2ds_file_info
 							 .ffv2ds_file_info_val[0];
@@ -432,6 +433,28 @@ int mds_layout_get(struct mds_session *ms, struct mds_file *mf,
 /* GETDEVICEINFO                                                       */
 /* ------------------------------------------------------------------ */
 
+int ec_v2_single_tuple_coupling(const ffv2_device_addr4 *addr,
+				bool *trusted_stateid)
+{
+	const uint32_t known = FFV2_COUPLING_TIGHTLY_COUPLED |
+		FFV2_COUPLING_TRUSTED_STATEID;
+	const ffv2_device_versions4 *ver;
+	uint32_t coupling;
+
+	if (!addr || !trusted_stateid ||
+	    addr->ffv2da_versions.ffv2da_versions_len != 1 ||
+	    !addr->ffv2da_versions.ffv2da_versions_val)
+		return -ENOTSUP;
+	ver = &addr->ffv2da_versions.ffv2da_versions_val[0];
+	coupling = ver->ffv2dv_coupling;
+	if (ver->ffv2dv_version != 4 || ver->ffv2dv_minorversion != 2 ||
+	    (coupling & ~known) ||
+	    coupling == FFV2_COUPLING_TIGHTLY_COUPLED)
+		return -ENOTSUP;
+	*trusted_stateid = !!(coupling & FFV2_COUPLING_TRUSTED_STATEID);
+	return 0;
+}
+
 int mds_getdeviceinfo(struct mds_session *ms, const deviceid4 devid,
 		      layouttype4 layout_type, struct ec_device *dev)
 {
@@ -525,33 +548,10 @@ int mds_getdeviceinfo(struct mds_session *ms, const deviceid4 devid,
 		ret = -ENODATA;
 	}
 
-	/*
-	 * Does this data server advertise tight coupling for NFSv4.2?
-	 * Only NFSv4 minor version 2 entries count, since CHUNK ops are
-	 * a v2-only path.  When it does, the client must present the
-	 * paired file-info data stateid rather than the anonymous one on CHUNK
-	 * I/O.
-	 *
-	 * v2 says so with the FFV2_COUPLING_TRUSTED_STATEID bit, which
-	 * is what the metadata server sets on a successful TRUST_STATEID
-	 * probe; v1 has only the boolean.  Read the bit rather than
-	 * testing ffv2dv_coupling for equality -- it is a bitmask and a
-	 * metadata server may set other bits alongside it.
-	 */
+	/* One selected v2 tuple must match the single file-info entry. */
 	if (ret == 0 && is_v2) {
-		for (u_int v = 0;
-		     v < ffv2da.ffv2da_versions.ffv2da_versions_len; v++) {
-			ffv2_device_versions4 *ver =
-				&ffv2da.ffv2da_versions.ffv2da_versions_val[v];
-
-			if (ver->ffv2dv_version == 4 &&
-			    ver->ffv2dv_minorversion == 2 &&
-			    (ver->ffv2dv_coupling &
-			     FFV2_COUPLING_TRUSTED_STATEID)) {
-				dev->ed_tight_coupled = true;
-				break;
-			}
-		}
+		ret = ec_v2_single_tuple_coupling(
+			&ffv2da, &dev->ed_tight_coupled);
 	} else if (ret == 0) {
 		for (u_int v = 0; v < ffda.ffda_versions.ffda_versions_len;
 		     v++) {

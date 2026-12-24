@@ -249,8 +249,8 @@ static int ec_resolve_mirrors(struct ec_context *ctx)
 
 		/*
 		 * Propagate the tight-coupling flag from the device to the
-		 * mirror.  When set, ds_chunk_write/read use the real layout
-		 * stateid (TRUST_STATEID path) instead of the anonymous stateid.
+		 * mirror.  V2 CHUNK I/O then uses the paired file-info data
+		 * stateid instead of the anonymous stateid.
 		 */
 		em->em_tight_coupled = ctx->ctx_devs[i].ed_tight_coupled;
 
