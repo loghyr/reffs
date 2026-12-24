@@ -37,6 +37,28 @@ an enum, XDR arm, handler, or test name alone does not prove interoperation.
 | Proxy Server `375e6188a2f5` | Ops 96–99; dedicated `USE_PROXY_SERVER` flag 0x00200000 and a proxy client session distinct from control; proxy layout semantics. | Ops and handlers exist. `USE_PROXY_SERVER` is absent from XDR, and registration currently requires `USE_NON_PNFS`, contrary to the current draft. This path is not qualified against the split extension. | No proxy ops or proxy role. |
 | Delta Writes `3e8de71edfd8` | Optional op 100, statuses 10110/10111, derived encoding/checksum capability and delta-log lifecycle. | Op and statuses absent; no delta write path. | Status names present in local XDR/decoder, but no op 100 or handler. Status names do not imply support. |
 
+### Change history that affects this comparison
+
+The Requirements tip `40703f7` and Chunks tip `ee0214b` correct Mojette
+projection EOF after the binding split; the base draft tip follows the
+reduced-core split (`2a4794c`, `32be547`). Chunks also gained the
+anonymous-origin/recovery and control-purpose rules (`60a7436`,
+`1450a3e`). The base history records loose CHUNK encoding (`c36115f`),
+control-purpose negotiation (`3476fce`), unavailable/degraded positions
+(`2d476da`) and the independent trusted protocol (`2db1ab1`).
+
+Trusted Stateids' `dbb7486` establishes the dedicated purpose role;
+earlier history defines `TRUST_REQUIRED` (`2f2b068`), recovery info
+(`86d4a6a`) and terminal expiry (`184b9e8`). The seven encoding-repository
+tips primarily split the registry/profile text and update cross-document
+references; this audit found no later algorithm commit in those tips.
+Proxy's `375e618` owns encoding-transition behavior and its earlier
+`5d7c37c` addresses loose-coupling fencing. Delta's `3e8de71`
+follows the core-owned profiles; `022fd06` addresses loose coupling.
+These history pointers explain why older Reffs comments still cite
+pre-split role or operation assignments. They are not proof that all
+older implementation semantics remain valid.
+
 ## XDR and semantic cross-checks
 
 - The split operation ledger assigns 78–88 to Chunks, 89–91 to Trusted
