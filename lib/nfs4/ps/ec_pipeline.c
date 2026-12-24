@@ -1651,18 +1651,23 @@ int ec_write_stripe_with_file(struct mds_session *ms, struct mds_file *mf,
 		return -EINVAL;
 	}
 
-	if (k <= 0 || m < 0 || (m == 0 && encoding_type != EC_ENCODING_STRIPE))
+	if (k <= 0 || m < 0)
 		return -EINVAL;
-	if (stripe_len != (size_t)k * shard_size) {
+	const bool is_mirror = encoding_type == EC_ENCODING_REPLICATED;
+	if (m == 0 && encoding_type != EC_ENCODING_STRIPE && !is_mirror)
+		return -EINVAL;
+	size_t logical_stripe = is_mirror ? shard_size : (size_t)k * shard_size;
+	if (stripe_len != logical_stripe) {
 		/*
 		 * The dirty-bitmap walker only invokes this for entries
 		 * with pds_partial_mask == NULL, which means every data
 		 * shard is present.  A mismatch is a programmer error
 		 * upstream -- the buffer's geometry diverged from what
-		 * the caller passed.
+		 * the caller passed.  REPLICATED carries one logical
+		 * shard_size block; striped profiles carry k blocks.
 		 */
-		ec_log("ec_write_stripe: stripe_len %zu != k*shard %zu\n",
-		       stripe_len, (size_t)k * shard_size);
+		ec_log("ec_write_stripe: stripe_len %zu != logical %zu\n",
+		       stripe_len, logical_stripe);
 		return -EINVAL;
 	}
 
@@ -1767,8 +1772,8 @@ retry_stripe:
 	 * separate mutable buffer for encodings that overwrite their input).
 	 */
 	for (int i = 0; i < k; i++)
-		data_shards[i] =
-			(uint8_t *)stripe_bytes + (size_t)i * shard_size;
+		data_shards[i] = (uint8_t *)stripe_bytes +
+			(is_mirror ? 0 : (size_t)i * shard_size);
 
 	if (nonsys) {
 		for (int i = 0; i < k; i++)
@@ -1997,23 +2002,27 @@ int ec_read_stripe_with_file(struct mds_session *ms, struct mds_file *mf,
 		return -EINVAL;
 	}
 
-	if (k <= 0 || m < 0 || (m == 0 && encoding_type != EC_ENCODING_STRIPE))
+	if (k <= 0 || m < 0 ||
+	    (m == 0 && encoding_type != EC_ENCODING_STRIPE &&
+	     encoding_type != EC_ENCODING_REPLICATED))
 		return -EINVAL;
+	const bool is_mirror = encoding_type == EC_ENCODING_REPLICATED;
 
 	if (shard_size == 0 || (shard_size % sizeof(uint64_t)) != 0 ||
 	    shard_size > EC_SHARD_SIZE_MAX)
 		return -EINVAL;
 
-	if (stripe_len != (size_t)k * shard_size) {
+	if (stripe_len != (is_mirror ? shard_size : (size_t)k * shard_size)) {
 		/*
 		 * Same defensive contract as ec_write_stripe_with_file: the
-		 * caller MUST allocate exactly k*shard_size for the k data
-		 * shards.  A mismatch is a programmer error in the RMW
+		 * caller MUST allocate one shard_size for REPLICATED or
+		 * k*shard_size for striped profiles.  A mismatch is an RMW
 		 * walker upstream -- the buffer's geometry diverged from
 		 * what the caller passed.
 		 */
-		ec_log("ec_read_stripe: stripe_len %zu != k*shard %zu\n",
-		       stripe_len, (size_t)k * shard_size);
+		ec_log("ec_read_stripe: stripe_len %zu != logical %zu\n",
+		       stripe_len,
+		       is_mirror ? shard_size : (size_t)k * shard_size);
 		return -EINVAL;
 	}
 
@@ -2180,8 +2189,8 @@ retry_stripe_read: {
 	}
 }
 
-	/* Copy the k reconstructed data shards into stripe_bytes. */
-	for (int i = 0; i < k; i++)
+	/* A replicated logical stripe collapses to one source block. */
+	for (int i = 0; i < (is_mirror ? 1 : k); i++)
 		memcpy(stripe_bytes + (size_t)i * shard_size, shards[i],
 		       shard_size);
 
@@ -2192,8 +2201,16 @@ retry_stripe_read: {
 	 * guard on the corresponding CHUNK_WRITE.  Only meaningful for
 	 * the shared-ctx caller (ec_write_encoding_range RMW prefix read).
 	 */
-	if (shared_ctx)
+	if (shared_ctx) {
 		ctx.ctx_read_owners_valid = true;
+		if (is_mirror && ctx.ctx_ds_sess) {
+			if (k > EC_CTX_MAX_MIRRORS)
+				ctx.ctx_read_owners_valid = false;
+			for (int i = 0; i < k; i++)
+				if (!present[i])
+					ctx.ctx_read_owners_valid = false;
+		}
+	}
 
 out_shards:
 	if (shards) {
@@ -2606,8 +2623,9 @@ int ec_write_encoding_range(struct mds_session *ms, const char *path,
 	    shard_size > EC_SHARD_SIZE_MAX)
 		return -EINVAL;
 
-	stripe_data = (size_t)k * shard_size;
-	if (stripe_data / shard_size != (size_t)k)
+	bool is_mirror = encoding_type == EC_ENCODING_REPLICATED;
+	stripe_data = is_mirror ? shard_size : (size_t)k * shard_size;
+	if (!is_mirror && stripe_data / shard_size != (size_t)k)
 		return -EINVAL; /* size_t overflow */
 	if (length > UINT64_MAX - offset)
 		return -EINVAL;
@@ -2762,6 +2780,11 @@ rmw_retry:
 				       (unsigned long long)s, ret);
 				goto out_disconnect;
 			}
+			if (is_mirror && ctx.ctx_ds_sess &&
+			    !ctx.ctx_read_owners_valid) {
+				ret = -EIO;
+				goto out_disconnect;
+			}
 			memcpy(scratch + sub_off_stripe, data + sub_off_data,
 			       sub_len);
 			write_payload = scratch;
@@ -2859,8 +2882,9 @@ int ec_read_encoding_range(struct mds_session *ms, const char *path,
 	    shard_size > EC_SHARD_SIZE_MAX)
 		return -EINVAL;
 
-	stripe_data = (size_t)k * shard_size;
-	if (stripe_data / shard_size != (size_t)k)
+	bool is_mirror = encoding_type == EC_ENCODING_REPLICATED;
+	stripe_data = is_mirror ? shard_size : (size_t)k * shard_size;
+	if (!is_mirror && stripe_data / shard_size != (size_t)k)
 		return -EINVAL;
 	if (length > UINT64_MAX - offset)
 		return -EINVAL;
