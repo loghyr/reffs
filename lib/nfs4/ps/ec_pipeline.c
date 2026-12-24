@@ -763,13 +763,13 @@ ec_create_encoding(int k, int m, enum ec_encoding_type encoding_type)
 		 * field-polynomial dependency.  m is always 1 -- the
 		 * caller's m argument is ignored (see ec_xor_create).
 		 * The wire encoding is FFV2_ENCODING_XOR_PARITY
-		 * (proposed 0x7).
+		 * (registered value 0x6).
 		 */
 		return ec_xor_create(k);
 	case EC_ENCODING_LINUX_MD:
 		/*
-		 * Wire-side: FFV2_ENCODING_LINUX_MD_RAID (proposed
-		 * 0x8).  Linux md/raid6 P+Q double-parity from the
+		 * Wire-side: FFV2_ENCODING_LINUX_MD_RAID (registered value
+		 * 0x7).  Linux md/raid6 P+Q double-parity from the
 		 * vendored library at lib/ec/linux-md-raid/.  m is
 		 * always 2 -- the caller's m argument is ignored
 		 * (see ec_linux_md_create).  Field GF(2^8) with
