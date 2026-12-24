@@ -260,6 +260,46 @@ static nfsstat4 chunk_repair_status_response_preflight(
 	return NFS4_OK;
 }
 
+/* The lock/escrow success arms are status-only except INSTALL's fixed-size
+ * escrow ID.  All have a constant XDR length for any successful value. */
+static nfsstat4 chunk_lock_response_preflight(struct compound *compound,
+					      nfs_opnum4 op)
+{
+	COMPOUND4res trial;
+	nfs_resop4 *slots;
+	uint32_t count;
+	u_long encoded_size;
+
+	if (!compound->c_session)
+		return NFS4_OK;
+	if (op != OP_CHUNK_LOCK && op != OP_CHUNK_UNLOCK &&
+	    op != OP_CHUNK_ESCROW_INSTALL && op != OP_CHUNK_ESCROW_RELEASE)
+		return NFS4ERR_SERVERFAULT;
+	if (!compound->c_res || !compound->c_res->resarray.resarray_val ||
+	    compound->c_curr_op >= compound->c_res->resarray.resarray_len)
+		return NFS4ERR_SERVERFAULT;
+
+	count = compound->c_curr_op + 1;
+	slots = calloc(count, sizeof(*slots));
+	if (!slots)
+		return NFS4ERR_DELAY;
+	memcpy(slots, compound->c_res->resarray.resarray_val,
+	       count * sizeof(*slots));
+	trial = *compound->c_res;
+	trial.status = NFS4_OK;
+	trial.resarray.resarray_len = count;
+	trial.resarray.resarray_val = slots;
+	memset(&slots[count - 1], 0, sizeof(*slots));
+	slots[count - 1].resop = op;
+	encoded_size = xdr_sizeof((xdrproc_t)xdr_COMPOUND4res, &trial);
+	free(slots);
+	if (encoded_size == 0)
+		return NFS4ERR_SERVERFAULT;
+	if (encoded_size > compound->c_session->ns_maxresponsesize)
+		return NFS4ERR_TOOSMALL;
+	return NFS4_OK;
+}
+
 /*
  * Reject client-supplied cg_client_id sentinels.  Per draft-haynes-
  * nfsv4-flexfiles-v2 sec-chunk_guard_none and sec-chunk_guard_mds,
@@ -2096,6 +2136,9 @@ uint32_t nfs4_op_chunk_lock(struct compound *compound)
 					      true);
 	if (*status != NFS4_OK)
 		return 0;
+	*status = chunk_lock_response_preflight(compound, OP_CHUNK_LOCK);
+	if (*status != NFS4_OK)
+		return 0;
 
 	saved = calloc(args->cla_count, sizeof(*saved));
 	created = calloc(args->cla_count, sizeof(*created));
@@ -2619,6 +2662,9 @@ uint32_t nfs4_op_chunk_unlock(struct compound *compound)
 	*status = chunk_check_trusted_stateid(compound, &args->cua_stateid,
 					      args->cua_owner.co_client_id,
 					      true);
+	if (*status != NFS4_OK)
+		return 0;
+	*status = chunk_lock_response_preflight(compound, OP_CHUNK_UNLOCK);
 	if (*status != NFS4_OK)
 		return 0;
 
@@ -3207,6 +3253,10 @@ uint32_t nfs4_op_chunk_escrow_install(struct compound *compound)
 	*status = chunk_mds_epoch_check(compound, args->ceia_mds_epoch);
 	if (*status != NFS4_OK)
 		return 0;
+	*status = chunk_lock_response_preflight(compound,
+						  OP_CHUNK_ESCROW_INSTALL);
+	if (*status != NFS4_OK)
+		return 0;
 
 	saved = calloc(args->ceia_count, sizeof(*saved));
 	created = calloc(args->ceia_count, sizeof(*created));
@@ -3358,6 +3408,10 @@ uint32_t nfs4_op_chunk_escrow_release(struct compound *compound)
 		*status = NFS4ERR_STALE_ESCROW;
 		return 0;
 	}
+	*status = chunk_lock_response_preflight(compound,
+						  OP_CHUNK_ESCROW_RELEASE);
+	if (*status != NFS4_OK)
+		return 0;
 	saved = calloc(args->cera_count, sizeof(*saved));
 	if (!saved) {
 		*status = NFS4ERR_SERVERFAULT;
