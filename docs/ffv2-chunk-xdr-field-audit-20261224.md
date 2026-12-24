@@ -31,6 +31,17 @@ establish draft-level repair-result ownership. A draft-shaped peer
 cannot treat these successful replies as compatible merely because
 the opcode and the leading fields match.
 
+These are also behavior gaps. Reffs' `nfs4_op_chunk_rollback()` stops
+at the first owner failure and returns it as a top-level status; the
+draft defines one co-indexed status per requested owner and keeps the
+top-level status successful when each entry could be evaluated.
+Reffs' `nfs4_op_chunk_write_repair()` likewise returns a top-level
+error on a write failure before constructing a per-chunk result. Its
+success path currently allocates only the status array. The draft
+requires a co-indexed owner array, including requested triples echoed
+for rejected slots. A declaration-only edit cannot satisfy these
+result contracts.
+
 This comparison covers the top-level operation declarations and the
 named `CHUNK_HEADER_READ_MAX4` bound. It does not prove nested type
 definitions, error-status validity, handler semantics, or peer
@@ -38,10 +49,11 @@ interoperation. Field identifier spelling alone does not change XDR
 bytes. The status-only union/struct equivalence is specific to their
 current void arms; adding a non-void arm would require a new check.
 
-The bounded next patch should coordinate XDR and generated-type edits
-with server result construction, client result parsing, and focused
-round-trip and per-chunk tests. `CHUNK_WRITE_REPAIR` owners must come
-from the actual accepted repair identities. Mixed old/new reply
-handling and rollout need an explicit choice before any wire exposure.
+The next design and patches should coordinate XDR and generated-type
+edits with per-entry server outcomes, client result parsing, and
+focused round-trip and per-chunk tests. `CHUNK_WRITE_REPAIR` owners
+must reflect actual accepted identities or echo rejected requests as
+the draft directs. Mixed old/new reply handling and rollout need an
+explicit choice before any wire exposure.
 The separate checksum-byte clarification, repair lock/custody path,
 and runtime qualification remain unresolved.
