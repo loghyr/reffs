@@ -86,7 +86,7 @@ START_TEST(test_draft_vector_k3m2)
 }
 END_TEST
 
-static void roundtrip(int k, int nmiss, const int *miss)
+static void roundtrip_at_len(int k, int nmiss, const int *miss, size_t len)
 {
 	struct ec_encoding *c = ec_linux_md_create(k);
 
@@ -100,31 +100,31 @@ static void roundtrip(int k, int nmiss, const int *miss)
 	bool *present = calloc(n, sizeof(*present));
 
 	for (int i = 0; i < n; i++) {
-		orig[i] = calloc(SHARD_LEN, 1);
-		shards[i] = calloc(SHARD_LEN, 1);
+		orig[i] = calloc(len, 1);
+		shards[i] = calloc(len, 1);
 		present[i] = true;
 	}
 	for (int i = 0; i < k; i++) {
-		fill_pattern(orig[i], SHARD_LEN, i);
-		memcpy(shards[i], orig[i], SHARD_LEN);
+		fill_pattern(orig[i], len, i);
+		memcpy(shards[i], orig[i], len);
 		data[i] = shards[i];
 	}
 	parity[0] = shards[k];
 	parity[1] = shards[k + 1];
 
-	ck_assert_int_eq(c->ec_encode(c, data, parity, SHARD_LEN), 0);
-	memcpy(orig[k], shards[k], SHARD_LEN);
-	memcpy(orig[k + 1], shards[k + 1], SHARD_LEN);
+	ck_assert_int_eq(c->ec_encode(c, data, parity, len), 0);
+	memcpy(orig[k], shards[k], len);
+	memcpy(orig[k + 1], shards[k + 1], len);
 
 	for (int j = 0; j < nmiss; j++) {
-		memset(shards[miss[j]], 0, SHARD_LEN);
+		memset(shards[miss[j]], 0, len);
 		present[miss[j]] = false;
 	}
 
-	ck_assert_int_eq(c->ec_decode(c, shards, present, SHARD_LEN), 0);
+	ck_assert_int_eq(c->ec_decode(c, shards, present, len), 0);
 
 	for (int i = 0; i < n; i++)
-		ck_assert_mem_eq(shards[i], orig[i], SHARD_LEN);
+		ck_assert_mem_eq(shards[i], orig[i], len);
 
 	for (int i = 0; i < n; i++) {
 		free(orig[i]);
@@ -136,6 +136,123 @@ static void roundtrip(int k, int nmiss, const int *miss)
 	free(present);
 	ec_encoding_destroy(c);
 }
+
+static void roundtrip(int k, int nmiss, const int *miss)
+{
+	roundtrip_at_len(k, nmiss, miss, SHARD_LEN);
+}
+
+START_TEST(test_short_unaligned_roundtrips)
+{
+	static const size_t lengths[] = { 1, 7, 63, 64, 65, 4095, 4097 };
+	static const int one_data[] = { 1 };
+	static const int q_only[] = { 4 };
+	static const int two_data[] = { 0, 2 };
+	static const int data_p[] = { 0, 3 };
+	static const int data_q[] = { 1, 4 };
+	static const int p_q[] = { 3, 4 };
+
+	for (size_t i = 0; i < sizeof(lengths) / sizeof(lengths[0]); i++) {
+		roundtrip_at_len(3, 1, one_data, lengths[i]);
+		roundtrip_at_len(3, 1, q_only, lengths[i]);
+		roundtrip_at_len(3, 2, two_data, lengths[i]);
+		roundtrip_at_len(3, 2, data_p, lengths[i]);
+		roundtrip_at_len(3, 2, data_q, lengths[i]);
+		roundtrip_at_len(3, 2, p_q, lengths[i]);
+	}
+}
+END_TEST
+
+START_TEST(test_aligned_page_matches_rs)
+{
+	struct ec_encoding *md = ec_linux_md_create(3);
+	struct ec_encoding *rs = ec_rs_create(3, 2);
+	uint8_t *md_shards[5], *rs_shards[5];
+	uint8_t *md_parity[2], *rs_parity[2];
+	bool present[5] = { false, true, false, true, true };
+
+	ck_assert_ptr_nonnull(md);
+	ck_assert_ptr_nonnull(rs);
+	for (int i = 0; i < 5; i++) {
+		md_shards[i] = aligned_alloc(64, SHARD_LEN);
+		rs_shards[i] = aligned_alloc(64, SHARD_LEN);
+		ck_assert_ptr_nonnull(md_shards[i]);
+		ck_assert_ptr_nonnull(rs_shards[i]);
+		if (i < 3) {
+			fill_pattern(md_shards[i], SHARD_LEN, i);
+			memcpy(rs_shards[i], md_shards[i], SHARD_LEN);
+		}
+	}
+	md_parity[0] = md_shards[3];
+	md_parity[1] = md_shards[4];
+	rs_parity[0] = rs_shards[3];
+	rs_parity[1] = rs_shards[4];
+	ck_assert_int_eq(md->ec_encode(md, md_shards, md_parity,
+				      SHARD_LEN), 0);
+	ck_assert_int_eq(rs->ec_encode(rs, rs_shards, rs_parity,
+				      SHARD_LEN), 0);
+	for (int i = 3; i < 5; i++)
+		ck_assert_mem_eq(md_shards[i], rs_shards[i], SHARD_LEN);
+	memset(md_shards[0], 0, SHARD_LEN);
+	memset(md_shards[2], 0, SHARD_LEN);
+	ck_assert_int_eq(md->ec_decode(md, md_shards, present,
+				      SHARD_LEN), 0);
+	for (int i = 0; i < 3; i++)
+		ck_assert_mem_eq(md_shards[i], rs_shards[i], SHARD_LEN);
+	for (int i = 0; i < 5; i++) {
+		free(md_shards[i]);
+		free(rs_shards[i]);
+	}
+	ec_encoding_destroy(md);
+	ec_encoding_destroy(rs);
+}
+END_TEST
+
+START_TEST(test_unaligned_page_matches_rs)
+{
+	struct ec_encoding *md = ec_linux_md_create(3);
+	struct ec_encoding *rs = ec_rs_create(3, 2);
+	uint8_t *raw[5], *md_shards[5], *rs_shards[5];
+	uint8_t *md_parity[2], *rs_parity[2];
+	bool present[5] = { true, false, true, true, false };
+
+	ck_assert_ptr_nonnull(md);
+	ck_assert_ptr_nonnull(rs);
+	for (int i = 0; i < 5; i++) {
+		raw[i] = malloc(SHARD_LEN + 1);
+		ck_assert_ptr_nonnull(raw[i]);
+		md_shards[i] = raw[i] + 1;
+		rs_shards[i] = malloc(SHARD_LEN);
+		ck_assert_ptr_nonnull(rs_shards[i]);
+		if (i < 3) {
+			fill_pattern(md_shards[i], SHARD_LEN, i);
+			memcpy(rs_shards[i], md_shards[i], SHARD_LEN);
+		}
+	}
+	md_parity[0] = md_shards[3];
+	md_parity[1] = md_shards[4];
+	rs_parity[0] = rs_shards[3];
+	rs_parity[1] = rs_shards[4];
+	ck_assert_int_eq(md->ec_encode(md, md_shards, md_parity,
+				      SHARD_LEN), 0);
+	ck_assert_int_eq(rs->ec_encode(rs, rs_shards, rs_parity,
+				      SHARD_LEN), 0);
+	for (int i = 3; i < 5; i++)
+		ck_assert_mem_eq(md_shards[i], rs_shards[i], SHARD_LEN);
+	memset(md_shards[1], 0, SHARD_LEN);
+	memset(md_shards[4], 0, SHARD_LEN);
+	ck_assert_int_eq(md->ec_decode(md, md_shards, present,
+				      SHARD_LEN), 0);
+	for (int i = 0; i < 3; i++)
+		ck_assert_mem_eq(md_shards[i], rs_shards[i], SHARD_LEN);
+	for (int i = 0; i < 5; i++) {
+		free(raw[i]);
+		free(rs_shards[i]);
+	}
+	ec_encoding_destroy(md);
+	ec_encoding_destroy(rs);
+}
+END_TEST
 
 START_TEST(test_roundtrip_no_loss)
 {
@@ -363,6 +480,9 @@ Suite *linux_md_suite(void)
 	tcase_add_test(tc, test_init_valid);
 	tcase_add_test(tc, test_init_invalid);
 	tcase_add_test(tc, test_draft_vector_k3m2);
+	tcase_add_test(tc, test_short_unaligned_roundtrips);
+	tcase_add_test(tc, test_aligned_page_matches_rs);
+	tcase_add_test(tc, test_unaligned_page_matches_rs);
 	tcase_add_test(tc, test_roundtrip_no_loss);
 	tcase_add_test(tc, test_roundtrip_one_data);
 	tcase_add_test(tc, test_roundtrip_p_only);
