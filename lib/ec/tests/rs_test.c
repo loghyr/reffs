@@ -44,6 +44,65 @@ START_TEST(test_init_invalid)
 }
 END_TEST
 
+/* draft-haynes-nfsv4-flexfiles-v2-rs-vandermonde, RS Interoperability
+ * Test Vectors, tables k=2,m=1 and k=3,m=2. The expected bytes are
+ * transcribed from the draft, not computed by another local encoder. */
+START_TEST(test_draft_vector_k2m1)
+{
+	static const uint8_t vectors[][3] = {
+		{ 0x00, 0x00, 0x00 },
+		{ 0x01, 0x00, 0x01 },
+		{ 0x00, 0x01, 0x01 },
+		{ 0x01, 0x01, 0x00 },
+		{ 0x80, 0x80, 0x00 },
+	};
+	struct ec_encoding *c = ec_rs_create(2, 1);
+
+	ck_assert_ptr_nonnull(c);
+	for (size_t i = 0; i < sizeof(vectors) / sizeof(vectors[0]); i++) {
+		uint8_t in[2] = { vectors[i][0], vectors[i][1] };
+		uint8_t out = 0;
+		uint8_t *data[2] = { &in[0], &in[1] };
+		uint8_t *parity[1] = { &out };
+
+		ck_assert_int_eq(c->ec_encode(c, data, parity, 1), 0);
+		ck_assert_msg(out == vectors[i][2],
+			      "RS k=2,m=1 vector %zu: got 0x%02x, want 0x%02x",
+			      i, out, vectors[i][2]);
+	}
+	ec_encoding_destroy(c);
+}
+END_TEST
+
+START_TEST(test_draft_vector_k3m2)
+{
+	static const uint8_t vectors[][5] = {
+		{ 0x00, 0x00, 0x00, 0x00, 0x00 },
+		{ 0x01, 0x02, 0x03, 0x00, 0x09 },
+		{ 0x80, 0x00, 0x00, 0x80, 0x80 },
+		{ 0x00, 0x80, 0x00, 0x80, 0x1d },
+		{ 0x00, 0x00, 0x80, 0x80, 0x3a },
+		{ 0x37, 0x91, 0xac, 0x0a, 0x82 },
+	};
+	struct ec_encoding *c = ec_rs_create(3, 2);
+
+	ck_assert_ptr_nonnull(c);
+	for (size_t i = 0; i < sizeof(vectors) / sizeof(vectors[0]); i++) {
+		uint8_t in[3] = { vectors[i][0], vectors[i][1], vectors[i][2] };
+		uint8_t out[2] = { 0, 0 };
+		uint8_t *data[3] = { &in[0], &in[1], &in[2] };
+		uint8_t *parity[2] = { &out[0], &out[1] };
+
+		ck_assert_int_eq(c->ec_encode(c, data, parity, 1), 0);
+		ck_assert_msg(out[0] == vectors[i][3] &&
+			      out[1] == vectors[i][4],
+			      "RS k=3,m=2 vector %zu: got P=0x%02x Q=0x%02x, want P=0x%02x Q=0x%02x",
+			      i, out[0], out[1], vectors[i][3], vectors[i][4]);
+	}
+	ec_encoding_destroy(c);
+}
+END_TEST
+
 START_TEST(test_encode_decode_no_loss)
 {
 	int k = 4, m = 2;
@@ -356,6 +415,8 @@ Suite *rs_suite(void)
 	TCase *tc = tcase_create("rs");
 	tcase_add_test(tc, test_init_valid);
 	tcase_add_test(tc, test_init_invalid);
+	tcase_add_test(tc, test_draft_vector_k2m1);
+	tcase_add_test(tc, test_draft_vector_k3m2);
 	tcase_add_test(tc, test_encode_decode_no_loss);
 	tcase_add_test(tc, test_one_data_loss);
 	tcase_add_test(tc, test_one_parity_loss);
