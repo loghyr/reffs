@@ -310,6 +310,60 @@ static nfsstat4 chunk_lock_response_preflight(struct compound *compound,
 	return NFS4_OK;
 }
 
+/* Measure an enumeration page with its actual COMPOUND prefix and cookie.
+ * The entries have a fixed XDR width, so zeroed trial entries suffice. */
+static nfsstat4 chunk_escrow_enumerate_page_fits(struct compound *compound,
+						 uint32_t nentries, bool more)
+{
+	COMPOUND4res trial;
+	nfs_resop4 *slots;
+	escrow_enum_entry4 *entries = NULL;
+	char cookie[16] = { 0 };
+	uint32_t count;
+	u_long encoded_size;
+	CHUNK_ESCROW_ENUMERATE4resok *ok;
+
+	if (!compound->c_session)
+		return NFS4_OK;
+	if (!compound->c_res || !compound->c_res->resarray.resarray_val ||
+	    compound->c_curr_op >= compound->c_res->resarray.resarray_len)
+		return NFS4ERR_SERVERFAULT;
+	count = compound->c_curr_op + 1;
+	slots = calloc(count, sizeof(*slots));
+	if (!slots)
+		return NFS4ERR_DELAY;
+	if (nentries) {
+		entries = calloc(nentries, sizeof(*entries));
+		if (!entries) {
+			free(slots);
+			return NFS4ERR_DELAY;
+		}
+	}
+	memcpy(slots, compound->c_res->resarray.resarray_val,
+	       count * sizeof(*slots));
+	trial = *compound->c_res;
+	trial.status = NFS4_OK;
+	trial.resarray.resarray_len = count;
+	trial.resarray.resarray_val = slots;
+	memset(&slots[count - 1], 0, sizeof(*slots));
+	slots[count - 1].resop = OP_CHUNK_ESCROW_ENUMERATE;
+	ok = &slots[count - 1].nfs_resop4_u.opchunk_escrow_enumerate
+		      .CHUNK_ESCROW_ENUMERATE4res_u.ceer_resok4;
+	ok->ceer_eof = !more;
+	ok->ceer_cookie.ceer_cookie_len = more ? sizeof(cookie) : 0;
+	ok->ceer_cookie.ceer_cookie_val = more ? cookie : NULL;
+	ok->ceer_entries.ceer_entries_len = nentries;
+	ok->ceer_entries.ceer_entries_val = entries;
+	encoded_size = xdr_sizeof((xdrproc_t)xdr_COMPOUND4res, &trial);
+	free(entries);
+	free(slots);
+	if (!encoded_size)
+		return NFS4ERR_SERVERFAULT;
+	if (encoded_size > compound->c_session->ns_maxresponsesize)
+		return NFS4ERR_TOOSMALL;
+	return NFS4_OK;
+}
+
 /*
  * Reject client-supplied cg_client_id sentinels.  Per draft-haynes-
  * nfsv4-flexfiles-v2 sec-chunk_guard_none and sec-chunk_guard_mds,
@@ -3526,6 +3580,13 @@ uint32_t nfs4_op_chunk_escrow_enumerate(struct compound *compound)
 	if (args->ceea_maxcount == 0) {
 		CHUNK_ESCROW_ENUMERATE4resok *resok =
 			&res->CHUNK_ESCROW_ENUMERATE4res_u.ceer_resok4;
+		nfsstat4 size_err = chunk_escrow_enumerate_page_fits(
+			compound, 0, false);
+
+		if (size_err != NFS4_OK) {
+			*status = size_err;
+			return 0;
+		}
 
 		resok->ceer_eof = true;
 		resok->ceer_cookie.ceer_cookie_len = 0;
@@ -3603,15 +3664,51 @@ uint32_t nfs4_op_chunk_escrow_enumerate(struct compound *compound)
 		return 0;
 	}
 
-	uint32_t nentries = 0;
+	/* One extra match tells us whether the last permitted entry needs a
+	 * continuation cookie.  Keep the scan bounded by maxcount + 1. */
+	uint32_t available = 0;
 	for (uint32_t i = (uint32_t)cookie.position; i < cs->cs_nescrows; i++) {
 		const struct chunk_escrow_range *range = &cs->cs_escrows[i];
 
 		if (range->cer_offset >= args->ceea_offset &&
 		    range->cer_offset + range->cer_count <= scope_end)
-			nentries++;
-		if (nentries == args->ceea_maxcount)
+			available++;
+		if (available > args->ceea_maxcount)
 			break;
+	}
+	uint32_t nentries = available < args->ceea_maxcount ?
+		available : args->ceea_maxcount;
+	nfsstat4 size_err = chunk_escrow_enumerate_page_fits(
+		compound, nentries, available > nentries);
+	if (size_err == NFS4ERR_TOOSMALL && nentries) {
+		uint32_t low = 1, high = nentries - 1, best = 0;
+
+		/* Every shorter page has a continuation cookie.  Its fixed-size
+		 * entries make the encoded size monotonic in this interval. */
+		while (low <= high) {
+			uint32_t mid = low + (high - low) / 2;
+			nfsstat4 trial = chunk_escrow_enumerate_page_fits(
+				compound, mid, true);
+
+			if (trial == NFS4_OK) {
+				best = mid;
+				low = mid + 1;
+			} else if (trial == NFS4ERR_TOOSMALL) {
+				high = mid - 1;
+			} else {
+				size_err = trial;
+				break;
+			}
+		}
+		if (best && size_err == NFS4ERR_TOOSMALL) {
+			nentries = best;
+			size_err = NFS4_OK;
+		}
+	}
+	if (size_err != NFS4_OK) {
+		pthread_mutex_unlock(&compound->c_inode->i_attr_mutex);
+		*status = size_err;
+		return 0;
 	}
 
 	CHUNK_ESCROW_ENUMERATE4resok *resok =
