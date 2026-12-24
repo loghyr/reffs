@@ -131,3 +131,18 @@ matrix and the authorization/custody contract pass.
 
 No timings, byte budgets, disk measurements, or successful recovery
 executions are inferred by this design.
+
+## Later narrow source checkpoints
+
+After this source-pinned design was written, the host implementation gained
+a checked metadata load that refuses a present invalid file on cold read,
+write, and zero-size SETATTR
+([result](ffv2-chunk-cold-open-refusal-result-20261224.md)). Metadata
+publication now syncs the containing directories before reporting success
+([result](ffv2-chunk-meta-dir-sync-result-20261224.md)); the separate MDS
+epoch rename also syncs its directory
+([result](ffv2-chunk-epoch-dir-sync-result-20261224.md)). These patches
+close the named local API and directory-sync gaps, but leave the proposed
+versioned payload/manifest format, retained predecessors, checksum migration,
+and atomic multi-object publication unimplemented. The original observations
+above describe their stated source baseline.
