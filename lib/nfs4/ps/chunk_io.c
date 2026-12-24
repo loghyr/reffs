@@ -139,7 +139,7 @@ int ds_chunk_write(struct mds_session *ds, const uint8_t *fh, uint32_t fh_len,
 	CHUNK_WRITE4args *cwa = &slot->nfs_argop4_u.opchunk_write;
 
 	/*
-	 * Use the real layout stateid for tight coupling (TRUST_STATEID),
+	 * Use the selected data stateid for tight coupling (TRUST_STATEID),
 	 * or the anonymous stateid for the traditional unauthenticated path.
 	 */
 	if (stateid)
@@ -477,7 +477,8 @@ out:
 int ds_chunk_read(struct mds_session *ds, const uint8_t *fh, uint32_t fh_len,
 		  uint64_t block_offset, uint32_t count, uint8_t *out_data,
 		  uint32_t chunk_size, uint32_t checksum_algorithm,
-		  uint32_t *nread, const stateid4 *stateid,
+		  uint32_t expected_bytes, uint32_t *nread,
+		  const stateid4 *stateid,
 		  chunk_owner4 *out_owners, chunk_guard4 *out_guards)
 {
 	struct mds_compound mc;
@@ -485,6 +486,10 @@ int ds_chunk_read(struct mds_session *ds, const uint8_t *fh, uint32_t fh_len,
 	int ret;
 
 	*nread = 0;
+	if (!expected_bytes || !chunk_size || !count ||
+	    expected_bytes > (uint64_t)count * chunk_size ||
+	    expected_bytes <= (uint64_t)(count - 1) * chunk_size)
+		return -EINVAL;
 
 	ret = mds_compound_init(&mc, 3, "chunk_read");
 	if (ret)
@@ -511,7 +516,7 @@ int ds_chunk_read(struct mds_session *ds, const uint8_t *fh, uint32_t fh_len,
 	CHUNK_READ4args *cra = &slot->nfs_argop4_u.opchunk_read;
 
 	/*
-	 * Use the real layout stateid for tight coupling, anonymous otherwise.
+	 * Use the selected data stateid for tight coupling, anonymous otherwise.
 	 */
 	if (stateid)
 		memcpy(&cra->cra_stateid, stateid, sizeof(stateid4));
@@ -572,6 +577,8 @@ int ds_chunk_read(struct mds_session *ds, const uint8_t *fh, uint32_t fh_len,
 	for (uint32_t i = 0; i < got; i++) {
 		read_chunk4 *rc = &resok->crr_chunks.crr_chunks_val[i];
 		uint32_t copy = rc->cr_chunk.cr_chunk_len;
+		uint32_t required = i + 1 == count ?
+			expected_bytes - i * chunk_size : chunk_size;
 
 		/* A per-chunk failure is not a usable erasure-code shard. */
 		if (rc->cr_status != NFS4_OK &&
@@ -582,6 +589,10 @@ int ds_chunk_read(struct mds_session *ds, const uint8_t *fh, uint32_t fh_len,
 		}
 		if (copy > chunk_size || copy != rc->cr_effective_len ||
 		    (copy && !rc->cr_chunk.cr_chunk_val)) {
+			ret = -EIO;
+			goto out;
+		}
+		if (copy != required) {
 			ret = -EIO;
 			goto out;
 		}

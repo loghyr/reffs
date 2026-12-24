@@ -119,6 +119,7 @@ int ec_chunk_write(struct ec_context *ctx, int mirror_idx,
  */
 int ec_chunk_read(struct ec_context *ctx, int mirror_idx, uint64_t block_offset,
 		  uint32_t nblk, uint8_t *shard, uint32_t rd_chunk_sz,
+		  uint32_t expected_bytes,
 		  uint32_t *nread, chunk_owner4 *out_owners,
 		  chunk_guard4 *out_guards);
 

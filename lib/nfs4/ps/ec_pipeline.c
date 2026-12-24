@@ -456,10 +456,17 @@ int ec_chunk_write(struct ec_context *ctx, int mirror_idx,
  */
 int ec_chunk_read(struct ec_context *ctx, int mirror_idx, uint64_t block_offset,
 		  uint32_t nblk, uint8_t *shard, uint32_t rd_chunk_sz,
+		  uint32_t expected_bytes,
 		  uint32_t *nread, chunk_owner4 *out_owners,
 		  chunk_guard4 *out_guards)
 {
 	struct ec_mirror *em = &ctx->ctx_layout.el_mirrors[mirror_idx];
+
+	*nread = 0;
+	if (!rd_chunk_sz || !expected_bytes ||
+	    nblk != ((uint64_t)expected_bytes + rd_chunk_sz - 1) /
+		    rd_chunk_sz)
+		return -EINVAL;
 	const stateid4 *stid =
 		em->em_tight_coupled ?
 		(ctx->ctx_layout.el_layout_type == LAYOUT4_FLEX_FILES_V2 ?
@@ -473,20 +480,26 @@ int ec_chunk_read(struct ec_context *ctx, int mirror_idx, uint64_t block_offset,
 
 	/*
 	 * Phase 5 short-circuit.  Mirrors the write-side hook:
-	 * byte_offset = block_offset * rd_chunk_sz, request `nblk *
-	 * rd_chunk_sz` bytes.  The helper sets *nread to whatever the
-	 * local data block returned (zero for a sparse / missing
-	 * region, matching the RPC path's behaviour).
+	 * byte_offset = block_offset * rd_chunk_sz. Request only the
+	 * expected projection bytes, then convert the local byte count
+	 * to the CHUNK count contract used by every EC caller.
 	 */
 	if (em->em_local && ctx->ctx_pls && ctx->ctx_pls->pls_sc_read_fn) {
 		uint64_t byte_off = block_offset * (uint64_t)rd_chunk_sz;
-		size_t buf_len = (size_t)nblk * (size_t)rd_chunk_sz;
+		uint32_t bytes_read = 0;
+		int ret;
 
 		ps_listener_record_shortcircuit(ctx->ctx_pls);
-		return ctx->ctx_pls->pls_sc_read_fn(em->em_fh, em->em_fh_len,
-						    byte_off, buf_len, shard,
-						    nread, em->em_uid,
-						    em->em_gid, stid);
+		ret = ctx->ctx_pls->pls_sc_read_fn(em->em_fh, em->em_fh_len,
+						  byte_off, expected_bytes,
+						  shard, &bytes_read, em->em_uid,
+						  em->em_gid, stid);
+		if (ret)
+			return ret;
+		if (bytes_read != expected_bytes)
+			return -EIO;
+		*nread = nblk;
+		return 0;
 	}
 
 	/*
@@ -509,7 +522,8 @@ int ec_chunk_read(struct ec_context *ctx, int mirror_idx, uint64_t block_offset,
 		ret = ds_chunk_read(ctx->ctx_ds_sess[mirror_idx], em->em_fh,
 				    em->em_fh_len, block_offset, nblk, shard,
 				    rd_chunk_sz, em->em_checksum_algorithm,
-				    nread, stid, out_owners, out_guards);
+				    expected_bytes, nread, stid,
+				    out_owners, out_guards);
 		if (ret != -ESTALE && ret != -EAGAIN)
 			return ret;
 
@@ -1979,7 +1993,7 @@ retry_stripe_read: {
 			ret = ec_chunk_read(
 				&ctx, i,
 				stripe_no * DIV_CEIL(ds_stride, rd_chunk_sz),
-				nblk, shards[i], rd_chunk_sz, &nread,
+				nblk, shards[i], rd_chunk_sz, rsz, &nread,
 				capture_arg,
 				capture_arg ? &guard_capture : NULL);
 			present[i] = (ret == 0 && nread == nblk);
@@ -2272,7 +2286,8 @@ retry_stripe_read:
 					&ctx, i,
 					(uint64_t)s * DIV_CEIL(ds_stride,
 							       rd_chunk_sz),
-					nblk, shards[i], rd_chunk_sz, &nread,
+					nblk, shards[i], rd_chunk_sz, rsz,
+					&nread,
 					NULL, NULL);
 				present[i] = (ret == 0 && nread == nblk);
 				ec_log("ec_read: stripe %zu shard[%d] CHUNK_READ rsz=%u nblk=%u rd_chunk_sz=%u ret=%d nread=%u present=%d\n",
@@ -2892,7 +2907,7 @@ int ec_repair_encoding(struct mds_session *ms, const char *path, int k, int m,
 			ret = ec_chunk_read(&ctx, i,
 					    (uint64_t)s * DIV_CEIL(ds_stride,
 								   rd_chunk_sz),
-					    nblk, shards[i], rd_chunk_sz,
+					    nblk, shards[i], rd_chunk_sz, rsz,
 					    &nread, NULL, NULL);
 			present[i] = (ret == 0 && nread == nblk);
 			if (ret == FFV2_ERR_PAYLOAD_LOST)

@@ -204,7 +204,8 @@ int __wrap_ds_chunk_read(struct mds_session *ds, const uint8_t *fh
 			 __attribute__((unused)), uint64_t block_offset
 			 __attribute__((unused)), uint32_t count, uint8_t *out_data,
 			 uint32_t chunk_size, uint32_t checksum_algorithm
-			 __attribute__((unused)), uint32_t *nread,
+			 __attribute__((unused)), uint32_t expected_bytes,
+			 uint32_t *nread,
 			 const stateid4 *stateid,
 			 chunk_owner4 *out_owners __attribute__((unused)),
 			 chunk_guard4 *out_guards __attribute__((unused)))
@@ -214,6 +215,7 @@ int __wrap_ds_chunk_read(struct mds_session *ds, const uint8_t *fh
 	ck_assert_ptr_nonnull(tag);
 	ck_assert_int_eq(sscanf(tag + 1, "ds%u-", &index), 1);
 	ck_assert_uint_lt(index, TEST_N);
+	ck_assert_uint_eq(expected_bytes, 4096);
 	if (g_variant == LAYOUT_TIGHT_TOKEN) {
 		ck_assert_ptr_nonnull(stateid);
 		ck_assert_uint_eq(stateid->seqid, 0x100 + index);
