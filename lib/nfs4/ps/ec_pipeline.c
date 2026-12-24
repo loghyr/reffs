@@ -111,6 +111,27 @@ int ec_checked_block_plan(size_t stripe_count, size_t ds_stride,
 	return 0;
 }
 
+int ec_checked_block_base(uint64_t stripe_no, size_t ds_stride,
+			  uint32_t chunk_size, uint32_t *blocks_per_stripe,
+			  uint64_t *base_block, uint32_t *owner_id)
+{
+	uint32_t per_stripe, one_stripe_total;
+	int ret;
+
+	if (!blocks_per_stripe || !base_block || !owner_id)
+		return -EINVAL;
+	ret = ec_checked_block_plan(1, ds_stride, chunk_size,
+				    &per_stripe, &one_stripe_total);
+	if (ret)
+		return ret;
+	if (stripe_no > UINT32_MAX / per_stripe)
+		return -EOVERFLOW;
+	*blocks_per_stripe = per_stripe;
+	*base_block = stripe_no * per_stripe;
+	*owner_id = (uint32_t)*base_block;
+	return 0;
+}
+
 /* ------------------------------------------------------------------ */
 /* Resolve all mirrors to DS connections                                */
 /* ------------------------------------------------------------------ */
@@ -1584,6 +1605,8 @@ int ec_write_stripe_with_file(struct mds_session *ms, struct mds_file *mf,
 	uint8_t **enc_data = NULL;
 	bool nonsys;
 	uint32_t chunk_sz;
+	uint32_t blocks_per_stripe = 0, owner_id = 0;
+	uint64_t base_block = 0;
 	size_t ds_stride;
 	int outer_retry = 0;
 	int ret;
@@ -1709,6 +1732,13 @@ int ec_write_stripe_with_file(struct mds_session *ms, struct mds_file *mf,
 		if (sz > ds_stride)
 			ds_stride = sz;
 	}
+	if (ctx.ctx_ds_sess) {
+		ret = ec_checked_block_base(stripe_no, ds_stride, chunk_sz,
+					    &blocks_per_stripe, &base_block,
+					    &owner_id);
+		if (ret)
+			goto out_shards;
+	}
 
 retry_stripe:
 	/* Point data shards into stripe_bytes (the encode call only
@@ -1754,10 +1784,9 @@ retry_stripe:
 		if (ctx.ctx_ds_sess) {
 			ret = ec_chunk_write(
 				&ctx, i,
-				stripe_no * DIV_CEIL(ds_stride, chunk_sz),
+				base_block,
 				chunk_sz, src, wsz, ctx.ctx_cohort_id,
-				(uint32_t)(stripe_no *
-					   DIV_CEIL(ds_stride, chunk_sz)),
+				owner_id,
 				guard);
 		} else {
 			ret = ds_write(&ctx.ctx_conns[i], em->em_fh,
@@ -1805,11 +1834,9 @@ retry_stripe:
 		if (ctx.ctx_ds_sess) {
 			ret = ec_chunk_write(
 				&ctx, k + i,
-				stripe_no * DIV_CEIL(ds_stride, chunk_sz),
+				base_block,
 				chunk_sz, parity_shards[i], wsz,
-				ctx.ctx_cohort_id,
-				(uint32_t)(stripe_no *
-					   DIV_CEIL(ds_stride, chunk_sz)),
+				ctx.ctx_cohort_id, owner_id,
 				NULL);
 		} else {
 			ret = ds_write(&ctx.ctx_conns[k + i], em->em_fh,
@@ -1849,9 +1876,6 @@ retry_stripe:
 	 * that chunk_store_transition skips.
 	 */
 	if (ctx.ctx_ds_sess) {
-		uint32_t blocks_per_stripe =
-			(uint32_t)DIV_CEIL(ds_stride, chunk_sz);
-		uint64_t base_block = stripe_no * (uint64_t)blocks_per_stripe;
 		uint8_t first_verf[8];
 		bool captured_verf = false;
 
@@ -1863,7 +1887,7 @@ retry_stripe:
 						blocks_per_stripe,
 						ctx.ctx_cohort_id,
 						em->em_client_id,
-						(uint32_t)base_block);
+					owner_id);
 		}
 		for (int i = 0; i < k + m && ret == 0; i++) {
 			struct ec_mirror *em = &ctx.ctx_layout.el_mirrors[i];
@@ -1883,7 +1907,7 @@ retry_stripe:
 				ctx.ctx_ds_sess[i], em->em_fh, em->em_fh_len,
 				base_block, blocks_per_stripe,
 				ctx.ctx_cohort_id, em->em_client_id,
-				(uint32_t)base_block,
+				owner_id,
 				captured_verf ? NULL : first_verf);
 			if (ret == 0 && !captured_verf)
 				captured_verf = true;
@@ -2622,6 +2646,27 @@ int ec_write_encoding_range(struct mds_session *ms, const char *path,
 		goto out_layout;
 	}
 	ctx_built = true;
+	if (ctx.ctx_ds_sess) {
+		size_t ds_stride = shard_size;
+		uint32_t chunk_sz = ctx.ctx_layout.el_chunk_size;
+		uint32_t blocks_per_stripe, owner_id;
+		uint64_t base_block;
+
+		if (!chunk_sz)
+			chunk_sz = (uint32_t)shard_size;
+		for (int i = 0; i < k + m; i++) {
+			size_t sz = shard_write_size(ctx.ctx_encoding, i,
+						     shard_size);
+
+			if (sz > ds_stride)
+				ds_stride = sz;
+		}
+		ret = ec_checked_block_base(last_stripe, ds_stride, chunk_sz,
+					    &blocks_per_stripe, &base_block,
+					    &owner_id);
+		if (ret)
+			goto out_disconnect;
+	}
 
 	/*
 	 * Per-stripe RMW with CAS-guard retry.

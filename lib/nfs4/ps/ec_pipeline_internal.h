@@ -104,6 +104,11 @@ int ec_checked_block_plan(size_t stripe_count, size_t ds_stride,
 			  uint32_t chunk_size, uint32_t *blocks_per_stripe,
 			  uint32_t *total_blocks);
 
+/* Checked v2 stripe base and its uint32_t owner ID. */
+int ec_checked_block_base(uint64_t stripe_no, size_t ds_stride,
+			  uint32_t chunk_size, uint32_t *blocks_per_stripe,
+			  uint64_t *base_block, uint32_t *owner_id);
+
 /* Byte overlap for a validated stripe and request range. */
 void ec_range_stripe_overlap(uint64_t stripe_no, size_t stripe_data,
 			  uint64_t offset, size_t length,
