@@ -135,16 +135,16 @@ static nfsstat4 chunk_write_response_preflight(struct compound *compound,
 		ok->cwr_count = nchunks;
 		ok->cwr_block_status.cwr_block_status_len = nchunks;
 		ok->cwr_block_status.cwr_block_status_val =
-			calloc(nchunks, sizeof(nfsstat4));
+			nchunks ? calloc(nchunks, sizeof(nfsstat4)) : NULL;
 		ok->cwr_block_activated.cwr_block_activated_len = nchunks;
 		ok->cwr_block_activated.cwr_block_activated_val =
-			calloc(nchunks, sizeof(bool_t));
+			nchunks ? calloc(nchunks, sizeof(bool_t)) : NULL;
 		ok->cwr_owners.cwr_owners_len = nchunks;
 		ok->cwr_owners.cwr_owners_val =
-			calloc(nchunks, sizeof(chunk_owner4));
-		if (!ok->cwr_block_status.cwr_block_status_val ||
+			nchunks ? calloc(nchunks, sizeof(chunk_owner4)) : NULL;
+		if (nchunks && (!ok->cwr_block_status.cwr_block_status_val ||
 		    !ok->cwr_block_activated.cwr_block_activated_val ||
-		    !ok->cwr_owners.cwr_owners_val) {
+		    !ok->cwr_owners.cwr_owners_val)) {
 			free(ok->cwr_block_status.cwr_block_status_val);
 			free(ok->cwr_block_activated.cwr_block_activated_val);
 			free(ok->cwr_owners.cwr_owners_val);
@@ -598,7 +598,8 @@ chunk_write_validate_payload(struct compound *compound, uint32_t chunk_size,
 			     const char *chunks_data, uint32_t chunks_len,
 			     uint32_t co_client_id, const checksum4 *checksums,
 			     uint32_t nchecksums, const char *op_log_tag,
-			     uint32_t *out_wire_algo, uint32_t *out_nchunks)
+			     bool allow_empty, uint32_t *out_wire_algo,
+			     uint32_t *out_nchunks)
 {
 	*out_wire_algo = 0;
 	*out_nchunks = 0;
@@ -612,7 +613,7 @@ chunk_write_validate_payload(struct compound *compound, uint32_t chunk_size,
 	if (chunk_op_on_non_chunked(compound))
 		return NFS4ERR_NOTSUPP;
 
-	if (chunk_size == 0 || chunks_len == 0 ||
+	if (chunk_size == 0 || (chunks_len == 0 && !allow_empty) ||
 	    chunks_len > CHUNK_MAX_PAYLOAD_BYTES ||
 	    nchecksums > CHUNK_MAX_CHECKSUMS_PER_OP)
 		return NFS4ERR_INVAL;
@@ -630,7 +631,8 @@ chunk_write_validate_payload(struct compound *compound, uint32_t chunk_size,
 	uint32_t nchunks = total_data / chunk_size +
 		(total_data % chunk_size != 0);
 
-	if (nchunks == 0 || nchunks > CHUNK_MAX_CHUNKS_PER_OP)
+	if ((nchunks == 0 && !allow_empty) ||
+	    nchunks > CHUNK_MAX_CHUNKS_PER_OP)
 		return NFS4ERR_INVAL;
 
 	if (nchecksums > 0 && nchecksums != nchunks)
@@ -703,7 +705,7 @@ chunk_write_validate_payload(struct compound *compound, uint32_t chunk_size,
 static nfsstat4 chunk_validate_co_ids(const uint32_t *co_ids, uint32_t nco_ids,
 				      uint32_t nchunks)
 {
-	if (nco_ids != nchunks || !co_ids)
+	if (nco_ids != nchunks || (nchunks && !co_ids))
 		return NFS4ERR_INVAL;
 
 	for (uint32_t i = 0; i < nco_ids; i++) {
@@ -849,7 +851,7 @@ uint32_t nfs4_op_chunk_write(struct compound *compound)
 		compound, args->cwa_chunk_size, args->cwa_chunks.cwa_chunks_val,
 		args->cwa_chunks.cwa_chunks_len, args->cwa_client_id,
 		args->cwa_checksums.cwa_checksums_val,
-		args->cwa_checksums.cwa_checksums_len, "CHUNK_WRITE",
+		args->cwa_checksums.cwa_checksums_len, "CHUNK_WRITE", true,
 		&wire_algo, &nchunks);
 
 	if (vs != NFS4_OK) {
@@ -863,13 +865,15 @@ uint32_t nfs4_op_chunk_write(struct compound *compound)
 		*status = vs;
 		return 0;
 	}
-	vs = chunk_write_validate_extent(args->cwa_offset,
-					 args->cwa_chunk_size,
-					 args->cwa_chunks.cwa_chunks_len,
-					 nchunks, &new_end);
-	if (vs != NFS4_OK) {
-		*status = vs;
-		return 0;
+	if (nchunks) {
+		vs = chunk_write_validate_extent(args->cwa_offset,
+						 args->cwa_chunk_size,
+						 args->cwa_chunks.cwa_chunks_len,
+						 nchunks, &new_end);
+		if (vs != NFS4_OK) {
+			*status = vs;
+			return 0;
+		}
 	}
 
 	uint32_t chunk_size = args->cwa_chunk_size;
@@ -892,6 +896,15 @@ uint32_t nfs4_op_chunk_write(struct compound *compound)
 	vs = chunk_write_response_preflight(compound, nchunks, false);
 	if (vs != NFS4_OK) {
 		*status = vs;
+		return 0;
+	}
+	if (!nchunks) {
+		/* A zero-byte WRITE is authenticated but changes no store state. */
+		memset(resok, 0, sizeof(*resok));
+		resok->cwr_count = 0;
+		resok->cwr_committed = FILE_SYNC4;
+		chunk_write_verf(compound->c_server_state, resok->cwr_writeverf);
+		*status = NFS4_OK;
 		return 0;
 	}
 
@@ -3047,7 +3060,7 @@ uint32_t nfs4_op_chunk_write_repair(struct compound *compound)
 		args->cwra_chunks.cwra_chunks_val,
 		args->cwra_chunks.cwra_chunks_len, args->cwra_client_id,
 		args->cwra_checksums.cwra_checksums_val,
-		args->cwra_checksums.cwra_checksums_len, "CHUNK_WRITE_REPAIR",
+		args->cwra_checksums.cwra_checksums_len, "CHUNK_WRITE_REPAIR", false,
 		&wire_algo, &nchunks);
 
 	if (vs != NFS4_OK) {
