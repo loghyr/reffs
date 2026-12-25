@@ -1,0 +1,161 @@
+{
+  "spec_commit": "e597788be5336d9e013981427cf61ff0fec32e61",
+  "vectors": [
+    {
+      "name": "write-unchecked-crc32",
+      "context": "WRITE",
+      "algorithm": "CRC32",
+      "owner": [
+        72623859790382856,
+        9,
+        10
+      ],
+      "payload_id": 11,
+      "prior_guard": null,
+      "current_guard": null,
+      "payload_hex": "aabbcc",
+      "effective_len": 3,
+      "header_len": 40,
+      "canonical_input_hex": "000000000102030405060708000000090000000a0000000b00000003000000010000000400000000aabbcc",
+      "digest_hex": "a9e4f7bc"
+    },
+    {
+      "name": "write-checked-sha512",
+      "context": "WRITE",
+      "algorithm": "SHA512",
+      "owner": [
+        72623859790382856,
+        9,
+        10
+      ],
+      "payload_id": 11,
+      "prior_guard": [
+        287454020,
+        1432778632
+      ],
+      "current_guard": null,
+      "payload_hex": "aabbcc",
+      "effective_len": 3,
+      "header_len": 108,
+      "canonical_input_hex": "0000000111223344556677880102030405060708000000090000000a0000000b00000003000000050000004000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000aabbcc",
+      "digest_hex": "f7e9d0a72d1a2dae68704636e377dd1226d00442f6d4073a19d7b00ea0c578582d91ec3b1cdda8d40807f68b53fc31cc1beb4bf006ef8956565fa14aa83c895f"
+    },
+    {
+      "name": "repair-unchecked-crc32c",
+      "context": "REPAIR",
+      "algorithm": "CRC32C",
+      "owner": [
+        72623859790382856,
+        9,
+        10
+      ],
+      "payload_id": 11,
+      "prior_guard": null,
+      "current_guard": null,
+      "payload_hex": "aabbcc",
+      "effective_len": 3,
+      "header_len": 40,
+      "canonical_input_hex": "000000000102030405060708000000090000000a0000000b00000003000000020000000400000000aabbcc",
+      "digest_hex": "15f65c57"
+    },
+    {
+      "name": "write-unchecked-fletcher4",
+      "context": "WRITE",
+      "algorithm": "FLETCHER4",
+      "owner": [
+        72623859790382856,
+        9,
+        10
+      ],
+      "payload_id": 11,
+      "prior_guard": null,
+      "current_guard": null,
+      "payload_hex": "aabbcc",
+      "effective_len": 3,
+      "header_len": 68,
+      "canonical_input_hex": "000000000102030405060708000000090000000a0000000b0000000300000003000000200000000000000000000000000000000000000000000000000000000000000000aabbcc",
+      "digest_hex": "0000000050d6c3b000000003ec703e0b0000001b755420eb0000008d39928163"
+    },
+    {
+      "name": "stored-generation-sha256",
+      "context": "STORED",
+      "algorithm": "SHA256",
+      "owner": [
+        72623859790382856,
+        9,
+        10
+      ],
+      "payload_id": 11,
+      "prior_guard": null,
+      "current_guard": [
+        2578103244,
+        3723427584
+      ],
+      "payload_hex": "aabbcc",
+      "effective_len": 3,
+      "header_len": 72,
+      "canonical_input_hex": "99aabbccddeeff000102030405060708000000090000000a0000000b0000000300000004000000200000000000000000000000000000000000000000000000000000000000000000aabbcc",
+      "digest_hex": "bc1548c53744cd537702d9f7925fb93542b98619284f3b07164f38ca889da7f5"
+    },
+    {
+      "name": "read-response-crc32",
+      "context": "RESPONSE",
+      "algorithm": "CRC32",
+      "owner": [
+        72623859790382856,
+        9,
+        10
+      ],
+      "payload_id": 11,
+      "prior_guard": null,
+      "current_guard": [
+        2578103245,
+        3723427584
+      ],
+      "payload_hex": "aabbcc",
+      "effective_len": 3,
+      "header_len": 44,
+      "canonical_input_hex": "99aabbcdddeeff000102030405060708000000090000000a0000000b00000003000000010000000400000000aabbcc",
+      "digest_hex": "a16ea731"
+    },
+    {
+      "name": "synthetic-noent-crc32",
+      "context": "NOENT",
+      "algorithm": "CRC32",
+      "owner": [
+        0,
+        0,
+        0
+      ],
+      "payload_id": 0,
+      "prior_guard": null,
+      "current_guard": [
+        0,
+        0
+      ],
+      "payload_hex": "000000",
+      "effective_len": 3,
+      "header_len": 44,
+      "canonical_input_hex": "0000000000000000000000000000000000000000000000000000000000000003000000010000000400000000000000",
+      "digest_hex": "d3fe5d12"
+    },
+    {
+      "name": "write-unchecked-none",
+      "context": "WRITE",
+      "algorithm": "NONE",
+      "owner": [
+        72623859790382856,
+        9,
+        10
+      ],
+      "payload_id": 11,
+      "prior_guard": null,
+      "current_guard": null,
+      "payload_hex": "aabbcc",
+      "effective_len": 3,
+      "header_len": 36,
+      "canonical_input_hex": "000000000102030405060708000000090000000a0000000b000000030000000000000000aabbcc",
+      "digest_hex": ""
+    }
+  ]
+}
