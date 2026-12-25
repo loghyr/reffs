@@ -160,7 +160,7 @@ static nfsstat4 chunk_write_response_preflight(struct compound *compound,
 	if (encoded_size == 0)
 		return NFS4ERR_SERVERFAULT;
 	if (encoded_size > compound->c_session->ns_maxresponsesize)
-		return NFS4ERR_TOOSMALL;
+		return NFS4ERR_REP_TOO_BIG;
 	return NFS4_OK;
 }
 
@@ -226,7 +226,7 @@ static nfsstat4 chunk_lifecycle_response_preflight(struct compound *compound,
 	if (encoded_size == 0)
 		return NFS4ERR_SERVERFAULT;
 	if (encoded_size > compound->c_session->ns_maxresponsesize)
-		return NFS4ERR_TOOSMALL;
+		return NFS4ERR_REP_TOO_BIG;
 	return NFS4_OK;
 }
 
@@ -266,7 +266,7 @@ static nfsstat4 chunk_repair_status_response_preflight(
 	if (encoded_size == 0)
 		return NFS4ERR_SERVERFAULT;
 	if (encoded_size > compound->c_session->ns_maxresponsesize)
-		return NFS4ERR_TOOSMALL;
+		return NFS4ERR_REP_TOO_BIG;
 	return NFS4_OK;
 }
 
@@ -306,7 +306,7 @@ static nfsstat4 chunk_lock_response_preflight(struct compound *compound,
 	if (encoded_size == 0)
 		return NFS4ERR_SERVERFAULT;
 	if (encoded_size > compound->c_session->ns_maxresponsesize)
-		return NFS4ERR_TOOSMALL;
+		return NFS4ERR_REP_TOO_BIG;
 	return NFS4_OK;
 }
 
@@ -360,7 +360,7 @@ static nfsstat4 chunk_escrow_enumerate_page_fits(struct compound *compound,
 	if (!encoded_size)
 		return NFS4ERR_SERVERFAULT;
 	if (encoded_size > compound->c_session->ns_maxresponsesize)
-		return NFS4ERR_TOOSMALL;
+		return NFS4ERR_REP_TOO_BIG;
 	return NFS4_OK;
 }
 
@@ -3701,7 +3701,7 @@ uint32_t nfs4_op_chunk_escrow_enumerate(struct compound *compound)
 		available : args->ceea_maxcount;
 	nfsstat4 size_err = chunk_escrow_enumerate_page_fits(
 		compound, nentries, available > nentries);
-	if (size_err == NFS4ERR_TOOSMALL && nentries) {
+	if (size_err == NFS4ERR_REP_TOO_BIG && nentries) {
 		uint32_t low = 1, high = nentries - 1, best = 0;
 
 		/* Every shorter page has a continuation cookie.  Its fixed-size
@@ -3714,14 +3714,14 @@ uint32_t nfs4_op_chunk_escrow_enumerate(struct compound *compound)
 			if (trial == NFS4_OK) {
 				best = mid;
 				low = mid + 1;
-			} else if (trial == NFS4ERR_TOOSMALL) {
+			} else if (trial == NFS4ERR_REP_TOO_BIG) {
 				high = mid - 1;
 			} else {
 				size_err = trial;
 				break;
 			}
 		}
-		if (best && size_err == NFS4ERR_TOOSMALL) {
+		if (best && size_err == NFS4ERR_REP_TOO_BIG) {
 			nentries = best;
 			size_err = NFS4_OK;
 		}

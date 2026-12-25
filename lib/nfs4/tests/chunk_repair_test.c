@@ -1016,7 +1016,7 @@ START_TEST(test_repair_preflights_encoded_response)
 	nfs4_op_chunk_write_repair(cm->compound);
 	res = &cm->compound->c_res->resarray.resarray_val[0]
 			.nfs_resop4_u.opchunk_write_repair;
-	ck_assert_int_eq(res->cwrr_status, NFS4ERR_TOOSMALL);
+	ck_assert_int_eq(res->cwrr_status, NFS4ERR_REP_TOO_BIG);
 	ck_assert_ptr_null(g_inode->i_chunk_store);
 	ck_assert_ptr_null(g_inode->i_db);
 	ck_assert_int_eq(g_inode->i_size, 0);
@@ -1043,7 +1043,7 @@ START_TEST(test_repair_preflights_encoded_response)
 	nfs4_op_chunk_write_repair(cm->compound);
 	res = &cm->compound->c_res->resarray.resarray_val[0]
 			.nfs_resop4_u.opchunk_write_repair;
-	ck_assert_int_eq(res->cwrr_status, NFS4ERR_TOOSMALL);
+	ck_assert_int_eq(res->cwrr_status, NFS4ERR_REP_TOO_BIG);
 	ck_assert_int_eq(g_inode->i_size, CHUNK_SZ);
 	ck_assert_ptr_null(chunk_store_lookup(g_inode->i_chunk_store, 1));
 	free_repair_args(cm);
@@ -1609,7 +1609,7 @@ START_TEST(test_repaired_clears_single_mirror)
 	CHUNK_REPAIRED4res *res = &cm->compound->c_res->resarray.resarray_val[0]
 					   .nfs_resop4_u.opchunk_repair;
 
-	ck_assert_int_eq(res->cpr_status, NFS4ERR_TOOSMALL);
+	ck_assert_int_eq(res->cpr_status, NFS4ERR_REP_TOO_BIG);
 	ck_assert_uint_eq(
 		g_inode->i_layout_segments->lss_segs[0].ls_files[1].ldf_flags &
 			FFV2_DS_FLAGS_REPAIR,
@@ -1776,7 +1776,7 @@ START_TEST(test_repaired_clears_quarantined_committed_chunk)
 	CHUNK_REPAIRED4res *res = &cm->compound->c_res->resarray.resarray_val[0]
 					   .nfs_resop4_u.opchunk_repair;
 
-	ck_assert_int_eq(res->cpr_status, NFS4ERR_TOOSMALL);
+	ck_assert_int_eq(res->cpr_status, NFS4ERR_REP_TOO_BIG);
 	ck_assert_uint_eq(
 		chunk_store_lookup(g_inode->i_chunk_store, 0)->cb_flags &
 			CHUNK_BLOCK_ERROR,

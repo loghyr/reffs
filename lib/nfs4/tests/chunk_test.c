@@ -461,7 +461,7 @@ START_TEST(test_chunk_write_preflight_counts_prior_result)
 	ck_assert_uint_ge(session.ns_maxresponsesize, single_size);
 	nfs4_op_chunk_write(cm->compound);
 	ck_assert_int_eq(slots[1].nfs_resop4_u.opchunk_write.cwr_status,
-			 NFS4ERR_TOOSMALL);
+			 NFS4ERR_REP_TOO_BIG);
 	ck_assert_ptr_null(chunk_store_lookup(g_inode->i_chunk_store, 1));
 
 	cm_reset_slot(cm, 1);
@@ -512,7 +512,7 @@ START_TEST(test_chunk_write_preflight_counts_prior_result)
 	ck_assert_uint_ge(session.ns_maxresponsesize, single_size);
 	nfs4_op_chunk_write(cm->compound);
 	ck_assert_int_eq(slots[1].nfs_resop4_u.opchunk_write.cwr_status,
-			 NFS4ERR_TOOSMALL);
+			 NFS4ERR_REP_TOO_BIG);
 	ck_assert_ptr_null(chunk_store_lookup(g_inode->i_chunk_store, 3));
 
 	cm_reset_slot(cm, 1);
@@ -594,7 +594,7 @@ START_TEST(test_chunk_lifecycle_preflights_encoded_response)
 	nfs4_op_chunk_finalize(cm->compound);
 	ck_assert_int_eq(cm->compound->c_res->resarray.resarray_val[0]
 			.nfs_resop4_u.opchunk_finalize.cfr_status,
-			 NFS4ERR_TOOSMALL);
+			 NFS4ERR_REP_TOO_BIG);
 	blk = chunk_store_lookup(g_inode->i_chunk_store, 1);
 	ck_assert_ptr_nonnull(blk);
 	ck_assert_int_eq(blk->cb_state, CHUNK_STATE_PENDING);
@@ -640,7 +640,7 @@ START_TEST(test_chunk_lifecycle_preflights_encoded_response)
 	nfs4_op_chunk_commit(cm->compound);
 	ck_assert_int_eq(cm->compound->c_res->resarray.resarray_val[0]
 			.nfs_resop4_u.opchunk_commit.ccr_status,
-			 NFS4ERR_TOOSMALL);
+			 NFS4ERR_REP_TOO_BIG);
 	blk = chunk_store_lookup(g_inode->i_chunk_store, 3);
 	ck_assert_ptr_nonnull(blk);
 	ck_assert_int_eq(blk->cb_state, CHUNK_STATE_FINALIZED);
@@ -674,7 +674,7 @@ START_TEST(test_chunk_lifecycle_preflights_encoded_response)
 	nfs4_op_chunk_rollback(cm->compound);
 	ck_assert_int_eq(cm->compound->c_res->resarray.resarray_val[0]
 			.nfs_resop4_u.opchunk_rollback.crr_status,
-			 NFS4ERR_TOOSMALL);
+			 NFS4ERR_REP_TOO_BIG);
 	blk = chunk_store_lookup(g_inode->i_chunk_store, 5);
 	ck_assert_ptr_nonnull(blk);
 	ck_assert_int_eq(blk->cb_state, CHUNK_STATE_PENDING);
@@ -982,7 +982,7 @@ START_TEST(test_chunk_write_preflights_encoded_response)
 	nfs4_op_chunk_write(cm->compound);
 	res = &cm->compound->c_res->resarray.resarray_val[0]
 			.nfs_resop4_u.opchunk_write;
-	ck_assert_int_eq(res->cwr_status, NFS4ERR_TOOSMALL);
+	ck_assert_int_eq(res->cwr_status, NFS4ERR_REP_TOO_BIG);
 	ck_assert_ptr_null(g_inode->i_chunk_store);
 	ck_assert_ptr_null(g_inode->i_db);
 	ck_assert_int_eq(g_inode->i_size, 0);
@@ -1008,7 +1008,7 @@ START_TEST(test_chunk_write_preflights_encoded_response)
 	nfs4_op_chunk_write(cm->compound);
 	res = &cm->compound->c_res->resarray.resarray_val[0]
 			.nfs_resop4_u.opchunk_write;
-	ck_assert_int_eq(res->cwr_status, NFS4ERR_TOOSMALL);
+	ck_assert_int_eq(res->cwr_status, NFS4ERR_REP_TOO_BIG);
 	ck_assert_int_eq(g_inode->i_size, CHUNK_SZ);
 	ck_assert_ptr_null(chunk_store_lookup(g_inode->i_chunk_store, 1));
 	free_write_args(cm);
@@ -3976,7 +3976,7 @@ START_TEST(test_chunk_error_quarantines_committed_chunk)
 	nfs4_op_chunk_error(cm->compound);
 	ck_assert_int_eq(cm->compound->c_res->resarray.resarray_val[0]
 			.nfs_resop4_u.opchunk_error.cer_status,
-			 NFS4ERR_TOOSMALL);
+			 NFS4ERR_REP_TOO_BIG);
 	ck_assert_uint_eq(
 		chunk_store_lookup(g_inode->i_chunk_store, 0)->cb_flags &
 			CHUNK_BLOCK_ERROR, 0);
@@ -4672,7 +4672,7 @@ START_TEST(test_chunk_lock_and_unlock_empty_range)
 	nfs4_op_chunk_lock(cm->compound);
 	ck_assert_int_eq(cm->compound->c_res->resarray.resarray_val[0]
 			.nfs_resop4_u.opchunk_lock.clr_status,
-			 NFS4ERR_TOOSMALL);
+			 NFS4ERR_REP_TOO_BIG);
 	ck_assert_ptr_null(g_inode->i_chunk_store);
 
 	cm_reset_slot(cm, 0);
@@ -4703,7 +4703,7 @@ START_TEST(test_chunk_lock_and_unlock_empty_range)
 	nfs4_op_chunk_unlock(cm->compound);
 	ck_assert_int_eq(cm->compound->c_res->resarray.resarray_val[0]
 			.nfs_resop4_u.opchunk_unlock.cur_status,
-			 NFS4ERR_TOOSMALL);
+			 NFS4ERR_REP_TOO_BIG);
 	ck_assert_msg(chunk_store_lookup_any(g_inode->i_chunk_store, 4)
 			      ->cb_flags & CHUNK_BLOCK_LOCKED,
 		      "small reply cannot release the lock");
@@ -4855,7 +4855,7 @@ START_TEST(test_chunk_escrow_install_and_release)
 	ck_assert_int_eq(
 		cm->compound->c_res->resarray.resarray_val[0]
 			.nfs_resop4_u.opchunk_escrow_install.ceir_status,
-		NFS4ERR_TOOSMALL);
+		NFS4ERR_REP_TOO_BIG);
 	ck_assert_int_eq(
 		chunk_store_lookup_any(g_inode->i_chunk_store, 6)->cb_flags &
 			CHUNK_BLOCK_ESCROW, 0);
@@ -4916,7 +4916,7 @@ START_TEST(test_chunk_escrow_install_and_release)
 	ck_assert_int_eq(
 		cm->compound->c_res->resarray.resarray_val[0]
 			.nfs_resop4_u.opchunk_escrow_release.cerr_status,
-		NFS4ERR_TOOSMALL);
+		NFS4ERR_REP_TOO_BIG);
 	ck_assert_uint_eq(
 		chunk_store_lookup_any(g_inode->i_chunk_store, 6)->cb_flags &
 			CHUNK_BLOCK_ESCROW, CHUNK_BLOCK_ESCROW);
@@ -5354,7 +5354,7 @@ START_TEST(test_chunk_escrow_enumerate_reply_room)
 	cm->compound->c_session = &session;
 	nfs4_op_chunk_escrow_enumerate(cm->compound);
 	ck_assert_int_eq(slots[1].nfs_resop4_u.opchunk_escrow_enumerate.ceer_status,
-			 NFS4ERR_TOOSMALL);
+			 NFS4ERR_REP_TOO_BIG);
 	ck_assert_uint_eq(g_inode->i_chunk_store->cs_nescrows, 2);
 
 	cm_reset_slot(cm, 1);
