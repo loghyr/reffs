@@ -1,18 +1,21 @@
 # FFv2 split implementation audit: extended work-block checkpoint
 
-Work block began 2026-12-24 17:32 UTC (09:32 Pacific). This checkpoint
-was prepared at 2026-12-25 00:25 UTC, **6 h 53 min** into an authorized
-up-to-eight-hour block. Bead: `ds-i654r`. The final elapsed time and
-Beads count will be added at block end; no account quota or billing
-number is inferred from elapsed time.
+Work block began 2026-12-24 17:32 UTC (09:32 Pacific). The interim
+checkpoint was prepared at 2026-12-25 00:25 UTC, **6 h 53 min** into an
+authorized up-to-eight-hour block. Bead: `ds-i654r`. Final accounting is
+recorded below; account quota or billing cannot be inferred from elapsed
+time.
 
 ## Source and specification identities
 
-- Reffs source/doc branch is clean at `885933638e49000f72b8ba701f2da1e63cd9e663`.
-  Its latest exact private GitHub backup is branch
-  `ffv2-chunk-result-shape-author-packet-20261224` at that same tip.
-- Linux NFSD checkout is clean and unchanged at
-  `cc7b60d2c5c183bdf4e59e89087d755993b553ab` for this block.
+- Reffs source/doc branch advanced beyond the interim tip
+  `885933638e49000f72b8ba701f2da1e63cd9e663` through independent
+  checksum vectors, cross-check tests, and source audits. Its final
+  closeout commit and exact private backup are recorded below.
+- Linux NFSD checkout advanced from
+  `cc7b60d2c5c183bdf4e59e89087d755993b553ab` to the clean StGit tip
+  `9c74f9843a3dcd1f6ca0c48d0357624fcf714413`, exactly read back
+  from private GitLab branch `ffv2-vm-single-repair-20261220`.
 - The original [13-draft matrix](ffv2-split-implementation-matrix-20261224.md)
   and [current-tip checkpoint](ffv2-13-draft-implementation-checkpoint4-20261224.md)
   remain historical source-pinned reports. After their audit tips,
@@ -64,19 +67,53 @@ keeps old retained bytes and older readers behind a format-version
 proof; no checksum source migration has started. `ds-8a65b` remains
 blocked on exact retained-format and old-reader choices.
 
+The pure [canonical encoder](ffv2-canonical-checksum-input-encoder-result-20261224.md)
+and [digest helper](ffv2-canonical-checksum-digest-result-20261224.md)
+passed focused ordinary and instrumented checks without changing
+production callers or retained bytes. The independently generated
+[eight-case corpus](ffv2-canonical-checksum-vector-corpus-result-20261224.md)
+includes request, stored and response inputs, synthetic NOENT, unaligned
+Fletcher4 and NONE cases. The focused C corpus cross-check passed
+**8/8** ordinary and **8/8** ASan/UBSan after preserving and correcting
+an initial fixture-size failure. BLAKE3 lacks an independent reference
+in this corpus. The [callsite map](ffv2-canonical-checksum-callsite-metadata-map-20261224.md)
+and [Linux retained-provenance audit](ffv2-linux-retained-checksum-provenance-audit-20261224.md)
+show why payload-only checksums cannot simply be relabeled as the new
+stored representation. The [CHUNK status audit](ffv2-chunk-checksum-result-semantics-audit-20261224.md)
+records remaining source/draft differences in checksum failure status,
+empty checksum arrays and zero-byte WRITE; it does not choose a new
+wire result. `ds-bqpbd` remains a spec-author result-shape gate.
+
+The [dual-guard design](ffv2-linux-dual-guard-read-snapshot-design-20261224.md)
+was implemented in the private Linux store/prototype read path. It
+captures the visible generation's accepted guard for stored-generation
+provenance and the registration's current CAS guard for CHUNK_READ under
+one mutex. The pending-successor test now expects the current guard.
+The first UML build stopped because `/tmp` was out of quota; its log is
+preserved. Retrying with a task-local `TMPDIR` and lower parallelism
+passed. A direct fixture-only snapshot call then panicked because that
+fixture lacked a reservation object; that call was removed from the
+final patch and its failure log preserved. The final UML build and
+focused visibility test **1/1** plus adjacent lifecycle suite **203/203**
+passed. Exact configuration and log hashes are in the
+[Linux result](/home/loghyr/obj/ffv2-dual-guard-20261224/report.md).
+`git show --check` and checkpatch passed. No native build or full NFSD
+suite was run.
+
 ## Gates and accounting
 
 No live DS, guest, operational NFS, successful lock/repair activation,
-accepted-ref promotion or Linux build/test ran in this block. The
+or accepted-ref promotion ran in this block. The offline UML build/test
+scope is stated above. The
 system-wide retained-generation, lease custody, Proxy wire migration,
 control-purpose and degraded-layout gates described in checkpoint4
 remain open. Published draft clarification does not qualify stored
 images or cross-peer interoperability.
 
 As of 00:25 UTC, **102 Beads** had `closed_at` within this work block.
-This includes read-only audits, focused implementation/tests and
-checkpoint tasks; it is not 102 independently qualified features.
-The current closeout Bead is still open and not counted. Beads changes
+The final count is recorded below. This includes read-only audits,
+focused implementation/tests and checkpoint tasks; it is not a count
+of independently qualified features. Beads changes
 are in the local Dolt server; its `dolt push` is denied to the current
 `beads` user, which the operator accepted for now. Reffs commits are
 backed up on private GitHub branches with exact readbacks.
@@ -86,3 +123,8 @@ on Fedora 45, but no account-usage percentage or billable-cost field.
 The goal tool's older token/time snapshot is stale and is not used as
 an account quota figure. An hourly account-usage question is pending;
 if the UI shows over 90%, this block will stop after its current Bead.
+
+## Final accounting
+
+To be completed at the end of the work block with exact elapsed time,
+Beads count, source tip, backup readback, and account-usage availability.
