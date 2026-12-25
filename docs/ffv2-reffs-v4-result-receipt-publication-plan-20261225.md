@@ -10,7 +10,7 @@ The receipt's result side must preserve top-level status, applied stable level a
 
 ## Candidate immutable publication order
 
-1. Validate the complete request and result capacity. Evaluate every requested block under a specified admission snapshot and record each outcome, including failures discovered while staging. Stage and verify only accepted immutable generation objects; rejected slots create no selected object.
+1. Validate the complete request and result capacity. Evaluate every requested block under a specified admission snapshot and record each outcome, including failures discovered while staging. Stage and verify only accepted immutable generation objects; rejected slots create no selected object. A block whose object staging fails cannot receive `NFS4_OK`. If the server cannot finish the full result, it publishes no new selector and must not describe already staged but unselected objects as accepted; any uncertain prior publication remains a separately fenced outcome.
 2. Stage an immutable receipt containing the complete selected outcome and request identity. Sync its bytes and containing directory. Stage a manifest that binds the receipt's exact digest and every accepted object, while retaining old visible/predecessor references. Sync and validate that manifest.
 3. Publish one `CURRENT` selector for the manifest, then check its directory sync. Reply with the recorded result only when the selected manifest, receipt and objects satisfy the requested durability. If receipt staging fails, leave staged objects unselected. If selector publication or sync is uncertain, do not claim success; cold code verifies the selected snapshot and its exact receipt/object joins before exposing any result.
 
