@@ -105,6 +105,22 @@ int chunk_checksum_pack_data(checksum4 *out, uint32_t algorithm,
 int chunk_checksum_verify(const checksum4 *checksum, const uint8_t *data,
 			  size_t len);
 
+/* Construct the split Chunks draft's canonical checksum input in a
+ * caller-owned buffer. The generation form also applies to a read
+ * response when guard is the transmitted cr_guard. These are pure
+ * encoders; they do not change current wire or retained checksum use.
+ * On failure, *out_len is zero and out is unchanged. */
+int chunk_checksum_request_input(uint32_t algorithm,
+				 const write_chunk_guard4 *guard,
+				 const chunk_owner4 *owner, uint32_t payload_id,
+				 const uint8_t *payload, uint32_t effective_len,
+				 uint8_t *out, size_t capacity, size_t *out_len);
+int chunk_checksum_generation_input(uint32_t algorithm,
+				    const chunk_guard4 *guard,
+				    const chunk_owner4 *owner, uint32_t payload_id,
+				    const uint8_t *payload, uint32_t effective_len,
+				    uint8_t *out, size_t capacity, size_t *out_len);
+
 /*
  * Encode an arbitrary algorithm + raw value bytes into a checksum4.
  * Allocates a fresh cs_value buffer of `len` bytes.  Caller-owned on

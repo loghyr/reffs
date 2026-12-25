@@ -189,3 +189,91 @@ int chunk_checksum_verify(const checksum4 *checksum, const uint8_t *data,
 		       0 :
 		       -EBADMSG;
 }
+
+static int chunk_checksum_canonical_input(uint32_t algorithm,
+					  const write_chunk_guard4 *request_guard,
+					  const chunk_guard4 *generation_guard,
+					  const chunk_owner4 *owner,
+					  uint32_t payload_id,
+					  const uint8_t *payload,
+					  uint32_t effective_len,
+					  uint8_t *out, size_t capacity,
+					  size_t *out_len)
+{
+	uint8_t header[128] = { 0 }, zero_value[64] = { 0 };
+	int value_len = chunk_checksum_expected_len(algorithm);
+	write_chunk_guard4 req;
+	chunk_guard4 gen;
+	chunk_owner4 own;
+	checksum4 checksum;
+	u_int id = payload_id, len = effective_len;
+	u_int header_len;
+	bool_t encoded;
+	XDR xdr;
+
+	if (!out_len)
+		return -EINVAL;
+	*out_len = 0;
+	if (!owner || !out || (request_guard == NULL) ==
+				  (generation_guard == NULL) ||
+	    (effective_len && !payload) ||
+	    effective_len > CHUNK_MAX_PAYLOAD_BYTES || value_len < 0)
+		return -EINVAL;
+	if (request_guard && request_guard->cwg_check != FALSE &&
+	    request_guard->cwg_check != TRUE)
+		return -EINVAL;
+
+	checksum = (checksum4){
+		.cs_algorithm = algorithm,
+		.cs_value = {
+			.cs_value_len = (u_int)value_len,
+			.cs_value_val = (char *)zero_value,
+		},
+	};
+	own = *owner;
+	xdrmem_create(&xdr, (char *)header, sizeof(header), XDR_ENCODE);
+	if (request_guard) {
+		req = *request_guard;
+		encoded = xdr_write_chunk_guard4(&xdr, &req);
+	} else {
+		gen = *generation_guard;
+		encoded = xdr_chunk_guard4(&xdr, &gen);
+	}
+	encoded = encoded && xdr_chunk_owner4(&xdr, &own) &&
+		  xdr_u_int(&xdr, &id) && xdr_u_int(&xdr, &len) &&
+		  xdr_checksum4(&xdr, &checksum);
+	header_len = xdr_getpos(&xdr);
+	xdr_destroy(&xdr);
+	if (!encoded)
+		return -EIO;
+	if (capacity < (size_t)header_len + effective_len)
+		return -ENOSPC;
+	/* Move payload first so an overlapping caller buffer is safe. */
+	if (effective_len)
+		memmove(out + header_len, payload, effective_len);
+	memcpy(out, header, header_len);
+	*out_len = (size_t)header_len + effective_len;
+	return 0;
+}
+
+int chunk_checksum_request_input(uint32_t algorithm,
+				 const write_chunk_guard4 *guard,
+				 const chunk_owner4 *owner, uint32_t payload_id,
+				 const uint8_t *payload, uint32_t effective_len,
+				 uint8_t *out, size_t capacity, size_t *out_len)
+{
+	return chunk_checksum_canonical_input(algorithm, guard, NULL, owner,
+					      payload_id, payload, effective_len,
+					      out, capacity, out_len);
+}
+
+int chunk_checksum_generation_input(uint32_t algorithm,
+				    const chunk_guard4 *guard,
+				    const chunk_owner4 *owner, uint32_t payload_id,
+				    const uint8_t *payload, uint32_t effective_len,
+				    uint8_t *out, size_t capacity, size_t *out_len)
+{
+	return chunk_checksum_canonical_input(algorithm, NULL, guard, owner,
+					      payload_id, payload, effective_len,
+					      out, capacity, out_len);
+}

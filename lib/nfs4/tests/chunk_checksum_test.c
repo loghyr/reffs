@@ -141,6 +141,165 @@ START_TEST(test_pack_and_verify)
 }
 END_TEST
 
+/* Literal RFC 4506 words, then three raw payload bytes (no opaque length
+ * word or trailing XDR pad). The value word is zero even though the
+ * checksum being constructed will later have a nonzero value. */
+static const uint8_t canonical_crc32_tail[] = {
+	1, 2, 3, 4, 5, 6, 7, 8, /* cohort */
+	0, 0, 0, 9,             /* client */
+	0, 0, 0, 10,            /* owner ID */
+	0, 0, 0, 11,            /* payload ID */
+	0, 0, 0, 3,             /* effective length */
+	0, 0, 0, 1,             /* CRC32 */
+	0, 0, 0, 4,             /* registered value length */
+	0, 0, 0, 0,             /* zeroed checksum bytes */
+	0xaa, 0xbb, 0xcc,       /* raw payload */
+};
+
+static const uint8_t canonical_none_tail[] = {
+	1, 2, 3, 4, 5, 6, 7, 8,
+	0, 0, 0, 9,
+	0, 0, 0, 10,
+	0, 0, 0, 11,
+	0, 0, 0, 3,
+	0, 0, 0, 0, /* NONE */
+	0, 0, 0, 0, /* empty value */
+	0xaa, 0xbb, 0xcc,
+};
+
+START_TEST(test_canonical_request_and_generation_bytes)
+{
+	static const uint8_t payload[] = { 0xaa, 0xbb, 0xcc };
+	static const uint8_t unchecked_prefix[] = { 0, 0, 0, 0 };
+	static const uint8_t checked_prefix[] = {
+		0, 0, 0, 1, 0x11, 0x22, 0x33, 0x44,
+		0x55, 0x66, 0x77, 0x88,
+	};
+	static const uint8_t stored_prefix[] = {
+		0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff, 0,
+	};
+	static const uint8_t response_prefix[] = {
+		0x99, 0xaa, 0xbb, 0xcd, 0xdd, 0xee, 0xff, 0,
+	};
+	chunk_owner4 owner = {
+		.co_cohort_id = UINT64_C(0x0102030405060708),
+		.co_client_id = 9,
+		.co_id = 10,
+	};
+	write_chunk_guard4 request = { .cwg_check = FALSE };
+	chunk_guard4 stored = { .cg_gen_id = 0x99aabbcc,
+				.cg_client_id = 0xddeeff00 };
+	chunk_guard4 response = stored;
+	uint8_t out[128];
+	size_t len;
+
+	ck_assert_int_eq(chunk_checksum_request_input(
+		CHECKSUM_ALG_CRC32, &request, &owner, 11, payload,
+		sizeof(payload), out, sizeof(out), &len), 0);
+	ck_assert_uint_eq(len, sizeof(unchecked_prefix) +
+				    sizeof(canonical_crc32_tail));
+	ck_assert_int_eq(memcmp(out, unchecked_prefix,
+				sizeof(unchecked_prefix)), 0);
+	ck_assert_int_eq(memcmp(out + sizeof(unchecked_prefix),
+				canonical_crc32_tail,
+				sizeof(canonical_crc32_tail)), 0);
+
+	request.cwg_check = TRUE;
+	request.write_chunk_guard4_u.cwg_guard.cg_gen_id = 0x11223344;
+	request.write_chunk_guard4_u.cwg_guard.cg_client_id = 0x55667788;
+	ck_assert_int_eq(chunk_checksum_request_input(
+		CHECKSUM_ALG_CRC32, &request, &owner, 11, payload,
+		sizeof(payload), out, sizeof(out), &len), 0);
+	ck_assert_uint_eq(len, sizeof(checked_prefix) +
+				    sizeof(canonical_crc32_tail));
+	ck_assert_int_eq(memcmp(out, checked_prefix, sizeof(checked_prefix)), 0);
+	ck_assert_int_eq(memcmp(out + sizeof(checked_prefix),
+				canonical_crc32_tail,
+				sizeof(canonical_crc32_tail)), 0);
+
+	ck_assert_int_eq(chunk_checksum_generation_input(
+		CHECKSUM_ALG_CRC32, &stored, &owner, 11, payload,
+		sizeof(payload), out, sizeof(out), &len), 0);
+	ck_assert_uint_eq(len, sizeof(stored_prefix) +
+				    sizeof(canonical_crc32_tail));
+	ck_assert_int_eq(memcmp(out, stored_prefix, sizeof(stored_prefix)), 0);
+	ck_assert_int_eq(memcmp(out + sizeof(stored_prefix),
+				canonical_crc32_tail,
+				sizeof(canonical_crc32_tail)), 0);
+
+	/* The response's current CAS guard is a different covered value. */
+	response.cg_gen_id++;
+	ck_assert_int_eq(chunk_checksum_generation_input(
+		CHECKSUM_ALG_CRC32, &response, &owner, 11, payload,
+		sizeof(payload), out, sizeof(out), &len), 0);
+	ck_assert_int_eq(memcmp(out, response_prefix,
+				sizeof(response_prefix)), 0);
+	ck_assert_int_eq(memcmp(out + sizeof(response_prefix),
+				canonical_crc32_tail,
+				sizeof(canonical_crc32_tail)), 0);
+
+	request.cwg_check = FALSE;
+	ck_assert_int_eq(chunk_checksum_request_input(
+		CHECKSUM_ALG_NONE, &request, &owner, 11, payload,
+		sizeof(payload), out, sizeof(out), &len), 0);
+	ck_assert_uint_eq(len, sizeof(unchecked_prefix) +
+				    sizeof(canonical_none_tail));
+	ck_assert_int_eq(memcmp(out, unchecked_prefix,
+				sizeof(unchecked_prefix)), 0);
+	ck_assert_int_eq(memcmp(out + sizeof(unchecked_prefix),
+				canonical_none_tail,
+				sizeof(canonical_none_tail)), 0);
+
+	/* The caller may reuse its payload buffer for the complete input. */
+	memcpy(out, payload, sizeof(payload));
+	ck_assert_int_eq(chunk_checksum_request_input(
+		CHECKSUM_ALG_CRC32, &request, &owner, 11, out,
+		sizeof(payload), out, sizeof(out), &len), 0);
+	ck_assert_uint_eq(len, sizeof(unchecked_prefix) +
+				    sizeof(canonical_crc32_tail));
+	ck_assert_int_eq(memcmp(out, unchecked_prefix,
+				sizeof(unchecked_prefix)), 0);
+	ck_assert_int_eq(memcmp(out + sizeof(unchecked_prefix),
+				canonical_crc32_tail,
+				sizeof(canonical_crc32_tail)), 0);
+}
+END_TEST
+
+START_TEST(test_canonical_input_refusal_keeps_output)
+{
+	static const uint8_t payload[] = { 0xaa, 0xbb, 0xcc };
+	chunk_owner4 owner = { .co_client_id = 9 };
+	write_chunk_guard4 guard = { .cwg_check = FALSE };
+	uint8_t out[128];
+	size_t len = 99;
+
+	memset(out, 0x5a, sizeof(out));
+	ck_assert_int_eq(chunk_checksum_request_input(
+		CHECKSUM_ALG_CRC32, &guard, &owner, 11, payload,
+		sizeof(payload), out, 42, &len), -ENOSPC);
+	ck_assert_uint_eq(len, 0);
+	for (size_t i = 0; i < sizeof(out); i++)
+		ck_assert_uint_eq(out[i], 0x5a);
+	guard.cwg_check = 2;
+	ck_assert_int_eq(chunk_checksum_request_input(
+		CHECKSUM_ALG_CRC32, &guard, &owner, 11, payload,
+		sizeof(payload), out, sizeof(out), &len), -EINVAL);
+	ck_assert_uint_eq(len, 0);
+	guard.cwg_check = FALSE;
+	ck_assert_int_eq(chunk_checksum_request_input(
+		99, &guard, &owner, 11, payload, sizeof(payload),
+		out, sizeof(out), &len), -EINVAL);
+	ck_assert_uint_eq(len, 0);
+	ck_assert_int_eq(chunk_checksum_request_input(
+		CHECKSUM_ALG_CRC32, &guard, &owner, 11, payload,
+		CHUNK_MAX_PAYLOAD_BYTES + 1, out, sizeof(out), &len),
+		-EINVAL);
+	ck_assert_uint_eq(len, 0);
+	for (size_t i = 0; i < sizeof(out); i++)
+		ck_assert_uint_eq(out[i], 0x5a);
+}
+END_TEST
+
 static Suite *chunk_checksum_suite(void)
 {
 	Suite *suite = suite_create("chunk_checksum");
@@ -150,6 +309,8 @@ static Suite *chunk_checksum_suite(void)
 	tcase_add_test(test_case, test_fletcher4_wire_value);
 	tcase_add_test(test_case, test_none_and_invalid_inputs);
 	tcase_add_test(test_case, test_pack_and_verify);
+	tcase_add_test(test_case, test_canonical_request_and_generation_bytes);
+	tcase_add_test(test_case, test_canonical_input_refusal_keeps_output);
 	suite_add_tcase(suite, test_case);
 	return suite;
 }
