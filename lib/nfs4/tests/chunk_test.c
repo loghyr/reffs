@@ -3882,6 +3882,101 @@ START_TEST(test_chunk_read_short_backend_payload_returns_io)
 }
 END_TEST
 
+START_TEST(test_chunk_read_payload_alloc_failure_keeps_prefix_and_cleanup)
+{
+	static char payload[2 * CHUNK_SZ];
+	struct cm_ctx *cm = cm_alloc(1);
+	struct server_state *ss = cm->compound->c_server_state;
+	chunk_owner4 owners[2];
+	CHUNK_FINALIZE4args *finalize;
+	CHUNK_READ4args *read;
+	CHUNK_READ4res *res;
+	CHUNK_READ4resok *ok;
+
+	memset(payload, 0x5a, sizeof(payload));
+	cm_set_inode(cm, g_inode);
+	set_write_args(cm, payload, sizeof(payload), CHUNK_SZ, 0, NULL, 0);
+	nfs4_op_chunk_write(cm->compound);
+	CHUNK_WRITE4res *write = &cm->compound->c_res->resarray.resarray_val[0]
+					.nfs_resop4_u.opchunk_write;
+	ck_assert_int_eq(write->cwr_status, NFS4_OK);
+	ck_assert_uint_eq(write->CHUNK_WRITE4res_u.cwr_resok4
+				.cwr_owners.cwr_owners_len, 2);
+	memcpy(owners, write->CHUNK_WRITE4res_u.cwr_resok4
+			.cwr_owners.cwr_owners_val, sizeof(owners));
+	free_write_args(cm);
+	free_write_res(cm);
+
+	cm_reset_slot(cm, 0);
+	cm_set_op(cm, 0, OP_CHUNK_FINALIZE);
+	finalize = &cm->compound->c_args->argarray.argarray_val[0]
+			.nfs_argop4_u.opchunk_finalize;
+	finalize->cfa_offset = 0;
+	finalize->cfa_count = 2;
+	finalize->cfa_chunks.cfa_chunks_len = 2;
+	finalize->cfa_chunks.cfa_chunks_val = owners;
+	nfs4_op_chunk_finalize(cm->compound);
+	ck_assert_int_eq(cm->compound->c_res->resarray.resarray_val[0]
+			.nfs_resop4_u.opchunk_finalize.cfr_status, NFS4_OK);
+	free_finalize_res(cm);
+
+	cm_reset_slot(cm, 0);
+	cm_set_op(cm, 0, OP_CHUNK_READ);
+	read = &cm->compound->c_args->argarray.argarray_val[0]
+			.nfs_argop4_u.opchunk_read;
+	read->cra_stateid = cm->chunk_stateid;
+	read->cra_count = 2;
+	atomic_store(&ss->ss_test_chunk_read_alloc_fail_after, 1);
+	nfs4_op_chunk_read(cm->compound);
+	res = &cm->compound->c_res->resarray.resarray_val[0]
+			.nfs_resop4_u.opchunk_read;
+	ok = &res->CHUNK_READ4res_u.crr_resok4;
+	ck_assert_int_eq(res->crr_status, NFS4ERR_DELAY);
+	ck_assert_uint_eq(ok->crr_chunks.crr_chunks_len, 0);
+	ck_assert_ptr_null(ok->crr_chunks.crr_chunks_val);
+	ck_assert_uint_eq(atomic_load(&ss->ss_test_chunk_read_alloc_fail_after), 0);
+
+	cm_reset_slot(cm, 0);
+	cm_set_op(cm, 0, OP_CHUNK_READ);
+	read = &cm->compound->c_args->argarray.argarray_val[0]
+			.nfs_argop4_u.opchunk_read;
+	read->cra_stateid = cm->chunk_stateid;
+	read->cra_count = 2;
+	atomic_store(&ss->ss_test_chunk_read_alloc_fail_after, 2);
+	nfs4_op_chunk_read(cm->compound);
+	res = &cm->compound->c_res->resarray.resarray_val[0]
+			.nfs_resop4_u.opchunk_read;
+	ok = &res->CHUNK_READ4res_u.crr_resok4;
+	ck_assert_int_eq(res->crr_status, NFS4_OK);
+	ck_assert_uint_eq(ok->crr_chunks.crr_chunks_len, 1);
+	ck_assert(!ok->crr_eof);
+	ck_assert_mem_eq(ok->crr_chunks.crr_chunks_val[0].cr_chunk.cr_chunk_val,
+			 payload, CHUNK_SZ);
+	ck_assert_uint_eq(atomic_load(&ss->ss_test_chunk_read_alloc_fail_after), 0);
+	free_read_res(cm);
+
+	cm_reset_slot(cm, 0);
+	cm_set_op(cm, 0, OP_CHUNK_READ);
+	read = &cm->compound->c_args->argarray.argarray_val[0]
+			.nfs_argop4_u.opchunk_read;
+	read->cra_stateid = cm->chunk_stateid;
+	read->cra_count = 2;
+	nfs4_op_chunk_read(cm->compound);
+	res = &cm->compound->c_res->resarray.resarray_val[0]
+			.nfs_resop4_u.opchunk_read;
+	ok = &res->CHUNK_READ4res_u.crr_resok4;
+	ck_assert_int_eq(res->crr_status, NFS4_OK);
+	ck_assert_uint_eq(ok->crr_chunks.crr_chunks_len, 2);
+	ck_assert(ok->crr_eof);
+	ck_assert_mem_eq(ok->crr_chunks.crr_chunks_val[0].cr_chunk.cr_chunk_val,
+			 payload, CHUNK_SZ);
+	ck_assert_mem_eq(ok->crr_chunks.crr_chunks_val[1].cr_chunk.cr_chunk_val,
+			 payload + CHUNK_SZ, CHUNK_SZ);
+	free_read_res(cm);
+	cm_free(cm);
+}
+END_TEST
+
 /* ------------------------------------------------------------------ */
 /* Group F: Full state machine roundtrip                               */
 /* ------------------------------------------------------------------ */
@@ -5846,6 +5941,7 @@ static Suite *chunk_suite(void)
 	tcase_add_test(tc_e, test_chunk_read_pending_returns_delay);
 	tcase_add_test(tc_e, test_chunk_read_bit_rot_preserves_stored_checksum);
 	tcase_add_test(tc_e, test_chunk_read_short_backend_payload_returns_io);
+	tcase_add_test(tc_e, test_chunk_read_payload_alloc_failure_keeps_prefix_and_cleanup);
 	suite_add_tcase(s, tc_e);
 
 	TCase *tc_f = tcase_create("full_cycle");

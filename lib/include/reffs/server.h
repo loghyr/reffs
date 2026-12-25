@@ -84,6 +84,8 @@ struct server_state {
 	atomic_uint ss_test_chunk_commit_delay_count;
 	/* Test-only escrow persistence failure budget; zero in normal operation. */
 	atomic_uint ss_test_chunk_persist_fail_count;
+	/* Test-only CHUNK_READ stored-payload allocation failure countdown. */
+	atomic_uint ss_test_chunk_read_alloc_fail_after;
 	_Atomic uint32_t
 		ss_unreclaimed; /* previous-boot clients not yet RECLAIM_COMPLETE'd */
 	pthread_t ss_grace_thread; /* timer thread; 0 if not running */
