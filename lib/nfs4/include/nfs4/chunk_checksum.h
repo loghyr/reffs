@@ -99,6 +99,13 @@ bool chunk_checksum_supported(uint32_t algorithm);
 int chunk_checksum_compute(uint32_t algorithm, const uint8_t *data, size_t len,
 			   uint8_t *value, uint32_t *value_len);
 
+/* Apply a registered algorithm to already constructed canonical bytes.
+ * Fletcher4 alone zero-pads a final partial word for its calculation;
+ * the canonical input itself remains unpadded. */
+int chunk_checksum_compute_canonical(uint32_t algorithm, const uint8_t *data,
+				     size_t len, uint8_t *value,
+				     uint32_t *value_len);
+
 int chunk_checksum_pack_data(checksum4 *out, uint32_t algorithm,
 			     const uint8_t *data, size_t len);
 

@@ -78,9 +78,20 @@ static void checksum_fletcher4(const uint8_t *data, size_t len, uint8_t *value)
 	uint64_t b = 0;
 	uint64_t c = 0;
 	uint64_t d = 0;
+	size_t i = 0;
 
-	for (size_t i = 0; i < len; i += 4) {
+	for (; len - i >= 4; i += 4) {
 		a += get_le32(data + i);
+		b += a;
+		c += b;
+		d += c;
+	}
+	if (i < len) {
+		uint32_t tail = 0;
+
+		for (size_t j = 0; j < len - i; j++)
+			tail |= (uint32_t)data[i + j] << (j * 8);
+		a += tail;
 		b += a;
 		c += b;
 		d += c;
@@ -145,6 +156,22 @@ int chunk_checksum_compute(uint32_t algorithm, const uint8_t *data, size_t len,
 		return -EOPNOTSUPP;
 	}
 	*value_len = (uint32_t)expected_len;
+	return 0;
+}
+
+int chunk_checksum_compute_canonical(uint32_t algorithm, const uint8_t *data,
+				     size_t len, uint8_t *value,
+				     uint32_t *value_len)
+{
+	static const uint8_t empty = 0;
+
+	if (algorithm != CHECKSUM_ALG_FLETCHER4)
+		return chunk_checksum_compute(algorithm, data, len, value,
+					      value_len);
+	if (!value || !value_len || (len && !data))
+		return -EINVAL;
+	checksum_fletcher4(data ? data : &empty, len, value);
+	*value_len = (uint32_t)chunk_checksum_expected_len(algorithm);
 	return 0;
 }
 
