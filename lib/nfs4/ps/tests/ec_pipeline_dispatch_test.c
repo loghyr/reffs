@@ -84,6 +84,8 @@ enum read_reply_case {
 	READ_REPLY_ZERO_THEN_PREFIX,
 	READ_REPLY_ZERO_ALWAYS,
 	READ_REPLY_PREFIX_THEN_ZERO_ALWAYS,
+	READ_REPLY_EOF_SHORT,
+	READ_REPLY_ZERO_EOF,
 };
 static enum read_reply_case g_read_reply_case;
 static uint32_t g_read_calls;
@@ -230,6 +232,7 @@ int mds_compound_send_with_auth(struct mds_compound *mc,
 		g_read_requests[call].offset = request->cra_offset;
 		g_read_requests[call].count = request->cra_count;
 		if (g_read_reply_case == READ_REPLY_ZERO_ALWAYS ||
+		    g_read_reply_case == READ_REPLY_ZERO_EOF ||
 		    (g_read_reply_case == READ_REPLY_PREFIX_THEN_ZERO_ALWAYS && call) ||
 		    (g_read_reply_case == READ_REPLY_ZERO_THEN_PREFIX && !call))
 			reply_count = 0;
@@ -254,8 +257,10 @@ int mds_compound_send_with_auth(struct mds_compound *mc,
 		}
 		CHUNK_READ4resok *ok =
 			&ops[2].nfs_resop4_u.opchunk_read.CHUNK_READ4res_u.crr_resok4;
-		ok->crr_eof = g_read_reply_case != READ_REPLY_DEFAULT &&
-			      reply_count && reply_last_len == 8;
+		ok->crr_eof = g_read_reply_case == READ_REPLY_EOF_SHORT ||
+			      g_read_reply_case == READ_REPLY_ZERO_EOF ||
+			      (g_read_reply_case != READ_REPLY_DEFAULT &&
+			       reply_count && reply_last_len == 8);
 		ok->crr_chunks.crr_chunks_len = reply_count;
 		if (reply_count) {
 			ok->crr_chunks.crr_chunks_val =
@@ -1342,6 +1347,48 @@ START_TEST(test_chunk_read_partial_shard_is_not_published)
 }
 END_TEST
 
+START_TEST(test_chunk_read_short_eof_is_terminal)
+{
+	struct ec_context ctx = build_ctx(false, false);
+	uint8_t shard[24];
+	uint32_t nread = 99;
+
+	memset(shard, 0xa5, sizeof(shard));
+	g_mirrors[1].em_checksum_algorithm = CHECKSUM_ALG_CRC32;
+	g_mock_read_status = NFS4_OK;
+	g_read_reply_case = READ_REPLY_EOF_SHORT;
+	ck_assert_int_eq(ec_chunk_read(&ctx, 1, TEST_BLOCK_OFFSET, 2,
+					shard, 16, sizeof(shard), &nread,
+					NULL, NULL), -ENODATA);
+	ck_assert_uint_eq(nread, 0);
+	ck_assert_uint_eq(g_read_calls, 1);
+	ck_assert(g_read_requests[0].offset == TEST_BLOCK_OFFSET);
+	ck_assert_uint_eq(g_read_requests[0].count, 2);
+}
+END_TEST
+
+START_TEST(test_chunk_read_zero_eof_is_terminal)
+{
+	struct ec_context ctx = build_ctx(false, false);
+	uint8_t shard[24];
+	uint32_t nread = 99;
+
+	memset(shard, 0xa5, sizeof(shard));
+	g_mirrors[1].em_checksum_algorithm = CHECKSUM_ALG_CRC32;
+	g_mock_read_status = NFS4_OK;
+	g_read_reply_case = READ_REPLY_ZERO_EOF;
+	ck_assert_int_eq(ec_chunk_read(&ctx, 1, TEST_BLOCK_OFFSET, 2,
+					shard, 16, sizeof(shard), &nread,
+					NULL, NULL), -ENODATA);
+	ck_assert_uint_eq(nread, 0);
+	ck_assert_uint_eq(g_read_calls, 1);
+	ck_assert(g_read_requests[0].offset == TEST_BLOCK_OFFSET);
+	ck_assert_uint_eq(g_read_requests[0].count, 2);
+	for (size_t i = 0; i < sizeof(shard); i++)
+		ck_assert_uint_eq(shard[i], 0xa5);
+}
+END_TEST
+
 /* ------------------------------------------------------------------ */
 /* Suite                                                               */
 /* ------------------------------------------------------------------ */
@@ -1377,6 +1424,8 @@ static Suite *ec_pipeline_dispatch_suite(void)
 	tcase_add_test(tc, test_chunk_read_retries_zero_then_continues);
 	tcase_add_test(tc, test_chunk_read_zero_progress_is_bounded);
 	tcase_add_test(tc, test_chunk_read_partial_shard_is_not_published);
+	tcase_add_test(tc, test_chunk_read_short_eof_is_terminal);
+	tcase_add_test(tc, test_chunk_read_zero_eof_is_terminal);
 	tcase_add_test(tc, test_stripe_read_stops_on_terminal_payload);
 	tcase_add_test(tc, test_proxy_operation_status_preserves_terminal_payload);
 	suite_add_tcase(s, tc);

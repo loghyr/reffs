@@ -794,6 +794,12 @@ int ds_chunk_read(struct mds_session *ds, const uint8_t *fh, uint32_t fh_len,
 			goto out;
 		}
 	}
+	/* The caller requested a complete shard.  EOF before count cannot
+	 * become a retryable zero-progress response or a usable prefix. */
+	if (got < count && resok->crr_eof) {
+		ret = -ENODATA;
+		goto out;
+	}
 
 	*nread = got;
 
