@@ -62,9 +62,10 @@ def crc32c(data):
 
 
 def fletcher4(data):
+    if len(data) % 4:
+        raise ValueError("FLETCHER4 canonical input must have whole words")
     a = b = c = d = 0
-    padded = data + bytes((-len(data)) % 4)
-    for (value,) in struct.iter_unpack("<I", padded):
+    for (value,) in struct.iter_unpack("<I", data):
         a = (a + value) & 0xFFFFFFFFFFFFFFFF
         b = (b + a) & 0xFFFFFFFFFFFFFFFF
         c = (c + b) & 0xFFFFFFFFFFFFFFFF
@@ -114,7 +115,8 @@ def main():
         case("write-checked-sha512", "WRITE", "SHA512",
              prior_guard=PRIOR_GUARD),
         case("repair-unchecked-crc32c", "REPAIR", "CRC32C"),
-        case("write-unchecked-fletcher4", "WRITE", "FLETCHER4"),
+        case("write-unchecked-fletcher4", "WRITE", "FLETCHER4",
+             payload=bytes.fromhex("aabbcc00")),
         case("stored-generation-sha256", "STORED", "SHA256",
              current_guard=STORED_GUARD),
         case("read-response-crc32", "RESPONSE", "CRC32",
@@ -131,10 +133,17 @@ def main():
     )
     assert vectors[2]["digest_hex"] == "15f65c57"
     assert vectors[3]["digest_hex"] == (
-        "0000000050d6c3b000000003ec703e0b0000001b755420eb0000008d39928163"
+        "0000000051d6c3b000000003f8703e0b0000001bc35420eb0000008ea5928163"
     )
     assert vectors[5]["digest_hex"] == "a16ea731"
-    assert vectors[3]["header_len"] + vectors[3]["effective_len"] == 71
+    assert vectors[3]["header_len"] + vectors[3]["effective_len"] == 72
+    try:
+        digest("FLETCHER4", canonical_input(
+            "WRITE", "FLETCHER4", OWNER, 11, PAYLOAD)[0])
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("unaligned Fletcher4 input was accepted")
     json.dump({"spec_commit": "e597788be5336d9e013981427cf61ff0fec32e61",
                "vectors": vectors}, sys.stdout, indent=2)
     sys.stdout.write("\n")

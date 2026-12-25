@@ -100,6 +100,15 @@ passed. Exact configuration and log hashes are in the
 `git show --check` and checkpatch passed. No native build or full NFSD
 suite was run.
 
+A final source/draft check found that the pure Fletcher4 helper had
+accepted a 71-byte canonical input even though the published draft
+requires whole words for algorithm 3. The
+[alignment correction](ffv2-canonical-fletcher-alignment-correction-20261224.md)
+now refuses that input, uses an aligned 72-byte positive vector, and
+passes the focused checksum suite **8/8** ordinary and **8/8**
+ASan/UBSan. The original vector and failure records remain preserved;
+no production checksum caller changed.
+
 ## Gates and accounting
 
 No live DS, guest, operational NFS, successful lock/repair activation,

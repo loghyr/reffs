@@ -307,14 +307,15 @@ START_TEST(test_canonical_digest_known_answers)
 	 * CRC32C/Fletcher4 reference. No production helper supplies these
 	 * expected values. */
 	static const uint8_t payload[] = { 0xaa, 0xbb, 0xcc };
+	static const uint8_t fletcher_payload[] = { 0xaa, 0xbb, 0xcc, 0 };
 	static const uint8_t crc32_request[] = { 0xa9, 0xe4, 0xf7, 0xbc };
 	static const uint8_t crc32_response[] = { 0xa1, 0x6e, 0xa7, 0x31 };
 	static const uint8_t crc32c_request[] = { 0x15, 0xf6, 0x5c, 0x57 };
 	static const uint8_t fletcher4_request[] = {
-		0, 0, 0, 0, 0x50, 0xd6, 0xc3, 0xb0,
-		0, 0, 0, 3, 0xec, 0x70, 0x3e, 0x0b,
-		0, 0, 0, 0x1b, 0x75, 0x54, 0x20, 0xeb,
-		0, 0, 0, 0x8d, 0x39, 0x92, 0x81, 0x63,
+		0, 0, 0, 0, 0x51, 0xd6, 0xc3, 0xb0,
+		0, 0, 0, 3, 0xf8, 0x70, 0x3e, 0x0b,
+		0, 0, 0, 0x1b, 0xc3, 0x54, 0x20, 0xeb,
+		0, 0, 0, 0x8e, 0xa5, 0x92, 0x81, 0x63,
 	};
 	static const uint8_t sha256_request[] = {
 		0xfe, 0x1a, 0x53, 0xb3, 0xdd, 0x07, 0x3b, 0xe7,
@@ -358,12 +359,21 @@ START_TEST(test_canonical_digest_known_answers)
 	uint32_t actual_len;
 
 	for (size_t i = 0; i < sizeof(vectors) / sizeof(vectors[0]); i++) {
+		const uint8_t *vector_payload =
+			vectors[i].algorithm == CHECKSUM_ALG_FLETCHER4 ?
+			fletcher_payload : payload;
+		size_t vector_len =
+			vectors[i].algorithm == CHECKSUM_ALG_FLETCHER4 ?
+			sizeof(fletcher_payload) : sizeof(payload);
+
 		ck_assert_int_eq(chunk_checksum_request_input(
-			vectors[i].algorithm, &request, &owner, 11, payload,
-			sizeof(payload), input, sizeof(input), &input_len), 0);
+			vectors[i].algorithm, &request, &owner, 11,
+			vector_payload, vector_len, input, sizeof(input),
+			&input_len), 0);
 		ck_assert_uint_eq(input_len,
 			vectors[i].algorithm == CHECKSUM_ALG_CRC32 ||
-			vectors[i].algorithm == CHECKSUM_ALG_CRC32C ? 43 : 71);
+			vectors[i].algorithm == CHECKSUM_ALG_CRC32C ? 43 :
+			vectors[i].algorithm == CHECKSUM_ALG_FLETCHER4 ? 72 : 71);
 		ck_assert_int_eq(chunk_checksum_compute_canonical(
 			vectors[i].algorithm, input, input_len, actual,
 			&actual_len), 0);
@@ -371,6 +381,13 @@ START_TEST(test_canonical_digest_known_answers)
 		ck_assert_int_eq(memcmp(actual, vectors[i].expected,
 					vectors[i].expected_len), 0);
 	}
+	ck_assert_int_eq(chunk_checksum_request_input(
+		CHECKSUM_ALG_FLETCHER4, &request, &owner, 11, payload,
+		sizeof(payload), input, sizeof(input), &input_len), 0);
+	ck_assert_uint_eq(input_len, 71);
+	ck_assert_int_eq(chunk_checksum_compute_canonical(
+		CHECKSUM_ALG_FLETCHER4, input, input_len, actual,
+		&actual_len), -EINVAL);
 	ck_assert_int_eq(chunk_checksum_compute(CHECKSUM_ALG_FLETCHER4,
 		input, input_len, actual, &actual_len), -EINVAL);
 
