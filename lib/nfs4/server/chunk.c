@@ -575,9 +575,11 @@ static bool chunk_op_on_non_chunked(const struct compound *compound)
  *   1. current FH set                 -> NFS4ERR_NOFILEHANDLE
  *   2. current FH is a regular file   -> NFS4ERR_INVAL
  *   2a. file not identified non-chunked -> NFS4ERR_NOTSUPP
- *   3. chunk_size > 0, chunks_len > 0 -> NFS4ERR_INVAL
+ *   3. chunk_size > 0; empty payload only for ordinary WRITE
+ *                                     -> NFS4ERR_INVAL
  *   4. co_client_id not reserved      -> NFS4ERR_INVAL
- *   5. nchunks > 0                    -> NFS4ERR_INVAL
+ *   5. nchunks > 0, except empty ordinary WRITE
+ *                                     -> NFS4ERR_INVAL
  *   6. nchecksums == 0 || nchecksums == nchunks -> NFS4ERR_INVAL
  *   7. per-payload wire_algo is a known algorithm and every
  *      checksum4 matches it with the right cs_value length
