@@ -629,9 +629,8 @@ struct ec_mirror {
 	 * rejects a CHUNK operation presenting anything else with
 	 * NFS4ERR_BAD_STATEID.  It is not the client's to choose.
 	 *
-	 * CHUNK_GUARD_CLIENT_ID_NONE means the metadata server did not
-	 * assign one -- see chunk_writer_client_id() for what the
-	 * client does then.
+	 * A reserved client ID is not an assigned FFv2 writer identity;
+	 * PS CHUNK mutations refuse it before sending an RPC.
 	 */
 	uint32_t em_client_id;
 	/*
