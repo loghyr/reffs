@@ -1540,6 +1540,7 @@ uint32_t nfs4_op_chunk_read(struct compound *compound)
 					0;
 		if (blk->cb_flags & CHUNK_BLOCK_ERROR) {
 			rc->cr_status = NFS4ERR_PAYLOAD_NOT_ATOMIC;
+			rc->cr_effective_len = 0;
 			continue;
 		}
 		/*
@@ -1606,6 +1607,7 @@ uint32_t nfs4_op_chunk_read(struct compound *compound)
 			    " algorithm %u (returning PAYLOAD_NOT_ATOMIC)",
 			    off, blk->cb_checksum_algorithm);
 			rc->cr_status = NFS4ERR_PAYLOAD_NOT_ATOMIC;
+			rc->cr_effective_len = 0;
 			free(rc->cr_chunk.cr_chunk_val);
 			rc->cr_chunk.cr_chunk_val = NULL;
 			rc->cr_chunk.cr_chunk_len = 0;

@@ -3591,6 +3591,8 @@ START_TEST(test_chunk_read_bit_rot_preserves_stored_checksum)
 		ck_assert_int_eq(resok->crr_chunks.crr_chunks_val[0].cr_status,
 				 NFS4ERR_PAYLOAD_NOT_ATOMIC);
 		ck_assert_uint_eq(resok->crr_chunks.crr_chunks_val[0]
+					.cr_effective_len, 0);
+		ck_assert_uint_eq(resok->crr_chunks.crr_chunks_val[0]
 					.cr_chunk.cr_chunk_len, 0);
 		ck_assert_ptr_null(resok->crr_chunks.crr_chunks_val[0]
 					.cr_chunk.cr_chunk_val);
@@ -4038,6 +4040,9 @@ START_TEST(test_chunk_error_quarantines_committed_chunk)
 		ck_assert_uint_eq(ok->crr_chunks.crr_chunks_len, 1);
 		ck_assert_int_eq(ok->crr_chunks.crr_chunks_val[0].cr_status,
 				 NFS4ERR_PAYLOAD_NOT_ATOMIC);
+		ck_assert_uint_eq(
+			ok->crr_chunks.crr_chunks_val[0].cr_effective_len,
+			0);
 		ck_assert_uint_eq(
 			ok->crr_chunks.crr_chunks_val[0].cr_chunk.cr_chunk_len,
 			0);
