@@ -16,7 +16,7 @@ Use distinct, initially empty, exclusively owned store roots. Keep existing Reff
 
 ## Next bounded sequence
 
-1. Review the missing Reffs authorization-context and committed-length representation, then assign exact inode/manifest/object/selector bytes. Capture the validated origin at admission; the current trusted-stateid helper returns only status after releasing its trust entry. Specify post-restart private-state custody and durable result/retry identity before accepting uncertain outcomes.
+1. Review the missing Reffs authorization-context and committed-length representation, then assign exact inode/manifest/object/selector bytes. Capture the validated origin at admission; the current trusted-stateid helper returns only status after releasing its trust entry. Review the [immutable result-receipt candidate](ffv2-reffs-v4-result-receipt-publication-plan-20261225.md) and specify post-restart private-state custody and retry identity before accepting uncertain outcomes.
 2. Choose a Linux floor-6 bootstrap path and specify its provisioner and cold parser behavior for all four files. Prove older-reader refusal and already-open-owner exclusion for the complete private root, including partial two-slot states.
 3. Run the [offline qualification plan](ffv2-canonical-format-offline-qualification-plan-20261225.md) only under a later resource and test handoff: independent encoded vectors, parser bounds, backend failure propagation, publication boundaries, cold joins, cross-peer values and exact restoration.
 
