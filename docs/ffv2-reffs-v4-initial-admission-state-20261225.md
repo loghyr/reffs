@@ -28,6 +28,8 @@ Ordinary inode updates must retain the UUID and admission state. The POSIX backe
 
 This table identifies the inspected inode paths; it is not a complete inventory of every backend consumer or deployment. Existing V1 directory and layout records also need a deliberate compatibility rule in a new root. Merely adding a V2 inode decoder does not prove the whole metadata root can be opened safely.
 
+The existing [file-incarnation design](ffv2-reffs-canonical-file-incarnation-design-20261225.md) identifies a separate handle gate. The inspected NFSv4 `PUTFH` path resolves the current 24-byte handle by superblock and inode number; that handle has no file-incarnation token. A durable V4 inode UUID does not by itself make an existing handle identify the same file after inode-number reuse. Canonical admission therefore needs either a token-bearing, validated handle path across its producers and consumers, or a separately proved no-reuse policy for the complete lifetime of every outstanding handle. Neither is established here; this note does not claim an observed stale-handle incident.
+
 ## Remaining decisions and offline evidence
 
 The exact V2 inode bytes, state values, backend root switch, UUID minting/collision check, checked POSIX file and directory syncs, checked RocksDB write result, and failure/restart policy for `PREPARING` remain to be specified. An implementation must prove that old binaries cannot reach either the new metadata root or its payload root, including already-open handles. The initial-publication matrix must inspect durable bytes after each boundary and show that only a validated `ENABLED` binding admits canonical CHUNK operations. No format writer, conversion or runtime activation follows from this note.
