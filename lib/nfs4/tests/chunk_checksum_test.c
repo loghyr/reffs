@@ -407,6 +407,70 @@ START_TEST(test_canonical_digest_known_answers)
 }
 END_TEST
 
+static void check_hex_bytes(const uint8_t *data, size_t len,
+			    const char *expected)
+{
+	static const char digits[] = "0123456789abcdef";
+	char actual[257];
+
+	ck_assert_uint_le(len, (sizeof(actual) - 1) / 2);
+	for (size_t i = 0; i < len; i++) {
+		actual[2 * i] = digits[data[i] >> 4];
+		actual[2 * i + 1] = digits[data[i] & 15];
+	}
+	actual[2 * len] = '\0';
+	ck_assert_str_eq(actual, expected);
+}
+
+START_TEST(test_canonical_stored_and_noent_corpus_vectors)
+{
+	/* Literal values from the independent Python corpus at 9c15b7ec.
+	 * The stored generation and the synthetic hole have different
+	 * covered metadata despite sharing the generation-header shape. */
+	static const uint8_t payload[] = { 0xaa, 0xbb, 0xcc };
+	static const uint8_t zero_payload[3] = { 0 };
+	chunk_owner4 owner = {
+		.co_cohort_id = UINT64_C(0x0102030405060708),
+		.co_client_id = 9,
+		.co_id = 10,
+	};
+	chunk_owner4 zero_owner = { 0 };
+	chunk_guard4 stored = { .cg_gen_id = 0x99aabbcc,
+				.cg_client_id = 0xddeeff00 };
+	chunk_guard4 zero_guard = { 0 };
+	uint8_t input[128], value[64];
+	size_t input_len;
+	uint32_t value_len;
+
+	ck_assert_int_eq(chunk_checksum_generation_input(
+		CHECKSUM_ALG_SHA256, &stored, &owner, 11, payload,
+		sizeof(payload), input, sizeof(input), &input_len), 0);
+	ck_assert_uint_eq(input_len, 75);
+	check_hex_bytes(input, input_len,
+		"99aabbccddeeff000102030405060708000000090000000a0000000b"
+		"00000003000000040000002000000000000000000000000000000000"
+		"00000000000000000000000000000000aabbcc");
+	ck_assert_int_eq(chunk_checksum_compute_canonical(
+		CHECKSUM_ALG_SHA256, input, input_len, value, &value_len), 0);
+	ck_assert_uint_eq(value_len, 32);
+	check_hex_bytes(value, value_len,
+		"bc1548c53744cd537702d9f7925fb935"
+		"42b98619284f3b07164f38ca889da7f5");
+
+	ck_assert_int_eq(chunk_checksum_generation_input(
+		CHECKSUM_ALG_CRC32, &zero_guard, &zero_owner, 0, zero_payload,
+		sizeof(zero_payload), input, sizeof(input), &input_len), 0);
+	ck_assert_uint_eq(input_len, 47);
+	check_hex_bytes(input, input_len,
+		"000000000000000000000000000000000000000000000000"
+		"0000000000000003000000010000000400000000000000");
+	ck_assert_int_eq(chunk_checksum_compute_canonical(
+		CHECKSUM_ALG_CRC32, input, input_len, value, &value_len), 0);
+	ck_assert_uint_eq(value_len, 4);
+	check_hex_bytes(value, value_len, "d3fe5d12");
+}
+END_TEST
+
 static Suite *chunk_checksum_suite(void)
 {
 	Suite *suite = suite_create("chunk_checksum");
@@ -419,6 +483,7 @@ static Suite *chunk_checksum_suite(void)
 	tcase_add_test(test_case, test_canonical_request_and_generation_bytes);
 	tcase_add_test(test_case, test_canonical_input_refusal_keeps_output);
 	tcase_add_test(test_case, test_canonical_digest_known_answers);
+	tcase_add_test(test_case, test_canonical_stored_and_noent_corpus_vectors);
 	suite_add_tcase(suite, test_case);
 	return suite;
 }
