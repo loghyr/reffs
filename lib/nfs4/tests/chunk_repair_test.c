@@ -446,6 +446,27 @@ START_TEST(test_repair_zero_chunk_size)
 }
 END_TEST
 
+START_TEST(test_repair_rejects_oversized_nominal_stride)
+{
+	static char buf[CHUNK_SZ];
+	struct cm_ctx *cm = cm_alloc(1);
+	stateid4 stid = make_stateid(0xA3);
+	CHUNK_WRITE_REPAIR4res *res;
+
+	cm_set_inode(cm, g_inode);
+	set_repair_args(cm, &stid, buf, sizeof(buf),
+			CHUNK_MAX_PAYLOAD_BYTES + 1, 0, NULL, 0);
+	nfs4_op_chunk_write_repair(cm->compound);
+	res = &cm->compound->c_res->resarray.resarray_val[0]
+		       .nfs_resop4_u.opchunk_write_repair;
+	ck_assert_int_eq(res->cwrr_status, NFS4ERR_INVAL);
+	ck_assert_ptr_null(g_inode->i_chunk_store);
+
+	free_repair_args(cm);
+	cm_free(cm);
+}
+END_TEST
+
 /* cwra_chunks_len == 0 -> NFS4ERR_INVAL (nothing to write). */
 START_TEST(test_repair_zero_chunks_len)
 {
@@ -1907,6 +1928,7 @@ static Suite *chunk_repair_suite(void)
 	tcase_add_test(tc_a, test_repair_no_fh);
 	tcase_add_test(tc_a, test_repair_not_regular_file);
 	tcase_add_test(tc_a, test_repair_zero_chunk_size);
+	tcase_add_test(tc_a, test_repair_rejects_oversized_nominal_stride);
 	tcase_add_test(tc_a, test_repair_zero_chunks_len);
 	tcase_add_test(tc_a, test_repair_reserved_client_id_none);
 	tcase_add_test(tc_a, test_repair_reserved_client_id_mds);
