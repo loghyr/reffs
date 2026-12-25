@@ -15,6 +15,10 @@ reservation, payload write, or block metadata update. An empty store
 whose retained size is zero can still establish its size on the first
 valid write. The guard does not change the stored format, re-stripe a
 file, or interpret a new layout generation.
+“Both” here means the CHUNK_WRITE and CHUNK_WRITE_REPAIR **data-server
+handlers**. The PS local short-circuit in `ec_chunk_write()` writes a local
+data block without those handlers; its own layout/geometry contract is a
+separate path and is not qualified by this guard.
 The draft's operation-error table currently omits `NFS4ERR_INVAL` for
 CHUNK_WRITE and CHUNK_WRITE_REPAIR despite using it in their validation
 rules; that [spec-author discrepancy](ffv2-chunk-result-shape-author-packet-20261224.md)
