@@ -2494,6 +2494,48 @@ START_TEST(test_chunk_read_prefix_xdr_size_is_additive)
 	ck_assert(xdr_COMPOUND4res(&xdr, &full));
 	ck_assert_uint_eq(xdr_getpos(&xdr), predicted);
 	xdr_destroy(&xdr);
+	{
+		nfs_resop4 error_slots[2], empty_slots[2];
+		COMPOUND4res error = full, empty = full;
+		u_long error_size;
+
+		memcpy(error_slots, slots, sizeof(slots));
+		memcpy(empty_slots, slots, sizeof(slots));
+		error.status = NFS4ERR_INVAL;
+		empty.status = NFS4ERR_INVAL;
+		error.resarray.resarray_val = error_slots;
+		empty.resarray.resarray_val = empty_slots;
+		error_slots[1].nfs_resop4_u.opchunk_read.crr_status =
+			NFS4ERR_INVAL;
+		empty_slots[1].nfs_resop4_u.opchunk_read.crr_status =
+			NFS4ERR_INVAL;
+		memset(&empty_slots[1].nfs_resop4_u.opchunk_read
+				.CHUNK_READ4res_u, 0,
+		       sizeof(empty_slots[1].nfs_resop4_u.opchunk_read
+				      .CHUNK_READ4res_u));
+		error_size = xdr_sizeof((xdrproc_t)xdr_COMPOUND4res, &error);
+		ck_assert_uint_eq(error_size,
+				  xdr_sizeof((xdrproc_t)xdr_COMPOUND4res,
+						     &empty));
+		ck_assert_uint_lt(error_size, full_size);
+		xdrmem_create(&xdr, encoded, error_size, XDR_ENCODE);
+		ck_assert(xdr_COMPOUND4res(&xdr, &error));
+		ck_assert_uint_eq(xdr_getpos(&xdr), error_size);
+		xdr_destroy(&xdr);
+		{
+			COMPOUND4res decoded = { 0 };
+
+			xdrmem_create(&xdr, encoded, error_size, XDR_DECODE);
+			ck_assert(xdr_COMPOUND4res(&xdr, &decoded));
+			ck_assert_int_eq(decoded.status, NFS4ERR_INVAL);
+			ck_assert_uint_eq(decoded.resarray.resarray_len, 2);
+			ck_assert_int_eq(decoded.resarray.resarray_val[1]
+					.nfs_resop4_u.opchunk_read.crr_status,
+					 NFS4ERR_INVAL);
+			xdr_destroy(&xdr);
+			xdr_free((xdrproc_t)xdr_COMPOUND4res, (char *)&decoded);
+		}
+	}
 }
 END_TEST
 
