@@ -168,7 +168,7 @@ int chunk_checksum_compute_canonical(uint32_t algorithm, const uint8_t *data,
 	if (algorithm != CHECKSUM_ALG_FLETCHER4)
 		return chunk_checksum_compute(algorithm, data, len, value,
 					      value_len);
-	if (!value || !value_len || (len && !data))
+	if (!value || !value_len || (len && !data) || len % 4 != 0)
 		return -EINVAL;
 	checksum_fletcher4(data ? data : &empty, len, value);
 	*value_len = (uint32_t)chunk_checksum_expected_len(algorithm);

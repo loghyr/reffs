@@ -1,5 +1,10 @@
 # Independent FFv2 canonical checksum vector corpus
 
+**Later correction:** the unaligned Fletcher4 vector below was
+inconsistent with the published draft's whole-word requirement. The
+current corpus uses an aligned vector and refuses unaligned input; see
+the [alignment result](ffv2-canonical-fletcher-alignment-correction-20261224.md).
+
 Date: 2026-12-24. Bead: `ds-93x9d`. Chunks draft:
 `e597788be5336d9e013981427cf61ff0fec32e61`.
 

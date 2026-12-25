@@ -1,5 +1,9 @@
 # Offline canonical CHUNK checksum digest qualification
 
+**Later correction:** the unaligned Fletcher4 case below was inconsistent
+with the published draft's whole-word requirement. The pure helper and
+vectors were corrected in the [alignment result](ffv2-canonical-fletcher-alignment-correction-20261224.md).
+
 Date: 2026-12-24. Bead: `ds-2xq4l`. Source baseline: Reffs
 `77737391b5f75e9c37697e141f5144c4152e3395`, clean before this
 patch. Specification: Chunks
