@@ -26,6 +26,9 @@ time.
   published commits. The other ten local draft tips were unchanged.
   Core, Proxy and Delta local tips remain ahead of their remote default
   tips, so no reset or replacement was attempted.
+  A final `git status --porcelain` check found all 13 local draft
+  worktrees clean; the three updated tips above and the other ten
+  historical matrix tips were present.
 
 ## Implemented and checked in this block
 
@@ -39,7 +42,7 @@ stride consistency, and an explicit retained actual-block geometry
 check. These are source-specific results, not a claim that the 455
 checks were rerun at the latest tip.
 
-At the latest affected source, the configured Reffs build and explicit
+At the latest CHUNK-store change in this block, the configured Reffs build and explicit
 test relinks passed; CHUNK passed **90/90** and the adjacent repair
 suite passed **34/34**. The repair suite first stopped **33/34**
 because a direct host fixture had persisted a committed
@@ -72,7 +75,7 @@ and [digest helper](ffv2-canonical-checksum-digest-result-20261224.md)
 passed focused ordinary and instrumented checks without changing
 production callers or retained bytes. The independently generated
 [eight-case corpus](ffv2-canonical-checksum-vector-corpus-result-20261224.md)
-includes request, stored and response inputs, synthetic NOENT, unaligned
+includes request, stored and response inputs, synthetic NOENT, aligned
 Fletcher4 and NONE cases. The focused C corpus cross-check passed
 **8/8** ordinary and **8/8** ASan/UBSan after preserving and correcting
 an initial fixture-size failure. BLAKE3 lacks an independent reference
