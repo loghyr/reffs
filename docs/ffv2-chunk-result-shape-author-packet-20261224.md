@@ -50,3 +50,15 @@ maintenance and future mapping concern.
 
 This packet proposes no answer to those decisions. No draft, Reffs,
 Linux, build, test, or runtime state changed for the analysis.
+
+## Published Chunks addendum
+
+Chunks `e597788be5336d9e013981427cf61ff0fec32e61` (fetched on
+2026-12-24) explicitly exempts synthetic `NOENT` from the general
+empty-payload-on-error sentence. It defines the synthetic response
+header and checksum input; the fourth row and decision 4 above are
+therefore **resolved in the published draft**. The earlier table
+remains a record of what `ee0214b7` said. The failure-array XDR,
+CHUNK_READ short-result conflict, and `TOOSMALL`/`INVAL` error-table
+questions remain open in `ds-bqpbd`; the new checksum clarification
+did not settle them.
