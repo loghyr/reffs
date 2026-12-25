@@ -1760,6 +1760,9 @@ START_TEST(test_repaired_clears_quarantined_committed_chunk)
 	struct chunk_store *cs = chunk_store_get(
 		g_inode, cm->compound->c_server_state->ss_state_dir);
 	ck_assert_ptr_nonnull(cs);
+	/* A committed chunk has the nominal file stride established by its
+	 * write; the restart fixture must persist that header geometry. */
+	cs->cs_chunk_size = CHUNK_SZ;
 	ck_assert_int_eq(chunk_store_write(cs, 0, &blk), 0);
 	pthread_mutex_unlock(&g_inode->i_attr_mutex);
 

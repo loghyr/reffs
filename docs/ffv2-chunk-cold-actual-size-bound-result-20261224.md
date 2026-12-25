@@ -46,6 +46,25 @@ checks, 0 failures, 0 errors**. The preserved logs are
 and `chunk-cold-geometry-test.log` SHA-256
 `d813f28d379066b5d6e2b9818bdd3b8a91e87b2fd4de9f1c6c231a1297c1eb7e`.
 
+The adjacent `chunk_repair_test` was explicitly relinked and run after
+the geometry extension. Its first run stopped at **33/34**: the direct
+`test_repaired_clears_quarantined_committed_chunk` fixture had written a
+committed block with a nonzero actual size but left the persisted file
+stride zero. The new loader correctly refused that synthetic metadata
+on the fixture's cold reopen. This was a fixture setup error; the
+original failure log remains at `chunk-cold-geometry-repair-test.log`
+SHA-256
+`b2962da5c94a39a1413681d0d237c2e9cd7b125df37e5ed8dcb39ccf5101c33e`.
+Its relink log is `chunk-cold-geometry-repair-build.log` SHA-256
+`2b32b9e0a7599cad53c2327a8336dda74d6d3f2f7cf74f8f8405207be6d76019`.
+The fixture now records the nominal stride alongside its committed
+block. After a fresh explicit relink, the repair suite passed **34/34**.
+The corrected build and test logs are
+`chunk-cold-geometry-repair-fixed-build.log` SHA-256
+`8d96df20f444ff7e192f03cea8e47e7f06c44a101da946f7df975cd1cdf57ad9`
+and `chunk-cold-geometry-repair-fixed-test.log` SHA-256
+`cf48851fc3b98f0deb99c0f9baee517e7efc5c9e0a7d1473fbb540f49d11e076`.
+
 The [reply-bound audit](ffv2-chunk-read-reply-bound-audit-20261224.md)
 still applies: aggregate CHUNK_READ payload and compound-response
 preflight, a compatible nominal-stride maximum, PS short-prefix
