@@ -2400,6 +2400,101 @@ static void mark_chunked(struct inode *inode, enum inode_chunked_state st);
 /*
  * CHUNK_READ of an empty file succeeds with an empty result and EOF.
  */
+/* Measure the additive CHUNK_READ prefix model against actual XDR output. */
+START_TEST(test_chunk_read_prefix_xdr_size_is_additive)
+{
+	char prior_data[3] = { 1, 2, 3 };
+	char stored_data[5] = { 4, 5, 6, 7, 8 };
+	char hole_data[7] = { 0 };
+	char checksum_a[4] = { 1, 2, 3, 4 };
+	char checksum_b[4] = { 5, 6, 7, 8 };
+	char encoded[1024];
+	read_chunk4 chunks[2] = { 0 };
+	nfs_resop4 slots[2] = { 0 }, base_slots[2];
+	COMPOUND4res full = { 0 }, base;
+	CHUNK_READ4resok *read_ok;
+	u_long predicted, full_size, base_size, entry_size;
+	XDR xdr;
+
+	slots[0].resop = OP_READ;
+	slots[0].nfs_resop4_u.opread.status = NFS4_OK;
+	slots[0].nfs_resop4_u.opread.READ4res_u.resok4.data.data_len =
+		sizeof(prior_data);
+	slots[0].nfs_resop4_u.opread.READ4res_u.resok4.data.data_val =
+		prior_data;
+	slots[1].resop = OP_CHUNK_READ;
+	slots[1].nfs_resop4_u.opchunk_read.crr_status = NFS4_OK;
+	read_ok = &slots[1].nfs_resop4_u.opchunk_read
+			.CHUNK_READ4res_u.crr_resok4;
+	read_ok->crr_eof = FALSE;
+	read_ok->crr_chunks.crr_chunks_len = 2;
+	read_ok->crr_chunks.crr_chunks_val = chunks;
+
+	chunks[0].cr_status = NFS4_OK;
+	chunks[0].cr_checksum.cs_algorithm = CHECKSUM_ALG_CRC32;
+	chunks[0].cr_checksum.cs_value.cs_value_len = sizeof(checksum_a);
+	chunks[0].cr_checksum.cs_value.cs_value_val = checksum_a;
+	chunks[0].cr_effective_len = sizeof(stored_data);
+	chunks[0].cr_chunk.cr_chunk_len = sizeof(stored_data);
+	chunks[0].cr_chunk.cr_chunk_val = stored_data;
+	chunks[1].cr_status = NFS4ERR_NOENT;
+	chunks[1].cr_checksum.cs_algorithm = CHECKSUM_ALG_CRC32;
+	chunks[1].cr_checksum.cs_value.cs_value_len = sizeof(checksum_b);
+	chunks[1].cr_checksum.cs_value.cs_value_val = checksum_b;
+	chunks[1].cr_effective_len = sizeof(hole_data);
+	chunks[1].cr_chunk.cr_chunk_len = sizeof(hole_data);
+	chunks[1].cr_chunk.cr_chunk_val = hole_data;
+
+	full.status = NFS4_OK;
+	full.tag.utf8string_len = 3;
+	full.tag.utf8string_val = "tag";
+	full.resarray.resarray_len = 2;
+	full.resarray.resarray_val = slots;
+	full_size = xdr_sizeof((xdrproc_t)xdr_COMPOUND4res, &full);
+	ck_assert_uint_gt(full_size, 0);
+
+	base = full;
+	memcpy(base_slots, slots, sizeof(slots));
+	base.resarray.resarray_val = base_slots;
+	read_ok = &base_slots[1].nfs_resop4_u.opchunk_read
+			.CHUNK_READ4res_u.crr_resok4;
+	read_ok->crr_chunks.crr_chunks_len = 0;
+	read_ok->crr_chunks.crr_chunks_val = NULL;
+	base_size = xdr_sizeof((xdrproc_t)xdr_COMPOUND4res, &base);
+	ck_assert_uint_gt(base_size, 0);
+	predicted = base_size;
+	for (size_t i = 0; i < 2; i++) {
+		read_chunk4 entry = chunks[i];
+		nfs_resop4 prefix_slots[2];
+		COMPOUND4res prefix = full;
+		u_long payload_size = entry.cr_chunk.cr_chunk_len;
+
+		entry.cr_chunk.cr_chunk_len = 0;
+		entry.cr_chunk.cr_chunk_val = NULL;
+		entry_size = xdr_sizeof((xdrproc_t)xdr_read_chunk4, &entry);
+		ck_assert_uint_gt(entry_size, 0);
+		predicted += entry_size + ((payload_size + 3) & ~3UL);
+		memcpy(prefix_slots, slots, sizeof(slots));
+		prefix.resarray.resarray_val = prefix_slots;
+		read_ok = &prefix_slots[1].nfs_resop4_u.opchunk_read
+				.CHUNK_READ4res_u.crr_resok4;
+		read_ok->crr_chunks.crr_chunks_len = i + 1;
+		ck_assert_uint_eq(xdr_sizeof((xdrproc_t)xdr_COMPOUND4res,
+						 &prefix), predicted);
+	}
+	ck_assert_uint_eq(predicted, full_size);
+	ck_assert_uint_le(full_size, sizeof(encoded));
+	xdrmem_create(&xdr, encoded, full_size - 1, XDR_ENCODE);
+	ck_assert(!xdr_COMPOUND4res(&xdr, &full));
+	xdr_destroy(&xdr);
+
+	xdrmem_create(&xdr, encoded, full_size, XDR_ENCODE);
+	ck_assert(xdr_COMPOUND4res(&xdr, &full));
+	ck_assert_uint_eq(xdr_getpos(&xdr), predicted);
+	xdr_destroy(&xdr);
+}
+END_TEST
+
 START_TEST(test_chunk_read_no_store)
 {
 	struct cm_ctx *cm = cm_alloc(1);
@@ -5692,6 +5787,7 @@ static Suite *chunk_suite(void)
 
 	TCase *tc_e = tcase_create("chunk_read");
 	tcase_add_checked_fixture(tc_e, chunk_setup, chunk_teardown);
+	tcase_add_test(tc_e, test_chunk_read_prefix_xdr_size_is_additive);
 	tcase_add_test(tc_e, test_chunk_read_no_store);
 	tcase_add_test(tc_e, test_chunk_cold_open_refuses_corrupt_metadata);
 	tcase_add_test(tc_e, test_chunk_cold_open_refuses_unknown_version);
