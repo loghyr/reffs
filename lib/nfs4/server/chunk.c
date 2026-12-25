@@ -575,7 +575,8 @@ static bool chunk_op_on_non_chunked(const struct compound *compound)
  *   1. current FH set                 -> NFS4ERR_NOFILEHANDLE
  *   2. current FH is a regular file   -> NFS4ERR_INVAL
  *   2a. file not identified non-chunked -> NFS4ERR_NOTSUPP
- *   3. chunk_size > 0; empty payload only for ordinary WRITE
+ *   3. 0 < chunk_size <= CHUNK_MAX_PAYLOAD_BYTES;
+ *      empty payload only for ordinary WRITE
  *                                     -> NFS4ERR_INVAL
  *   4. co_client_id not reserved      -> NFS4ERR_INVAL
  *   5. nchunks > 0, except empty ordinary WRITE
@@ -615,7 +616,8 @@ chunk_write_validate_payload(struct compound *compound, uint32_t chunk_size,
 	if (chunk_op_on_non_chunked(compound))
 		return NFS4ERR_NOTSUPP;
 
-	if (chunk_size == 0 || (chunks_len == 0 && !allow_empty) ||
+	if (chunk_size == 0 || chunk_size > CHUNK_MAX_PAYLOAD_BYTES ||
+	    (chunks_len == 0 && !allow_empty) ||
 	    chunks_len > CHUNK_MAX_PAYLOAD_BYTES ||
 	    nchecksums > CHUNK_MAX_CHECKSUMS_PER_OP)
 		return NFS4ERR_INVAL;
@@ -1362,13 +1364,15 @@ static void chunk_read_discard(CHUNK_READ4resok *resok)
 }
 
 /* Refuse a session reply that cannot hold even an empty CHUNK_READ success. */
-static nfsstat4 chunk_read_empty_response_preflight(struct compound *compound)
+static nfsstat4 chunk_read_empty_response_preflight(struct compound *compound,
+						   u_long *base_size)
 {
 	COMPOUND4res trial;
 	nfs_resop4 *slots;
 	uint32_t count;
 	u_long encoded_size;
 
+	*base_size = 0;
 	if (!compound->c_session)
 		return NFS4_OK;
 	if (!compound->c_res || !compound->c_res->resarray.resarray_val ||
@@ -1390,8 +1394,61 @@ static nfsstat4 chunk_read_empty_response_preflight(struct compound *compound)
 	free(slots);
 	if (!encoded_size)
 		return NFS4ERR_SERVERFAULT;
+	*base_size = encoded_size;
 	return encoded_size > compound->c_session->ns_maxresponsesize ?
 		NFS4ERR_REP_TOO_BIG : NFS4_OK;
+}
+
+/* Select a reply prefix before allocating any payload, including hole zeros. */
+static nfsstat4 chunk_read_select_prefix(struct compound *compound,
+					 struct chunk_store *cs, uint64_t offset,
+					 uint32_t available, u_long base_size,
+					 uint32_t *selected)
+{
+	char checksum_bytes[CHUNK_VALUE_MAX] = { 0 };
+	uint64_t payload_bytes = 0;
+	uint64_t response_bytes = base_size;
+
+	*selected = 0;
+	for (uint32_t i = 0; i < available; i++) {
+		struct chunk_block *blk = chunk_store_lookup(cs, offset + i);
+		read_chunk4 shape = { 0 };
+		uint32_t payload_len;
+		int checksum_len;
+		u_long fixed_size;
+		uint64_t entry_size;
+
+		if (!blk || blk->cb_state == CHUNK_STATE_EMPTY) {
+			if (!cs->cs_chunk_size)
+				return NFS4ERR_IO;
+			payload_len = cs->cs_chunk_size;
+			checksum_len = chunk_checksum_expected_len(
+				cs->cs_checksum_algorithm);
+		} else {
+			payload_len = (blk->cb_flags & CHUNK_BLOCK_ERROR) ?
+				0 : blk->cb_chunk_size;
+			checksum_len = blk->cb_checksum_len;
+		}
+		if (checksum_len < 0 || checksum_len > CHUNK_VALUE_MAX)
+			return NFS4ERR_IO;
+		shape.cr_checksum.cs_value.cs_value_len = checksum_len;
+		shape.cr_checksum.cs_value.cs_value_val = checksum_bytes;
+		fixed_size = xdr_sizeof((xdrproc_t)xdr_read_chunk4, &shape);
+		if (!fixed_size)
+			return NFS4ERR_SERVERFAULT;
+		/* A later checksum refusal can only reduce this payload bound. */
+		entry_size = (uint64_t)fixed_size +
+			(((uint64_t)payload_len + 3) & ~UINT64_C(3));
+		if (payload_bytes + payload_len > CHUNK_MAX_PAYLOAD_BYTES ||
+		    (compound->c_session &&
+		     entry_size > compound->c_session->ns_maxresponsesize -
+				  response_bytes))
+			return *selected ? NFS4_OK : NFS4ERR_REP_TOO_BIG;
+		payload_bytes += payload_len;
+		response_bytes += entry_size;
+		(*selected)++;
+	}
+	return NFS4_OK;
 }
 
 uint32_t nfs4_op_chunk_read(struct compound *compound)
@@ -1399,6 +1456,7 @@ uint32_t nfs4_op_chunk_read(struct compound *compound)
 	CHUNK_READ4args *args = NFS4_OP_ARG_SETUP(compound, opchunk_read);
 	CHUNK_READ4res *res = NFS4_OP_RES_SETUP(compound, opchunk_read);
 	nfsstat4 *status = &res->crr_status;
+	u_long base_size;
 	CHUNK_READ4resok *resok =
 		NFS4_OP_RESOK_SETUP(res, CHUNK_READ4res_u, crr_resok4);
 
@@ -1435,7 +1493,7 @@ uint32_t nfs4_op_chunk_read(struct compound *compound)
 		*status = trust_err;
 		return 0;
 	}
-	*status = chunk_read_empty_response_preflight(compound);
+	*status = chunk_read_empty_response_preflight(compound, &base_size);
 	if (*status != NFS4_OK)
 		return 0;
 
@@ -1503,6 +1561,7 @@ uint32_t nfs4_op_chunk_read(struct compound *compound)
 	 * pending-writer's FINALIZE).
 	 */
 	uint32_t avail = 0;
+	uint32_t selected;
 	bool pending_seen = false;
 
 	for (uint32_t i = 0;
@@ -1526,6 +1585,13 @@ uint32_t nfs4_op_chunk_read(struct compound *compound)
 		*status = pending_seen ? NFS4ERR_DELAY : NFS4ERR_NOENT;
 		return 0;
 	}
+	*status = chunk_read_select_prefix(compound, cs, args->cra_offset,
+					   avail, base_size, &selected);
+	if (*status != NFS4_OK) {
+		pthread_mutex_unlock(&compound->c_inode->i_attr_mutex);
+		return 0;
+	}
+	avail = selected;
 
 	resok->crr_chunks.crr_chunks_len = avail;
 	resok->crr_chunks.crr_chunks_val = calloc(avail, sizeof(read_chunk4));
