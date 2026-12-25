@@ -687,6 +687,43 @@ START_TEST(test_dispatch_local_mirror_writes_via_stub)
 }
 END_TEST
 
+START_TEST(test_local_write_requires_assigned_v2_client_id)
+{
+	struct ec_context ctx = build_ctx(true, true);
+	uint8_t payload[16] = { 0 };
+	const uint32_t invalid[] = {
+		CHUNK_GUARD_CLIENT_ID_NONE,
+		CHUNK_GUARD_CLIENT_ID_MDS,
+	};
+
+	g_mirrors[0].em_local = true;
+	for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); i++) {
+		g_mirrors[0].em_client_id = invalid[i];
+		ck_assert_int_eq(ec_chunk_write(&ctx, 0, 0, 16, payload,
+						 sizeof(payload), 1, 1, NULL),
+				 -EINVAL);
+	}
+	ck_assert_uint_eq(g_sc_write_calls, 0);
+	ck_assert_uint_eq(g_rpc_send_calls, 0);
+	ck_assert_uint_eq(pls_counter(), 0);
+
+	g_mirrors[0].em_client_id = 0x1234;
+	ck_assert_int_eq(ec_chunk_write(&ctx, 0, 0, 16, payload,
+					   sizeof(payload), 1, 1, NULL), 0);
+	ck_assert_uint_eq(g_sc_write_calls, 1);
+	ck_assert_uint_eq(g_rpc_send_calls, 0);
+	ck_assert_uint_eq(pls_counter(), 1);
+
+	ctx.ctx_layout.el_layout_type = LAYOUT4_FLEX_FILES;
+	g_mirrors[0].em_client_id = CHUNK_GUARD_CLIENT_ID_NONE;
+	ck_assert_int_eq(ec_chunk_write(&ctx, 0, 0, 16, payload,
+					   sizeof(payload), 1, 1, NULL), 0);
+	ck_assert_uint_eq(g_sc_write_calls, 2);
+	ck_assert_uint_eq(g_rpc_send_calls, 0);
+	ck_assert_uint_eq(pls_counter(), 2);
+}
+END_TEST
+
 START_TEST(test_v2_chunk_io_uses_paired_data_token)
 {
 	struct ec_context ctx = build_ctx(true, true);
@@ -1432,6 +1469,7 @@ static Suite *ec_pipeline_dispatch_suite(void)
 
 	tcase_add_checked_fixture(tc, dispatch_setup, dispatch_teardown);
 	tcase_add_test(tc, test_dispatch_local_mirror_writes_via_stub);
+	tcase_add_test(tc, test_local_write_requires_assigned_v2_client_id);
 	tcase_add_test(tc, test_local_read_refuses_unrepresentable_byte_offset);
 	tcase_add_test(tc, test_chunk_read_span_bounds_before_dispatch);
 	tcase_add_test(tc, test_chunk_read_static_maxima_before_rpc);
