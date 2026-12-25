@@ -1,6 +1,6 @@
 # Linux NFSD CHUNK_READ short-prefix result
 
-Date: 2026-12-25. Bead `ds-j1hka`. The final private StGit patch `ffv2-read-short-prefix` is Linux commit `0770ba0a1eef6f6e07d17194d9b71b5023b8343c`, backed up and read back on the private GitLab branch `ffv2-read-short-prefix-encoded-status-20261225`. The earlier patch version `7bf86394366753edb35cd0e956b765ae89de069f` remains on its separate backup branch.
+Date: 2026-12-25. Bead `ds-j1hka`. The final private StGit patch `ffv2-read-short-prefix` is Linux commit `5256a53d5f13ba4c38f1176ef02aba4c3dfdd84e`, backed up and read back on the private GitLab branch `ffv2-read-short-prefix-final-20261225`. Earlier patch versions `7bf86394366753edb35cd0e956b765ae89de069f` and `0770ba0a1eef6f6e07d17194d9b71b5023b8343c` remain on separate backup branches.
 
 The NFSD CHUNK_READ provider boundary now caps the count passed to the callback by both the 4 MiB aggregate payload ceiling and a conservative encoded-response bound for available room. If a positive request cannot fit one entry, it returns a capacity error; the session wire path reports `NFS4ERR_REP_TOO_BIG` (or the existing cache-specific status when applicable). A provider may return a positive or zero non-EOF prefix, but may not return more entries than the bounded request it saw. CHUNK_HEADER_READ keeps its prior count/EOF rule. The handler copies and encodes only the returned entries; cleanup ownership is retained before any result rejection.
 
@@ -11,3 +11,5 @@ All attempt logs remain in `/home/loghyr/obj/ffv2-linux-read-prefix-20261225/`. 
 This is offline provider-boundary qualification only. It does not establish that the Reffs server shapes aggregate replies, that another provider returns short prefixes correctly, that payload-only checksums satisfy the canonical split draft, or that the private NFSD prototype is ready for live clients.
 
 After the focused result, the same final UML image ran the full `nfsd_ffv2_lifecycle.*` suite once in a separate runtime directory. It exited zero with **205/205 pass**, no skips and no warning, BUG, or panic line. The raw `lifecycle-kunit.log` SHA-256 is `c04511beca2bfcf2a253801d94f73b41ba2f510e2184fc92a0373b16049af833`. This extends offline interaction coverage; the runtime and format limits above remain.
+
+After those tests, the StGit patch changed only its comment formatting and commit message/sign-off. The tested code behavior is unchanged. `git diff --check` and `scripts/checkpatch.pl --no-tree --terse` then passed with no diagnostics; `checkpatch-final.log` is preserved beside the test logs. The final patch was not rebuilt after that comment-only edit.
