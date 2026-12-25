@@ -529,6 +529,10 @@ int ec_chunk_write(struct ec_context *ctx, int mirror_idx,
 				  &nchunks);
 	if (ret)
 		return ret;
+	if (ctx->ctx_layout.el_layout_type == LAYOUT4_FLEX_FILES_V2 &&
+	    (em->em_client_id == CHUNK_GUARD_CLIENT_ID_NONE ||
+	     em->em_client_id == CHUNK_GUARD_CLIENT_ID_MDS))
+		return -EINVAL;
 	const stateid4 *stid =
 		em->em_tight_coupled ?
 		(ctx->ctx_layout.el_layout_type == LAYOUT4_FLEX_FILES_V2 ?
