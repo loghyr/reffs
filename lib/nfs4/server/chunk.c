@@ -1361,6 +1361,39 @@ static void chunk_read_discard(CHUNK_READ4resok *resok)
 	resok->crr_chunks.crr_chunks_len = 0;
 }
 
+/* Refuse a session reply that cannot hold even an empty CHUNK_READ success. */
+static nfsstat4 chunk_read_empty_response_preflight(struct compound *compound)
+{
+	COMPOUND4res trial;
+	nfs_resop4 *slots;
+	uint32_t count;
+	u_long encoded_size;
+
+	if (!compound->c_session)
+		return NFS4_OK;
+	if (!compound->c_res || !compound->c_res->resarray.resarray_val ||
+	    compound->c_curr_op >= compound->c_res->resarray.resarray_len)
+		return NFS4ERR_SERVERFAULT;
+	count = compound->c_curr_op + 1;
+	slots = calloc(count, sizeof(*slots));
+	if (!slots)
+		return NFS4ERR_DELAY;
+	memcpy(slots, compound->c_res->resarray.resarray_val,
+	       count * sizeof(*slots));
+	trial = *compound->c_res;
+	trial.status = NFS4_OK;
+	trial.resarray.resarray_len = count;
+	trial.resarray.resarray_val = slots;
+	memset(&slots[count - 1], 0, sizeof(*slots));
+	slots[count - 1].resop = OP_CHUNK_READ;
+	encoded_size = xdr_sizeof((xdrproc_t)xdr_COMPOUND4res, &trial);
+	free(slots);
+	if (!encoded_size)
+		return NFS4ERR_SERVERFAULT;
+	return encoded_size > compound->c_session->ns_maxresponsesize ?
+		NFS4ERR_REP_TOO_BIG : NFS4_OK;
+}
+
 uint32_t nfs4_op_chunk_read(struct compound *compound)
 {
 	CHUNK_READ4args *args = NFS4_OP_ARG_SETUP(compound, opchunk_read);
@@ -1402,6 +1435,9 @@ uint32_t nfs4_op_chunk_read(struct compound *compound)
 		*status = trust_err;
 		return 0;
 	}
+	*status = chunk_read_empty_response_preflight(compound);
+	if (*status != NFS4_OK)
+		return 0;
 
 	pthread_mutex_lock(&compound->c_inode->i_attr_mutex);
 
