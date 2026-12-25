@@ -19,6 +19,15 @@ The **candidate** initial order is: durably publish `PREPARING` and its UUID thr
 
 Ordinary inode updates must retain the UUID and admission state. The POSIX backend currently writes a temporary inode file and renames it, with last-writer-wins behavior documented in its sync comment; a future checked transition must serialize against such writes. RocksDB's inode value is likewise replaced through its writebatch. The design needs an explicit transition authority and stale-snapshot rule so a later metadata sync cannot regress `ENABLED`, replace the UUID or make a prior selector point at a different incarnation. Deletion and inode-number reuse require a fresh UUID and a separate ordering rule.
 
+## Inspected inode cold paths
+
+| Backend | Current source path | V2 obligation |
+| --- | --- | --- |
+| POSIX | `posix_inode_sync()` writes a version-1 `reffs_disk_header` and native `inode_disk` to `ino_<n>.meta`. `inode_load_from_disk()` checks the header version and reads the native struct; it does not inspect file length after that read. `posix_recover()` locates inode files before recursive directory recovery. | A new-root V2 reader must parse a bounded, exact-length V2 record; retain the UUID and state through every subsequent sync; and refuse a truncated or trailing-byte record. Directory recovery must propagate a V2 child-inode refusal rather than silently presenting an incomplete directory. |
+| RocksDB | `rocksdb_inode_sync()` replaces the `inodes` column-family value with native `inode_disk` in a synchronous writebatch. `rocksdb_inode_alloc()` accepts only `sizeof(struct inode_disk)`. `rocksdb_recover()` scans inode keys, then reconstructs directories through `inode_alloc()`. | A new-root V2 value needs an explicit discriminator and exact-length decoder. Checked writebatch status and cold loading must preserve the same binding as POSIX, including refusal of a conflicting or malformed value. |
+
+This table identifies the inspected inode paths; it is not a complete inventory of every backend consumer or deployment. Existing V1 directory and layout records also need a deliberate compatibility rule in a new root. Merely adding a V2 inode decoder does not prove the whole metadata root can be opened safely.
+
 ## Remaining decisions and offline evidence
 
 The exact V2 inode bytes, state values, backend root switch, UUID minting/collision check, checked POSIX file and directory syncs, checked RocksDB write result, and failure/restart policy for `PREPARING` remain to be specified. An implementation must prove that old binaries cannot reach either the new metadata root or its payload root, including already-open handles. The initial-publication matrix must inspect durable bytes after each boundary and show that only a validated `ENABLED` binding admits canonical CHUNK operations. No format writer, conversion or runtime activation follows from this note.
