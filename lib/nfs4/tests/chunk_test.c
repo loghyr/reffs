@@ -2440,6 +2440,23 @@ START_TEST(test_chunk_cold_open_refuses_invalid_block_record)
 	cs->cs_blocks[0].cb_checksum_len = CHUNK_VALUE_MAX + 1;
 	cs->cs_dirty = true;
 	ck_assert_int_eq(chunk_store_persist(cs, state_dir, g_inode->i_ino), 0);
+	ck_assert_int_eq(chunk_store_load_checked(state_dir, g_inode->i_ino,
+					     &loaded), -EIO);
+	ck_assert_ptr_null(loaded);
+
+	cs->cs_blocks[0].cb_checksum_len = 0;
+	cs->cs_blocks[0].cb_chunk_size = CHUNK_MAX_PAYLOAD_BYTES;
+	cs->cs_dirty = true;
+	ck_assert_int_eq(chunk_store_persist(cs, state_dir, g_inode->i_ino), 0);
+	ck_assert_int_eq(chunk_store_load_checked(state_dir, g_inode->i_ino,
+					     &loaded), 0);
+	ck_assert_ptr_nonnull(loaded);
+	chunk_store_destroy(loaded);
+	loaded = NULL;
+
+	cs->cs_blocks[0].cb_chunk_size = CHUNK_MAX_PAYLOAD_BYTES + 1;
+	cs->cs_dirty = true;
+	ck_assert_int_eq(chunk_store_persist(cs, state_dir, g_inode->i_ino), 0);
 	ck_assert_int_eq(stat(path, &before), 0);
 	ck_assert_int_eq(chunk_store_load_checked(state_dir, g_inode->i_ino,
 					     &loaded), -EIO);
