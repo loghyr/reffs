@@ -16,10 +16,15 @@ or draft was changed. No build, host test, service, or client was run.
    (`chunk.c:1442-1455`), then allocates one payload for each hole or
    stored block (`chunk.c:1474-1493`, `1551-1562`). This path contains
    no aggregate payload-byte check or measured compound-response
-   preflight. The adjacent WRITE and lifecycle handlers do use measured
-   response preflights. The source therefore does not establish the
-   draft's CHUNK_READ aggregate bound. This is an implementation gap,
-   independent of the still-open checksum-byte definition.
+   preflight. The general dispatch path may replace an oversized
+   success with `NFS4ERR_REP_TOO_BIG` **after** the handler builds it
+   (`dispatch.c:460-483`); this does not enforce the separate 4 MiB
+   aggregate payload rule before allocation. The adjacent WRITE and
+   lifecycle handlers do use measured response preflights. The source
+   therefore does not establish the draft's CHUNK_READ aggregate bound.
+   The earlier [cross-peer audit](ffv2-chunk-read-cross-peer-audit-20261224.md)
+   also recorded this gap. It is independent of the still-open checksum-byte
+   definition.
 2. Cold metadata loading checks magic, version, inode, block count,
    escrow count/size, block state and checksum length
    (`chunk_store.c:750-815`). It copies the stored nominal chunk size
