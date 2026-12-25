@@ -788,6 +788,21 @@ static bool chunk_test_persist_failure(struct server_state *ss)
 	return false;
 }
 
+static bool chunk_test_read_alloc_failure(struct server_state *ss)
+{
+	unsigned int remaining = atomic_load_explicit(
+		&ss->ss_test_chunk_read_alloc_fail_after, memory_order_relaxed);
+
+	while (remaining != 0) {
+		if (atomic_compare_exchange_weak_explicit(
+		    &ss->ss_test_chunk_read_alloc_fail_after, &remaining,
+		    remaining - 1, memory_order_relaxed,
+		    memory_order_relaxed))
+			return remaining == 1;
+	}
+	return false;
+}
+
 static bool chunk_lifecycle_test_delay(atomic_uint *budget)
 {
 	unsigned int remaining;
@@ -1565,13 +1580,24 @@ uint32_t nfs4_op_chunk_read(struct compound *compound)
 		 */
 
 		/* Read chunk data from data block. */
-		rc->cr_chunk.cr_chunk_val = calloc(1, blk->cb_chunk_size);
+		if (!chunk_test_read_alloc_failure(compound->c_server_state))
+			rc->cr_chunk.cr_chunk_val = calloc(1, blk->cb_chunk_size);
 		if (!rc->cr_chunk.cr_chunk_val) {
 			/*
-			 * Truncate the response to the chunks we have
-			 * already populated so the client never sees a
-			 * non-zero cr_chunk_len with a NULL data pointer.
+			 * A first-entry allocation failure made no progress;
+			 * return DELAY rather than an empty non-EOF success.
+			 * A later failure may return the completed prefix, but
+			 * its excluded entry already owns checksum storage.
 			 */
+			if (i == 0) {
+				chunk_read_discard(resok);
+				pthread_rwlock_unlock(&compound->c_inode->i_db_rwlock);
+				pthread_mutex_unlock(&compound->c_inode->i_attr_mutex);
+				*status = NFS4ERR_DELAY;
+				return 0;
+			}
+			xdr_free((xdrproc_t)xdr_read_chunk4, (caddr_t)rc);
+			memset(rc, 0, sizeof(*rc));
 			resok->crr_chunks.crr_chunks_len = i;
 			break;
 		}
