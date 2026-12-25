@@ -32,6 +32,10 @@ change:
    `crr_eof` and the client's next offset after a short prefix.
 3. Reconcile the capacity statuses with every affected row of
    `tbl-ops-and-errors`, including the distinct HEADER_READ status.
+   In particular, define the result when one otherwise valid CHUNK_READ
+   chunk cannot fit the aggregate payload or compound-response limit.
+   The [read-bound audit](ffv2-chunk-read-reply-bound-audit-20261224.md)
+   records the current Reffs gap without choosing that result.
 4. State the synthetic `NOENT` payload exception and the required
    checksum value for that case; the latter is separately tracked in the
    [canonical-byte packet](ffv2-checksum-canonical-byte-questions-20261224.md).
