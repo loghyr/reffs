@@ -36,5 +36,13 @@ change:
    checksum value for that case; the latter is separately tracked in the
    [canonical-byte packet](ffv2-checksum-canonical-byte-questions-20261224.md).
 
+Implementation-side limit: Reffs' `lib/nfs4/server/errors.c` allowed-error
+table also lacks `TOOSMALL` for its CHUNK entries, but the inspected
+`nfs4_error_valid_for_op()` use is inside `nfs4_error()` while translating
+local errno values. The CHUNK preflight handlers return their NFS status
+directly. This source check does **not** show that those direct preflight
+statuses are rewritten or lost; the discrepancy remains a draft/table
+maintenance and future mapping concern.
+
 This packet proposes no answer to those decisions. No draft, Reffs,
 Linux, build, test, or runtime state changed for the analysis.
