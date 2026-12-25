@@ -48,8 +48,7 @@
 /* ------------------------------------------------------------------ */
 
 /*
- * chunk_writer_client_id -- the cg_client_id to stamp on a CHUNK
- * operation against this mirror.
+ * The CHUNK binding uses the metadata-server-assigned ffv2m_client_id.
  *
  * draft-haynes-nfsv4-flexfiles-v2: the writer identity belongs to the
  * metadata server.  It assigns it, publishes it to the client as the
@@ -57,36 +56,16 @@
  * data server as tsa_client_id; a data server rejects a CHUNK
  * operation presenting anything else with NFS4ERR_BAD_STATEID,
  * because a client presenting another writer's identity is
- * indistinguishable from one spoofing it.  So when the layout carries
- * an identity, echo it -- this is not the client's choice to make.
+ * indistinguishable from one spoofing it.  Echo the assigned identity;
+ * it is not the client's choice to make.
  *
- * layout_client_id == CHUNK_GUARD_CLIENT_ID_NONE means the metadata
- * server assigned nothing.  Presenting NONE would be rejected outright
- * (it is a reserved sentinel), so fall back to the older self-assigned
- * value, which is what every metadata server expected before the
- * identity became server-assigned.  A data server that registered no
- * binding does not compare, so this stays interoperable in both
- * directions; one that did register a binding will reject us, which is
- * the correct answer to a metadata server and data server that
- * disagree.
+ * Neither reserved sentinel is an assigned FFv2 writer identity.  Refuse
+ * it before sending any CHUNK mutation rather than inventing a local one.
  */
-static uint32_t chunk_writer_client_id(uint32_t layout_client_id)
+static bool chunk_layout_client_id_valid(uint32_t layout_client_id)
 {
-	if (layout_client_id != CHUNK_GUARD_CLIENT_ID_NONE &&
-	    layout_client_id != CHUNK_GUARD_CLIENT_ID_MDS)
-		return layout_client_id;
-
-	pid_t pid = getpid();
-	uint32_t cid = (uint32_t)pid;
-	/* Sentinels NONE=0, MDS=0xFFFFFFFF: rotate either away to keep
-	 * the wire valid; pid==0 is impossible but the check is cheap.
-	 * pid 0xFFFFFFFF can't occur on Linux/Darwin either, but the
-	 * defensive check costs nothing. */
-	if (cid == 0)
-		cid = 1;
-	else if (cid == 0xFFFFFFFFu)
-		cid = 0xFFFFFFFEu;
-	return cid;
+	return layout_client_id != CHUNK_GUARD_CLIENT_ID_NONE &&
+	       layout_client_id != CHUNK_GUARD_CLIENT_ID_MDS;
 }
 
 /*
@@ -138,6 +117,8 @@ int ds_chunk_write(struct mds_session *ds, const uint8_t *fh, uint32_t fh_len,
 				  owner_id, &nchunks);
 	if (ret)
 		return ret;
+	if (!chunk_layout_client_id_valid(layout_client_id))
+		return -EINVAL;
 
 	/* SEQUENCE + PUTFH + CHUNK_WRITE = 3 ops */
 	ret = mds_compound_init(&mc, 3, "chunk_write");
@@ -186,7 +167,7 @@ int ds_chunk_write(struct mds_session *ds, const uint8_t *fh, uint32_t fh_len,
 	 * co_id per payload chunk.
 	 */
 	cwa->cwa_cohort_id = cohort_id;
-	cwa->cwa_client_id = chunk_writer_client_id(layout_client_id);
+	cwa->cwa_client_id = layout_client_id;
 	cwa->cwa_payload_id = 0;
 	cwa->cwa_flags = 0;
 	if (guard) {
@@ -395,6 +376,8 @@ int ds_chunk_write_repair(struct mds_session *ds, const uint8_t *fh,
 				  owner_id, &nchunks);
 	if (ret)
 		return ret;
+	if (!chunk_layout_client_id_valid(layout_client_id))
+		return -EINVAL;
 
 	/* SEQUENCE + PUTFH + CHUNK_WRITE_REPAIR = 3 ops */
 	ret = mds_compound_init(&mc, 3, "chunk_write_repair");
@@ -437,7 +420,7 @@ int ds_chunk_write_repair(struct mds_session *ds, const uint8_t *fh,
 	 * per reconstructed chunk.
 	 */
 	cwra->cwra_cohort_id = cohort_id;
-	cwra->cwra_client_id = chunk_writer_client_id(layout_client_id);
+	cwra->cwra_client_id = layout_client_id;
 	cwra->cwra_payload_id = 0;
 	cwra->cwra_chunk_size = chunk_size;
 
@@ -827,6 +810,9 @@ int ds_chunk_finalize(struct mds_session *ds, const uint8_t *fh,
 	nfs_argop4 *slot;
 	int ret;
 
+	if (!chunk_layout_client_id_valid(layout_client_id))
+		return -EINVAL;
+
 	ret = mds_compound_init(&mc, 3, "chunk_finalize");
 	if (ret)
 		return ret;
@@ -868,13 +854,12 @@ int ds_chunk_finalize(struct mds_session *ds, const uint8_t *fh,
 	 * Lifecycle operations identify the stored block by the full owner
 	 * triple.  Keep the cohort and client identity identical to the
 	 * corresponding write; co_id alone is not sufficient.  The client
-	 * identity is derived here in the same way as CHUNK_WRITE so an
-	 * unassigned layout identity remains interoperable.
+	 * identity is the same MDS-assigned value as CHUNK_WRITE.
 	 */
 	for (uint32_t i = 0; i < count; i++) {
 		cfa->cfa_chunks.cfa_chunks_val[i].co_cohort_id = cohort_id;
 		cfa->cfa_chunks.cfa_chunks_val[i].co_client_id =
-			chunk_writer_client_id(layout_client_id);
+			layout_client_id;
 		cfa->cfa_chunks.cfa_chunks_val[i].co_id = owner_id + i;
 	}
 
@@ -919,6 +904,9 @@ int ds_chunk_commit(struct mds_session *ds, const uint8_t *fh, uint32_t fh_len,
 	nfs_argop4 *slot;
 	int ret;
 
+	if (!chunk_layout_client_id_valid(layout_client_id))
+		return -EINVAL;
+
 	ret = mds_compound_init(&mc, 3, "chunk_commit");
 	if (ret)
 		return ret;
@@ -960,13 +948,12 @@ int ds_chunk_commit(struct mds_session *ds, const uint8_t *fh, uint32_t fh_len,
 	 * Lifecycle operations identify the stored block by the full owner
 	 * triple.  Keep the cohort and client identity identical to the
 	 * corresponding write; co_id alone is not sufficient.  The client
-	 * identity is derived here in the same way as CHUNK_WRITE so an
-	 * unassigned layout identity remains interoperable.
+	 * identity is the same MDS-assigned value as CHUNK_WRITE.
 	 */
 	for (uint32_t i = 0; i < count; i++) {
 		cca->cca_chunks.cca_chunks_val[i].co_cohort_id = cohort_id;
 		cca->cca_chunks.cca_chunks_val[i].co_client_id =
-			chunk_writer_client_id(layout_client_id);
+			layout_client_id;
 		cca->cca_chunks.cca_chunks_val[i].co_id = owner_id + i;
 	}
 

@@ -428,12 +428,14 @@ static void dispatch_setup(void)
 	g_mirrors[0].em_fh[0] = MIRROR0_FH_BYTE;
 	g_mirrors[0].em_uid = MIRROR0_UID;
 	g_mirrors[0].em_gid = MIRROR0_GID;
+	g_mirrors[0].em_client_id = 0x1234;
 	g_mirrors[0].em_tight_coupled = false;
 
 	g_mirrors[1].em_fh_len = 1;
 	g_mirrors[1].em_fh[0] = MIRROR1_FH_BYTE;
 	g_mirrors[1].em_uid = MIRROR1_UID;
 	g_mirrors[1].em_gid = MIRROR1_GID;
+	g_mirrors[1].em_client_id = 0x1235;
 	g_mirrors[1].em_tight_coupled = false;
 
 	g_rpc_send_calls = 0;
@@ -786,6 +788,36 @@ START_TEST(test_repair_carrier_checks_chunk_plan_before_rpc)
 	ck_assert_uint_eq(g_rpc_send_calls, 1);
 	ck_assert(g_repair_stateid_seen);
 	ck_assert_uint_eq(g_repair_count, 2);
+}
+END_TEST
+
+START_TEST(test_chunk_mutations_refuse_unassigned_layout_client_id)
+{
+	uint8_t fh = 0xAA;
+	uint8_t payload[8] = { 0 };
+	uint8_t verifier[8] = { 0 };
+	stateid4 token = { 0 };
+	const uint32_t invalid[] = {
+		CHUNK_GUARD_CLIENT_ID_NONE,
+		CHUNK_GUARD_CLIENT_ID_MDS,
+	};
+
+	token.other[0] = 0x56;
+	for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); i++) {
+		uint32_t cid = invalid[i];
+
+		ck_assert_int_eq(ds_chunk_write(g_ds_sess[0], &fh, 1, 0,
+				8, payload, sizeof(payload), 1, 10, cid,
+				CHECKSUM_ALG_CRC32, &token, NULL), -EINVAL);
+		ck_assert_int_eq(ds_chunk_write_repair(g_ds_sess[0], &fh, 1,
+				0, 8, payload, sizeof(payload), 1, 10, cid,
+				CHECKSUM_ALG_CRC32, &token), -EINVAL);
+		ck_assert_int_eq(ds_chunk_finalize(g_ds_sess[0], &fh, 1,
+				0, 1, 1, cid, 10), -EINVAL);
+		ck_assert_int_eq(ds_chunk_commit(g_ds_sess[0], &fh, 1,
+				0, 1, 1, cid, 10, verifier), -EINVAL);
+	}
+	ck_assert_uint_eq(g_rpc_send_calls, 0);
 }
 END_TEST
 
@@ -1408,6 +1440,7 @@ static Suite *ec_pipeline_dispatch_suite(void)
 	tcase_add_test(tc, test_v2_chunk_io_uses_paired_data_token);
 	tcase_add_test(tc, test_repair_selects_paired_data_token_or_refuses);
 	tcase_add_test(tc, test_repair_carrier_checks_chunk_plan_before_rpc);
+	tcase_add_test(tc, test_chunk_mutations_refuse_unassigned_layout_client_id);
 	tcase_add_test(tc, test_chunk_write_reply_requires_all_chunks_and_owners);
 	tcase_add_test(tc, test_repair_reply_requires_all_chunks);
 	tcase_add_test(tc, test_v2_file_info_stateid_matches_selected_coupling);
