@@ -138,5 +138,33 @@ if the UI shows over 90%, this block will stop after its current Bead.
 
 ## Final accounting
 
-To be completed at the end of the work block with exact elapsed time,
-Beads count, source tip, backup readback, and account-usage availability.
+The final Reffs **source** change is `71327a01aaea5827a8bdf9bd2130575b66f47aa8`;
+later commits only update this report. The Reffs worktree and Linux
+kernel worktree were clean at the final source-state check. The Linux
+StGit tip and private GitLab readback are both
+`9c74f9843a3dcd1f6ca0c48d0357624fcf714413`. The private Reffs
+backup branch is `ffv2-eight-hour-audit-closeout-20261224`; its exact
+readback after the final report commit is recorded in the final
+handoff response. The 13 local draft worktrees were clean, with the
+three advanced tips named above.
+
+At 01:20 UTC, the Beads query counted **114** tasks closed since
+17:32 UTC, all created by `tom/builder/ffv2-compiler`. Closing
+`ds-i654r` adds one; the final count will be verified after closure.
+The local Dolt service is reachable at `127.0.0.1:3308` but its push
+is denied to the `beads` user. No external Beads backup is claimed.
+
+The local Codex session emits cumulative token counters. The first
+counter at or after the work-block start was at 17:32:40 UTC, so a
+delta from it **omits the first 40 seconds**. Its final delta will be
+recorded after the work block. These counters include cached input
+tokens; they are not a bill or an account-quota percentage. The
+`codex doctor --json` result was healthy but exposed no quota, cost,
+or 90% threshold value. The operator's 66% estimate at block start
+was not independently verifiable from the available tools.
+
+Generated builds, test logs, the original failure logs and STOPs for
+the final checksum and Linux slices were preserved. The only cleanup
+in the final checksum slice removed its task-generated Python bytecode
+file and empty directory. This statement does not amend any earlier
+resource-cleanup record.
