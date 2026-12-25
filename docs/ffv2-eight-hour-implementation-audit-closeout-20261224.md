@@ -154,11 +154,13 @@ At 01:20 UTC, the Beads query counted **114** tasks closed since
 The local Dolt service is reachable at `127.0.0.1:3308` but its push
 is denied to the `beads` user. No external Beads backup is claimed.
 
-The local Codex session emits cumulative token counters. The first
-counter at or after the work-block start was at 17:32:40 UTC, so a
-delta from it **omits the first 40 seconds**. Its final delta will be
-recorded after the work block. These counters include cached input
-tokens; they are not a bill or an account-quota percentage. The
+The local Codex session emits cumulative token counters. Between
+17:32:40 and 01:30:32 UTC, their delta was **562,181,735 total tokens**:
+561,111,451 input, of which 557,637,922 were cached, and 1,070,284
+output. The remaining uncached input delta was 3,473,529. The counter
+window omits the first 40 seconds and the last roughly 90 seconds of
+the eight-hour block. These counters include cached input tokens;
+they are not a bill or an account-quota percentage. The
 `codex doctor --json` result was healthy but exposed no quota, cost,
 or 90% threshold value. The operator's 66% estimate at block start
 was not independently verifiable from the available tools.
@@ -168,3 +170,7 @@ the final checksum and Linux slices were preserved. The only cleanup
 in the final checksum slice removed its task-generated Python bytecode
 file and empty directory. This statement does not amend any earlier
 resource-cleanup record.
+
+The work block reached its nominal eight-hour endpoint at
+2026-12-25 01:32 UTC (17:32–01:32 UTC); final report publication and
+Bead closure immediately followed that endpoint.
