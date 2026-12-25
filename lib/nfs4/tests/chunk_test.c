@@ -2411,6 +2411,58 @@ START_TEST(test_chunk_cold_open_refuses_corrupt_metadata)
 }
 END_TEST
 
+START_TEST(test_chunk_cold_open_refuses_unknown_version)
+{
+	struct cm_ctx *cm = cm_alloc(1);
+	const char *state_dir = cm->compound->c_server_state->ss_state_dir;
+	struct chunk_store *cs;
+	struct chunk_store_header header, after;
+	struct stat before, final;
+	char path[512];
+	int fd, len;
+
+	cm_set_inode(cm, g_inode);
+	cs = chunk_store_get(g_inode, state_dir);
+	ck_assert_ptr_nonnull(cs);
+	cs->cs_dirty = true;
+	ck_assert_int_eq(chunk_store_persist(cs, state_dir, g_inode->i_ino), 0);
+	len = snprintf(path, sizeof(path), "%s/chunks/%" PRIu64 ".meta",
+		       state_dir, g_inode->i_ino);
+	ck_assert_int_ge(len, 0);
+	ck_assert_uint_lt((size_t)len, sizeof(path));
+	fd = open(path, O_RDWR);
+	ck_assert_int_ge(fd, 0);
+	ck_assert_int_eq(fstat(fd, &before), 0);
+	ck_assert_int_eq(before.st_size, (off_t)sizeof(header));
+	ck_assert_int_eq(pread(fd, &header, sizeof(header), 0),
+			 (ssize_t)sizeof(header));
+	ck_assert_uint_eq(header.csh_version, CHUNK_STORE_VERSION);
+	/* A future unknown value, not a format-number assignment. */
+	header.csh_version = UINT32_MAX;
+	ck_assert_int_eq(pwrite(fd, &header, sizeof(header), 0),
+			 (ssize_t)sizeof(header));
+	ck_assert_int_eq(fsync(fd), 0);
+	ck_assert_int_eq(close(fd), 0);
+	chunk_store_destroy(cs);
+	g_inode->i_chunk_store = NULL;
+	cs = NULL;
+	ck_assert_int_eq(chunk_store_load_checked(state_dir, g_inode->i_ino,
+						     &cs), -EIO);
+	ck_assert_ptr_null(cs);
+	ck_assert_ptr_null(chunk_store_get(g_inode, state_dir));
+	ck_assert_ptr_null(g_inode->i_chunk_store);
+	ck_assert_int_eq(stat(path, &final), 0);
+	ck_assert_int_eq(final.st_size, before.st_size);
+	fd = open(path, O_RDONLY);
+	ck_assert_int_ge(fd, 0);
+	ck_assert_int_eq(pread(fd, &after, sizeof(after), 0),
+			 (ssize_t)sizeof(after));
+	ck_assert_int_eq(close(fd), 0);
+	ck_assert_int_eq(memcmp(&header, &after, sizeof(header)), 0);
+	cm_free(cm);
+}
+END_TEST
+
 START_TEST(test_chunk_cold_open_refuses_invalid_block_record)
 {
 	struct cm_ctx *cm = cm_alloc(1);
@@ -5548,6 +5600,7 @@ static Suite *chunk_suite(void)
 	tcase_add_checked_fixture(tc_e, chunk_setup, chunk_teardown);
 	tcase_add_test(tc_e, test_chunk_read_no_store);
 	tcase_add_test(tc_e, test_chunk_cold_open_refuses_corrupt_metadata);
+	tcase_add_test(tc_e, test_chunk_cold_open_refuses_unknown_version);
 	tcase_add_test(tc_e, test_chunk_cold_open_refuses_invalid_block_record);
 	tcase_add_test(tc_e, test_chunk_read_request_count_maximum);
 	tcase_add_test(tc_e, test_chunk_read_beyond_high_water_is_empty_eof);
