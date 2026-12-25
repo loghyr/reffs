@@ -3263,6 +3263,70 @@ START_TEST(test_chunk_read_legacy_oversized_hole_refuses_after_prefix)
 }
 END_TEST
 
+START_TEST(test_chunk_read_cold_oversized_hole_preserves_v3_bytes)
+{
+	struct cm_ctx *cm = cm_alloc(1);
+	const char *state_dir = cm->compound->c_server_state->ss_state_dir;
+	struct chunk_store *cs;
+	CHUNK_READ4args *args;
+	CHUNK_READ4res *res;
+	struct stat before, after;
+	char path[512];
+	char *original, *retained;
+	int fd, len;
+
+	cm_set_inode(cm, g_inode);
+	cs = chunk_store_get(g_inode, state_dir);
+	ck_assert_ptr_nonnull(cs);
+	cs->cs_chunk_size = CHUNK_MAX_PAYLOAD_BYTES + 1;
+	cs->cs_high_water = 1;
+	cs->cs_dirty = true;
+	ck_assert_int_eq(chunk_store_persist(cs, state_dir, g_inode->i_ino), 0);
+	len = snprintf(path, sizeof(path), "%s/chunks/%" PRIu64 ".meta",
+		       state_dir, g_inode->i_ino);
+	ck_assert_int_ge(len, 0);
+	ck_assert_uint_lt((size_t)len, sizeof(path));
+	ck_assert_int_eq(stat(path, &before), 0);
+	ck_assert_int_gt(before.st_size, 0);
+	ck_assert_int_le(before.st_size, 1024 * 1024);
+	original = malloc(before.st_size);
+	retained = malloc(before.st_size);
+	ck_assert_ptr_nonnull(original);
+	ck_assert_ptr_nonnull(retained);
+	fd = open(path, O_RDONLY);
+	ck_assert_int_ge(fd, 0);
+	ck_assert_int_eq(pread(fd, original, before.st_size, 0),
+			 (ssize_t)before.st_size);
+	ck_assert_int_eq(close(fd), 0);
+	chunk_store_destroy(cs);
+	g_inode->i_chunk_store = NULL;
+
+	cm_set_op(cm, 0, OP_CHUNK_READ);
+	args = &cm->compound->c_args->argarray.argarray_val[0]
+		       .nfs_argop4_u.opchunk_read;
+	args->cra_stateid = cm->chunk_stateid;
+	args->cra_count = 1;
+	nfs4_op_chunk_read(cm->compound);
+	res = &cm->compound->c_res->resarray.resarray_val[0]
+		       .nfs_resop4_u.opchunk_read;
+	ck_assert_int_eq(res->crr_status, NFS4ERR_REP_TOO_BIG);
+	ck_assert_ptr_nonnull(g_inode->i_chunk_store);
+	ck_assert_uint_eq(g_inode->i_chunk_store->cs_chunk_size,
+			  CHUNK_MAX_PAYLOAD_BYTES + 1);
+	ck_assert_int_eq(stat(path, &after), 0);
+	ck_assert_int_eq(after.st_size, before.st_size);
+	fd = open(path, O_RDONLY);
+	ck_assert_int_ge(fd, 0);
+	ck_assert_int_eq(pread(fd, retained, after.st_size, 0),
+			 (ssize_t)after.st_size);
+	ck_assert_int_eq(close(fd), 0);
+	ck_assert_mem_eq(original, retained, before.st_size);
+	free(original);
+	free(retained);
+	cm_free(cm);
+}
+END_TEST
+
 START_TEST(test_chunk_read_count_zero_before_eof)
 {
 	static char buf[CHUNK_SZ];
@@ -6221,6 +6285,8 @@ static Suite *chunk_suite(void)
 	tcase_add_test(tc_e, test_chunk_read_session_limit_counts_prior_result);
 	tcase_add_test(tc_e,
 		       test_chunk_read_legacy_oversized_hole_refuses_after_prefix);
+	tcase_add_test(tc_e,
+		       test_chunk_read_cold_oversized_hole_preserves_v3_bytes);
 	tcase_add_test(tc_e, test_chunk_read_count_zero_before_eof);
 	tcase_add_test(tc_e, test_chunk_read_pending_returns_delay);
 	tcase_add_test(tc_e, test_chunk_read_bit_rot_preserves_stored_checksum);
