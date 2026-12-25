@@ -813,11 +813,15 @@ int chunk_store_load_checked(const char *state_dir, uint64_t inode_ino,
 			return -EIO;
 		}
 		/* An actual block came from one WRITE/REPAIR payload, whose
-		 * aggregate bytes are capped at the wire payload maximum. The
-		 * nominal file stride is a separate value and is not capped here. */
+		 * aggregate bytes are capped at the wire payload maximum. A
+		 * nonempty block is no larger than the file's nominal stride;
+		 * the nominal stride itself is not capped here. */
 		if (dsk.cbd_state > CHUNK_STATE_COMMITTED ||
 		    dsk.cbd_checksum_len > CHUNK_VALUE_MAX ||
-		    dsk.cbd_chunk_size > CHUNK_MAX_PAYLOAD_BYTES) {
+		    dsk.cbd_chunk_size > CHUNK_MAX_PAYLOAD_BYTES ||
+		    (dsk.cbd_state != CHUNK_STATE_EMPTY &&
+		     (dsk.cbd_chunk_size == 0 || hdr.csh_chunk_size == 0 ||
+		      dsk.cbd_chunk_size > hdr.csh_chunk_size))) {
 			TRACE("chunk_store_load: invalid block record at %" PRIu64,
 			      i);
 			chunk_store_destroy(cs);
