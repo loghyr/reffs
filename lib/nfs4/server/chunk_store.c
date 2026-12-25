@@ -20,6 +20,7 @@
  * Thread safety: callers must hold the inode's i_attr_mutex.
  */
 
+#include "nfsv42_xdr.h"
 #include "nfs4/chunk_store.h"
 #include "nfs4/chunk_epoch.h"
 
@@ -811,8 +812,12 @@ int chunk_store_load_checked(const char *state_dir, uint64_t inode_ino,
 			close(fd);
 			return -EIO;
 		}
+		/* An actual block came from one WRITE/REPAIR payload, whose
+		 * aggregate bytes are capped at the wire payload maximum. The
+		 * nominal file stride is a separate value and is not capped here. */
 		if (dsk.cbd_state > CHUNK_STATE_COMMITTED ||
-		    dsk.cbd_checksum_len > CHUNK_VALUE_MAX) {
+		    dsk.cbd_checksum_len > CHUNK_VALUE_MAX ||
+		    dsk.cbd_chunk_size > CHUNK_MAX_PAYLOAD_BYTES) {
 			TRACE("chunk_store_load: invalid block record at %" PRIu64,
 			      i);
 			chunk_store_destroy(cs);
