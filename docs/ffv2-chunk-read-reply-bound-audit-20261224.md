@@ -52,6 +52,16 @@ or draft was changed. No build, host test, service, or client was run.
    current PS path does not implement the draft's stated client
    continuation after a short read. The effect on a particular layout
    or read has not been measured here.
+5. The shared WRITE/REPAIR payload validator requires a nonzero
+   nominal `chunk_size` and caps **payload bytes**, but it does not
+   separately cap the nominal size (`chunk.c:615-633`). Successful
+   writers retain that nominal size as the file stride
+   (`chunk.c:1104-1105`, `3209-3210`); a later synthetic hole uses the
+   retained stride as its returned payload length
+   (`chunk.c:1479-1493`). Therefore the 4 MiB request-payload bound
+   alone does not establish that every retained nominal stride fits a
+   single CHUNK_READ reply. Whether the draft permits a nominal stride
+   greater than its aggregate reply ceiling needs an explicit rule.
 
 ## Bounded follow-up
 
@@ -62,8 +72,9 @@ the status and handling when one valid chunk cannot fit the reply
 budget, while reconciling the draft's failure-array and `TOOSMALL`
 wording in `ds-bqpbd`. If short reads remain the selected contract,
 make the PS resume a successful prefix at the next chunk rather than
-discarding the shard. Validate cold-record geometry against an
-explicitly documented retained-format contract before using it for
-allocation or I/O. Add focused host controls for the bound, short
+discarding the shard. Define a compatible maximum nominal stride and
+validate it on WRITE/REPAIR and cold load; validate actual block size
+separately against an explicit retained-format contract before using it
+for allocation or I/O. Add focused host controls for the bound, short
 result, and cold-load refusal. This audit authorizes no particular
 encoding or status choice and makes no runtime-conformance claim.
