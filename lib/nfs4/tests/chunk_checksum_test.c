@@ -300,6 +300,89 @@ START_TEST(test_canonical_input_refusal_keeps_output)
 }
 END_TEST
 
+START_TEST(test_canonical_digest_known_answers)
+{
+	/* Independently calculated from literal RFC 4506 header words and
+	 * raw aa bb cc payload with Python zlib/hashlib and a bitwise
+	 * CRC32C/Fletcher4 reference. No production helper supplies these
+	 * expected values. */
+	static const uint8_t payload[] = { 0xaa, 0xbb, 0xcc };
+	static const uint8_t crc32_request[] = { 0xa9, 0xe4, 0xf7, 0xbc };
+	static const uint8_t crc32_response[] = { 0xa1, 0x6e, 0xa7, 0x31 };
+	static const uint8_t crc32c_request[] = { 0x15, 0xf6, 0x5c, 0x57 };
+	static const uint8_t fletcher4_request[] = {
+		0, 0, 0, 0, 0x50, 0xd6, 0xc3, 0xb0,
+		0, 0, 0, 3, 0xec, 0x70, 0x3e, 0x0b,
+		0, 0, 0, 0x1b, 0x75, 0x54, 0x20, 0xeb,
+		0, 0, 0, 0x8d, 0x39, 0x92, 0x81, 0x63,
+	};
+	static const uint8_t sha256_request[] = {
+		0xfe, 0x1a, 0x53, 0xb3, 0xdd, 0x07, 0x3b, 0xe7,
+		0xb4, 0x96, 0x0d, 0x69, 0xa9, 0xf2, 0x7f, 0x44,
+		0xe0, 0x63, 0x75, 0x69, 0x16, 0x79, 0xd7, 0x52,
+		0x52, 0xfc, 0x0b, 0x28, 0xbe, 0x57, 0x43, 0x15,
+	};
+	static const struct {
+		uint32_t algorithm;
+		const uint8_t *expected;
+		size_t expected_len;
+	} vectors[] = {
+		{ CHECKSUM_ALG_CRC32, crc32_request, sizeof(crc32_request) },
+		{ CHECKSUM_ALG_CRC32C, crc32c_request,
+		  sizeof(crc32c_request) },
+		{ CHECKSUM_ALG_FLETCHER4, fletcher4_request,
+		  sizeof(fletcher4_request) },
+		{ CHECKSUM_ALG_SHA256, sha256_request,
+		  sizeof(sha256_request) },
+	};
+	chunk_owner4 owner = {
+		.co_cohort_id = UINT64_C(0x0102030405060708),
+		.co_client_id = 9,
+		.co_id = 10,
+	};
+	write_chunk_guard4 request = { .cwg_check = FALSE };
+	chunk_guard4 response = { .cg_gen_id = 0x99aabbcd,
+				   .cg_client_id = 0xddeeff00 };
+	uint8_t input[128], actual[64];
+	size_t input_len;
+	uint32_t actual_len;
+
+	for (size_t i = 0; i < sizeof(vectors) / sizeof(vectors[0]); i++) {
+		ck_assert_int_eq(chunk_checksum_request_input(
+			vectors[i].algorithm, &request, &owner, 11, payload,
+			sizeof(payload), input, sizeof(input), &input_len), 0);
+		ck_assert_uint_eq(input_len,
+			vectors[i].algorithm == CHECKSUM_ALG_CRC32 ||
+			vectors[i].algorithm == CHECKSUM_ALG_CRC32C ? 43 : 71);
+		ck_assert_int_eq(chunk_checksum_compute_canonical(
+			vectors[i].algorithm, input, input_len, actual,
+			&actual_len), 0);
+		ck_assert_uint_eq(actual_len, vectors[i].expected_len);
+		ck_assert_int_eq(memcmp(actual, vectors[i].expected,
+					vectors[i].expected_len), 0);
+	}
+	ck_assert_int_eq(chunk_checksum_compute(CHECKSUM_ALG_FLETCHER4,
+		input, input_len, actual, &actual_len), -EINVAL);
+
+	ck_assert_int_eq(chunk_checksum_generation_input(
+		CHECKSUM_ALG_CRC32, &response, &owner, 11, payload,
+		sizeof(payload), input, sizeof(input), &input_len), 0);
+	ck_assert_uint_eq(input_len, 47);
+	ck_assert_int_eq(chunk_checksum_compute_canonical(CHECKSUM_ALG_CRC32,
+		input, input_len, actual, &actual_len), 0);
+	ck_assert_uint_eq(actual_len, sizeof(crc32_response));
+	ck_assert_int_eq(memcmp(actual, crc32_response,
+				sizeof(crc32_response)), 0);
+
+	ck_assert_int_eq(chunk_checksum_request_input(
+		CHECKSUM_ALG_NONE, &request, &owner, 11, payload,
+		sizeof(payload), input, sizeof(input), &input_len), 0);
+	ck_assert_int_eq(chunk_checksum_compute_canonical(CHECKSUM_ALG_NONE,
+		input, input_len, NULL, &actual_len), 0);
+	ck_assert_uint_eq(actual_len, 0);
+}
+END_TEST
+
 static Suite *chunk_checksum_suite(void)
 {
 	Suite *suite = suite_create("chunk_checksum");
@@ -311,6 +394,7 @@ static Suite *chunk_checksum_suite(void)
 	tcase_add_test(test_case, test_pack_and_verify);
 	tcase_add_test(test_case, test_canonical_request_and_generation_bytes);
 	tcase_add_test(test_case, test_canonical_input_refusal_keeps_output);
+	tcase_add_test(test_case, test_canonical_digest_known_answers);
 	suite_add_tcase(suite, test_case);
 	return suite;
 }
