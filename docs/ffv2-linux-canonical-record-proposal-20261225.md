@@ -17,6 +17,18 @@ The current super record carries `format_floor`; floor 4 is production readmissi
 
 Family 6 is disjoint from current WAL families 1–4 and the private lock-decision family 5. Payload type 3 is disjoint from current DATA type 1 and file-header type 2. The candidate 544-byte WAL record is below the present `NFSD_FFV2_MAX_WAL_RECORD_SIZE` constant of 4236, but that arithmetic alone is not a capacity or parser qualification. The 140-byte payload header likewise requires all size, alignment and CRC calculations to be requalified. The concrete byte positions, names and numbers should be reviewed before source edits; no old binary is assumed to reject them safely without a test.
 
+The following **candidate byte offsets** are calculated from the existing explicit cursor-write order. Offsets are zero-based, half-open and contain no host-struct padding. The existing WAL entry body ends at 536 and its CRC occupies `[536,540)`; inserting the tag gives the proposed 544 bytes. The existing payload DATA header ends at 136; inserting the tag before its reserved word gives 140 bytes. These calculations are design checks, not encoded test results.
+
+| Candidate record | Field | Byte interval |
+| --- | --- | --- |
+| WAL CANONICAL_ENTRY | Existing `result_checksum[64]` | `[463,527)` |
+| WAL CANONICAL_ENTRY | New `coverage_tag` | `[527,531)` |
+| WAL CANONICAL_ENTRY | Existing result guard: `never_written`, `generation`, `writer` | `[531,532)`, `[532,536)`, `[536,540)` |
+| WAL CANONICAL_ENTRY | Moved record CRC32C | `[540,544)` |
+| Payload CANONICAL_DATA | Existing checksum value, content length, object size | `[56,120)`, `[120,124)`, `[124,132)` |
+| Payload CANONICAL_DATA | New `coverage_tag`, existing reserved word | `[132,136)`, `[136,140)` |
+| Payload CANONICAL_DATA | Content, then frame CRC32C | `[140,140+content_len)`, `[140+content_len,144+content_len)` |
+
 ## Checksum and cold-join rule
 
 For non-NONE algorithms, the request checksum is validated against the request representation **before** accepting a chunk. After assigning its guard, compute the stored checksum from the published Chunks stored representation: accepted guard, complete owner, writer payload ID, effective length, checksum algorithm and registered-length zero value, followed by the exact payload bytes. Persist that value in the paired canonical WAL/result and payload records. A later current-guard or lock-state change does not change this immutable accepted-generation checksum.
@@ -31,4 +43,4 @@ The existing `ffv2_payload_checksum_valid()` is payload-only and is called by cu
 2. For a write, retain the existing WAL/payload publication ordering contract, but do not acknowledge a stable result until the exact canonical payload and accepted-generation WAL join are durable. A partial append, missing counterpart, mismatched coverage tag, floor-4 record inside a floor-6 root, or checksum mismatch holds readmission closed; no fallback to a legacy interpretation or new empty store.
 3. Preserve floor-4 roots byte-for-byte outside the new namespace. Conversion of retained bytes, successful LOCK/UNLOCK, repair activation and live runtime remain separate qualifications.
 
-This is not a complete format approval. It still needs byte-offset tables checked against the codec, START/control/custody floor compatibility, exact two-slot writer and cold parser behavior, external owner proof, old-reader rejection on disposable copies, and fault-boundary tests for every new record join. It proposes no activation until those are reviewed and demonstrated.
+This is not a complete format approval. It still needs the candidate offsets checked by an independent codec/test, START/control/custody floor compatibility, exact two-slot writer and cold parser behavior, external owner proof, old-reader rejection on disposable copies, and fault-boundary tests for every new record join. It proposes no activation until those are reviewed and demonstrated.
