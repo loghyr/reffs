@@ -8,6 +8,8 @@ Read-only design input for `ds-8a65b`, at Reffs `e25f098f7d8992c1de273b67dcf752b
 
 This is an identified API/lifetime gap, not evidence that any particular existing inode sync failed. The previous [record inventory](ffv2-canonical-store-record-inventory-20261225.md) identifies the other V3 fields and the separate payload backend.
 
+The two backend codecs have different compatibility gates. POSIX writes `reffs_disk_header` version 1 before the native `inode_disk` and rejects another version on load. RocksDB stores the raw `inode_disk` value and rejects a value whose length is not exactly `sizeof(struct inode_disk)`. Appending a UUID to the present C struct is therefore not a safe format migration. A new-root inode codec needs its own explicit version and bounded length in **both** backends, with V1/raw values confined to the preserved legacy root.
+
 ## Proposed narrow contract for a new empty root
 
 1. Introduce a versioned **new-root** inode representation with a persisted random file-incarnation UUID and a checked metadata-publication operation for both supported metadata backends. The checked operation must return every open/write/sync/rename/parent-sync failure. For RocksDB it must return the synchronous writebatch outcome. Legacy callers can continue their existing policy, but a canonical CHUNK file cannot advance through a void result.
@@ -16,6 +18,8 @@ This is an identified API/lifetime gap, not evidence that any particular existin
 4. Return a stable WRITE/REPAIR success only after the accepted object and binding manifest are durable under the checked operations. An uncertain sync or rename is not success. Cold admission must validate the inode binding, selected manifest and every referenced object; any ambiguity holds the file closed. Unreferenced staging objects may be identified for later lossless cleanup, but a failed operation cannot silently select one as visible.
 
 The proposal does not choose a wire-visible activation switch, an old-store migration, a concrete byte layout, or the exact inode API signature. Before implementation, a design review must pin the new inode and manifest encodings, UUID minting/collision refusal, cross-backend creation/deletion ordering, maximum manifest size, CRC/hash domains, and how an interrupted initial publication is distinguished from a never-enabled file. The complete state-plus-payload root and all old processes/open handles still require exclusive-owner proof. Without these, V4 remains a proposal and the current V3/floor-4 writers stay unchanged.
+
+One narrow API option is a checked inode-publish callback that returns an error and performs a V2 encoding in both persistent backends, while the existing void callback remains for unrelated legacy paths. The canonical caller must also verify the new inode identity on cold load before accepting a manifest. Changing every existing `inode_sync()` caller to return `int` is another option, but it still requires each caller to handle a failed publication rather than merely changing the function type. Neither API option is selected by this note.
 
 ## Minimum offline qualification map
 
