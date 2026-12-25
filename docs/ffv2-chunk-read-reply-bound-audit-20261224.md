@@ -43,6 +43,15 @@ or draft was changed. No build, host test, service, or client was run.
    The draft allows short reads, but progress and retry behavior for a
    zero-entry success before EOF have not been qualified here. This is
    an unresolved operational consequence, not a demonstrated loop.
+4. The Reffs PS `ds_chunk_read()` accepts an in-range short result and
+   returns its `got` count (`ps/chunk_io.c:657-664`, `798`).
+   `ec_chunk_read()` returns that success without reissuing the
+   remaining chunk indices (`ps/ec_pipeline.c:679-688`), and its
+   encoding callers mark the shard present only when `nread == nblk`
+   (`ps/ec_pipeline.c:2202-2208`, `2539-2545`, `3240-3244`). Thus the
+   current PS path does not implement the draft's stated client
+   continuation after a short read. The effect on a particular layout
+   or read has not been measured here.
 
 ## Bounded follow-up
 
@@ -51,7 +60,9 @@ check before publishing CHUNK_READ results. Preserve in-order short
 reads with explicit forward progress when a next chunk fits. Decide
 the status and handling when one valid chunk cannot fit the reply
 budget, while reconciling the draft's failure-array and `TOOSMALL`
-wording in `ds-bqpbd`. Validate cold-record geometry against an
+wording in `ds-bqpbd`. If short reads remain the selected contract,
+make the PS resume a successful prefix at the next chunk rather than
+discarding the shard. Validate cold-record geometry against an
 explicitly documented retained-format contract before using it for
 allocation or I/O. Add focused host controls for the bound, short
 result, and cold-load refusal. This audit authorizes no particular
