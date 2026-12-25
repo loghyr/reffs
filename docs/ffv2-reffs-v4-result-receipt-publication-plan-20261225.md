@@ -1,0 +1,21 @@
+# Reffs V4 result receipt and manifest publication
+
+Design-only candidate for blocked `ds-8a65b`, 2026-12-25. Inputs: split Chunks `e597788be5336d9e013981427cf61ff0fec32e61`, Reffs `e25f098f7d8992c1de273b67dcf752b131ec84b7`, and the [current retry audit](ffv2-reffs-v4-write-retry-outcome-audit-20261225.md). This assigns no bytes, creates no store, and enables no replay or writer.
+
+## Logical result to retain
+
+For an accepted CHUNK_WRITE operation, a durable receipt must bind the selected file incarnation and validated originating authority to one exact request and its selected manifest. The request identity needs a session/slot/sequence/operation position **when available**, plus a separate transaction/reconciliation identity and a digest of the complete request shape and payload. The latter must cover fields that distinguish guard condition, owner array, payload ID, stable level, activation flag, chunk geometry, checksum array and actual bytes; its exact canonical encoding and cross-session key remain unassigned. An equal owner triple alone is insufficient, as the inspected same-owner PENDING path can execute another write.
+
+The receipt's result side must preserve top-level status, applied stable level and verifier. Within `NFS4_OK`, it must retain requested array cardinality, `cwr_count`, and each ordered block's status, activation flag and echoed owner triple, together with any accepted generation/object identity needed to join it to the manifest. The split draft caps CHUNK_WRITE at `CHUNK_MAX_CHUNKS_PER_OP = 4096`; that is an entry-count ceiling, **not** a measured receipt byte size. For a top-level error selecting the XDR `default: void` arm, no per-block arrays may be reconstructed. The policy for persisting pre-mutation refusals is separate; this candidate requires a durable receipt for a selected operation that accepted at least one block.
+
+## Candidate immutable publication order
+
+1. Validate the complete request and result capacity. Evaluate every requested block under a specified admission snapshot and record each outcome, including failures discovered while staging. Stage and verify only accepted immutable generation objects; rejected slots create no selected object.
+2. Stage an immutable receipt containing the complete selected outcome and request identity. Sync its bytes and containing directory. Stage a manifest that binds the receipt's exact digest and every accepted object, while retaining old visible/predecessor references. Sync and validate that manifest.
+3. Publish one `CURRENT` selector for the manifest, then check its directory sync. Reply with the recorded result only when the selected manifest, receipt and objects satisfy the requested durability. If receipt staging fails, leave staged objects unselected. If selector publication or sync is uncertain, do not claim success; cold code verifies the selected snapshot and its exact receipt/object joins before exposing any result.
+
+This is a **candidate extra immutable receipt file**, not an addition to the current 124-byte manifest. Its digest reference, count/size bounds, file naming, retention and cleanup rules must be assigned before a codec can be written. A selected manifest without a valid matching receipt fences outcome replay; a receipt with no selected manifest is an orphan, never an authority to make payload visible. Retain prior manifests, receipts and objects until reachability and uncertain-retry custody are established. No recovery path may infer an accepted result merely from a higher `CURRENT.sequence`.
+
+## Cross-restart limitation
+
+Current Reffs sessions are not persistent. A new session after restart is not automatically the old session's replay key; a matching cohort or principal likewise does not prove it is the same original authority. The receipt can preserve the selected outcome, but a separately specified recovery or reconciliation path must decide whether a requester may receive that result, retry only failed blocks, or transfer custody. Until then, uncertain operations remain held; exact replay across restart is **not** demonstrated by this plan. Offline qualification must inspect mixed per-block results, receipt/manifest identity joins, interrupted publication and cold refusal on incomplete or conflicting records before any writer activation.
