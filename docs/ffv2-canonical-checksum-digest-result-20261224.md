@@ -15,7 +15,10 @@ their behavior. The canonical helper has no production caller.
 
 The focused test compares literal known-answer values, calculated
 independently from RFC 4506 words and a three-byte raw payload, for
-CRC32, CRC32C, Fletcher4, and SHA256 request representations. It also
+CRC32, CRC32C, Fletcher4, SHA256, and a checked-guard SHA512 request
+representation. The SHA512 case exercises the largest registered
+checksum field: a 108-byte canonical header and 111-byte total input.
+The test also
 checks that a changed transmitted response guard yields a distinct
 CRC32 value, and that `CHECKSUM_ALG_NONE` yields an empty value.
 The Fletcher4 vector's canonical input is 71 bytes; its checksum
@@ -41,6 +44,13 @@ Configured Fedora host verification at
 - `./chunk_checksum_test`: **7 checks, 0 failures, 0 errors**. Log
   `chunk-canonical-digest-test.log` SHA-256
   `01869f191faf041d7baa8721f0e8bc6cdd897800ab3c564c59c2f3aef1059c01`.
+
+A focused test-only extension added the independent checked-guard
+SHA512 value. Its explicit relink and **7/7** suite pass are retained
+as `chunk-canonical-sha512-build.log` SHA-256
+`7dfd748fbd44cc35f44cdf37c6b17f9af7444bfca252754949ff1aff3b9814dd`
+and `chunk-canonical-sha512-test.log` SHA-256
+`01869f191faf041d7baa8721f0e8bc6cdd897800ab3c564c59c2f3aef1059c01`.
 
 This is a pure offline checksum helper and test result. It does not
 change request validation, stored-generation checksums, read responses,

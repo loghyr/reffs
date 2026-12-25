@@ -322,6 +322,16 @@ START_TEST(test_canonical_digest_known_answers)
 		0xe0, 0x63, 0x75, 0x69, 0x16, 0x79, 0xd7, 0x52,
 		0x52, 0xfc, 0x0b, 0x28, 0xbe, 0x57, 0x43, 0x15,
 	};
+	static const uint8_t sha512_checked[] = {
+		0xf7, 0xe9, 0xd0, 0xa7, 0x2d, 0x1a, 0x2d, 0xae,
+		0x68, 0x70, 0x46, 0x36, 0xe3, 0x77, 0xdd, 0x12,
+		0x26, 0xd0, 0x04, 0x42, 0xf6, 0xd4, 0x07, 0x3a,
+		0x19, 0xd7, 0xb0, 0x0e, 0xa0, 0xc5, 0x78, 0x58,
+		0x2d, 0x91, 0xec, 0x3b, 0x1c, 0xdd, 0xa8, 0xd4,
+		0x08, 0x07, 0xf6, 0x8b, 0x53, 0xfc, 0x31, 0xcc,
+		0x1b, 0xeb, 0x4b, 0xf0, 0x06, 0xef, 0x89, 0x56,
+		0x56, 0x5f, 0xa1, 0x4a, 0xa8, 0x3c, 0x89, 0x5f,
+	};
 	static const struct {
 		uint32_t algorithm;
 		const uint8_t *expected;
@@ -374,6 +384,20 @@ START_TEST(test_canonical_digest_known_answers)
 	ck_assert_int_eq(memcmp(actual, crc32_response,
 				sizeof(crc32_response)), 0);
 
+	request.cwg_check = TRUE;
+	request.write_chunk_guard4_u.cwg_guard.cg_gen_id = 0x11223344;
+	request.write_chunk_guard4_u.cwg_guard.cg_client_id = 0x55667788;
+	ck_assert_int_eq(chunk_checksum_request_input(
+		CHECKSUM_ALG_SHA512, &request, &owner, 11, payload,
+		sizeof(payload), input, sizeof(input), &input_len), 0);
+	ck_assert_uint_eq(input_len, 111);
+	ck_assert_int_eq(chunk_checksum_compute_canonical(CHECKSUM_ALG_SHA512,
+		input, input_len, actual, &actual_len), 0);
+	ck_assert_uint_eq(actual_len, sizeof(sha512_checked));
+	ck_assert_int_eq(memcmp(actual, sha512_checked,
+				sizeof(sha512_checked)), 0);
+
+	request.cwg_check = FALSE;
 	ck_assert_int_eq(chunk_checksum_request_input(
 		CHECKSUM_ALG_NONE, &request, &owner, 11, payload,
 		sizeof(payload), input, sizeof(input), &input_len), 0);
