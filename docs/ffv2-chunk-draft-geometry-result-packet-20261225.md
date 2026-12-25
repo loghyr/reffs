@@ -13,6 +13,20 @@ Read-only author packet for `ds-bqpbd`, from published Chunks `e597788be5336d9e0
 | `sec-CHUNK_READ` synthetic hole and capacity text | A retained nominal stride may make one legacy synthetic zero chunk exceed the fixed 4 MiB payload ceiling. | Preserve the retained store without resizing/reinterpreting its stride. Return a fitting earlier prefix if one exists. If the next required chunk is the unrepresentable first entry, return operation-wide `NFS4ERR_REP_TOO_BIG` through the void error arm. State that increasing `ca_maxresponsesize` cannot overcome this fixed protocol ceiling. |
 | `tbl-ops-and-errors` | CHUNK_READ lacks `REP_TOO_BIG` and `INVAL`; WRITE/REPAIR lack `INVAL` despite input maxima, and their session-capacity status is absent. | Add the statuses required by the corrected bounds/result rules to the affected operation rows; check every other operation named by the generic session-capacity paragraph against its own XDR and error row. |
 
+The following is that error-row cross-check against the published draft's seven operations named by `CHUNK_MAX_CHUNKS_PER_OP`. It lists gaps implied by the generic array-size rule and Tom's selected session-limit status; it does not assign a status to every possible operation failure. Each listed result union has a `default: void` error arm, except that CHUNK_LOCK also has its expressly defined owner arm for `NFS4ERR_CHUNK_LOCKED`.
+
+| Operation | Missing from current error row under those rules |
+| --- | --- |
+| CHUNK_WRITE | `NFS4ERR_INVAL`, `NFS4ERR_REP_TOO_BIG` |
+| CHUNK_WRITE_REPAIR | `NFS4ERR_INVAL`, `NFS4ERR_REP_TOO_BIG` |
+| CHUNK_READ | `NFS4ERR_INVAL`, `NFS4ERR_REP_TOO_BIG` |
+| CHUNK_FINALIZE | `NFS4ERR_REP_TOO_BIG` |
+| CHUNK_COMMIT | `NFS4ERR_REP_TOO_BIG` |
+| CHUNK_ROLLBACK | `NFS4ERR_REP_TOO_BIG` |
+| CHUNK_LOCK | `NFS4ERR_REP_TOO_BIG` |
+
+The generic transient-resource paragraph also names `NFS4ERR_DELAY`, but the present CHUNK_ROLLBACK and CHUNK_LOCK rows omit it. The author needs to decide whether that paragraph covers those two operations or narrow its scope; this packet does not silently add DELAY to either row. CHUNK_HEADER_READ already lists `NFS4ERR_REP_TOO_BIG` and is outside the seven-operation array maximum. Other operation rows require their own prose/XDR review.
+
 ## Suggested narrow wording for the fixed payload ceiling
 
 > The nominal chunk size supplied in CHUNK_WRITE or CHUNK_WRITE_REPAIR MUST be nonzero and MUST NOT exceed CHUNK_MAX_PAYLOAD_BYTES. A data server MUST return NFS4ERR_INVAL before mutation when this bound is exceeded, regardless of the length of the supplied payload. This rule does not resize or reinterpret a previously retained chunk store. If a synthetic zero-filled CHUNK_READ entry from such a retained store cannot fit the fixed CHUNK_MAX_PAYLOAD_BYTES reply-payload ceiling, the data server MAY first return any fitting ordered prefix. When no entry can be returned, it MUST return operation-wide NFS4ERR_REP_TOO_BIG. Increasing a session reply limit cannot remove this fixed protocol limit.
