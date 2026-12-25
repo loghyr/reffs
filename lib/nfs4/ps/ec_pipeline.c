@@ -662,56 +662,55 @@ int ec_chunk_read(struct ec_context *ctx, int mirror_idx, uint64_t block_offset,
 		return 0;
 	}
 
-	/*
-	 * Three attempts on -ESTALE (BAD_STATEID -- trust entry expired
-	 * or revoked) AND on -EAGAIN (PENDING from another
-	 * writer, wait for it to commit").  The two failure modes share
-	 * a retry budget because both are transient -- the writer just
-	 * needs to back off and re-try the same op.  -ESTALE reports to
-	 * the MDS via mds_layout_error so it can re-issue
-	 * TRUST_STATEID; -EAGAIN is a chunk-store-internal signal and
-	 * doesn't involve the MDS.
-	 *
-	 * Same per-attempt jitter shape as ec_write_encoding_range's
-	 * outer retry loop: 50ms * 2^attempt capped at 500ms plus
-	 * 0..63ms jitter, so two competing readers don't sync up.
-	 */
-	for (int attempt = 0; attempt < 5; attempt++) {
-		int ret;
+	/* A successful reply may contain a positive prefix.  Consume only
+	 * that prefix, then request the remaining suffix at its own block
+	 * offset.  Only publish a complete shard to the encoding callers.
+	 * Positive progress is bounded by nblk; at most five no-progress
+	 * replies (including transient errors) are allowed overall. */
+	uint32_t completed = 0;
+	unsigned int stalls = 0;
 
-		ret = ds_chunk_read(ctx->ctx_ds_sess[mirror_idx], em->em_fh,
-				    em->em_fh_len, block_offset, nblk, shard,
-				    rd_chunk_sz, em->em_checksum_algorithm,
-				    expected_bytes, nread, stid,
-				    out_owners, out_guards);
+	while (completed < nblk) {
+		uint32_t got = 0;
+		size_t byte_offset = (size_t)completed * rd_chunk_sz;
+		int ret = ds_chunk_read(
+			ctx->ctx_ds_sess[mirror_idx], em->em_fh,
+			em->em_fh_len, block_offset + completed, nblk - completed,
+			shard + byte_offset, rd_chunk_sz, em->em_checksum_algorithm,
+			expected_bytes - byte_offset, &got, stid,
+			out_owners ? out_owners + completed : NULL,
+			out_guards ? out_guards + completed : NULL);
+
+		if (!ret && got) {
+			completed += got;
+			continue;
+		}
+		if (!ret)
+			ret = -EAGAIN; /* Zero-entry success cannot advance. */
 		if (ret != -ESTALE && ret != -EAGAIN)
 			return ret;
-
 		if (ret == -ESTALE)
 			mds_layout_error(ctx->ctx_ms, &ctx->ctx_file,
 					 &ctx->ctx_layout, (uint32_t)mirror_idx,
 					 NFS4ERR_BAD_STATEID, OP_CHUNK_READ);
+		if (++stalls >= 5)
+			return ret;
 
-		long base_ms = 50L << attempt;
+		long base_ms = 50L << (stalls - 1);
 		if (base_ms > 500)
 			base_ms = 500;
 		long sleep_ms = base_ms + (rand() & 0x3f);
 		struct timespec delay = { 0, sleep_ms * 1000000L };
 
 #ifdef __APPLE__
-		/* Darwin lacks clock_nanosleep(3).  For a relative sleep
-		 * (flags=0) on any clock, nanosleep() is equivalent. */
+		/* Darwin lacks clock_nanosleep(3). */
 		nanosleep(&delay, NULL);
 #else
 		clock_nanosleep(CLOCK_MONOTONIC, 0, &delay, NULL);
 #endif
 	}
-
-	/* Out of retries.  Surface the LAST observed failure mode --
-	 * preserve -EAGAIN if that was the last (so the outer RMW retry
-	 * can keep trying); -ESTALE otherwise (to drive layout
-	 * refresh). */
-	return -ESTALE;
+	*nread = completed;
+	return 0;
 }
 
 static struct ec_encoding *
