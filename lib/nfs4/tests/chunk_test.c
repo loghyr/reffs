@@ -2409,7 +2409,7 @@ START_TEST(test_chunk_read_prefix_xdr_size_is_additive)
 	char checksum_a[4] = { 1, 2, 3, 4 };
 	char checksum_b[4] = { 5, 6, 7, 8 };
 	char encoded[1024];
-	read_chunk4 chunks[2] = { 0 };
+	read_chunk4 chunks[3] = { 0 };
 	nfs_resop4 slots[2] = { 0 }, base_slots[2];
 	COMPOUND4res full = { 0 }, base;
 	CHUNK_READ4resok *read_ok;
@@ -2427,7 +2427,7 @@ START_TEST(test_chunk_read_prefix_xdr_size_is_additive)
 	read_ok = &slots[1].nfs_resop4_u.opchunk_read
 			.CHUNK_READ4res_u.crr_resok4;
 	read_ok->crr_eof = FALSE;
-	read_ok->crr_chunks.crr_chunks_len = 2;
+	read_ok->crr_chunks.crr_chunks_len = 3;
 	read_ok->crr_chunks.crr_chunks_val = chunks;
 
 	chunks[0].cr_status = NFS4_OK;
@@ -2444,6 +2444,8 @@ START_TEST(test_chunk_read_prefix_xdr_size_is_additive)
 	chunks[1].cr_effective_len = sizeof(hole_data);
 	chunks[1].cr_chunk.cr_chunk_len = sizeof(hole_data);
 	chunks[1].cr_chunk.cr_chunk_val = hole_data;
+	chunks[2].cr_status = NFS4ERR_IO;
+	chunks[2].cr_checksum.cs_algorithm = CHECKSUM_ALG_NONE;
 
 	full.status = NFS4_OK;
 	full.tag.utf8string_len = 3;
@@ -2463,7 +2465,7 @@ START_TEST(test_chunk_read_prefix_xdr_size_is_additive)
 	base_size = xdr_sizeof((xdrproc_t)xdr_COMPOUND4res, &base);
 	ck_assert_uint_gt(base_size, 0);
 	predicted = base_size;
-	for (size_t i = 0; i < 2; i++) {
+	for (size_t i = 0; i < 3; i++) {
 		read_chunk4 entry = chunks[i];
 		nfs_resop4 prefix_slots[2];
 		COMPOUND4res prefix = full;
