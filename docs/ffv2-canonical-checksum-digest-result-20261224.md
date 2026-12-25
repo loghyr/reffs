@@ -52,6 +52,17 @@ as `chunk-canonical-sha512-build.log` SHA-256
 and `chunk-canonical-sha512-test.log` SHA-256
 `01869f191faf041d7baa8721f0e8bc6cdd897800ab3c564c59c2f3aef1059c01`.
 
+The existing separate ASan/UBSan Clang configuration at
+`/home/loghyr/obj/reffs-rs-md-vector-asan-20261224` then rebuilt the
+current checksum object and relinked the focused test. The instrumented
+suite passed **7/7** with no sanitizer diagnostic in its log. Preserved
+SHA-256s: `chunk-canonical-asan-build.log`
+`f46e16c9c230c0721d01e7441df4e05d62037ee971eca2eb1a47f15438f726bc`,
+`chunk-canonical-asan-test-build.log`
+`7dfd748fbd44cc35f44cdf37c6b17f9af7444bfca252754949ff1aff3b9814dd`,
+and `chunk-canonical-asan-test.log`
+`01869f191faf041d7baa8721f0e8bc6cdd897800ab3c564c59c2f3aef1059c01`.
+
 This is a pure offline checksum helper and test result. It does not
 change request validation, stored-generation checksums, read responses,
 the V3 Reffs format, the Linux floor-4 format, runtime, accepted refs
