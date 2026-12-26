@@ -20,6 +20,7 @@
 #include <check.h>
 
 #include "reffs/rpc.h"
+#include "reffs/task.h"
 
 /*
  * Helper: create a minimal rpc_trans for testing.
@@ -287,6 +288,64 @@ START_TEST(test_reply_session_budget_exact_boundary)
 }
 END_TEST
 
+static unsigned int resumed_send_count;
+static size_t resumed_reply_len;
+static uint32_t resumed_reply_body;
+
+static int record_resumed_reply(struct rpc_trans *rt)
+{
+	resumed_send_count++;
+	resumed_reply_len = rt->rt_reply_len;
+	resumed_reply_body = reply_word(rt, 7);
+	return 0;
+}
+
+static struct rpc_trans *make_resumed_reply(uint32_t limit)
+{
+	static struct rpc_operations_handler op = {
+		.roh_res_f = (xdrproc_t)xdr_u_int32_t,
+		.roh_res_size = sizeof(uint32_t),
+	};
+	struct rpc_trans *rt = rpc_trans_create();
+	struct protocol_handler *ph;
+
+	ck_assert_ptr_nonnull(rt);
+	ph = rt->rt_context;
+	ck_assert_ptr_nonnull(ph);
+	ph->ph_op_handler = &op;
+	ph->ph_res = malloc(sizeof(uint32_t));
+	ck_assert_ptr_nonnull(ph->ph_res);
+	*(uint32_t *)ph->ph_res = 0x12345678;
+	rt->rt_info.ri_cred.rc_flavor = AUTH_NONE;
+	rt->rt_cb = record_resumed_reply;
+	rt->rt_session_reply_limit_valid = true;
+	rt->rt_session_reply_limit = limit;
+	return rt;
+}
+
+/* The async completion path must apply the same final wire-size check. */
+START_TEST(test_resumed_reply_session_budget)
+{
+	struct task task = { 0 };
+	struct rpc_trans *unbounded;
+
+	resumed_send_count = 0;
+	resumed_reply_len = 0;
+	resumed_reply_body = 0;
+	/* Six accepted-RPC words and one XDR body word, excluding the marker. */
+	rpc_complete_resumed_task(make_resumed_reply(27), &task);
+	ck_assert_uint_eq(resumed_send_count, 0);
+	rpc_complete_resumed_task(make_resumed_reply(28), &task);
+	ck_assert_uint_eq(resumed_send_count, 1);
+	ck_assert_uint_eq(resumed_reply_len, 32);
+	ck_assert_uint_eq(resumed_reply_body, 0x12345678);
+	unbounded = make_resumed_reply(0);
+	unbounded->rt_session_reply_limit_valid = false;
+	rpc_complete_resumed_task(unbounded, &task);
+	ck_assert_uint_eq(resumed_send_count, 2);
+}
+END_TEST
+
 /* ------------------------------------------------------------------ */
 /* Suite setup                                                         */
 /* ------------------------------------------------------------------ */
@@ -304,6 +363,7 @@ Suite *rpc_reply_suite(void)
 	tcase_add_test(tc, test_reply_denied_rpc_mismatch);
 	tcase_add_test(tc, test_reply_buffer_exact_size);
 	tcase_add_test(tc, test_reply_session_budget_exact_boundary);
+	tcase_add_test(tc, test_resumed_reply_session_budget);
 	suite_add_tcase(s, tc);
 
 	return s;

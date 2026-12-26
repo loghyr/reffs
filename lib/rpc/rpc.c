@@ -852,6 +852,9 @@ void rpc_complete_resumed_task(struct rpc_trans *rt, struct task *t)
 			goto enc_err;
 	}
 #endif
+	/* The fresh and resumed sends use the same final wire-size backstop. */
+	if (!rpc_accepted_reply_within_session(rt))
+		goto enc_err;
 
 	rt->rt_rc = t->t_rc;
 	if (__rpc_log_packets)
