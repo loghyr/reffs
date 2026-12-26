@@ -477,7 +477,7 @@ bool rpc_accepted_reply_within_session(const struct rpc_trans *rt)
 {
 	if (!rt || !rt->rt_reply || rt->rt_reply_len < sizeof(uint32_t))
 		return false;
-	if (!rt->rt_session_reply_limit)
+	if (!rt->rt_session_reply_limit_valid)
 		return true;
 	return rt->rt_reply_len - sizeof(uint32_t) <=
 		rt->rt_session_reply_limit;

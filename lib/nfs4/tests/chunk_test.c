@@ -461,6 +461,7 @@ START_TEST(test_chunk_write_preflight_counts_prior_result)
 	ck_assert_int_eq(rpc_alloc_accepted_reply(&wire, full_size), 0);
 	ck_assert_uint_eq(wire.rt_reply_len - sizeof(uint32_t),
 			  full_size + CHUNK_RPC_HEADER_BYTES);
+	wire.rt_session_reply_limit_valid = true;
 	wire.rt_session_reply_limit = full_size + CHUNK_RPC_HEADER_BYTES - 1;
 	ck_assert(!rpc_accepted_reply_within_session(&wire));
 	wire.rt_session_reply_limit++;
