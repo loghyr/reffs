@@ -95,9 +95,11 @@ uint32_t nfs4_compound_response_body_limit(const struct compound *compound)
  */
 static void nfs4_compound_finalize(struct compound *compound)
 {
-	if (compound->c_saw_chunk && compound->c_session && compound->c_rt)
+	if (compound->c_saw_chunk && compound->c_session && compound->c_rt) {
 		compound->c_rt->rt_session_reply_limit =
 			compound->c_session->ns_maxresponsesize;
+		compound->c_rt->rt_session_reply_limit_valid = true;
+	}
 	if (compound->c_slot) {
 		COMPOUND4res *res = compound->c_res;
 

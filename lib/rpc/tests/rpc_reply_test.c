@@ -273,6 +273,10 @@ START_TEST(test_reply_session_budget_exact_boundary)
 
 	ck_assert_int_eq(rpc_alloc_accepted_reply(rt, body_size), 0);
 	ck_assert_uint_eq(rt->rt_reply_len, 28 + body_size);
+	ck_assert(rpc_accepted_reply_within_session(rt));
+	rt->rt_session_reply_limit_valid = true;
+	rt->rt_session_reply_limit = 0;
+	ck_assert(!rpc_accepted_reply_within_session(rt));
 	rt->rt_session_reply_limit = 24 + body_size;
 	ck_assert(rpc_accepted_reply_within_session(rt));
 	rt->rt_session_reply_limit--;

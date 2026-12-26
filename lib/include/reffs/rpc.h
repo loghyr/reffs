@@ -110,6 +110,7 @@ struct rpc_trans {
 	char *rt_reply; // The raw RPC payload
 	size_t rt_reply_len; // The length of the payload
 	uint32_t rt_session_reply_limit; /* CHUNK session reply, excluding TCP record marker. */
+	bool rt_session_reply_limit_valid;
 	void *rt_context; // Protocol specific context
 	bool rt_raw_reply; /* callback owns reply XDR, not protocol_handler */
 	struct ring_context *rt_rc;
