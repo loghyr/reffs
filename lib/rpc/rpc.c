@@ -473,6 +473,16 @@ int rpc_alloc_accepted_reply(struct rpc_trans *rt, size_t body_size)
 	return 0;
 }
 
+bool rpc_accepted_reply_within_session(const struct rpc_trans *rt)
+{
+	if (!rt || !rt->rt_reply || rt->rt_reply_len < sizeof(uint32_t))
+		return false;
+	if (!rt->rt_session_reply_limit)
+		return true;
+	return rt->rt_reply_len - sizeof(uint32_t) <=
+		rt->rt_session_reply_limit;
+}
+
 int rpc_alloc_denied_reply(struct rpc_trans *rt, size_t body_size)
 {
 	rt->rt_reply_len = RPC_DENIED_HDR_WORDS * sizeof(uint32_t) + body_size;
@@ -1925,6 +1935,15 @@ handle_rpc_error:
 #endif
 	}
 
+	if (rt->rt_reply && !rpc_accepted_reply_within_session(rt)) {
+		LOG("CHUNK session reply exceeds ca_maxresponsesize: %zu > %u",
+		    rt->rt_reply_len >= sizeof(uint32_t) ?
+			    rt->rt_reply_len - sizeof(uint32_t) : 0,
+		    rt->rt_session_reply_limit);
+		free(rt->rt_reply);
+		rt->rt_reply = NULL;
+		goto drop_on_floor;
+	}
 	if (rt->rt_reply && rt->rt_reply_len > 0) {
 		rt->rt_rc = t->t_rc;
 		if (__rpc_log_packets)
