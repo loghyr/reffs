@@ -233,6 +233,30 @@ static bool op_allowed_on_chunked_data_file(uint32_t op)
 	}
 }
 
+static bool nfs4_is_chunk_op(uint32_t op)
+{
+	switch (op) {
+	case OP_CHUNK_WRITE:
+	case OP_CHUNK_WRITE_REPAIR:
+	case OP_CHUNK_READ:
+	case OP_CHUNK_FINALIZE:
+	case OP_CHUNK_COMMIT:
+	case OP_CHUNK_ROLLBACK:
+	case OP_CHUNK_HEADER_READ:
+	case OP_CHUNK_LOCK:
+	case OP_CHUNK_UNLOCK:
+	case OP_CHUNK_ERROR:
+	case OP_CHUNK_REPAIRED:
+	case OP_CHUNK_ESCROW_INSTALL:
+	case OP_CHUNK_ESCROW_RELEASE:
+	case OP_CHUNK_ESCROW_ENUMERATE:
+	case OP_CHUNK_ESCROW_TAKEOVER:
+		return true;
+	default:
+		return false;
+	}
+}
+
 /*
  * compound_on_control_session -- true when this compound arrived on the
  * metadata server's control session.
@@ -390,6 +414,17 @@ bool dispatch_compound(struct compound *compound)
 			res->resarray.resarray_len = compound->c_curr_op + 1;
 			return false;
 		}
+		if (compound->c_session && nfs4_is_chunk_op(argop->argop)) {
+			compound->c_saw_chunk = true;
+			/* No bound exists here for GSS verifier/body wrapping. */
+			if (!nfs4_compound_response_body_limit(compound)) {
+				resop->nfs_resop4_u.opillegal.status =
+					NFS4ERR_REP_TOO_BIG;
+				res->status = NFS4ERR_REP_TOO_BIG;
+				res->resarray.resarray_len = compound->c_curr_op + 1;
+				return false;
+			}
+		}
 
 		if (argop->argop < OP_MAX && op_table[argop->argop]) {
 			compound->c_op_start_ns = reffs_now_ns();
@@ -473,7 +508,10 @@ bool dispatch_compound(struct compound *compound)
 				xdr_sizeof((xdrproc_t)xdr_COMPOUND4res, res);
 			res->resarray.resarray_len = saved_len;
 
-			if (resp_sz > compound->c_session->ns_maxresponsesize) {
+			uint32_t body_limit =
+				nfs4_compound_response_body_limit(compound);
+			if (resp_sz > (body_limit ? body_limit :
+				       compound->c_session->ns_maxresponsesize)) {
 				resop->nfs_resop4_u.opillegal.status =
 					NFS4ERR_REP_TOO_BIG;
 				res->status = NFS4ERR_REP_TOO_BIG;

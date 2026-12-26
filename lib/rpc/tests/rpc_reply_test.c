@@ -265,6 +265,24 @@ START_TEST(test_reply_buffer_exact_size)
 }
 END_TEST
 
+/* Session reply accounting excludes only the TCP record marker. */
+START_TEST(test_reply_session_budget_exact_boundary)
+{
+	struct rpc_trans *rt = make_test_rt(3);
+	const size_t body_size = 16;
+
+	ck_assert_int_eq(rpc_alloc_accepted_reply(rt, body_size), 0);
+	ck_assert_uint_eq(rt->rt_reply_len, 28 + body_size);
+	rt->rt_session_reply_limit = 24 + body_size;
+	ck_assert(rpc_accepted_reply_within_session(rt));
+	rt->rt_session_reply_limit--;
+	ck_assert(!rpc_accepted_reply_within_session(rt));
+	rt->rt_reply_len = 3;
+	ck_assert(!rpc_accepted_reply_within_session(rt));
+	free_test_rt(rt);
+}
+END_TEST
+
 /* ------------------------------------------------------------------ */
 /* Suite setup                                                         */
 /* ------------------------------------------------------------------ */
@@ -281,6 +299,7 @@ Suite *rpc_reply_suite(void)
 	tcase_add_test(tc, test_reply_denied_auth_error);
 	tcase_add_test(tc, test_reply_denied_rpc_mismatch);
 	tcase_add_test(tc, test_reply_buffer_exact_size);
+	tcase_add_test(tc, test_reply_session_budget_exact_boundary);
 	suite_add_tcase(s, tc);
 
 	return s;

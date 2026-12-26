@@ -109,6 +109,7 @@ struct rpc_trans {
 	size_t rt_offset; // Current offset to be parsed
 	char *rt_reply; // The raw RPC payload
 	size_t rt_reply_len; // The length of the payload
+	uint32_t rt_session_reply_limit; /* CHUNK session reply, excluding TCP record marker. */
 	void *rt_context; // Protocol specific context
 	bool rt_raw_reply; /* callback owns reply XDR, not protocol_handler */
 	struct ring_context *rt_rc;
@@ -126,6 +127,8 @@ struct rpc_trans {
 	char *rt_unwrapped_body; /* GSS-unwrapped request body (malloc'd) */
 	struct urcu_ref rt_ref;
 };
+
+bool rpc_accepted_reply_within_session(const struct rpc_trans *rt);
 
 struct rpc_stats {
 	struct hdr_histogram *rs_histogram;

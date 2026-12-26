@@ -58,9 +58,13 @@
 #include "nfs4/client.h"
 #include "nfs4/compound.h"
 #include "nfs4/ops.h"
+
 #include "nfs4/trust_stateid.h"
 
 #include "nfs4_test_harness.h"
+
+/* RFC 8881 counts accepted-RPC words but excludes TCP record marking. */
+#define CHUNK_RPC_HEADER_BYTES (6 * sizeof(uint32_t))
 
 /* ------------------------------------------------------------------ */
 /* Compound mock helpers (adapted from trust_stateid_test.c)           */
@@ -449,6 +453,19 @@ START_TEST(test_chunk_write_preflight_counts_prior_result)
 			 NFS4_OK);
 	full_size = xdr_sizeof((xdrproc_t)xdr_COMPOUND4res,
 			       cm->compound->c_res);
+	/* Compare the preflight's COMPOUND size with the actual accepted-RPC
+	 * allocation at both complete-reply boundaries. */
+	struct rpc_trans wire = { 0 };
+
+	wire.rt_info.ri_cred.rc_flavor = AUTH_SYS;
+	ck_assert_int_eq(rpc_alloc_accepted_reply(&wire, full_size), 0);
+	ck_assert_uint_eq(wire.rt_reply_len - sizeof(uint32_t),
+			  full_size + CHUNK_RPC_HEADER_BYTES);
+	wire.rt_session_reply_limit = full_size + CHUNK_RPC_HEADER_BYTES - 1;
+	ck_assert(!rpc_accepted_reply_within_session(&wire));
+	wire.rt_session_reply_limit++;
+	ck_assert(rpc_accepted_reply_within_session(&wire));
+	free(wire.rt_reply);
 	single = *cm->compound->c_res;
 	single.resarray.resarray_len = 1;
 	single.resarray.resarray_val = &slots[1];
@@ -461,7 +478,7 @@ START_TEST(test_chunk_write_preflight_counts_prior_result)
 	cm_reset_slot(cm, 1);
 	cm_set_op(cm, 1, OP_CHUNK_WRITE);
 	cm->compound->c_args->argarray.argarray_val[1] = write_arg;
-	session.ns_maxresponsesize = full_size - 1;
+	session.ns_maxresponsesize = full_size + CHUNK_RPC_HEADER_BYTES - 1;
 	cm->compound->c_session = &session;
 	ck_assert_uint_ge(session.ns_maxresponsesize, single_size);
 	nfs4_op_chunk_write(cm->compound);
@@ -472,7 +489,7 @@ START_TEST(test_chunk_write_preflight_counts_prior_result)
 	cm_reset_slot(cm, 1);
 	cm_set_op(cm, 1, OP_CHUNK_WRITE);
 	cm->compound->c_args->argarray.argarray_val[1] = write_arg;
-	session.ns_maxresponsesize = full_size;
+	session.ns_maxresponsesize = full_size + CHUNK_RPC_HEADER_BYTES;
 	nfs4_op_chunk_write(cm->compound);
 	ck_assert_int_eq(slots[1].nfs_resop4_u.opchunk_write.cwr_status,
 			 NFS4_OK);
@@ -512,7 +529,7 @@ START_TEST(test_chunk_write_preflight_counts_prior_result)
 	cm_reset_slot(cm, 1);
 	cm_set_op(cm, 1, OP_CHUNK_WRITE);
 	cm->compound->c_args->argarray.argarray_val[1] = write_arg;
-	session.ns_maxresponsesize = full_size - 1;
+	session.ns_maxresponsesize = full_size + CHUNK_RPC_HEADER_BYTES - 1;
 	cm->compound->c_session = &session;
 	ck_assert_uint_ge(session.ns_maxresponsesize, single_size);
 	nfs4_op_chunk_write(cm->compound);
@@ -523,7 +540,7 @@ START_TEST(test_chunk_write_preflight_counts_prior_result)
 	cm_reset_slot(cm, 1);
 	cm_set_op(cm, 1, OP_CHUNK_WRITE);
 	cm->compound->c_args->argarray.argarray_val[1] = write_arg;
-	session.ns_maxresponsesize = full_size;
+	session.ns_maxresponsesize = full_size + CHUNK_RPC_HEADER_BYTES;
 	nfs4_op_chunk_write(cm->compound);
 	ck_assert_int_eq(slots[1].nfs_resop4_u.opchunk_write.cwr_status,
 			 NFS4_OK);
@@ -594,7 +611,7 @@ START_TEST(test_chunk_lifecycle_preflights_encoded_response)
 	cm_reset_slot(cm, 0);
 	owner.co_id = 100;
 	set_single_lifecycle_args(cm, OP_CHUNK_FINALIZE, 1, &owner);
-	session.ns_maxresponsesize = encoded_size - 1;
+	session.ns_maxresponsesize = encoded_size + CHUNK_RPC_HEADER_BYTES - 1;
 	cm->compound->c_session = &session;
 	nfs4_op_chunk_finalize(cm->compound);
 	ck_assert_int_eq(cm->compound->c_res->resarray.resarray_val[0]
@@ -605,7 +622,7 @@ START_TEST(test_chunk_lifecycle_preflights_encoded_response)
 	ck_assert_int_eq(blk->cb_state, CHUNK_STATE_PENDING);
 	cm_reset_slot(cm, 0);
 	set_single_lifecycle_args(cm, OP_CHUNK_FINALIZE, 1, &owner);
-	session.ns_maxresponsesize = encoded_size;
+	session.ns_maxresponsesize = encoded_size + CHUNK_RPC_HEADER_BYTES;
 	nfs4_op_chunk_finalize(cm->compound);
 	ck_assert_int_eq(cm->compound->c_res->resarray.resarray_val[0]
 			.nfs_resop4_u.opchunk_finalize.cfr_status, NFS4_OK);
@@ -640,7 +657,7 @@ START_TEST(test_chunk_lifecycle_preflights_encoded_response)
 	cm_reset_slot(cm, 0);
 	owner.co_id = 102;
 	set_single_lifecycle_args(cm, OP_CHUNK_COMMIT, 3, &owner);
-	session.ns_maxresponsesize = encoded_size - 1;
+	session.ns_maxresponsesize = encoded_size + CHUNK_RPC_HEADER_BYTES - 1;
 	cm->compound->c_session = &session;
 	nfs4_op_chunk_commit(cm->compound);
 	ck_assert_int_eq(cm->compound->c_res->resarray.resarray_val[0]
@@ -651,7 +668,7 @@ START_TEST(test_chunk_lifecycle_preflights_encoded_response)
 	ck_assert_int_eq(blk->cb_state, CHUNK_STATE_FINALIZED);
 	cm_reset_slot(cm, 0);
 	set_single_lifecycle_args(cm, OP_CHUNK_COMMIT, 3, &owner);
-	session.ns_maxresponsesize = encoded_size;
+	session.ns_maxresponsesize = encoded_size + CHUNK_RPC_HEADER_BYTES;
 	nfs4_op_chunk_commit(cm->compound);
 	ck_assert_int_eq(cm->compound->c_res->resarray.resarray_val[0]
 			.nfs_resop4_u.opchunk_commit.ccr_status, NFS4_OK);
@@ -674,7 +691,7 @@ START_TEST(test_chunk_lifecycle_preflights_encoded_response)
 	cm_reset_slot(cm, 0);
 	owner.co_id = 104;
 	set_single_lifecycle_args(cm, OP_CHUNK_ROLLBACK, 5, &owner);
-	session.ns_maxresponsesize = encoded_size - 1;
+	session.ns_maxresponsesize = encoded_size + CHUNK_RPC_HEADER_BYTES - 1;
 	cm->compound->c_session = &session;
 	nfs4_op_chunk_rollback(cm->compound);
 	ck_assert_int_eq(cm->compound->c_res->resarray.resarray_val[0]
@@ -685,7 +702,7 @@ START_TEST(test_chunk_lifecycle_preflights_encoded_response)
 	ck_assert_int_eq(blk->cb_state, CHUNK_STATE_PENDING);
 	cm_reset_slot(cm, 0);
 	set_single_lifecycle_args(cm, OP_CHUNK_ROLLBACK, 5, &owner);
-	session.ns_maxresponsesize = encoded_size;
+	session.ns_maxresponsesize = encoded_size + CHUNK_RPC_HEADER_BYTES;
 	nfs4_op_chunk_rollback(cm->compound);
 	ck_assert_int_eq(cm->compound->c_res->resarray.resarray_val[0]
 			.nfs_resop4_u.opchunk_rollback.crr_status, NFS4_OK);
@@ -980,7 +997,7 @@ START_TEST(test_chunk_write_zero_payload_no_store)
 
 	cm_reset_slot(cm, 0);
 	set_write_args(cm, NULL, 0, CHUNK_SZ, 0, NULL, 0);
-	session.ns_maxresponsesize = success_size - 1;
+	session.ns_maxresponsesize = success_size + CHUNK_RPC_HEADER_BYTES - 1;
 	cm->compound->c_session = &session;
 	nfs4_op_chunk_write(cm->compound);
 	res = &cm->compound->c_res->resarray.resarray_val[0]
@@ -991,7 +1008,7 @@ START_TEST(test_chunk_write_zero_payload_no_store)
 
 	cm_reset_slot(cm, 0);
 	set_write_args(cm, NULL, 0, CHUNK_SZ, 0, NULL, 0);
-	session.ns_maxresponsesize = success_size;
+	session.ns_maxresponsesize = success_size + CHUNK_RPC_HEADER_BYTES;
 	nfs4_op_chunk_write(cm->compound);
 	res = &cm->compound->c_res->resarray.resarray_val[0]
 		       .nfs_resop4_u.opchunk_write;
@@ -1116,7 +1133,7 @@ START_TEST(test_chunk_write_preflights_encoded_response)
 
 	cm_reset_slot(cm, 0);
 	set_write_args(cm, buf, sizeof(buf), CHUNK_SZ, 1, NULL, 0);
-	session.ns_maxresponsesize = encoded_size - 1;
+	session.ns_maxresponsesize = encoded_size + CHUNK_RPC_HEADER_BYTES - 1;
 	cm->compound->c_session = &session;
 	nfs4_op_chunk_write(cm->compound);
 	res = &cm->compound->c_res->resarray.resarray_val[0]
@@ -1128,7 +1145,7 @@ START_TEST(test_chunk_write_preflights_encoded_response)
 
 	cm_reset_slot(cm, 0);
 	set_write_args(cm, buf, sizeof(buf), CHUNK_SZ, 1, NULL, 0);
-	session.ns_maxresponsesize = encoded_size;
+	session.ns_maxresponsesize = encoded_size + CHUNK_RPC_HEADER_BYTES;
 	nfs4_op_chunk_write(cm->compound);
 	res = &cm->compound->c_res->resarray.resarray_val[0]
 			.nfs_resop4_u.opchunk_write;
@@ -3052,7 +3069,7 @@ START_TEST(test_chunk_read_empty_reply_preflights_session)
 			.nfs_argop4_u.opchunk_read;
 	args->cra_stateid = cm->chunk_stateid;
 	args->cra_count = 0;
-	session.ns_maxresponsesize = full_size - 1;
+	session.ns_maxresponsesize = full_size + CHUNK_RPC_HEADER_BYTES - 1;
 	cm->compound->c_session = &session;
 	nfs4_op_chunk_read(cm->compound);
 	res = &slots[1].nfs_resop4_u.opchunk_read;
@@ -3067,7 +3084,7 @@ START_TEST(test_chunk_read_empty_reply_preflights_session)
 			.nfs_argop4_u.opchunk_read;
 	args->cra_stateid = cm->chunk_stateid;
 	args->cra_count = 0;
-	session.ns_maxresponsesize = full_size;
+	session.ns_maxresponsesize = full_size + CHUNK_RPC_HEADER_BYTES;
 	nfs4_op_chunk_read(cm->compound);
 	res = &slots[1].nfs_resop4_u.opchunk_read;
 	ck_assert_int_eq(res->crr_status, NFS4_OK);
@@ -3183,7 +3200,7 @@ START_TEST(test_chunk_read_session_limit_counts_prior_result)
 		       .nfs_argop4_u.opchunk_read;
 	args->cra_stateid = cm->chunk_stateid;
 	args->cra_count = 2;
-	session.ns_maxresponsesize = one_size;
+	session.ns_maxresponsesize = one_size + CHUNK_RPC_HEADER_BYTES;
 	cm->compound->c_session = &session;
 	nfs4_op_chunk_read(cm->compound);
 	res = &slots[1].nfs_resop4_u.opchunk_read;
@@ -3201,7 +3218,7 @@ START_TEST(test_chunk_read_session_limit_counts_prior_result)
 		       .nfs_argop4_u.opchunk_read;
 	args->cra_stateid = cm->chunk_stateid;
 	args->cra_count = 1;
-	session.ns_maxresponsesize = one_size - 1;
+	session.ns_maxresponsesize = one_size + CHUNK_RPC_HEADER_BYTES - 1;
 	nfs4_op_chunk_read(cm->compound);
 	res = &slots[1].nfs_resop4_u.opchunk_read;
 	ck_assert_int_eq(res->crr_status, NFS4ERR_REP_TOO_BIG);
@@ -4635,7 +4652,7 @@ START_TEST(test_chunk_error_quarantines_committed_chunk)
 		a->cea_error = NFS4ERR_PAYLOAD_NOT_ATOMIC;
 		a->cea_owner = owner;
 	}
-	session.ns_maxresponsesize = encoded_size - 1;
+	session.ns_maxresponsesize = encoded_size + CHUNK_RPC_HEADER_BYTES - 1;
 	cm->compound->c_session = &session;
 	nfs4_op_chunk_error(cm->compound);
 	ck_assert_int_eq(cm->compound->c_res->resarray.resarray_val[0]
@@ -4657,7 +4674,7 @@ START_TEST(test_chunk_error_quarantines_committed_chunk)
 		a->cea_error = NFS4ERR_PAYLOAD_NOT_ATOMIC;
 		a->cea_owner = owner;
 	}
-	session.ns_maxresponsesize = encoded_size;
+	session.ns_maxresponsesize = encoded_size + CHUNK_RPC_HEADER_BYTES;
 	nfs4_op_chunk_error(cm->compound);
 	ck_assert_int_eq(cm->compound->c_res->resarray.resarray_val[0]
 				 .nfs_resop4_u.opchunk_error.cer_status,
@@ -5318,6 +5335,38 @@ START_TEST(test_chunk_write_still_works_through_dispatch)
 }
 END_TEST
 
+/* A GSS reply has no proven preflight bound, so the dispatch gate must
+ * refuse the CHUNK mutation before creating any store state. */
+START_TEST(test_chunk_write_gss_budget_refused_before_store)
+{
+	struct cm_ctx *cm = cm_alloc(1);
+	struct nfs4_session session = { 0 };
+	char buf[CHUNK_SZ] = { 0 };
+
+	cm_set_inode(cm, g_inode);
+	set_write_args(cm, buf, sizeof(buf), CHUNK_SZ, 0, NULL, 0);
+	session.ns_maxoperations = 1;
+	session.ns_maxresponsesize = 4096;
+	cm->compound->c_session = &session;
+	cm->rt.rt_info.ri_cred.rc_flavor = AUTH_NONE;
+	ck_assert_uint_eq(nfs4_compound_response_body_limit(cm->compound),
+			  4096 - CHUNK_RPC_HEADER_BYTES);
+	cm->rt.rt_info.ri_cred.rc_flavor = AUTH_SYS;
+	ck_assert_uint_eq(nfs4_compound_response_body_limit(cm->compound),
+			  4096 - CHUNK_RPC_HEADER_BYTES);
+	cm->rt.rt_info.ri_cred.rc_flavor = RPCSEC_GSS;
+	ck_assert_uint_eq(nfs4_compound_response_body_limit(cm->compound), 0);
+	dispatch_compound(cm->compound);
+	ck_assert_int_eq(cm->compound->c_res->status,
+			 NFS4ERR_REP_TOO_BIG);
+	ck_assert_ptr_null(g_inode->i_chunk_store);
+	ck_assert_ptr_null(g_inode->i_db);
+
+	free_write_args(cm);
+	cm_free(cm);
+}
+END_TEST
+
 START_TEST(test_chunk_lock_and_unlock_empty_range)
 {
 	struct cm_ctx *cm = cm_alloc(1);
@@ -5331,7 +5380,7 @@ START_TEST(test_chunk_lock_and_unlock_empty_range)
 	encoded_size = xdr_sizeof((xdrproc_t)xdr_COMPOUND4res,
 				  cm->compound->c_res);
 	ck_assert_uint_gt(encoded_size, 1);
-	session.ns_maxresponsesize = encoded_size - 1;
+	session.ns_maxresponsesize = encoded_size + CHUNK_RPC_HEADER_BYTES - 1;
 	cm->compound->c_session = &session;
 	nfs4_op_chunk_lock(cm->compound);
 	ck_assert_int_eq(cm->compound->c_res->resarray.resarray_val[0]
@@ -5341,7 +5390,7 @@ START_TEST(test_chunk_lock_and_unlock_empty_range)
 
 	cm_reset_slot(cm, 0);
 	set_chunk_lock_args(cm, 4, 2, 0x1234, 0xBEEF, 7, 0, false);
-	session.ns_maxresponsesize = encoded_size;
+	session.ns_maxresponsesize = encoded_size + CHUNK_RPC_HEADER_BYTES;
 	nfs4_op_chunk_lock(cm->compound);
 	ck_assert_int_eq(cm->compound->c_res->resarray.resarray_val[0]
 				 .nfs_resop4_u.opchunk_lock.clr_status,
@@ -5363,7 +5412,7 @@ START_TEST(test_chunk_lock_and_unlock_empty_range)
 	set_chunk_unlock_args(cm, 4, 2, 0x1234, 0xBEEF, 7);
 	encoded_size = xdr_sizeof((xdrproc_t)xdr_COMPOUND4res,
 				  cm->compound->c_res);
-	session.ns_maxresponsesize = encoded_size - 1;
+	session.ns_maxresponsesize = encoded_size + CHUNK_RPC_HEADER_BYTES - 1;
 	nfs4_op_chunk_unlock(cm->compound);
 	ck_assert_int_eq(cm->compound->c_res->resarray.resarray_val[0]
 			.nfs_resop4_u.opchunk_unlock.cur_status,
@@ -5374,7 +5423,7 @@ START_TEST(test_chunk_lock_and_unlock_empty_range)
 
 	cm_reset_slot(cm, 0);
 	set_chunk_unlock_args(cm, 4, 2, 0x1234, 0xBEEF, 7);
-	session.ns_maxresponsesize = encoded_size;
+	session.ns_maxresponsesize = encoded_size + CHUNK_RPC_HEADER_BYTES;
 	nfs4_op_chunk_unlock(cm->compound);
 	ck_assert_int_eq(cm->compound->c_res->resarray.resarray_val[0]
 				 .nfs_resop4_u.opchunk_unlock.cur_status,
@@ -5513,7 +5562,7 @@ START_TEST(test_chunk_escrow_install_and_release)
 	encoded_size = xdr_sizeof((xdrproc_t)xdr_COMPOUND4res,
 				  cm->compound->c_res);
 	ck_assert_uint_gt(encoded_size, 1);
-	session.ns_maxresponsesize = encoded_size - 1;
+	session.ns_maxresponsesize = encoded_size + CHUNK_RPC_HEADER_BYTES - 1;
 	cm->compound->c_session = &session;
 	nfs4_op_chunk_escrow_install(cm->compound);
 	ck_assert_int_eq(
@@ -5526,7 +5575,7 @@ START_TEST(test_chunk_escrow_install_and_release)
 
 	cm_reset_slot(cm, 0);
 	set_chunk_escrow_install_args(cm, epoch.epoch, 6, 2, escrow);
-	session.ns_maxresponsesize = encoded_size;
+	session.ns_maxresponsesize = encoded_size + CHUNK_RPC_HEADER_BYTES;
 	nfs4_op_chunk_escrow_install(cm->compound);
 	ck_assert_int_eq(
 		cm->compound->c_res->resarray.resarray_val[0]
@@ -5575,7 +5624,7 @@ START_TEST(test_chunk_escrow_install_and_release)
 	set_chunk_escrow_release_args(cm, epoch.epoch, 6, 2, escrow);
 	encoded_size = xdr_sizeof((xdrproc_t)xdr_COMPOUND4res,
 				  cm->compound->c_res);
-	session.ns_maxresponsesize = encoded_size - 1;
+	session.ns_maxresponsesize = encoded_size + CHUNK_RPC_HEADER_BYTES - 1;
 	nfs4_op_chunk_escrow_release(cm->compound);
 	ck_assert_int_eq(
 		cm->compound->c_res->resarray.resarray_val[0]
@@ -5587,7 +5636,7 @@ START_TEST(test_chunk_escrow_install_and_release)
 
 	cm_reset_slot(cm, 0);
 	set_chunk_escrow_release_args(cm, epoch.epoch, 6, 2, escrow);
-	session.ns_maxresponsesize = encoded_size;
+	session.ns_maxresponsesize = encoded_size + CHUNK_RPC_HEADER_BYTES;
 	nfs4_op_chunk_escrow_release(cm->compound);
 	ck_assert_int_eq(
 		cm->compound->c_res->resarray.resarray_val[0]
@@ -6014,7 +6063,7 @@ START_TEST(test_chunk_escrow_enumerate_reply_room)
 	cm_reset_slot(cm, 1);
 	cm_set_op(cm, 1, OP_CHUNK_ESCROW_ENUMERATE);
 	cm->compound->c_args->argarray.argarray_val[1] = enum_arg;
-	session.ns_maxresponsesize = page_size - 1;
+	session.ns_maxresponsesize = page_size + CHUNK_RPC_HEADER_BYTES - 1;
 	cm->compound->c_session = &session;
 	nfs4_op_chunk_escrow_enumerate(cm->compound);
 	ck_assert_int_eq(slots[1].nfs_resop4_u.opchunk_escrow_enumerate.ceer_status,
@@ -6024,7 +6073,7 @@ START_TEST(test_chunk_escrow_enumerate_reply_room)
 	cm_reset_slot(cm, 1);
 	cm_set_op(cm, 1, OP_CHUNK_ESCROW_ENUMERATE);
 	cm->compound->c_args->argarray.argarray_val[1] = enum_arg;
-	session.ns_maxresponsesize = page_size;
+	session.ns_maxresponsesize = page_size + CHUNK_RPC_HEADER_BYTES;
 	nfs4_op_chunk_escrow_enumerate(cm->compound);
 	res = &slots[1].nfs_resop4_u.opchunk_escrow_enumerate;
 	ck_assert_int_eq(res->ceer_status, NFS4_OK);
@@ -6047,7 +6096,7 @@ START_TEST(test_chunk_escrow_enumerate_reply_room)
 	enum_arg.nfs_argop4_u.opchunk_escrow_enumerate.ceea_cookie
 		.ceea_cookie_val = cookie;
 	cm->compound->c_args->argarray.argarray_val[1] = enum_arg;
-	session.ns_maxresponsesize = full_size;
+	session.ns_maxresponsesize = full_size + CHUNK_RPC_HEADER_BYTES;
 	nfs4_op_chunk_escrow_enumerate(cm->compound);
 	res = &slots[1].nfs_resop4_u.opchunk_escrow_enumerate;
 	ck_assert_int_eq(res->ceer_status, NFS4_OK);
@@ -6337,6 +6386,7 @@ static Suite *chunk_suite(void)
 	tcase_add_test(tc_h, test_named_non_chunk_ops_rejected_on_chunked_file);
 	tcase_add_test(tc_h, test_filehandle_plumbing_allowed_on_chunked_file);
 	tcase_add_test(tc_h, test_chunk_write_still_works_through_dispatch);
+	tcase_add_test(tc_h, test_chunk_write_gss_budget_refused_before_store);
 	tcase_add_test(tc_h, test_chunk_lock_and_unlock_empty_range);
 	tcase_add_test(tc_h, test_chunk_lock_conflict_reports_holder);
 	tcase_add_test(tc_h, test_chunk_lock_takeover_is_not_supported);

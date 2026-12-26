@@ -22,6 +22,7 @@
 
 struct compound {
 	struct rpc_trans *c_rt;
+	bool c_saw_chunk; /* Final RPC reply retains this session-size assertion. */
 	u_int c_curr_op;
 	uint64_t c_op_start_ns; /* wall-clock start of the current op (ns) */
 	struct authunix_parms c_ap;
@@ -138,6 +139,9 @@ struct compound {
 	 */
 	uint32_t c_listener_id;
 };
+
+/* COMPOUND XDR bytes available after the accepted RPC reply header. */
+uint32_t nfs4_compound_response_body_limit(const struct compound *compound);
 
 int nfs4_proc_compound(struct rpc_trans *rt);
 

@@ -159,7 +159,7 @@ static nfsstat4 chunk_write_response_preflight(struct compound *compound,
 	free(slots);
 	if (encoded_size == 0)
 		return NFS4ERR_SERVERFAULT;
-	if (encoded_size > compound->c_session->ns_maxresponsesize)
+	if (encoded_size > nfs4_compound_response_body_limit(compound))
 		return NFS4ERR_REP_TOO_BIG;
 	return NFS4_OK;
 }
@@ -225,7 +225,7 @@ static nfsstat4 chunk_lifecycle_response_preflight(struct compound *compound,
 	free(slots);
 	if (encoded_size == 0)
 		return NFS4ERR_SERVERFAULT;
-	if (encoded_size > compound->c_session->ns_maxresponsesize)
+	if (encoded_size > nfs4_compound_response_body_limit(compound))
 		return NFS4ERR_REP_TOO_BIG;
 	return NFS4_OK;
 }
@@ -265,7 +265,7 @@ static nfsstat4 chunk_repair_status_response_preflight(
 	free(slots);
 	if (encoded_size == 0)
 		return NFS4ERR_SERVERFAULT;
-	if (encoded_size > compound->c_session->ns_maxresponsesize)
+	if (encoded_size > nfs4_compound_response_body_limit(compound))
 		return NFS4ERR_REP_TOO_BIG;
 	return NFS4_OK;
 }
@@ -305,7 +305,7 @@ static nfsstat4 chunk_lock_response_preflight(struct compound *compound,
 	free(slots);
 	if (encoded_size == 0)
 		return NFS4ERR_SERVERFAULT;
-	if (encoded_size > compound->c_session->ns_maxresponsesize)
+	if (encoded_size > nfs4_compound_response_body_limit(compound))
 		return NFS4ERR_REP_TOO_BIG;
 	return NFS4_OK;
 }
@@ -359,7 +359,7 @@ static nfsstat4 chunk_escrow_enumerate_page_fits(struct compound *compound,
 	free(slots);
 	if (!encoded_size)
 		return NFS4ERR_SERVERFAULT;
-	if (encoded_size > compound->c_session->ns_maxresponsesize)
+	if (encoded_size > nfs4_compound_response_body_limit(compound))
 		return NFS4ERR_REP_TOO_BIG;
 	return NFS4_OK;
 }
@@ -1395,7 +1395,7 @@ static nfsstat4 chunk_read_empty_response_preflight(struct compound *compound,
 	if (!encoded_size)
 		return NFS4ERR_SERVERFAULT;
 	*base_size = encoded_size;
-	return encoded_size > compound->c_session->ns_maxresponsesize ?
+	return encoded_size > nfs4_compound_response_body_limit(compound) ?
 		NFS4ERR_REP_TOO_BIG : NFS4_OK;
 }
 
@@ -1408,6 +1408,7 @@ static nfsstat4 chunk_read_select_prefix(struct compound *compound,
 	char checksum_bytes[CHUNK_VALUE_MAX] = { 0 };
 	uint64_t payload_bytes = 0;
 	uint64_t response_bytes = base_size;
+	uint32_t response_limit = nfs4_compound_response_body_limit(compound);
 
 	*selected = 0;
 	for (uint32_t i = 0; i < available; i++) {
@@ -1441,8 +1442,8 @@ static nfsstat4 chunk_read_select_prefix(struct compound *compound,
 			(((uint64_t)payload_len + 3) & ~UINT64_C(3));
 		if (payload_bytes + payload_len > CHUNK_MAX_PAYLOAD_BYTES ||
 		    (compound->c_session &&
-		     entry_size > compound->c_session->ns_maxresponsesize -
-				  response_bytes))
+		     (response_bytes > response_limit ||
+		      entry_size > response_limit - response_bytes)))
 			return *selected ? NFS4_OK : NFS4ERR_REP_TOO_BIG;
 		payload_bytes += payload_len;
 		response_bytes += entry_size;

@@ -65,6 +65,25 @@ static void compound_free(struct compound *compound)
 	free(compound);
 }
 
+uint32_t nfs4_compound_response_body_limit(const struct compound *compound)
+{
+	uint32_t limit;
+
+	if (!compound || !compound->c_session || !compound->c_rt)
+		return 0;
+	/* The GSS verifier and body wrapper have no proven preflight bound. */
+	switch (compound->c_rt->rt_info.ri_cred.rc_flavor) {
+	case AUTH_NONE:
+	case AUTH_SYS:
+		break;
+	default:
+		return 0;
+	}
+	limit = compound->c_session->ns_maxresponsesize;
+	/* RFC 8881 excludes the TCP record marker: six accepted-RPC words. */
+	return limit > 6 * sizeof(uint32_t) ? limit - 6 * sizeof(uint32_t) : 0;
+}
+
 /*
  * nfs4_compound_finalize -- cache the reply in the session slot and free
  * the compound.
@@ -76,6 +95,9 @@ static void compound_free(struct compound *compound)
  */
 static void nfs4_compound_finalize(struct compound *compound)
 {
+	if (compound->c_saw_chunk && compound->c_session && compound->c_rt)
+		compound->c_rt->rt_session_reply_limit =
+			compound->c_session->ns_maxresponsesize;
 	if (compound->c_slot) {
 		COMPOUND4res *res = compound->c_res;
 
