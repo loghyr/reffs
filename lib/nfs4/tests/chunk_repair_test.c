@@ -58,6 +58,8 @@
 
 #include "nfs4_test_harness.h"
 
+#define CHUNK_RPC_HEADER_BYTES (6 * sizeof(uint32_t))
+
 /* ------------------------------------------------------------------ */
 /* Compound mock helpers (adapted from chunk_test.c + trust_stateid_test.c) */
 /* ------------------------------------------------------------------ */
@@ -1059,7 +1061,7 @@ START_TEST(test_repair_preflights_encoded_response)
 	cm_reset_slot(cm, 0);
 	set_repair_args(cm, &stid, buf, sizeof(buf), CHUNK_SZ, 1,
 			NULL, 0);
-	session.ns_maxresponsesize = encoded_size - 1;
+	session.ns_maxresponsesize = encoded_size + CHUNK_RPC_HEADER_BYTES - 1;
 	cm->compound->c_session = &session;
 	nfs4_op_chunk_write_repair(cm->compound);
 	res = &cm->compound->c_res->resarray.resarray_val[0]
@@ -1072,7 +1074,7 @@ START_TEST(test_repair_preflights_encoded_response)
 	cm_reset_slot(cm, 0);
 	set_repair_args(cm, &stid, buf, sizeof(buf), CHUNK_SZ, 1,
 			NULL, 0);
-	session.ns_maxresponsesize = encoded_size;
+	session.ns_maxresponsesize = encoded_size + CHUNK_RPC_HEADER_BYTES;
 	nfs4_op_chunk_write_repair(cm->compound);
 	res = &cm->compound->c_res->resarray.resarray_val[0]
 			.nfs_resop4_u.opchunk_write_repair;
@@ -1623,7 +1625,7 @@ START_TEST(test_repaired_clears_single_mirror)
 	encoded_size = xdr_sizeof((xdrproc_t)xdr_COMPOUND4res,
 				  cm->compound->c_res);
 	ck_assert_uint_gt(encoded_size, 1);
-	session.ns_maxresponsesize = encoded_size - 1;
+	session.ns_maxresponsesize = encoded_size + CHUNK_RPC_HEADER_BYTES - 1;
 	cm->compound->c_session = &session;
 	nfs4_op_chunk_repaired(cm->compound);
 
@@ -1642,7 +1644,7 @@ START_TEST(test_repaired_clears_single_mirror)
 
 	cm_reset_slot(cm, 0);
 	set_repaired_args(cm, &stid, 0, 0);
-	session.ns_maxresponsesize = encoded_size;
+	session.ns_maxresponsesize = encoded_size + CHUNK_RPC_HEADER_BYTES;
 	nfs4_op_chunk_repaired(cm->compound);
 	res = &cm->compound->c_res->resarray.resarray_val[0]
 			.nfs_resop4_u.opchunk_repair;
@@ -1791,7 +1793,7 @@ START_TEST(test_repaired_clears_quarantined_committed_chunk)
 	encoded_size = xdr_sizeof((xdrproc_t)xdr_COMPOUND4res,
 				  cm->compound->c_res);
 	ck_assert_uint_gt(encoded_size, 1);
-	session.ns_maxresponsesize = encoded_size - 1;
+	session.ns_maxresponsesize = encoded_size + CHUNK_RPC_HEADER_BYTES - 1;
 	cm->compound->c_session = &session;
 	nfs4_op_chunk_repaired(cm->compound);
 	CHUNK_REPAIRED4res *res = &cm->compound->c_res->resarray.resarray_val[0]
@@ -1809,7 +1811,7 @@ START_TEST(test_repaired_clears_quarantined_committed_chunk)
 
 	cm_reset_slot(cm, 0);
 	set_repaired_args(cm, &stid, 0, 1);
-	session.ns_maxresponsesize = encoded_size;
+	session.ns_maxresponsesize = encoded_size + CHUNK_RPC_HEADER_BYTES;
 	nfs4_op_chunk_repaired(cm->compound);
 	res = &cm->compound->c_res->resarray.resarray_val[0]
 			.nfs_resop4_u.opchunk_repair;
