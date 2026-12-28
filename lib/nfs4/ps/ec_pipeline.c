@@ -880,6 +880,27 @@ static size_t shard_write_size(struct ec_encoding *encoding, int shard_idx,
 	return data_shard_len;
 }
 
+/* FFv2 has no authority for electing between two readable but different
+ * REPLICATED copies.  A missing copy is fine; disagreement is not. */
+static int ec_replicated_read_consistent(uint8_t *const *shards,
+					 const bool *present, int copies,
+					 size_t shard_size)
+{
+	int first = -1;
+
+	for (int i = 0; i < copies; i++) {
+		if (!present[i])
+			continue;
+		if (!shards[i])
+			return -EINVAL;
+		if (first >= 0 &&
+		    memcmp(shards[first], shards[i], shard_size) != 0)
+			return -EIO;
+		first = i;
+	}
+	return 0;
+}
+
 static void ec_disconnect_all(struct ec_context *ctx)
 {
 	uint32_t n = ctx->ctx_layout.el_nmirrors;
@@ -2237,6 +2258,13 @@ retry_stripe_read: {
 			ec_report_ds_error(&ctx, i, err_opnum);
 	}
 
+	if (is_mirror &&
+	    ctx.ctx_layout.el_layout_type == LAYOUT4_FLEX_FILES_V2) {
+		ret = ec_replicated_read_consistent(shards, present, total,
+						    shard_size);
+		if (ret)
+			goto out_shards;
+	}
 	ret = ctx.ctx_encoding->ec_decode(ctx.ctx_encoding, shards, present,
 					  shard_size);
 	if (ret && stale_seen && outer_retry < EC_OUTER_RETRY_MAX) {
@@ -2283,10 +2311,9 @@ retry_stripe_read: {
 			for (int i = 0; i < k; i++)
 				if (!present[i])
 					ctx.ctx_read_owners_valid = false;
-			/* A partial write cannot choose a base from two
-			 * disagreeing replicas without an integrity/version
-			 * authority.  Leave independent degraded reads alone,
-			 * but withhold the RMW guard-ready flag. */
+			/* The read path already refused divergent successful
+			 * replicas.  Keep the RMW guard-ready flag closed unless
+			 * every copy also supplied its own read-time guard. */
 			if (ctx.ctx_read_owners_valid)
 				for (int i = 1; i < k; i++)
 					if (memcmp(shards[0], shards[i],
@@ -2576,6 +2603,14 @@ retry_stripe_read:
 		if (ret == FFV2_ERR_PAYLOAD_LOST)
 			break;
 
+		/* A readable FFv2 copy cannot silently win over another one. */
+		if (is_mirror &&
+		    ctx.ctx_layout.el_layout_type == LAYOUT4_FLEX_FILES_V2) {
+			ret = ec_replicated_read_consistent(shards, present,
+							    total, shard_size);
+			if (ret)
+				break;
+		}
 		/* RS-decode to reconstruct any missing shards. */
 		ret = ctx.ctx_encoding->ec_decode(ctx.ctx_encoding, shards,
 						  present, shard_size);
