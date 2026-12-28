@@ -72,6 +72,7 @@ struct ec_context {
 	uint32_t ctx_m;
 	uint64_t ctx_cohort_id;
 	struct ps_listener_state *ctx_pls;
+	bool ctx_plain_read;
 	/*
 	 * cwa_guard CAS plumbing; this must match ec_pipeline.c's
 	 * matching declaration.  Tests don't drive
