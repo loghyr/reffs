@@ -674,7 +674,8 @@ int ds_chunk_read(struct mds_session *ds, const uint8_t *fh, uint32_t fh_len,
 				CHUNK_GUARD_CLIENT_ID_NONE ||
 			    rc->cr_guard.cg_gen_id ||
 			    rc->cr_guard.cg_client_id !=
-				CHUNK_GUARD_CLIENT_ID_NONE) {
+				CHUNK_GUARD_CLIENT_ID_NONE ||
+			    rc->cr_payload_id) {
 				ret = -EIO;
 				goto out;
 			}

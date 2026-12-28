@@ -73,6 +73,7 @@
 
 static int g_rpc_send_calls;
 static int g_mock_read_status = -1;
+static bool g_mock_read_hole_payload_id;
 static int g_mock_read_op_status = -1;
 static int g_mock_compound_status = -1;
 static bool g_mock_read_nonzero_hole;
@@ -275,6 +276,9 @@ int mds_compound_send_with_auth(struct mds_compound *mc,
 			chunk->cr_status = (nfsstat4)g_mock_read_status;
 			if (chunk->cr_status == NFS4ERR_PAYLOAD_LOST)
 				continue;
+			if (chunk->cr_status == NFS4ERR_NOENT &&
+			    g_mock_read_hole_payload_id)
+				chunk->cr_payload_id = 1;
 			chunk->cr_effective_len = len;
 			chunk->cr_chunk.cr_chunk_len = len;
 			chunk->cr_chunk.cr_chunk_val = calloc(1, len);
@@ -442,6 +446,7 @@ static void dispatch_setup(void)
 	g_sc_write_calls = 0;
 	g_sc_read_calls = 0;
 	g_mock_read_status = -1;
+	g_mock_read_hole_payload_id = false;
 	g_mock_read_op_status = -1;
 	g_mock_compound_status = -1;
 	g_mock_read_nonzero_hole = false;
@@ -1040,6 +1045,15 @@ START_TEST(test_rpc_read_per_chunk_status)
 	ck_assert_uint_eq(nread, 1);
 	for (size_t i = 0; i < sizeof(data); i++)
 		ck_assert_uint_eq(data[i], 0);
+
+	g_mock_read_hole_payload_id = true;
+	memset(data, 0xa5, sizeof(data));
+	ck_assert_int_eq(ds_chunk_read(&ds, fh, sizeof(fh), 0, 1, data,
+				    sizeof(data), CHECKSUM_ALG_CRC32,
+				    sizeof(data), &nread, NULL, NULL, NULL), -EIO);
+	ck_assert_uint_eq(nread, 0);
+	ck_assert_uint_eq(data[0], 0xa5);
+	g_mock_read_hole_payload_id = false;
 
 	g_mock_read_status = NFS4ERR_PAYLOAD_NOT_ATOMIC;
 	memset(data, 0xa5, sizeof(data));
