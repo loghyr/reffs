@@ -101,6 +101,7 @@ int ec_layout_decode_ffv2(const ffv2_layout4 *ffl, struct ec_layout *layout)
 	if (!nmirrors || !ffl->ffv2l_mirrors.ffv2l_mirrors_val)
 		return -ENODATA;
 	m0 = &ffl->ffv2l_mirrors.ffv2l_mirrors_val[0];
+	layout->el_flags = ffl->ffv2l_flags;
 	layout->el_coding_type = m0->ffv2m_encoding_type_data.ffv2etd_encoding;
 	passthrough = layout->el_coding_type == FFV2_ENCODING_PASSTHROUGH;
 	replicated = layout->el_coding_type == FFV2_ENCODING_REPLICATED;

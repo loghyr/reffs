@@ -329,6 +329,8 @@ START_TEST(test_v2_passthrough_mirrors_roundtrip)
 	char *buffer;
 
 	make_passthrough_layout(&f, 2);
+	f.wire.ffv2l_flags = FFV2_FLAGS_NO_IO_THRU_MDS |
+		FFV2_FLAGS_WRITE_ONE_MIRROR;
 	size = xdr_sizeof((xdrproc_t)xdr_ffv2_layout4, &f.wire);
 	buffer = calloc(1, size);
 	ck_assert_ptr_nonnull(buffer);
@@ -339,6 +341,7 @@ START_TEST(test_v2_passthrough_mirrors_roundtrip)
 	ck_assert(xdr_ffv2_layout4(&xdrs, &decoded));
 	xdr_destroy(&xdrs);
 	ck_assert_int_eq(ec_layout_decode_ffv2(&decoded, &layout), 0);
+	ck_assert_uint_eq(layout.el_flags, f.wire.ffv2l_flags);
 	ck_assert_uint_eq(layout.el_coding_type, FFV2_ENCODING_PASSTHROUGH);
 	ck_assert_uint_eq(layout.el_k, 1);
 	ck_assert_uint_eq(layout.el_m, 1);

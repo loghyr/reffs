@@ -652,6 +652,7 @@ struct ec_mirror {
 struct ec_layout {
 	stateid4 el_stateid;
 	layouttype4 el_layout_type; /* v1 or v2 */
+	uint32_t el_flags; /* v2: ffv2l_flags, zero for v1 */
 	uint32_t el_stripe_unit; /* v1: ffl_stripe_unit */
 	uint32_t el_chunk_size; /* v2: ffm_striping_unit_size */
 	uint32_t el_coding_type; /* v2: ffv2_encoding_type4 */
