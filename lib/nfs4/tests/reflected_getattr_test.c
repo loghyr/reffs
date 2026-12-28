@@ -398,6 +398,71 @@ static void set_putfh_arg(struct rg_ctx *ctx, unsigned int idx,
 	a->nfs_argop4_u.opputfh.object.nfs_fh4_len = sizeof(*nfh);
 }
 
+static void expect_getfh_v1(struct rg_ctx *ctx, unsigned int idx,
+			    uint64_t sb, uint64_t ino)
+{
+	struct compound *c = ctx->compound;
+	GETFH4res *res;
+	struct network_file_handle nfh;
+
+	c->c_curr_op = idx;
+	c->c_args->argarray.argarray_val[idx].argop = OP_GETFH;
+	ck_assert_int_eq(nfs4_op_getfh(c), 0);
+	res = &c->c_res->resarray.resarray_val[idx].nfs_resop4_u.opgetfh;
+	ck_assert_int_eq(res->status, NFS4_OK);
+	ck_assert_uint_eq(res->GETFH4res_u.resok4.object.nfs_fh4_len,
+			  sizeof(nfh));
+	memcpy(&nfh, res->GETFH4res_u.resok4.object.nfs_fh4_val,
+	       sizeof(nfh));
+	ck_assert_uint_eq(nfh.nfh_vers, FILEHANDLE_VERSION_CURR);
+	ck_assert_uint_eq(nfh.nfh_reserved_1, 0);
+	ck_assert_uint_eq(nfh.nfh_reserved_2, 0);
+	ck_assert_uint_eq(nfh.nfh_reserved_3, 0);
+	ck_assert_uint_eq(nfh.nfh_sb, sb);
+	ck_assert_uint_eq(nfh.nfh_ino, ino);
+	free(res->GETFH4res_u.resok4.object.nfs_fh4_val);
+	res->GETFH4res_u.resok4.object.nfs_fh4_val = NULL;
+}
+
+START_TEST(test_getfh_emits_v1_after_putrootfh)
+{
+	struct rg_ctx *ctx = make_rg_ctx(2);
+	struct compound *c = ctx->compound;
+
+	c->c_curr_op = 0;
+	c->c_args->argarray.argarray_val[0].argop = OP_PUTROOTFH;
+	ck_assert_int_eq(nfs4_op_putrootfh(c), 0);
+	ck_assert_int_eq(c->c_res->resarray.resarray_val[0]
+				.nfs_resop4_u.opputrootfh.status, NFS4_OK);
+	expect_getfh_v1(ctx, 1, SUPER_BLOCK_ROOT_ID, INODE_ROOT_ID);
+	free_rg_ctx(ctx);
+}
+END_TEST
+
+START_TEST(test_getfh_emits_v1_after_putfh)
+{
+	struct rg_ctx *ctx = make_rg_ctx(3);
+	struct compound *c = ctx->compound;
+	struct network_file_handle *nfh;
+
+	c->c_curr_op = 0;
+	c->c_args->argarray.argarray_val[0].argop = OP_PUTROOTFH;
+	ck_assert_int_eq(nfs4_op_putrootfh(c), 0);
+	ck_assert_int_eq(c->c_res->resarray.resarray_val[0]
+				.nfs_resop4_u.opputrootfh.status, NFS4_OK);
+	set_putfh_arg(ctx, 1, inode_a);
+	nfh = (struct network_file_handle *)c->c_args->argarray
+		.argarray_val[1].nfs_argop4_u.opputfh.object.nfs_fh4_val;
+	nfh->nfh_vers = FILEHANDLE_VERSION_CURR;
+	c->c_curr_op = 1;
+	ck_assert_int_eq(nfs4_op_putfh(c), 0);
+	ck_assert_int_eq(c->c_res->resarray.resarray_val[1]
+				.nfs_resop4_u.opputfh.status, NFS4_OK);
+	expect_getfh_v1(ctx, 2, inode_a->i_sb->sb_id, inode_a->i_ino);
+	free_rg_ctx(ctx);
+}
+END_TEST
+
 /*
  * Point the compound's current filehandle at inode and populate
  * c_curr_sb and c_inode so the PUTFH handler sees a real prior state.
@@ -3328,6 +3393,8 @@ Suite *reflected_getattr_suite(void)
 	tcase_add_test(tc_b, test_putfh_preserves_flag_same_ino);
 	tcase_add_test(tc_b, test_putfh_clears_flag_no_layout);
 	tcase_add_test(tc_b, test_putfh_clears_flag_on_each_switch);
+	tcase_add_test(tc_b, test_getfh_emits_v1_after_putrootfh);
+	tcase_add_test(tc_b, test_getfh_emits_v1_after_putfh);
 	suite_add_tcase(s, tc_b);
 
 	/* Group D: nfs4_layout_implicit_return_rw() direct tests (G3/G4). */
