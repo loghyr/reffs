@@ -843,6 +843,28 @@ static uint32_t deviceid_to_dstore(const deviceid4 devid)
 /* The device address body is XDR-encoded ff_device_addr4.             */
 /* ------------------------------------------------------------------ */
 
+/* gdia_maxcount covers the complete success arm, including XDR overhead. */
+nfsstat4 nfs4_getdeviceinfo_limit(GETDEVICEINFO4resok *resok,
+				  count4 maxcount, count4 *mincount)
+{
+	u_long needed;
+
+	if (!maxcount) {
+		/* A zero limit is a valid notification-only device query. */
+		free(resok->gdir_device_addr.da_addr_body.da_addr_body_val);
+		resok->gdir_device_addr.da_addr_body.da_addr_body_val = NULL;
+		resok->gdir_device_addr.da_addr_body.da_addr_body_len = 0;
+		return NFS4_OK;
+	}
+	needed = xdr_sizeof((xdrproc_t)xdr_GETDEVICEINFO4resok, resok);
+	if (needed <= maxcount)
+		return NFS4_OK;
+	if (needed > UINT32_MAX)
+		return NFS4ERR_SERVERFAULT;
+	*mincount = (count4)needed;
+	return NFS4ERR_TOOSMALL;
+}
+
 uint32_t nfs4_op_getdeviceinfo(struct compound *compound)
 {
 	GETDEVICEINFO4args *args = NFS4_OP_ARG_SETUP(compound, opgetdeviceinfo);
@@ -1079,35 +1101,38 @@ uint32_t nfs4_op_getdeviceinfo(struct compound *compound)
 		xdr_size = xdr_sizeof((xdrproc_t)xdr_ff_device_addr4, &ffda);
 
 	resok->gdir_device_addr.da_layout_type = args->gdia_layout_type;
-	resok->gdir_device_addr.da_addr_body.da_addr_body_val =
-		calloc(1, xdr_size);
-	if (!resok->gdir_device_addr.da_addr_body.da_addr_body_val) {
-		dstore_put(ds);
-		*status = NFS4ERR_DELAY;
-		return 0;
-	}
-	resok->gdir_device_addr.da_addr_body.da_addr_body_len = (u_int)xdr_size;
+	if (args->gdia_maxcount) {
+		resok->gdir_device_addr.da_addr_body.da_addr_body_val =
+			calloc(1, xdr_size);
+		if (!resok->gdir_device_addr.da_addr_body.da_addr_body_val) {
+			dstore_put(ds);
+			*status = NFS4ERR_DELAY;
+			return 0;
+		}
+		resok->gdir_device_addr.da_addr_body.da_addr_body_len =
+			(u_int)xdr_size;
 
-	XDR xdrs;
+		XDR xdrs;
 
-	xdrmem_create(&xdrs,
-		      resok->gdir_device_addr.da_addr_body.da_addr_body_val,
-		      xdr_size, XDR_ENCODE);
-	if (args->gdia_layout_type == LAYOUT4_NFSV4_1_FILES)
-		encode_ok = xdr_nfsv4_1_file_layout_ds_addr4(&xdrs, &flda);
-	else if (is_v2)
-		encode_ok = xdr_ffv2_device_addr4(&xdrs, &ffv2da);
-	else
-		encode_ok = xdr_ff_device_addr4(&xdrs, &ffda);
-	if (!encode_ok) {
+		xdrmem_create(&xdrs,
+			      resok->gdir_device_addr.da_addr_body.da_addr_body_val,
+			      xdr_size, XDR_ENCODE);
+		if (args->gdia_layout_type == LAYOUT4_NFSV4_1_FILES)
+			encode_ok = xdr_nfsv4_1_file_layout_ds_addr4(&xdrs, &flda);
+		else if (is_v2)
+			encode_ok = xdr_ffv2_device_addr4(&xdrs, &ffv2da);
+		else
+			encode_ok = xdr_ff_device_addr4(&xdrs, &ffda);
+		if (!encode_ok) {
+			xdr_destroy(&xdrs);
+			free(resok->gdir_device_addr.da_addr_body.da_addr_body_val);
+			resok->gdir_device_addr.da_addr_body.da_addr_body_val = NULL;
+			dstore_put(ds);
+			*status = NFS4ERR_SERVERFAULT;
+			return 0;
+		}
 		xdr_destroy(&xdrs);
-		free(resok->gdir_device_addr.da_addr_body.da_addr_body_val);
-		resok->gdir_device_addr.da_addr_body.da_addr_body_val = NULL;
-		dstore_put(ds);
-		*status = NFS4ERR_SERVERFAULT;
-		return 0;
 	}
-	xdr_destroy(&xdrs);
 
 	/*
 	 * RFC 8881 sec 18.40: grant the requested device-notification
@@ -1137,6 +1162,23 @@ uint32_t nfs4_op_getdeviceinfo(struct compound *compound)
 			resok->gdir_notification.bitmap4_val = word;
 			resok->gdir_notification.bitmap4_len = 1;
 		}
+	}
+
+	count4 mincount = 0;
+
+	*status = nfs4_getdeviceinfo_limit(resok, args->gdia_maxcount,
+					 &mincount);
+	if (*status != NFS4_OK) {
+		free(resok->gdir_notification.bitmap4_val);
+		resok->gdir_notification.bitmap4_val = NULL;
+		resok->gdir_notification.bitmap4_len = 0;
+		free(resok->gdir_device_addr.da_addr_body.da_addr_body_val);
+		resok->gdir_device_addr.da_addr_body.da_addr_body_val = NULL;
+		resok->gdir_device_addr.da_addr_body.da_addr_body_len = 0;
+		if (*status == NFS4ERR_TOOSMALL)
+			res->GETDEVICEINFO4res_u.gdir_mincount = mincount;
+		dstore_put(ds);
+		return 0;
 	}
 
 	/*
