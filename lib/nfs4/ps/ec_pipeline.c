@@ -688,8 +688,13 @@ int ec_chunk_read(struct ec_context *ctx, int mirror_idx, uint64_t block_offset,
 		  uint32_t *nread, chunk_owner4 *out_owners,
 		  chunk_guard4 *out_guards)
 {
-	struct ec_mirror *em = &ctx->ctx_layout.el_mirrors[mirror_idx];
+	struct ec_mirror *em;
 
+	if (!ctx || !nread || !shard || mirror_idx < 0 ||
+	    (uint32_t)mirror_idx >= ctx->ctx_layout.el_nmirrors ||
+	    !ctx->ctx_layout.el_mirrors)
+		return -EINVAL;
+	em = &ctx->ctx_layout.el_mirrors[mirror_idx];
 	*nread = 0;
 	if (!rd_chunk_sz || !expected_bytes ||
 	    nblk != ((uint64_t)expected_bytes + rd_chunk_sz - 1) /
@@ -751,19 +756,35 @@ int ec_chunk_read(struct ec_context *ctx, int mirror_idx, uint64_t block_offset,
 	 * offset.  Only publish a complete shard to the encoding callers.
 	 * Positive progress is bounded by nblk; at most five no-progress
 	 * replies (including transient errors) are allowed overall. */
+	if (nblk > CHUNK_MAX_CHUNKS_PER_OP ||
+	    expected_bytes > CHUNK_MAX_PAYLOAD_BYTES)
+		return -E2BIG;
+	uint8_t *staged_shard = malloc(expected_bytes);
+	chunk_owner4 *staged_owners = out_owners ?
+		calloc(nblk, sizeof(*staged_owners)) : NULL;
+	chunk_guard4 *staged_guards = out_guards ?
+		calloc(nblk, sizeof(*staged_guards)) : NULL;
+	int ret = 0;
+
+	if (!staged_shard || (out_owners && !staged_owners) ||
+	    (out_guards && !staged_guards)) {
+		ret = -ENOMEM;
+		goto out_staged;
+	}
 	uint32_t completed = 0;
 	unsigned int stalls = 0;
 
 	while (completed < nblk) {
 		uint32_t got = 0;
 		size_t byte_offset = (size_t)completed * rd_chunk_sz;
-		int ret = ds_chunk_read(
+		ret = ds_chunk_read(
 			ctx->ctx_ds_sess[mirror_idx], em->em_fh,
 			em->em_fh_len, block_offset + completed, nblk - completed,
-			shard + byte_offset, rd_chunk_sz, em->em_checksum_algorithm,
+			staged_shard + byte_offset, rd_chunk_sz,
+			em->em_checksum_algorithm,
 			expected_bytes - byte_offset, &got, stid,
-			out_owners ? out_owners + completed : NULL,
-			out_guards ? out_guards + completed : NULL, creds);
+			staged_owners ? staged_owners + completed : NULL,
+			staged_guards ? staged_guards + completed : NULL, creds);
 
 		if (!ret && got) {
 			completed += got;
@@ -772,13 +793,13 @@ int ec_chunk_read(struct ec_context *ctx, int mirror_idx, uint64_t block_offset,
 		if (!ret)
 			ret = -EAGAIN; /* Zero-entry success cannot advance. */
 		if (ret != -ESTALE && ret != -EAGAIN)
-			return ret;
+			goto out_staged;
 		if (ret == -ESTALE)
 			mds_layout_error(ctx->ctx_ms, &ctx->ctx_file,
 					 &ctx->ctx_layout, (uint32_t)mirror_idx,
 					 NFS4ERR_BAD_STATEID, OP_CHUNK_READ);
 		if (++stalls >= 5)
-			return ret;
+			goto out_staged;
 
 		long base_ms = 50L << (stalls - 1);
 		if (base_ms > 500)
@@ -793,8 +814,18 @@ int ec_chunk_read(struct ec_context *ctx, int mirror_idx, uint64_t block_offset,
 		clock_nanosleep(CLOCK_MONOTONIC, 0, &delay, NULL);
 #endif
 	}
+	memcpy(shard, staged_shard, expected_bytes);
+	if (out_owners)
+		memcpy(out_owners, staged_owners, nblk * sizeof(*out_owners));
+	if (out_guards)
+		memcpy(out_guards, staged_guards, nblk * sizeof(*out_guards));
 	*nread = completed;
-	return 0;
+	ret = 0;
+out_staged:
+	free(staged_guards);
+	free(staged_owners);
+	free(staged_shard);
+	return ret;
 }
 
 static struct ec_encoding *
