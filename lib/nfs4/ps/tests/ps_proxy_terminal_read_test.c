@@ -758,6 +758,50 @@ START_TEST(test_replicated_read_tolerates_missing_replica)
 }
 END_TEST
 
+START_TEST(test_replicated_range_read_refuses_divergent_copies)
+{
+	uint8_t output[4096];
+	uint8_t unchanged[sizeof(output)];
+
+	memset(output, 0xA5, sizeof(output));
+	memcpy(unchanged, output, sizeof(output));
+	reset_fixture(false, LAYOUT_REPLICATED);
+	g_mirror_blocks[1][0][0] = 0xB4;
+	ck_assert_int_eq(ec_read_encoding_range(
+		&g_mds, "synthetic-passthrough", output,
+		sizeof(output), 0, PASSTHROUGH_K, 0,
+		EC_ENCODING_REPLICATED, LAYOUT4_FLEX_FILES_V2, 4096), -EIO);
+	ck_assert_int_eq(memcmp(output, unchanged, sizeof(output)), 0);
+	ck_assert_uint_eq(g_reads, PASSTHROUGH_K);
+	ck_assert_uint_eq(g_writes, 0);
+}
+END_TEST
+
+START_TEST(test_replicated_whole_read_refuses_divergent_copies)
+{
+	struct mds_file mf = { 0 };
+	char fh = 0x5A;
+	uint8_t output[4096];
+	uint8_t unchanged[sizeof(output)];
+	size_t out_len = 77;
+
+	mf.mf_fh.nfs_fh4_val = &fh;
+	mf.mf_fh.nfs_fh4_len = 1;
+	memset(output, 0xA5, sizeof(output));
+	memcpy(unchanged, output, sizeof(output));
+	reset_fixture(false, LAYOUT_REPLICATED);
+	g_mirror_blocks[1][0][0] = 0xB4;
+	ck_assert_int_eq(ec_read_encoding_with_file(
+		&g_mds, &mf, output, sizeof(output), &out_len,
+		PASSTHROUGH_K, 0, EC_ENCODING_REPLICATED,
+		LAYOUT4_FLEX_FILES_V2, 0, 4096, NULL, NULL), -EIO);
+	ck_assert_uint_eq(out_len, 77);
+	ck_assert_int_eq(memcmp(output, unchanged, sizeof(output)), 0);
+	ck_assert_uint_eq(g_reads, PASSTHROUGH_K);
+	ck_assert_uint_eq(g_writes, 0);
+}
+END_TEST
+
 #if SIZE_MAX > UINT32_MAX
 START_TEST(test_whole_file_read_offset_refuses_before_ds_io)
 {
@@ -899,6 +943,8 @@ int main(void)
 	tcase_add_test(tc, test_replicated_partial_write_refuses_missing_guard);
 	tcase_add_test(tc, test_replicated_partial_write_refuses_divergent_replicas);
 	tcase_add_test(tc, test_replicated_read_tolerates_missing_replica);
+	tcase_add_test(tc, test_replicated_range_read_refuses_divergent_copies);
+	tcase_add_test(tc, test_replicated_whole_read_refuses_divergent_copies);
 #if SIZE_MAX > UINT32_MAX
 	tcase_add_test(tc, test_whole_file_read_offset_refuses_before_ds_io);
 #endif
