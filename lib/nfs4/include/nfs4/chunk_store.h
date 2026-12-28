@@ -191,19 +191,14 @@ struct chunk_block_disk {
 };
 
 /*
- * chunk_store_load validates magic, version, inode and block count,
- * but nothing tells it the record size it was written with -- a file
- * written by a build with a different sizeof() parses as garbage and
- * the store is silently re-created empty.  Pin the size so the next
- * change to this struct is a compile error here rather than a silent
- * data loss on somebody's soak host.  Changing this number means
- * every existing per-inode file under <state_dir>/chunks must be
- * cleared.
+ * The loader checks the metadata version and reads fixed-size records.
+ * Pin the record size so a layout change requires an explicit versioned
+ * reader.  A present unreadable store is refused, never recreated as
+ * empty; existing stores must be preserved across format changes.
  */
 static_assert(sizeof(struct chunk_block_disk) == 184,
-	      "chunk_block_disk size changed -- on-disk chunk metadata "
-	      "written by an older build will misparse; clear "
-	      "<state_dir>/chunks before running, then update this size");
+	      "chunk_block_disk size changed -- add a versioned reader "
+	      "before changing the on-disk record size");
 static_assert(sizeof(struct chunk_escrow_range_disk) == 32,
 	      "chunk_escrow_range_disk size changed -- update the store "
 	      "version before changing the persisted range index");
