@@ -82,8 +82,6 @@ static bool parse_synthetic_id(const char *str, uint32_t len, uint32_t *id)
 			return false;
 		value = value * 10 + digit;
 	}
-	if (!value)
-		return false;
 	*id = value;
 	return true;
 }
