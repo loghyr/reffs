@@ -582,6 +582,11 @@ static int inode_load_from_disk(struct inode *inode)
 						     sizeof(lsd);
 						if (!ok)
 							break;
+						if (lsd.ls_nfiles >
+						    LAYOUT_SEG_MAX_FILES) {
+							ok = false;
+							break;
+						}
 
 						struct layout_data_file *files =
 							calloc(lsd.ls_nfiles,
@@ -601,6 +606,11 @@ static int inode_load_from_disk(struct inode *inode)
 							     sizeof(ldfd);
 							if (!ok)
 								break;
+							if (ldfd.ldf_fh_len >
+							    LAYOUT_SEG_MAX_FH) {
+								ok = false;
+								break;
+							}
 							files[f].ldf_dstore_id =
 								ldfd.ldf_dstore_id;
 							files[f].ldf_fh_len =
@@ -659,8 +669,11 @@ static int inode_load_from_disk(struct inode *inode)
 									files,
 							};
 
-							layout_segments_add(
-								lss, &seg);
+							if (layout_segments_add(
+								    lss, &seg) != 0) {
+								free(files);
+								ok = false;
+							}
 						} else {
 							free(files);
 						}

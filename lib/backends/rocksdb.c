@@ -553,6 +553,11 @@ static int rocksdb_inode_alloc(struct inode *inode)
 						struct layout_segment_disk lsd;
 						memcpy(&lsd, p, sizeof(lsd));
 						p += sizeof(lsd);
+						if (lsd.ls_nfiles >
+						    LAYOUT_SEG_MAX_FILES) {
+							ok = false;
+							break;
+						}
 
 						struct layout_data_file *files =
 							calloc(lsd.ls_nfiles,
