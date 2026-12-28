@@ -852,7 +852,8 @@ struct ec_repair_stats {
  * block_offset: starting block number.
  * count: number of blocks to read.
  * out_data: output buffer (caller-allocated, chunk_size * count).
- * expected_bytes: exact, nonzero shard bytes for a complete response.
+ * expected_bytes: exact shard bytes for a complete response; zero only
+ *   when count is zero (an empty CHUNK_READ request).
  *   A short chunk count remains a short read, not a complete projection.
  * stateid: selected data stateid for tight coupling (NULL = anonymous).
  * out_owners: when non-NULL, caller-allocated array of `count`
