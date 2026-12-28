@@ -579,7 +579,7 @@ int ec_chunk_write(struct ec_context *ctx, int mirror_idx,
 		return -EINVAL;
 
 	/*
-	 * Phase 5 short-circuit: when the mirror lives on this same PS,
+	 * Legacy v1 short-circuit: when the mirror lives on this same PS,
 	 * the byte offset for db_write is `block_offset * chunk_sz`
 	 * (the same arithmetic the local DS CHUNK_WRITE handler runs
 	 * before calling data_block_write).  owner_id and stid are
@@ -591,9 +591,12 @@ int ec_chunk_write(struct ec_context *ctx, int mirror_idx,
 	 * libreffs_nfs4_ps.la and pulled in by ec_demo) does not
 	 * statically reference ps_shortcircuit_write -- the install
 	 * hook lives in libreffs_nfs4_ps_sb.la and only reffsd / the
-	 * PS unit tests link that.
+	 * PS unit tests link that.  FFv2 must use the CHUNK RPC path even
+	 * for a local DS: this raw block hook has no checksum, guard/CAS,
+	 * or CHUNK lifecycle semantics.
 	 */
-	if (em->em_local && ctx->ctx_pls && ctx->ctx_pls->pls_sc_write_fn) {
+	if (ctx->ctx_layout.el_layout_type == LAYOUT4_FLEX_FILES &&
+	    em->em_local && ctx->ctx_pls && ctx->ctx_pls->pls_sc_write_fn) {
 		if (block_offset > UINT64_MAX / chunk_sz)
 			return -EOVERFLOW;
 		uint64_t byte_off = block_offset * (uint64_t)chunk_sz;
@@ -672,12 +675,15 @@ int ec_chunk_read(struct ec_context *ctx, int mirror_idx, uint64_t block_offset,
 		return -EINVAL;
 
 	/*
-	 * Phase 5 short-circuit.  Mirrors the write-side hook:
+	 * Legacy v1 short-circuit.  Mirrors the write-side hook:
 	 * byte_offset = block_offset * rd_chunk_sz. Request only the
 	 * expected projection bytes, then convert the local byte count
-	 * to the CHUNK count contract used by every EC caller.
+	 * to the CHUNK count contract used by every EC caller.  FFv2
+	 * requires the DS CHUNK reply's checksum validation and cannot
+	 * use this raw block-read hook.
 	 */
-	if (em->em_local && ctx->ctx_pls && ctx->ctx_pls->pls_sc_read_fn) {
+	if (ctx->ctx_layout.el_layout_type == LAYOUT4_FLEX_FILES &&
+	    em->em_local && ctx->ctx_pls && ctx->ctx_pls->pls_sc_read_fn) {
 		if (block_offset > UINT64_MAX / rd_chunk_sz)
 			return -EOVERFLOW;
 		uint64_t byte_off = block_offset * (uint64_t)rd_chunk_sz;
