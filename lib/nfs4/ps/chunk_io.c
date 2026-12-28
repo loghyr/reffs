@@ -686,20 +686,6 @@ int ds_chunk_read(struct mds_session *ds, const uint8_t *fh, uint32_t fh_len,
 				}
 			}
 		}
-		memcpy(out_data + (size_t)i * chunk_size,
-		       rc->cr_chunk.cr_chunk_val, copy);
-
-		/*
-		 * Capture per-block chunk_owner4 if the caller wants it.
-		 * The RMW path uses this to build a cwa_guard for the
-		 * matching CHUNK_WRITE -- presents the version it just
-		 * read so the server can CAS-check on write.
-		 */
-		if (out_owners)
-			out_owners[i] = rc->cr_owner;
-		if (out_guards)
-			out_guards[i] = rc->cr_guard;
-
 		/*
 		 * Test-only fault-injection hook (experiment 14, bit-flip-
 		 * on-wire row).  When EC_DEMO_INJECT_WIRE_FLIP is set in the
@@ -726,22 +712,11 @@ int ds_chunk_read(struct mds_session *ds, const uint8_t *fh, uint32_t fh_len,
 				if (off < 0)
 					off = 0;
 				if ((uint32_t)off < copy) {
-					/*
-					 * Mutate the wire payload, NOT the
-					 * output buffer.  The verify below
-					 * recomputes CRC over rc->cr_chunk;
-					 * the flip has to land there for the
-					 * detection path to fire.  We also
-					 * patch out_data so the caller sees
-					 * the same corrupted bytes if -EIO
-					 * weren't returned (defensive: today
-					 * the verify returns -EIO and the
-					 * caller never reads out_data for
-					 * this block).
+					/* Verification sees the changed wire
+					 * payload before any caller buffer is
+					 * published.
 					 */
 					rc->cr_chunk.cr_chunk_val[off] ^= 0x01;
-					((uint8_t *)out_data +
-					 (size_t)i * chunk_size)[off] ^= 0x01;
 					fprintf(stderr,
 						"ds_chunk_read: TEST wire-flip "
 						"block %u byte %ld\n",
@@ -783,6 +758,21 @@ int ds_chunk_read(struct mds_session *ds, const uint8_t *fh, uint32_t fh_len,
 	if (got < count && resok->crr_eof) {
 		ret = -ENODATA;
 		goto out;
+	}
+
+	/* Publish only after every returned entry and the EOF shape passed.
+	 * A failed later entry must not leave an earlier payload or guard in
+	 * caller-owned buffers while nread still says zero.
+	 */
+	for (uint32_t i = 0; i < got; i++) {
+		read_chunk4 *rc = &resok->crr_chunks.crr_chunks_val[i];
+
+		memcpy(out_data + (size_t)i * chunk_size,
+		       rc->cr_chunk.cr_chunk_val, rc->cr_chunk.cr_chunk_len);
+		if (out_owners)
+			out_owners[i] = rc->cr_owner;
+		if (out_guards)
+			out_guards[i] = rc->cr_guard;
 	}
 
 	*nread = got;
