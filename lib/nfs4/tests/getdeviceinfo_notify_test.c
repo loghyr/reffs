@@ -42,6 +42,9 @@
 #define CHANGE_BIT (1u << NOTIFY_DEVICEID4_CHANGE)
 #define DELETE_BIT (1u << NOTIFY_DEVICEID4_DELETE)
 
+nfsstat4 nfs4_getdeviceinfo_limit(GETDEVICEINFO4resok *resok,
+				  count4 maxcount, count4 *mincount);
+
 static struct nfs4_client *alloc_client(uint32_t ip, clientid4 clid)
 {
 	verifier4 v;
@@ -325,6 +328,73 @@ START_TEST(test_ffv2_device_addr_no_coupling_bits)
 }
 END_TEST
 
+START_TEST(test_getdeviceinfo_full_resok_budget)
+{
+	uint32_t notification = CHANGE_BIT;
+	GETDEVICEINFO4resok resok = { 0 };
+	count4 mincount = 0;
+	u_long needed;
+
+	resok.gdir_device_addr.da_layout_type = LAYOUT4_FLEX_FILES_V2;
+	resok.gdir_device_addr.da_addr_body.da_addr_body_len = 5;
+	resok.gdir_device_addr.da_addr_body.da_addr_body_val =
+		strdup("addr!");
+	ck_assert_ptr_nonnull(resok.gdir_device_addr.da_addr_body.da_addr_body_val);
+	resok.gdir_notification.bitmap4_len = 1;
+	resok.gdir_notification.bitmap4_val = &notification;
+	needed = xdr_sizeof((xdrproc_t)xdr_GETDEVICEINFO4resok, &resok);
+	ck_assert(needed > resok.gdir_device_addr.da_addr_body.da_addr_body_len);
+	ck_assert_int_eq(nfs4_getdeviceinfo_limit(&resok, needed - 1,
+						    &mincount), NFS4ERR_TOOSMALL);
+	ck_assert_uint_eq(mincount, needed);
+	ck_assert_int_eq(nfs4_getdeviceinfo_limit(&resok, needed,
+						    &mincount), NFS4_OK);
+	free(resok.gdir_device_addr.da_addr_body.da_addr_body_val);
+}
+END_TEST
+
+START_TEST(test_getdeviceinfo_zero_budget_is_notification_only)
+{
+	uint32_t notification = DELETE_BIT;
+	GETDEVICEINFO4resok resok = { 0 };
+	count4 mincount = 77;
+
+	resok.gdir_device_addr.da_layout_type = LAYOUT4_FLEX_FILES_V2;
+	resok.gdir_device_addr.da_addr_body.da_addr_body_len = 6;
+	resok.gdir_device_addr.da_addr_body.da_addr_body_val = strdup("device");
+	ck_assert_ptr_nonnull(resok.gdir_device_addr.da_addr_body.da_addr_body_val);
+	resok.gdir_notification.bitmap4_len = 1;
+	resok.gdir_notification.bitmap4_val = &notification;
+	ck_assert_int_eq(nfs4_getdeviceinfo_limit(&resok, 0, &mincount),
+			 NFS4_OK);
+	ck_assert_ptr_null(resok.gdir_device_addr.da_addr_body.da_addr_body_val);
+	ck_assert_uint_eq(resok.gdir_device_addr.da_addr_body.da_addr_body_len, 0);
+	ck_assert_uint_eq(resok.gdir_notification.bitmap4_len, 1);
+	ck_assert_uint_eq(notification, DELETE_BIT);
+	ck_assert_uint_eq(mincount, 77);
+}
+END_TEST
+
+START_TEST(test_getdeviceinfo_toosmall_error_arm)
+{
+	GETDEVICEINFO4res out = { .gdir_status = NFS4ERR_TOOSMALL };
+	GETDEVICEINFO4res in = { 0 };
+	char wire[32] = { 0 };
+	XDR xdrs;
+
+	out.GETDEVICEINFO4res_u.gdir_mincount = 24;
+	xdrmem_create(&xdrs, wire, sizeof(wire), XDR_ENCODE);
+	ck_assert(xdr_GETDEVICEINFO4res(&xdrs, &out));
+	ck_assert_uint_eq(xdr_getpos(&xdrs), 8);
+	xdr_destroy(&xdrs);
+	xdrmem_create(&xdrs, wire, sizeof(wire), XDR_DECODE);
+	ck_assert(xdr_GETDEVICEINFO4res(&xdrs, &in));
+	xdr_destroy(&xdrs);
+	ck_assert_int_eq(in.gdir_status, NFS4ERR_TOOSMALL);
+	ck_assert_uint_eq(in.GETDEVICEINFO4res_u.gdir_mincount, 24);
+}
+END_TEST
+
 static Suite *notify_suite(void)
 {
 	Suite *s = suite_create("getdeviceinfo_notify");
@@ -344,6 +414,9 @@ static Suite *notify_suite(void)
 	TCase *tc_addr = tcase_create("ffv2_device_addr");
 	tcase_add_test(tc_addr, test_ffv2_device_addr_roundtrip);
 	tcase_add_test(tc_addr, test_ffv2_device_addr_no_coupling_bits);
+	tcase_add_test(tc_addr, test_getdeviceinfo_full_resok_budget);
+	tcase_add_test(tc_addr, test_getdeviceinfo_zero_budget_is_notification_only);
+	tcase_add_test(tc_addr, test_getdeviceinfo_toosmall_error_arm);
 	suite_add_tcase(s, tc_addr);
 	return s;
 }
