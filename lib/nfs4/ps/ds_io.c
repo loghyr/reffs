@@ -184,6 +184,15 @@ int ds_write(struct ds_conn *dc, const uint8_t *fh, uint32_t fh_len,
 		xdr_free((xdrproc_t)xdr_WRITE3res, (caddr_t)&res);
 		return -EIO;
 	}
+	WRITE3resok *ok = &res.WRITE3res_u.resok;
+
+	/* A short write or a weaker stability promise is not completion. */
+	if (ok->count != len || ok->committed != FILE_SYNC) {
+		fprintf(stderr, "ds_write: incomplete receipt: count=%u requested=%u committed=%d\n",
+			ok->count, len, ok->committed);
+		xdr_free((xdrproc_t)xdr_WRITE3res, (caddr_t)&res);
+		return -EIO;
+	}
 
 	xdr_free((xdrproc_t)xdr_WRITE3res, (caddr_t)&res);
 	return 0;

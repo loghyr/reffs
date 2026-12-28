@@ -12,7 +12,10 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <rpc/rpc.h>
 
+#include "nfsv3_xdr.h"
+#include "ec_client.h"
 #include "ps_proxy_ops.h"
 #include "ps_state.h" /* PS_MAX_FH_SIZE */
 
@@ -22,7 +25,8 @@
  * argument-validation shortcuts that fire before any compound is
  * built -- so a NULL / (void *)1 sentinel for the session pointer
  * is harmless because the function never dereferences it on a bad
- * argument path.
+ * argument path.  The separate DS WRITE receipt case uses a stack
+ * CLIENT with a synthetic call callback and does not send an RPC.
  */
 
 START_TEST(test_forward_getattr_null_args)
@@ -807,6 +811,94 @@ START_TEST(test_forward_close_fh_too_big)
 }
 END_TEST
 
+/* Exercise the actual NFSv3 DS WRITE wrapper with a synthetic RPC client. */
+static enum clnt_stat write_rpc_status;
+static nfsstat3 write_nfs_status;
+static uint32_t write_reply_count;
+static stable_how write_reply_stability;
+static uint32_t write_seen_count;
+static stable_how write_seen_stability;
+static unsigned int write_calls;
+
+static enum clnt_stat synthetic_write_call(CLIENT *cl __attribute__((unused)),
+					   rpcproc_t proc, xdrproc_t xargs __attribute__((unused)),
+					   void *arg, xdrproc_t xres __attribute__((unused)),
+					   void *result, struct timeval timeout __attribute__((unused)))
+{
+	WRITE3args *request = arg;
+	WRITE3res *reply = result;
+
+	write_calls++;
+	ck_assert_uint_eq(proc, NFSPROC3_WRITE);
+	write_seen_count = request->count;
+	write_seen_stability = request->stable;
+	ck_assert_uint_eq(request->data.data_len, request->count);
+	if (write_rpc_status != RPC_SUCCESS)
+		return write_rpc_status;
+	reply->status = write_nfs_status;
+	if (reply->status == NFS3_OK) {
+		reply->WRITE3res_u.resok.count = write_reply_count;
+		reply->WRITE3res_u.resok.committed = write_reply_stability;
+	}
+	return RPC_SUCCESS;
+}
+
+static int synthetic_ds_write(uint32_t count, stable_how stability,
+			      nfsstat3 status, enum clnt_stat rpc_status)
+{
+	struct clnt_ops ops = { .cl_call = synthetic_write_call };
+	CLIENT client = { .cl_ops = &ops };
+	struct ds_conn dc = { .dc_clnt = &client };
+	uint8_t fh[] = { 0x11 };
+	uint8_t data[] = { 1, 2, 3, 4 };
+
+	write_calls = 0;
+	write_reply_count = count;
+	write_reply_stability = stability;
+	write_nfs_status = status;
+	write_rpc_status = rpc_status;
+	int ret = ds_write(&dc, fh, sizeof(fh), 7, data, sizeof(data));
+
+	ck_assert_uint_eq(write_calls, 1);
+	ck_assert_uint_eq(write_seen_count, sizeof(data));
+	ck_assert_int_eq(write_seen_stability, FILE_SYNC);
+	return ret;
+}
+
+START_TEST(test_ds_write_exact_file_sync_receipt)
+{
+	ck_assert_int_eq(synthetic_ds_write(4, FILE_SYNC, NFS3_OK,
+					    RPC_SUCCESS), 0);
+}
+END_TEST
+
+START_TEST(test_ds_write_rejects_count_mismatch)
+{
+	ck_assert_int_eq(synthetic_ds_write(3, FILE_SYNC, NFS3_OK,
+					    RPC_SUCCESS), -EIO);
+	ck_assert_int_eq(synthetic_ds_write(5, FILE_SYNC, NFS3_OK,
+					    RPC_SUCCESS), -EIO);
+}
+END_TEST
+
+START_TEST(test_ds_write_rejects_weak_stability)
+{
+	ck_assert_int_eq(synthetic_ds_write(4, DATA_SYNC, NFS3_OK,
+					    RPC_SUCCESS), -EIO);
+	ck_assert_int_eq(synthetic_ds_write(4, UNSTABLE, NFS3_OK,
+					    RPC_SUCCESS), -EIO);
+}
+END_TEST
+
+START_TEST(test_ds_write_rejects_rpc_and_nfs_errors)
+{
+	ck_assert_int_eq(synthetic_ds_write(4, FILE_SYNC, NFS3ERR_IO,
+					    RPC_SUCCESS), -EIO);
+	ck_assert_int_eq(synthetic_ds_write(4, FILE_SYNC, NFS3_OK,
+					    RPC_TIMEDOUT), -EIO);
+}
+END_TEST
+
 static Suite *ps_proxy_ops_suite(void)
 {
 	Suite *s = suite_create("ps_proxy_ops");
@@ -847,6 +939,12 @@ static Suite *ps_proxy_ops_suite(void)
 	tcase_add_test(tc, test_forward_close_zero_fh);
 	tcase_add_test(tc, test_forward_close_fh_too_big);
 	suite_add_tcase(s, tc);
+	TCase *tc_ds_write = tcase_create("ds_write_receipt");
+	tcase_add_test(tc_ds_write, test_ds_write_exact_file_sync_receipt);
+	tcase_add_test(tc_ds_write, test_ds_write_rejects_count_mismatch);
+	tcase_add_test(tc_ds_write, test_ds_write_rejects_weak_stability);
+	tcase_add_test(tc_ds_write, test_ds_write_rejects_rpc_and_nfs_errors);
+	suite_add_tcase(s, tc_ds_write);
 	return s;
 }
 
