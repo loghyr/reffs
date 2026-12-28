@@ -693,6 +693,7 @@ void ec_layout_free(struct ec_layout *layout);
  */
 int ec_layout_validate_checksums(const struct ec_layout *layout,
 				 uint32_t *bad_mirror_out);
+int ec_layout_decode_ffv2(const ffv2_layout4 *wire, struct ec_layout *layout);
 
 /*
  * mds_layout_error -- report a DS I/O error to the MDS.
