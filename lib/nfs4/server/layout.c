@@ -1883,7 +1883,12 @@ nfsstat4 layoutget_build_v2(struct layout_segment *seg,
 	ffv2_layout4 ffl;
 	struct dstore *prototype_ds = NULL;
 	const struct ffv2_prototype_snapshot *prototype = NULL;
+	bool passthrough = ffv2m_coding_type == FFV2_ENCODING_PASSTHROUGH;
+	uint32_t mirror_count = passthrough ? seg->ls_nfiles : 1;
 	int prototype_selected;
+
+	if (!seg->ls_nfiles)
+		return NFS4ERR_LAYOUTUNAVAILABLE;
 
 	prototype_selected = ffv2_prototype_snapshot_select(
 		seg, writer_id, &prototype_ds, &prototype);
@@ -1894,8 +1899,9 @@ nfsstat4 layoutget_build_v2(struct layout_segment *seg,
 	ffl.ffv2l_flags = FFV2_FLAGS_NO_IO_THRU_MDS;
 	ffl.ffv2l_stats_collect_hint = 0;
 
-	ffl.ffv2l_mirrors.ffv2l_mirrors_len = 1;
-	ffl.ffv2l_mirrors.ffv2l_mirrors_val = calloc(1, sizeof(ffv2_mirror4));
+	ffl.ffv2l_mirrors.ffv2l_mirrors_len = mirror_count;
+	ffl.ffv2l_mirrors.ffv2l_mirrors_val =
+		calloc(mirror_count, sizeof(ffv2_mirror4));
 	if (!ffl.ffv2l_mirrors.ffv2l_mirrors_val) {
 		if (prototype_selected > 0) {
 			ffv2_prototype_snapshot_release(prototype_ds);
@@ -1905,191 +1911,204 @@ nfsstat4 layoutget_build_v2(struct layout_segment *seg,
 	}
 
 	nfsstat4 ret = NFS4_OK;
-	ffv2_mirror4 *mirror = &ffl.ffv2l_mirrors.ffv2l_mirrors_val[0];
 
-	/*
-	 * ffv2m_coding_type is supplied by the caller, computed by
-	 * default_coding_resolve_segment() from the sb's
-	 * sb_default_coding (the per-export default-coding policy).
-	 * When the export has no default_coding set, the caller
-	 * passes FFV2_ENCODING_PASSTHROUGH -- preserving the old
-	 * "ls_m == 0 -> PASSTHROUGH" behaviour as the legacy path.
-	 *
-	 * The fattr4_layout_hint SETATTR attribute
-	 * (RFC 8881 attribute 63) is the per-file mechanism that
-	 * supersedes the per-export default.
-	 */
-	ffv2_encoding_type_data4 *encoding =
-		&mirror->ffv2m_encoding_type_data;
-	ffv2_data_protection4 *protection;
+	for (uint32_t mirror_idx = 0; mirror_idx < mirror_count; mirror_idx++) {
+		ffv2_mirror4 *mirror =
+			&ffl.ffv2l_mirrors.ffv2l_mirrors_val[mirror_idx];
 
-	encoding->ffv2etd_encoding = ffv2m_coding_type;
-	switch (ffv2m_coding_type) {
-	case FFV2_ENCODING_PASSTHROUGH:
-		protection = &encoding->ffv2_encoding_type_data4_u
-				      .ffv2etd_passthrough_protection;
-		break;
-	case FFV2_ENCODING_REPLICATED:
-		protection = &encoding->ffv2_encoding_type_data4_u
-				      .ffv2etd_replicated_protection;
-		break;
-	default:
-		protection = &encoding->ffv2_encoding_type_data4_u
-				      .ffv2etd_protection;
-		break;
-	}
-	protection->ffv2dp_data = seg->ls_k;
-	protection->ffv2dp_parity = seg->ls_m;
+		/*
+		 * ffv2m_coding_type is supplied by the caller, computed by
+		 * default_coding_resolve_segment() from the sb's
+		 * sb_default_coding (the per-export default-coding policy).
+		 * When the export has no default_coding set, the caller
+		 * passes FFV2_ENCODING_PASSTHROUGH -- preserving the old
+		 * "ls_m == 0 -> PASSTHROUGH" behaviour as the legacy path.
+		 *
+		 * The fattr4_layout_hint SETATTR attribute
+		 * (RFC 8881 attribute 63) is the per-file mechanism that
+		 * supersedes the per-export default.
+		 */
+		ffv2_encoding_type_data4 *encoding =
+			&mirror->ffv2m_encoding_type_data;
+		ffv2_data_protection4 *protection;
 
-	/*
-	 * The ffv2m_checksum_algorithm
-	 * carries the per-mirror tag the client and DSes use to checksum
-	 * chunks.  Reffs picks the algorithm at LAYOUTGET-creation time
-	 * and stores it on the segment; subsequent
-	 * LAYOUTGETs on the same file echo the same value.  A zero stored
-	 * value is migrated to CRC32 in the load path (layout_segment.h),
-	 * so a literal CHECKSUM_ALG_NONE here would only appear for the
-	 * one-shot in-memory case where the SB had no policy when the
-	 * segment was built -- defend by mapping that back to CRC32 too.
-	 *
-	 * The LAYOUT_CHECKSUM_ALG_* mirror constants in layout_segment.h
-	 * exist so this MDS file (which can include the XDR header) can
-	 * cross-check via _Static_assert that the lightweight constants
-	 * match the wire values.  Drift would silently break interop.
-	 */
-	_Static_assert(LAYOUT_CHECKSUM_ALG_NONE == CHECKSUM_ALG_NONE,
-		       "CHECKSUM_ALG_NONE drift");
-	_Static_assert(LAYOUT_CHECKSUM_ALG_CRC32 == CHECKSUM_ALG_CRC32,
-		       "CHECKSUM_ALG_CRC32 drift");
-	_Static_assert(LAYOUT_CHECKSUM_ALG_CRC32C == CHECKSUM_ALG_CRC32C,
-		       "CHECKSUM_ALG_CRC32C drift");
-	_Static_assert(LAYOUT_CHECKSUM_ALG_FLETCHER4 == CHECKSUM_ALG_FLETCHER4,
-		       "CHECKSUM_ALG_FLETCHER4 drift");
-	_Static_assert(LAYOUT_CHECKSUM_ALG_SHA256 == CHECKSUM_ALG_SHA256,
-		       "CHECKSUM_ALG_SHA256 drift");
-	_Static_assert(LAYOUT_CHECKSUM_ALG_SHA512 == CHECKSUM_ALG_SHA512,
-		       "CHECKSUM_ALG_SHA512 drift");
-	_Static_assert(LAYOUT_CHECKSUM_ALG_BLAKE3 == CHECKSUM_ALG_BLAKE3,
-		       "CHECKSUM_ALG_BLAKE3 drift");
-	mirror->ffv2m_checksum_algorithm = seg->ls_checksum_algorithm ?
-						   seg->ls_checksum_algorithm :
-						   CHECKSUM_ALG_CRC32;
+		encoding->ffv2etd_encoding = ffv2m_coding_type;
+		switch (ffv2m_coding_type) {
+		case FFV2_ENCODING_PASSTHROUGH:
+			protection = &encoding->ffv2_encoding_type_data4_u
+					      .ffv2etd_passthrough_protection;
+			break;
+		case FFV2_ENCODING_REPLICATED:
+			protection = &encoding->ffv2_encoding_type_data4_u
+					      .ffv2etd_replicated_protection;
+			break;
+		default:
+			protection = &encoding->ffv2_encoding_type_data4_u
+					      .ffv2etd_protection;
+			break;
+		}
+		/* PASSTHROUGH copies live in separate mirrors, not separate shards. */
+		protection->ffv2dp_data = passthrough ? 1 : seg->ls_k;
+		protection->ffv2dp_parity =
+			passthrough ? seg->ls_nfiles - 1 : seg->ls_m;
 
-	mirror->ffv2m_striping = FFV2_STRIPING_DENSE;
-	mirror->ffv2m_striping_unit_size = 4096;
-	/*
-	 * The writer identity this client presents on CHUNK operations.
-	 * Must equal the tsa_client_id registered with each data server
-	 * for this layout's stateid; both come from ffv2_writer_id() so
-	 * they cannot drift apart.
-	 */
-	mirror->ffv2m_client_id = writer_id;
+		/*
+		 * The ffv2m_checksum_algorithm
+		 * carries the per-mirror tag the client and DSes use to checksum
+		 * chunks.  Reffs picks the algorithm at LAYOUTGET-creation time
+		 * and stores it on the segment; subsequent
+		 * LAYOUTGETs on the same file echo the same value.  A zero stored
+		 * value is migrated to CRC32 in the load path (layout_segment.h),
+		 * so a literal CHECKSUM_ALG_NONE here would only appear for the
+		 * one-shot in-memory case where the SB had no policy when the
+		 * segment was built -- defend by mapping that back to CRC32 too.
+		 *
+		 * The LAYOUT_CHECKSUM_ALG_* mirror constants in layout_segment.h
+		 * exist so this MDS file (which can include the XDR header) can
+		 * cross-check via _Static_assert that the lightweight constants
+		 * match the wire values.  Drift would silently break interop.
+		 */
+		_Static_assert(LAYOUT_CHECKSUM_ALG_NONE == CHECKSUM_ALG_NONE,
+			       "CHECKSUM_ALG_NONE drift");
+		_Static_assert(LAYOUT_CHECKSUM_ALG_CRC32 == CHECKSUM_ALG_CRC32,
+			       "CHECKSUM_ALG_CRC32 drift");
+		_Static_assert(LAYOUT_CHECKSUM_ALG_CRC32C == CHECKSUM_ALG_CRC32C,
+			       "CHECKSUM_ALG_CRC32C drift");
+		_Static_assert(LAYOUT_CHECKSUM_ALG_FLETCHER4 == CHECKSUM_ALG_FLETCHER4,
+			       "CHECKSUM_ALG_FLETCHER4 drift");
+		_Static_assert(LAYOUT_CHECKSUM_ALG_SHA256 == CHECKSUM_ALG_SHA256,
+			       "CHECKSUM_ALG_SHA256 drift");
+		_Static_assert(LAYOUT_CHECKSUM_ALG_SHA512 == CHECKSUM_ALG_SHA512,
+			       "CHECKSUM_ALG_SHA512 drift");
+		_Static_assert(LAYOUT_CHECKSUM_ALG_BLAKE3 == CHECKSUM_ALG_BLAKE3,
+			       "CHECKSUM_ALG_BLAKE3 drift");
+		mirror->ffv2m_checksum_algorithm = seg->ls_checksum_algorithm ?
+							   seg->ls_checksum_algorithm :
+							   CHECKSUM_ALG_CRC32;
 
-	mirror->ffv2m_stripes.ffv2m_stripes_len = 1;
-	mirror->ffv2m_stripes.ffv2m_stripes_val =
-		calloc(1, sizeof(ffv2_stripes4));
-	if (!mirror->ffv2m_stripes.ffv2m_stripes_val) {
-		ret = NFS4ERR_DELAY;
-		goto out_v2;
-	}
+		mirror->ffv2m_striping = FFV2_STRIPING_DENSE;
+		mirror->ffv2m_striping_unit_size = 4096;
+		/*
+		 * The writer identity this client presents on CHUNK operations.
+		 * Must equal the tsa_client_id registered with each data server
+		 * for this layout's stateid; both come from ffv2_writer_id() so
+		 * they cannot drift apart.
+		 */
+		mirror->ffv2m_client_id = writer_id;
 
-	ffv2_stripes4 *stripe = &mirror->ffv2m_stripes.ffv2m_stripes_val[0];
-
-	stripe->ffv2s_data_servers.ffv2s_data_servers_len = seg->ls_nfiles;
-	stripe->ffv2s_data_servers.ffv2s_data_servers_val =
-		calloc(seg->ls_nfiles, sizeof(ffv2_data_server4));
-	if (!stripe->ffv2s_data_servers.ffv2s_data_servers_val) {
-		ret = NFS4ERR_DELAY;
-		goto out_v2;
-	}
-
-	for (uint32_t i = 0; i < seg->ls_nfiles; i++) {
-		struct layout_data_file *ldf = &seg->ls_files[i];
-		ffv2_data_server4 *ffds =
-			&stripe->ffv2s_data_servers.ffv2s_data_servers_val[i];
-
-		deviceid_from_dstore(ffds->ffv2ds_deviceid, ldf->ldf_dstore_id);
-
-		struct dstore *ds = dstore_find(ldf->ldf_dstore_id);
-		bool ds_tight = ds && ds->ds_tight_coupled;
-
-		ffds->ffv2ds_efficiency =
-			(ds && ds->ds_ops == &dstore_ops_local) ? 255 : 1;
-		dstore_put(ds);
-
-		ffds->ffv2ds_file_info.ffv2ds_file_info_len = 1;
-		ffds->ffv2ds_file_info.ffv2ds_file_info_val =
-			calloc(1, sizeof(ffv2_file_info4));
-		if (!ffds->ffv2ds_file_info.ffv2ds_file_info_val) {
+		mirror->ffv2m_stripes.ffv2m_stripes_len = 1;
+		mirror->ffv2m_stripes.ffv2m_stripes_val =
+			calloc(1, sizeof(ffv2_stripes4));
+		if (!mirror->ffv2m_stripes.ffv2m_stripes_val) {
 			ret = NFS4ERR_DELAY;
 			goto out_v2;
 		}
 
-		ffv2_file_info4 *fi =
-			&ffds->ffv2ds_file_info.ffv2ds_file_info_val[0];
-		/*
-		 * Per-data-server stateid.
-		 *
-		 * A tight-coupled data server validates CHUNK operations
-		 * against its trust table, which is keyed on the layout
-		 * stateid this same LAYOUTGET registers via TRUST_STATEID.
-		 * Handing the client anything else -- an all-zero stateid
-		 * included -- guarantees the check cannot match: a special
-		 * stateid is bypassed outright, so the writer-identity
-		 * comparison never runs and tight coupling buys nothing.
-		 * Give the client the value the data server is holding.
-		 *
-		 * Loose coupling keeps the zeroed stateid.  There is no
-		 * trust entry to match against, the data server authorizes
-		 * on synthetic uid/gid instead, and per
-		 * draft-haynes-nfsv4-flexfiles-v2 that combination is
-		 * confined to PASSTHROUGH.
-		 */
-		if (prototype_selected > 0)
-			memcpy(&fi->ffv2fi_stateid,
-			       prototype->members[i].stateid,
-			       sizeof(fi->ffv2fi_stateid));
-		else if (ds_tight && layout_stateid)
-			fi->ffv2fi_stateid = *layout_stateid;
-		else
-			memset(&fi->ffv2fi_stateid, 0,
-			       sizeof(fi->ffv2fi_stateid));
-		fi->ffv2fi_fh_vers.nfs_fh4_len =
-			prototype_selected > 0 ?
-				prototype->members[i].mapped_handle_len :
-				ldf->ldf_fh_len;
-		fi->ffv2fi_fh_vers.nfs_fh4_val =
-			calloc(1, fi->ffv2fi_fh_vers.nfs_fh4_len);
-		if (!fi->ffv2fi_fh_vers.nfs_fh4_val) {
+		ffv2_stripes4 *stripe = &mirror->ffv2m_stripes.ffv2m_stripes_val[0];
+
+		uint32_t server_count = passthrough ? 1 : seg->ls_nfiles;
+
+		stripe->ffv2s_data_servers.ffv2s_data_servers_len = server_count;
+		stripe->ffv2s_data_servers.ffv2s_data_servers_val =
+			calloc(server_count, sizeof(ffv2_data_server4));
+		if (!stripe->ffv2s_data_servers.ffv2s_data_servers_val) {
 			ret = NFS4ERR_DELAY;
 			goto out_v2;
 		}
-		if (prototype_selected > 0)
-			memcpy(fi->ffv2fi_fh_vers.nfs_fh4_val,
-			       prototype->members[i].mapped_handle,
-			       prototype->members[i].mapped_handle_len);
-		else
-			memcpy(fi->ffv2fi_fh_vers.nfs_fh4_val, ldf->ldf_fh,
-			       ldf->ldf_fh_len);
 
-		char uid_str[16], gid_str[16];
+		for (uint32_t ds_idx = 0; ds_idx < server_count; ds_idx++) {
+			uint32_t i = passthrough ? mirror_idx : ds_idx;
+			struct layout_data_file *ldf = &seg->ls_files[i];
+			ffv2_data_server4 *ffds =
+				&stripe->ffv2s_data_servers.ffv2s_data_servers_val[ds_idx];
 
-		snprintf(uid_str, sizeof(uid_str), "%u", ldf->ldf_uid);
-		snprintf(gid_str, sizeof(gid_str), "%u", ldf->ldf_gid);
-		ffds->ffv2ds_user.utf8string_len = strlen(uid_str);
-		ffds->ffv2ds_user.utf8string_val = strdup(uid_str);
-		ffds->ffv2ds_group.utf8string_len = strlen(gid_str);
-		ffds->ffv2ds_group.utf8string_val = strdup(gid_str);
-		/*
-		 * ACTIVE/PARITY is positional (the mirror's index in the
-		 * layout determines whether it carries data shards or
-		 * parity shards).  REPAIR / SPARE are mutable per-mirror
-		 * state stored in ldf_flags and OR'd in here so the client
-		 * sees the current repair status on every LAYOUTGET.
-		 */
-		ffds->ffv2ds_flags = ((i < seg->ls_k) ? FFV2_DS_FLAGS_ACTIVE :
-							FFV2_DS_FLAGS_PARITY) |
-				     ldf->ldf_flags;
+			deviceid_from_dstore(ffds->ffv2ds_deviceid, ldf->ldf_dstore_id);
+
+			struct dstore *ds = dstore_find(ldf->ldf_dstore_id);
+			bool ds_tight = ds && ds->ds_tight_coupled;
+
+			ffds->ffv2ds_efficiency =
+				(ds && ds->ds_ops == &dstore_ops_local) ? 255 : 1;
+			dstore_put(ds);
+
+			ffds->ffv2ds_file_info.ffv2ds_file_info_len = 1;
+			ffds->ffv2ds_file_info.ffv2ds_file_info_val =
+				calloc(1, sizeof(ffv2_file_info4));
+			if (!ffds->ffv2ds_file_info.ffv2ds_file_info_val) {
+				ret = NFS4ERR_DELAY;
+				goto out_v2;
+			}
+
+			ffv2_file_info4 *fi =
+				&ffds->ffv2ds_file_info.ffv2ds_file_info_val[0];
+			/*
+			 * Per-data-server stateid.
+			 *
+			 * A tight-coupled data server validates CHUNK operations
+			 * against its trust table, which is keyed on the layout
+			 * stateid this same LAYOUTGET registers via TRUST_STATEID.
+			 * Handing the client anything else -- an all-zero stateid
+			 * included -- guarantees the check cannot match: a special
+			 * stateid is bypassed outright, so the writer-identity
+			 * comparison never runs and tight coupling buys nothing.
+			 * Give the client the value the data server is holding.
+			 *
+			 * Loose coupling keeps the zeroed stateid.  There is no
+			 * trust entry to match against, the data server authorizes
+			 * on synthetic uid/gid instead, and per
+			 * draft-haynes-nfsv4-flexfiles-v2 that combination is
+			 * confined to PASSTHROUGH.
+			 */
+			if (prototype_selected > 0)
+				memcpy(&fi->ffv2fi_stateid,
+				       prototype->members[i].stateid,
+				       sizeof(fi->ffv2fi_stateid));
+			else if (ds_tight && layout_stateid)
+				fi->ffv2fi_stateid = *layout_stateid;
+			else
+				memset(&fi->ffv2fi_stateid, 0,
+				       sizeof(fi->ffv2fi_stateid));
+			fi->ffv2fi_fh_vers.nfs_fh4_len =
+				prototype_selected > 0 ?
+					prototype->members[i].mapped_handle_len :
+					ldf->ldf_fh_len;
+			fi->ffv2fi_fh_vers.nfs_fh4_val =
+				calloc(1, fi->ffv2fi_fh_vers.nfs_fh4_len);
+			if (!fi->ffv2fi_fh_vers.nfs_fh4_val) {
+				ret = NFS4ERR_DELAY;
+				goto out_v2;
+			}
+			if (prototype_selected > 0)
+				memcpy(fi->ffv2fi_fh_vers.nfs_fh4_val,
+				       prototype->members[i].mapped_handle,
+				       prototype->members[i].mapped_handle_len);
+			else
+				memcpy(fi->ffv2fi_fh_vers.nfs_fh4_val, ldf->ldf_fh,
+				       ldf->ldf_fh_len);
+
+			char uid_str[16], gid_str[16];
+
+			snprintf(uid_str, sizeof(uid_str), "%u", ldf->ldf_uid);
+			snprintf(gid_str, sizeof(gid_str), "%u", ldf->ldf_gid);
+			ffds->ffv2ds_user.utf8string_len = strlen(uid_str);
+			ffds->ffv2ds_user.utf8string_val = strdup(uid_str);
+			ffds->ffv2ds_group.utf8string_len = strlen(gid_str);
+			ffds->ffv2ds_group.utf8string_val = strdup(gid_str);
+			if (!ffds->ffv2ds_user.utf8string_val ||
+			    !ffds->ffv2ds_group.utf8string_val) {
+				ret = NFS4ERR_DELAY;
+				goto out_v2;
+			}
+			/*
+			 * PASSTHROUGH mirrors are all data copies. Other encodings
+			 * derive ACTIVE/PARITY from the shard position. REPAIR /
+			 * SPARE are mutable state stored in ldf_flags.
+			 */
+			ffds->ffv2ds_flags = ((passthrough || i < seg->ls_k) ?
+							FFV2_DS_FLAGS_ACTIVE :
+								FFV2_DS_FLAGS_PARITY) |
+					     ldf->ldf_flags;
+		}
 	}
 
 	u_long xdr_size = xdr_sizeof((xdrproc_t)xdr_ffv2_layout4, &ffl);
@@ -2116,32 +2135,37 @@ nfsstat4 layoutget_build_v2(struct layout_segment *seg,
 
 out_v2:
 	if (ffl.ffv2l_mirrors.ffv2l_mirrors_val) {
-		ffv2_mirror4 *m0 = &ffl.ffv2l_mirrors.ffv2l_mirrors_val[0];
+		for (uint32_t mi = 0; mi < ffl.ffv2l_mirrors.ffv2l_mirrors_len;
+		     mi++) {
+			ffv2_mirror4 *mirror =
+				&ffl.ffv2l_mirrors.ffv2l_mirrors_val[mi];
 
-		if (m0->ffv2m_stripes.ffv2m_stripes_val) {
-			ffv2_stripes4 *st =
-				&m0->ffv2m_stripes.ffv2m_stripes_val[0];
+			if (!mirror->ffv2m_stripes.ffv2m_stripes_val)
+				continue;
+			for (uint32_t si = 0; si < mirror->ffv2m_stripes.ffv2m_stripes_len;
+			     si++) {
+				ffv2_stripes4 *st =
+					&mirror->ffv2m_stripes.ffv2m_stripes_val[si];
 
-			for (uint32_t i = 0;
-			     i < st->ffv2s_data_servers.ffv2s_data_servers_len;
-			     i++) {
-				ffv2_data_server4 *f2 =
-					&st->ffv2s_data_servers
-						 .ffv2s_data_servers_val[i];
+				if (st->ffv2s_data_servers.ffv2s_data_servers_val) {
+					for (uint32_t di = 0;
+					     di < st->ffv2s_data_servers.ffv2s_data_servers_len;
+					     di++) {
+						ffv2_data_server4 *ds =
+							&st->ffv2s_data_servers.ffv2s_data_servers_val[di];
 
-				if (f2->ffv2ds_file_info.ffv2ds_file_info_val) {
-					free(f2->ffv2ds_file_info
-						     .ffv2ds_file_info_val[0]
-						     .ffv2fi_fh_vers
-						     .nfs_fh4_val);
-					free(f2->ffv2ds_file_info
-						     .ffv2ds_file_info_val);
+						if (ds->ffv2ds_file_info.ffv2ds_file_info_val) {
+							free(ds->ffv2ds_file_info.ffv2ds_file_info_val[0]
+								     .ffv2fi_fh_vers.nfs_fh4_val);
+							free(ds->ffv2ds_file_info.ffv2ds_file_info_val);
+						}
+						free(ds->ffv2ds_user.utf8string_val);
+						free(ds->ffv2ds_group.utf8string_val);
+					}
 				}
-				free(f2->ffv2ds_user.utf8string_val);
-				free(f2->ffv2ds_group.utf8string_val);
-			}
 			free(st->ffv2s_data_servers.ffv2s_data_servers_val);
-			free(m0->ffv2m_stripes.ffv2m_stripes_val);
+			}
+			free(mirror->ffv2m_stripes.ffv2m_stripes_val);
 		}
 		free(ffl.ffv2l_mirrors.ffv2l_mirrors_val);
 	}

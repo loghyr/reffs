@@ -86,6 +86,129 @@ int ec_layout_validate_checksums(const struct ec_layout *layout,
 	return 0;
 }
 
+/* Flatten one canonical PASSTHROUGH copy per layout mirror. Encoded layouts
+ * retain their existing single-mirror, multiple-DS representation. */
+int ec_layout_decode_ffv2(const ffv2_layout4 *ffl, struct ec_layout *layout)
+{
+	uint32_t nmirrors = ffl->ffv2l_mirrors.ffv2l_mirrors_len;
+	const ffv2_mirror4 *m0, *m;
+	const ffv2_data_protection4 *protection;
+	bool passthrough;
+	uint32_t nds = 0, idx = 0;
+
+	if (!nmirrors || !ffl->ffv2l_mirrors.ffv2l_mirrors_val)
+		return -ENODATA;
+	m0 = &ffl->ffv2l_mirrors.ffv2l_mirrors_val[0];
+	layout->el_coding_type = m0->ffv2m_encoding_type_data.ffv2etd_encoding;
+	passthrough = layout->el_coding_type == FFV2_ENCODING_PASSTHROUGH;
+	switch (layout->el_coding_type) {
+	case FFV2_ENCODING_PASSTHROUGH:
+		protection = &m0->ffv2m_encoding_type_data
+				      .ffv2_encoding_type_data4_u
+				      .ffv2etd_passthrough_protection;
+		break;
+	case FFV2_ENCODING_REPLICATED:
+		protection = &m0->ffv2m_encoding_type_data
+				      .ffv2_encoding_type_data4_u
+				      .ffv2etd_replicated_protection;
+		break;
+	default:
+		protection = &m0->ffv2m_encoding_type_data
+				      .ffv2_encoding_type_data4_u.ffv2etd_protection;
+		break;
+	}
+	layout->el_k = protection->ffv2dp_data;
+	layout->el_m = protection->ffv2dp_parity;
+	layout->el_nstripes = m0->ffv2m_stripes.ffv2m_stripes_len;
+	layout->el_nlayout_mirrors = nmirrors;
+	layout->el_chunk_size = m0->ffv2m_striping_unit_size;
+	layout->el_stripe_unit = m0->ffv2m_striping_unit_size;
+	if (passthrough) {
+		if (layout->el_k != 1 ||
+		    layout->el_m != nmirrors - 1 || !layout->el_chunk_size ||
+		    (m0->ffv2m_striping != FFV2_STRIPING_NONE &&
+		     m0->ffv2m_striping != FFV2_STRIPING_SPARSE &&
+		     m0->ffv2m_striping != FFV2_STRIPING_DENSE) ||
+		    (m0->ffv2m_striping == FFV2_STRIPING_NONE &&
+		     layout->el_chunk_size != 1))
+			return -EINVAL;
+		for (uint32_t i = 0; i < nmirrors; i++) {
+			const ffv2_data_protection4 *p;
+			const ffv2_stripes4 *stripe;
+
+			m = &ffl->ffv2l_mirrors.ffv2l_mirrors_val[i];
+			p = &m->ffv2m_encoding_type_data
+				 .ffv2_encoding_type_data4_u
+				 .ffv2etd_passthrough_protection;
+			if (m->ffv2m_encoding_type_data.ffv2etd_encoding !=
+				FFV2_ENCODING_PASSTHROUGH ||
+			    p->ffv2dp_data != 1 || p->ffv2dp_parity != nmirrors - 1 ||
+			    m->ffv2m_stripes.ffv2m_stripes_len != 1 ||
+			    !m->ffv2m_stripes.ffv2m_stripes_val ||
+			    m->ffv2m_striping != m0->ffv2m_striping ||
+			    m->ffv2m_striping_unit_size != layout->el_chunk_size)
+				return -EINVAL;
+			stripe = &m->ffv2m_stripes.ffv2m_stripes_val[0];
+			if (stripe->ffv2s_data_servers.ffv2s_data_servers_len != 1 ||
+			    !stripe->ffv2s_data_servers.ffv2s_data_servers_val)
+				return -EINVAL;
+		}
+		nds = nmirrors;
+	} else {
+		for (uint32_t s = 0; s < layout->el_nstripes; s++)
+			nds += m0->ffv2m_stripes.ffv2m_stripes_val[s]
+				       .ffv2s_data_servers.ffv2s_data_servers_len;
+	}
+	if (!nds)
+		return -EINVAL;
+	layout->el_nmirrors = nds;
+	layout->el_mirrors = calloc(nds, sizeof(struct ec_mirror));
+	if (!layout->el_mirrors)
+		return -ENOMEM;
+	for (uint32_t s = 0; s < (passthrough ? nmirrors : layout->el_nstripes);
+	     s++) {
+		const ffv2_stripes4 *st;
+
+		m = passthrough ? &ffl->ffv2l_mirrors.ffv2l_mirrors_val[s] : m0;
+		st = &m->ffv2m_stripes.ffv2m_stripes_val[passthrough ? 0 : s];
+		for (uint32_t d = 0;
+		     d < st->ffv2s_data_servers.ffv2s_data_servers_len; d++) {
+			const ffv2_data_server4 *ds =
+				&st->ffv2s_data_servers.ffv2s_data_servers_val[d];
+			struct ec_mirror *em = &layout->el_mirrors[idx++];
+
+			memcpy(em->em_deviceid, ds->ffv2ds_deviceid,
+			       sizeof(deviceid4));
+			em->em_efficiency = ds->ffv2ds_efficiency;
+			em->em_flags = ds->ffv2ds_flags;
+			em->em_checksum_algorithm = m->ffv2m_checksum_algorithm;
+			em->em_client_id = m->ffv2m_client_id;
+			if (ds->ffv2ds_file_info.ffv2ds_file_info_len == 1 &&
+			    ds->ffv2ds_file_info.ffv2ds_file_info_val) {
+				const ffv2_file_info4 *fi =
+					&ds->ffv2ds_file_info.ffv2ds_file_info_val[0];
+				const nfs_fh4 *fh = &fi->ffv2fi_fh_vers;
+
+				memcpy(&em->em_data_stateid, &fi->ffv2fi_stateid,
+				       sizeof(em->em_data_stateid));
+				em->em_data_stateid_present = true;
+				if (fh->nfs_fh4_len > 0 &&
+				    fh->nfs_fh4_len <= sizeof(em->em_fh) &&
+				    fh->nfs_fh4_val) {
+					em->em_fh_len = fh->nfs_fh4_len;
+					memcpy(em->em_fh, fh->nfs_fh4_val,
+					       em->em_fh_len);
+				}
+			}
+			em->em_uid = parse_owner_id(ds->ffv2ds_user.utf8string_val,
+						    ds->ffv2ds_user.utf8string_len);
+			em->em_gid = parse_owner_id(ds->ffv2ds_group.utf8string_val,
+						    ds->ffv2ds_group.utf8string_len);
+		}
+	}
+	return 0;
+}
+
 /* ------------------------------------------------------------------ */
 /* LAYOUTGET                                                           */
 /* ------------------------------------------------------------------ */
@@ -185,117 +308,13 @@ int mds_layout_get(struct mds_session *ms, struct mds_file *mf,
 			return -ENODATA;
 		}
 
-		ffv2_mirror4 *m0 = &ffl.ffv2l_mirrors.ffv2l_mirrors_val[0];
-
-		layout->el_coding_type =
-			m0->ffv2m_encoding_type_data.ffv2etd_encoding;
-		ffv2_data_protection4 *protection;
-
-		switch (layout->el_coding_type) {
-		case FFV2_ENCODING_PASSTHROUGH:
-			protection = &m0->ffv2m_encoding_type_data
-					       .ffv2_encoding_type_data4_u
-					       .ffv2etd_passthrough_protection;
-			break;
-		case FFV2_ENCODING_REPLICATED:
-			protection = &m0->ffv2m_encoding_type_data
-					       .ffv2_encoding_type_data4_u
-					       .ffv2etd_replicated_protection;
-			break;
-		default:
-			protection = &m0->ffv2m_encoding_type_data
-					       .ffv2_encoding_type_data4_u
-					       .ffv2etd_protection;
-			break;
-		}
-		layout->el_k = protection->ffv2dp_data;
-		layout->el_m = protection->ffv2dp_parity;
-		layout->el_nstripes = m0->ffv2m_stripes.ffv2m_stripes_len;
-		layout->el_nlayout_mirrors =
-			ffl.ffv2l_mirrors.ffv2l_mirrors_len;
-		layout->el_chunk_size = m0->ffv2m_striping_unit_size;
-		layout->el_stripe_unit = m0->ffv2m_striping_unit_size;
-
-		/* Count total data servers across all stripes. */
-		uint32_t nds = 0;
-
-		for (uint32_t s = 0; s < m0->ffv2m_stripes.ffv2m_stripes_len;
-		     s++)
-			nds += m0->ffv2m_stripes.ffv2m_stripes_val[s]
-				       .ffv2s_data_servers
-				       .ffv2s_data_servers_len;
-
-		layout->el_nmirrors = nds;
-		layout->el_mirrors = calloc(nds, sizeof(struct ec_mirror));
-		if (!layout->el_mirrors) {
-			xdr_free((xdrproc_t)xdr_ffv2_layout4, (caddr_t)&ffl);
-			mds_compound_fini(&mc);
-			return -ENOMEM;
-		}
-
-		uint32_t idx = 0;
-
-		for (uint32_t s = 0; s < m0->ffv2m_stripes.ffv2m_stripes_len;
-		     s++) {
-			ffv2_stripes4 *st =
-				&m0->ffv2m_stripes.ffv2m_stripes_val[s];
-
-			for (uint32_t d = 0;
-			     d < st->ffv2s_data_servers.ffv2s_data_servers_len;
-			     d++) {
-				ffv2_data_server4 *ds =
-					&st->ffv2s_data_servers
-						 .ffv2s_data_servers_val[d];
-				struct ec_mirror *em =
-					&layout->el_mirrors[idx++];
-
-				memcpy(em->em_deviceid, ds->ffv2ds_deviceid,
-				       sizeof(deviceid4));
-				em->em_efficiency = ds->ffv2ds_efficiency;
-				em->em_flags = ds->ffv2ds_flags;
-				/*
-				 * The MDS only emits one mirror per layout
-				 * today, so every data server in m0 inherits
-				 * the same algorithm.  When multi-mirror
-				 * layouts land, this loop should index into
-				 * the matching ffv2_mirror4.
-				 */
-				em->em_checksum_algorithm =
-					m0->ffv2m_checksum_algorithm;
-				em->em_client_id = m0->ffv2m_client_id;
-
-				/* Only tuple index zero is supported by this client. */
-				if (ds->ffv2ds_file_info.ffv2ds_file_info_len ==
-				    1) {
-					ffv2_file_info4 *fi =
-						&ds->ffv2ds_file_info
-							 .ffv2ds_file_info_val[0];
-					nfs_fh4 *fh = &fi->ffv2fi_fh_vers;
-
-					memcpy(&em->em_data_stateid,
-					       &fi->ffv2fi_stateid,
-					       sizeof(em->em_data_stateid));
-					em->em_data_stateid_present = true;
-					if (fh->nfs_fh4_len > 0 &&
-					    fh->nfs_fh4_len <= sizeof(em->em_fh) &&
-					    fh->nfs_fh4_val) {
-						em->em_fh_len = fh->nfs_fh4_len;
-						memcpy(em->em_fh,
-						       fh->nfs_fh4_val,
-						       em->em_fh_len);
-					}
-				}
-
-				em->em_uid = parse_owner_id(
-					ds->ffv2ds_user.utf8string_val,
-					ds->ffv2ds_user.utf8string_len);
-				em->em_gid = parse_owner_id(
-					ds->ffv2ds_group.utf8string_val,
-					ds->ffv2ds_group.utf8string_len);
-			}
-		}
-
+		ret = ec_layout_decode_ffv2(&ffl, layout);
 		xdr_free((xdrproc_t)xdr_ffv2_layout4, (caddr_t)&ffl);
+		if (ret) {
+			ec_layout_free(layout);
+			mds_compound_fini(&mc);
+			return ret;
+		}
 
 		/*
 		 * This client has neither proxy translation nor unavailable-shard

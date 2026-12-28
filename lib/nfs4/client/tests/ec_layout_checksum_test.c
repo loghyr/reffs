@@ -187,6 +187,132 @@ START_TEST(test_v2_single_tuple_coupling_selection)
 }
 END_TEST
 
+struct passthrough_layout_fixture {
+	ffv2_layout4 wire;
+	ffv2_mirror4 mirrors[2];
+	ffv2_stripes4 stripes[2];
+	ffv2_data_server4 servers[2];
+	ffv2_file_info4 infos[2];
+	char handles[2][4];
+};
+
+static void make_passthrough_layout(struct passthrough_layout_fixture *f,
+				    uint32_t count)
+{
+	memset(f, 0, sizeof(*f));
+	f->wire.ffv2l_mirrors.ffv2l_mirrors_len = count;
+	f->wire.ffv2l_mirrors.ffv2l_mirrors_val = f->mirrors;
+	for (uint32_t i = 0; i < count; i++) {
+		ffv2_mirror4 *m = &f->mirrors[i];
+		ffv2_data_server4 *ds = &f->servers[i];
+		ffv2_file_info4 *fi = &f->infos[i];
+		ffv2_data_protection4 *p =
+			&m->ffv2m_encoding_type_data
+			  .ffv2_encoding_type_data4_u
+			  .ffv2etd_passthrough_protection;
+
+		m->ffv2m_encoding_type_data.ffv2etd_encoding =
+			FFV2_ENCODING_PASSTHROUGH;
+		p->ffv2dp_data = 1;
+		p->ffv2dp_parity = count - 1;
+		m->ffv2m_striping = FFV2_STRIPING_DENSE;
+		m->ffv2m_striping_unit_size = 4096;
+		m->ffv2m_checksum_algorithm = i ? CHECKSUM_ALG_SHA256 :
+			CHECKSUM_ALG_CRC32;
+		m->ffv2m_client_id = 123 + i;
+		m->ffv2m_stripes.ffv2m_stripes_len = 1;
+		m->ffv2m_stripes.ffv2m_stripes_val = &f->stripes[i];
+		f->stripes[i].ffv2s_data_servers.ffv2s_data_servers_len = 1;
+		f->stripes[i].ffv2s_data_servers.ffv2s_data_servers_val = ds;
+		memset(ds->ffv2ds_deviceid, i + 1, sizeof(deviceid4));
+		ds->ffv2ds_flags = FFV2_DS_FLAGS_ACTIVE;
+		ds->ffv2ds_file_info.ffv2ds_file_info_len = 1;
+		ds->ffv2ds_file_info.ffv2ds_file_info_val = fi;
+		f->handles[i][0] = 'f';
+		f->handles[i][1] = 'h';
+		f->handles[i][2] = '0' + i;
+		fi->ffv2fi_fh_vers.nfs_fh4_len = 3;
+		fi->ffv2fi_fh_vers.nfs_fh4_val = f->handles[i];
+		ds->ffv2ds_user.utf8string_val = "1000";
+		ds->ffv2ds_user.utf8string_len = 4;
+		ds->ffv2ds_group.utf8string_val = "2000";
+		ds->ffv2ds_group.utf8string_len = 4;
+	}
+}
+
+START_TEST(test_v2_passthrough_mirrors_roundtrip)
+{
+	struct passthrough_layout_fixture f;
+	ffv2_layout4 decoded = { 0 };
+	struct ec_layout layout = { 0 };
+	XDR xdrs;
+	u_long size;
+	char *buffer;
+
+	make_passthrough_layout(&f, 2);
+	size = xdr_sizeof((xdrproc_t)xdr_ffv2_layout4, &f.wire);
+	buffer = calloc(1, size);
+	ck_assert_ptr_nonnull(buffer);
+	xdrmem_create(&xdrs, buffer, size, XDR_ENCODE);
+	ck_assert(xdr_ffv2_layout4(&xdrs, &f.wire));
+	xdr_destroy(&xdrs);
+	xdrmem_create(&xdrs, buffer, size, XDR_DECODE);
+	ck_assert(xdr_ffv2_layout4(&xdrs, &decoded));
+	xdr_destroy(&xdrs);
+	ck_assert_int_eq(ec_layout_decode_ffv2(&decoded, &layout), 0);
+	ck_assert_uint_eq(layout.el_coding_type, FFV2_ENCODING_PASSTHROUGH);
+	ck_assert_uint_eq(layout.el_k, 1);
+	ck_assert_uint_eq(layout.el_m, 1);
+	ck_assert_uint_eq(layout.el_nlayout_mirrors, 2);
+	ck_assert_uint_eq(layout.el_nmirrors, 2);
+	ck_assert_uint_eq(layout.el_mirrors[0].em_deviceid[0], 1);
+	ck_assert_uint_eq(layout.el_mirrors[1].em_deviceid[0], 2);
+	ck_assert_uint_eq(layout.el_mirrors[0].em_checksum_algorithm,
+			  CHECKSUM_ALG_CRC32);
+	ck_assert_uint_eq(layout.el_mirrors[1].em_checksum_algorithm,
+			  CHECKSUM_ALG_SHA256);
+	ck_assert_uint_eq(layout.el_mirrors[1].em_client_id, 124);
+	ck_assert_uint_eq(layout.el_mirrors[1].em_fh[2], '1');
+	ck_assert_uint_eq(layout.el_mirrors[1].em_uid, 1000);
+	free(layout.el_mirrors);
+	xdr_free((xdrproc_t)xdr_ffv2_layout4, (caddr_t)&decoded);
+	free(buffer);
+}
+END_TEST
+
+START_TEST(test_v2_passthrough_shape_refusal)
+{
+	struct passthrough_layout_fixture f;
+	struct ec_layout layout = { 0 };
+
+	make_passthrough_layout(&f, 2);
+	f.stripes[1].ffv2s_data_servers.ffv2s_data_servers_len = 2;
+	ck_assert_int_eq(ec_layout_decode_ffv2(&f.wire, &layout), -EINVAL);
+	ck_assert_ptr_null(layout.el_mirrors);
+	f.stripes[1].ffv2s_data_servers.ffv2s_data_servers_len = 1;
+	f.mirrors[1].ffv2m_encoding_type_data
+		.ffv2_encoding_type_data4_u
+		.ffv2etd_passthrough_protection.ffv2dp_parity = 0;
+	ck_assert_int_eq(ec_layout_decode_ffv2(&f.wire, &layout), -EINVAL);
+	ck_assert_ptr_null(layout.el_mirrors);
+	make_passthrough_layout(&f, 2);
+	f.mirrors[1].ffv2m_striping = FFV2_STRIPING_SPARSE;
+	ck_assert_int_eq(ec_layout_decode_ffv2(&f.wire, &layout), -EINVAL);
+	ck_assert_ptr_null(layout.el_mirrors);
+	make_passthrough_layout(&f, 2);
+	f.servers[1].ffv2ds_file_info.ffv2ds_file_info_val = NULL;
+	ck_assert_int_eq(ec_layout_decode_ffv2(&f.wire, &layout), 0);
+	ck_assert(!layout.el_mirrors[1].em_data_stateid_present);
+	free(layout.el_mirrors);
+	layout.el_mirrors = NULL;
+	make_passthrough_layout(&f, 1);
+	ck_assert_int_eq(ec_layout_decode_ffv2(&f.wire, &layout), 0);
+	ck_assert_uint_eq(layout.el_nmirrors, 1);
+	ck_assert_uint_eq(layout.el_m, 0);
+	free(layout.el_mirrors);
+}
+END_TEST
+
 static Suite *ec_layout_checksum_suite(void)
 {
 	Suite *s = suite_create("ec_layout_validate_checksums");
@@ -199,6 +325,8 @@ static Suite *ec_layout_checksum_suite(void)
 	tcase_add_test(tc, test_validate_all_algorithms);
 	tcase_add_test(tc, test_validate_null_layout);
 	tcase_add_test(tc, test_v2_single_tuple_coupling_selection);
+	tcase_add_test(tc, test_v2_passthrough_mirrors_roundtrip);
+	tcase_add_test(tc, test_v2_passthrough_shape_refusal);
 	suite_add_tcase(s, tc);
 	return s;
 }
