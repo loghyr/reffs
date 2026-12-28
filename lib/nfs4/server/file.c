@@ -1818,6 +1818,13 @@ uint32_t nfs4_op_read(struct compound *compound)
 		struct layout_segments *lss =
 			compound->c_inode->i_layout_segments;
 		if (lss && lss->lss_count > 0) {
+			/* This path addresses one file, not a stripe or mirror set. */
+			if (lss->lss_count != 1 ||
+			    lss->lss_segs[0].ls_nfiles != 1 ||
+			    !lss->lss_segs[0].ls_files) {
+				*status = NFS4ERR_IO;
+				goto out;
+			}
 			struct layout_data_file *ldf =
 				&lss->lss_segs[0].ls_files[0];
 			struct dstore *ds = dstore_find(ldf->ldf_dstore_id);
@@ -1850,9 +1857,13 @@ uint32_t nfs4_op_read(struct compound *compound)
 					 (uint64_t)compound->c_inode->i_size);
 				goto out;
 			}
-			if (ds)
+			if (ds) {
 				dstore_put(ds);
-			/* Fall through to local data_block path. */
+				*status = NFS4ERR_IO;
+			} else {
+				*status = NFS4ERR_DELAY;
+			}
+			goto out;
 		}
 	}
 
@@ -2182,6 +2193,8 @@ uint32_t nfs4_op_write(struct compound *compound)
 
 	struct stateid *stid = NULL;
 	struct super_block *sb = compound->c_curr_sb;
+	struct layout_data_file *inband_ldf = NULL;
+	struct dstore *inband_ds = NULL;
 
 	if (network_file_handle_empty(&compound->c_curr_nfh)) {
 		*status = NFS4ERR_NOFILEHANDLE;
@@ -2312,6 +2325,25 @@ uint32_t nfs4_op_write(struct compound *compound)
 		nfs4_write_verf(compound->c_server_state, resok->writeverf);
 		goto out;
 	}
+	if (compound->c_inode->i_layout_segments &&
+	    compound->c_inode->i_layout_segments->lss_count > 0) {
+		struct layout_segments *lss =
+			compound->c_inode->i_layout_segments;
+
+		/* Reject before SUID/SGID changes or any data write. */
+		if (lss->lss_count != 1 ||
+		    lss->lss_segs[0].ls_nfiles != 1 ||
+		    !lss->lss_segs[0].ls_files) {
+			*status = NFS4ERR_IO;
+			goto out;
+		}
+		inband_ldf = &lss->lss_segs[0].ls_files[0];
+		inband_ds = dstore_find(inband_ldf->ldf_dstore_id);
+		if (!inband_ds || !inband_ds->ds_ops->write) {
+			*status = inband_ds ? NFS4ERR_IO : NFS4ERR_DELAY;
+			goto out;
+		}
+	}
 
 	/* Clamp to server-side limit. */
 	u_int write_len = args->data.data_len;
@@ -2334,52 +2366,39 @@ uint32_t nfs4_op_write(struct compound *compound)
 	 * InBand I/O: if the inode's data lives on a remote DS,
 	 * proxy the WRITE through the dstore vtable.
 	 */
-	{
-		struct layout_segments *lss =
-			compound->c_inode->i_layout_segments;
-		if (lss && lss->lss_count > 0) {
-			struct layout_data_file *ldf =
-				&lss->lss_segs[0].ls_files[0];
-			struct dstore *ds = dstore_find(ldf->ldf_dstore_id);
+	if (inband_ds) {
+		ssize_t nw = dstore_data_file_write(
+			inband_ds, inband_ldf->ldf_fh,
+			inband_ldf->ldf_fh_len,
+			args->data.data_val, write_len,
+			args->offset, inband_ldf->ldf_uid,
+			inband_ldf->ldf_gid);
+		dstore_put(inband_ds);
+		inband_ds = NULL;
 
-			if (ds && ds->ds_ops->write) {
-				ssize_t nw = dstore_data_file_write(
-					ds, ldf->ldf_fh, ldf->ldf_fh_len,
-					args->data.data_val, write_len,
-					args->offset, ldf->ldf_uid,
-					ldf->ldf_gid);
-				dstore_put(ds);
-
-				if (nw < 0) {
-					*status = NFS4ERR_IO;
-					goto out;
-				}
-
-				/* Update MDS inode size. */
-				int64_t end = (int64_t)(args->offset + nw);
-
-				pthread_mutex_lock(
-					&compound->c_inode->i_attr_mutex);
-				if (end > compound->c_inode->i_size) {
-					compound->c_inode->i_size = end;
-					compound->c_inode->i_used =
-						end / sb->sb_block_size +
-						(end % sb->sb_block_size ? 1 :
-									   0);
-				}
-				pthread_mutex_unlock(
-					&compound->c_inode->i_attr_mutex);
-
-				resok->count = (uint32_t)nw;
-				resok->committed = FILE_SYNC4;
-				nfs4_write_verf(compound->c_server_state,
-						resok->writeverf);
-				inode_sync_to_disk(compound->c_inode);
-				goto out;
-			}
-			if (ds)
-				dstore_put(ds);
+		if (nw < 0) {
+			*status = NFS4ERR_IO;
+			goto out;
 		}
+
+		/* Update MDS inode size. */
+		int64_t end = (int64_t)(args->offset + nw);
+
+		pthread_mutex_lock(&compound->c_inode->i_attr_mutex);
+		if (end > compound->c_inode->i_size) {
+			compound->c_inode->i_size = end;
+			compound->c_inode->i_used =
+				end / sb->sb_block_size +
+				(end % sb->sb_block_size ? 1 : 0);
+		}
+		pthread_mutex_unlock(&compound->c_inode->i_attr_mutex);
+
+		resok->count = (uint32_t)nw;
+		resok->committed = FILE_SYNC4;
+		nfs4_write_verf(compound->c_server_state,
+				resok->writeverf);
+		inode_sync_to_disk(compound->c_inode);
+		goto out;
 	}
 
 	int64_t old_size;
@@ -2505,6 +2524,8 @@ uint32_t nfs4_op_write(struct compound *compound)
 	nfs4_write_verf(compound->c_server_state, resok->writeverf);
 
 out:
+	if (inband_ds)
+		dstore_put(inband_ds);
 	stateid_put(stid);
 	TRACE("%s status=%s(%d) offset=%llu count=%u stable=%d", __func__,
 	      nfs4_err_name(*status), *status, (unsigned long long)args->offset,
