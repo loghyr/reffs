@@ -474,6 +474,23 @@ err_path:
 	return NULL;
 }
 
+void server_state_abort_startup(struct server_state *ss)
+{
+	if (!ss)
+		return;
+
+	server_lifecycle_set(ss, SERVER_SHUTTING_DOWN);
+	atomic_store_explicit(&current_server_state, NULL,
+			      memory_order_release);
+	if (ss->ss_grace_thread) {
+		pthread_join(ss->ss_grace_thread, NULL);
+		ss->ss_grace_thread = 0;
+	}
+
+	/* server_state_init() already persisted clean_shutdown = 0. */
+	server_state_put(ss);
+}
+
 void server_state_fini(struct server_state *ss)
 {
 	int ret;

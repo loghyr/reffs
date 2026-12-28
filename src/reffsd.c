@@ -218,6 +218,7 @@ int main(int argc, char *argv[])
 	char *trace_file = "./reffsd.log";
 
 	struct server_state *ss = NULL;
+	bool startup_abort = false;
 
 	/*
 	 * static: 1024 data-server entries make this ~5 MiB (4.4 KiB
@@ -906,8 +907,12 @@ int main(int argc, char *argv[])
 	if (ss->ss_persist_ops) {
 		int rret =
 			ss->ss_persist_ops->registry_load(ss->ss_persist_ctx);
-		if (rret && rret != -ENOENT)
-			LOG("registry_load: %d", rret);
+		if (rret && rret != -ENOENT) {
+			LOG("registry_load failed: %d; refusing startup", rret);
+			startup_abort = true;
+			exit_code = 1;
+			goto out;
+		}
 		/* Orphan detection still uses state_dir directly */
 		if (ss->ss_state_dir)
 			sb_registry_detect_orphans(ss->ss_state_dir);
@@ -1539,7 +1544,10 @@ out:
 		}
 		client_unload_all_clients();
 
-		server_state_fini(ss);
+		if (startup_abort)
+			server_state_abort_startup(ss);
+		else
+			server_state_fini(ss);
 	} else {
 		trace_lifecycle_shutdown(
 			__func__, __LINE__,
@@ -1552,10 +1560,13 @@ out:
 		 * Skip inode/dirent teardown -- recovery rebuilds from disk.
 		 */
 		if (ss) {
-			server_state_persist_quick(ss);
+			if (startup_abort)
+				server_state_abort_startup(ss);
+			else
+				server_state_persist_quick(ss);
 
 			/* Persist identity tables (krb5-->unix mappings). */
-			if (ss->ss_state_dir) {
+			if (!startup_abort && ss->ss_state_dir) {
 				identity_domain_persist(ss->ss_state_dir);
 				identity_map_persist(ss->ss_state_dir);
 			}
