@@ -82,6 +82,14 @@ enum size_reply_case {
 	SIZE_REPLY_OP_ERROR,
 	SIZE_REPLY_TRUNCATED,
 	SIZE_REPLY_RPC_ERROR,
+	SIZE_REPLY_CHANGE_GOOD,
+	SIZE_REPLY_CHANGE_MISSING,
+	SIZE_REPLY_CHANGE_SHORT,
+	SIZE_REPLY_CHANGE_PRIOR_ERROR,
+	SIZE_REPLY_CHANGE_OP_ERROR,
+	SIZE_REPLY_CHANGE_TRUNCATED,
+	SIZE_REPLY_CHANGE_RPC_ERROR,
+	SIZE_REPLY_CHANGE_EXTRA_MASK,
 };
 static enum size_reply_case g_size_reply_case;
 enum plain_reply_case {
@@ -170,8 +178,13 @@ int mds_compound_send_with_auth(struct mds_compound *mc,
 		nfs_argop4 *request;
 		nfs_resop4 *reply;
 		GETATTR4resok *ok;
-		uint32_t words[2] = { htonl(0x12345678),
+		bool change = g_size_reply_case >= SIZE_REPLY_CHANGE_GOOD;
+		uint32_t words[4] = { htonl(0x01020304),
+				      htonl(0x05060708),
+				      htonl(0x12345678),
 				      htonl(0x9abcdef0) };
+		uint32_t mask = (1U << FATTR4_SIZE) |
+			(change ? 1U << FATTR4_CHANGE : 0);
 
 		ck_assert_uint_eq(mc->mc_args.argarray.argarray_len, 3);
 		ck_assert_int_eq(mc->mc_args.argarray.argarray_val[1].argop,
@@ -185,26 +198,32 @@ int mds_compound_send_with_auth(struct mds_compound *mc,
 		ck_assert_uint_eq(request->nfs_argop4_u.opgetattr
 			.attr_request.bitmap4_len, 1);
 		ck_assert_uint_eq(request->nfs_argop4_u.opgetattr
-			.attr_request.bitmap4_val[0], 1U << FATTR4_SIZE);
-		if (g_size_reply_case == SIZE_REPLY_RPC_ERROR)
+			.attr_request.bitmap4_val[0], mask);
+		if (g_size_reply_case == SIZE_REPLY_RPC_ERROR ||
+		    g_size_reply_case == SIZE_REPLY_CHANGE_RPC_ERROR)
 			return -EIO;
 		mc->mc_res.resarray.resarray_len =
-			g_size_reply_case == SIZE_REPLY_TRUNCATED ? 2 : 3;
+			g_size_reply_case == SIZE_REPLY_TRUNCATED ||
+			g_size_reply_case == SIZE_REPLY_CHANGE_TRUNCATED ? 2 : 3;
 		mc->mc_res.resarray.resarray_val =
 			calloc(3, sizeof(nfs_resop4));
 		ck_assert_ptr_nonnull(mc->mc_res.resarray.resarray_val);
 		mc->mc_res.resarray.resarray_val[0].resop = OP_SEQUENCE;
 		mc->mc_res.resarray.resarray_val[1].resop = OP_PUTFH;
-		if (g_size_reply_case == SIZE_REPLY_PRIOR_ERROR)
+		if (g_size_reply_case == SIZE_REPLY_PRIOR_ERROR ||
+		    g_size_reply_case == SIZE_REPLY_CHANGE_PRIOR_ERROR)
 			mc->mc_res.resarray.resarray_val[1]
 				.nfs_resop4_u.opputfh.status = NFS4ERR_IO;
 		reply = &mc->mc_res.resarray.resarray_val[2];
 		reply->resop = OP_GETATTR;
 		reply->nfs_resop4_u.opgetattr.status =
-			g_size_reply_case == SIZE_REPLY_OP_ERROR ?
+			g_size_reply_case == SIZE_REPLY_OP_ERROR ||
+			g_size_reply_case == SIZE_REPLY_CHANGE_OP_ERROR ?
 			NFS4ERR_IO : NFS4_OK;
 		if (g_size_reply_case == SIZE_REPLY_OP_ERROR ||
-		    g_size_reply_case == SIZE_REPLY_TRUNCATED)
+		    g_size_reply_case == SIZE_REPLY_TRUNCATED ||
+		    g_size_reply_case == SIZE_REPLY_CHANGE_OP_ERROR ||
+		    g_size_reply_case == SIZE_REPLY_CHANGE_TRUNCATED)
 			return 0;
 		ok = &reply->nfs_resop4_u.opgetattr.GETATTR4res_u.resok4;
 		ok->obj_attributes.attrmask.bitmap4_len = 1;
@@ -212,15 +231,19 @@ int mds_compound_send_with_auth(struct mds_compound *mc,
 			calloc(1, sizeof(uint32_t));
 		ck_assert_ptr_nonnull(ok->obj_attributes.attrmask.bitmap4_val);
 		ok->obj_attributes.attrmask.bitmap4_val[0] =
-			g_size_reply_case == SIZE_REPLY_MISSING ? 0 :
-			1U << FATTR4_SIZE;
+			g_size_reply_case == SIZE_REPLY_MISSING ||
+			g_size_reply_case == SIZE_REPLY_CHANGE_MISSING ? 0 :
+			g_size_reply_case == SIZE_REPLY_CHANGE_EXTRA_MASK ?
+			mask | 1U << FATTR4_TYPE : mask;
 		ok->obj_attributes.attr_vals.attrlist4_len =
-			g_size_reply_case == SIZE_REPLY_SHORT ? 4 : 8;
+			g_size_reply_case == SIZE_REPLY_SHORT ||
+			g_size_reply_case == SIZE_REPLY_CHANGE_SHORT ? 4 :
+			change ? 16 : 8;
 		ok->obj_attributes.attr_vals.attrlist4_val =
-			calloc(8, 1);
+			calloc(change ? 16 : 8, 1);
 		ck_assert_ptr_nonnull(ok->obj_attributes.attr_vals.attrlist4_val);
 		memcpy(ok->obj_attributes.attr_vals.attrlist4_val,
-		       words, sizeof(words));
+		       change ? words : words + 2, change ? 16 : 8);
 		return 0;
 	}
 	if (g_plain_reply_case != PLAIN_REPLY_NONE) {
@@ -1686,6 +1709,47 @@ START_TEST(test_mds_size_observation_receipt)
 }
 END_TEST
 
+START_TEST(test_mds_change_size_observation_receipt)
+{
+	static const struct {
+		enum size_reply_case reply;
+		int result;
+	} cases[] = {
+		{ SIZE_REPLY_CHANGE_GOOD, 0 },
+		{ SIZE_REPLY_CHANGE_MISSING, -EPROTO },
+		{ SIZE_REPLY_CHANGE_SHORT, -EPROTO },
+		{ SIZE_REPLY_CHANGE_PRIOR_ERROR, -EPROTO },
+		{ SIZE_REPLY_CHANGE_OP_ERROR, -EREMOTEIO },
+		{ SIZE_REPLY_CHANGE_TRUNCATED, -EPROTO },
+		{ SIZE_REPLY_CHANGE_RPC_ERROR, -EIO },
+		{ SIZE_REPLY_CHANGE_EXTRA_MASK, -EPROTO },
+	};
+	char fh = 0x5A;
+	struct mds_file mf = { 0 };
+
+	mf.mf_fh.nfs_fh4_val = &fh;
+	mf.mf_fh.nfs_fh4_len = 1;
+	for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+		uint64_t change = 77, size = 99;
+
+		g_size_reply_case = cases[i].reply;
+		g_rpc_send_calls = 0;
+		ck_assert_int_eq(mds_file_get_change_size(g_ds_sess[0],
+			&mf, &change, &size), cases[i].result);
+		ck_assert_int_eq(g_rpc_send_calls, 1);
+		ck_assert(change == (cases[i].result == 0 ?
+			0x0102030405060708ULL : 77));
+		ck_assert(size == (cases[i].result == 0 ?
+			0x123456789abcdef0ULL : 99));
+	}
+	g_size_reply_case = SIZE_REPLY_NONE;
+	g_rpc_send_calls = 0;
+	ck_assert_int_eq(mds_file_get_change_size(g_ds_sess[0],
+		&mf, NULL, NULL), -EINVAL);
+	ck_assert_int_eq(g_rpc_send_calls, 0);
+}
+END_TEST
+
 START_TEST(test_v2_replicated_mirror_geometry)
 {
 	struct ec_layout layout = {
@@ -2114,6 +2178,7 @@ static Suite *ec_pipeline_dispatch_suite(void)
 	tcase_add_test(tc, test_v42_plain_read_receipt);
 	tcase_add_test(tc, test_v42_plain_rpc_input_bounds);
 	tcase_add_test(tc, test_mds_size_observation_receipt);
+	tcase_add_test(tc, test_mds_change_size_observation_receipt);
 	tcase_add_test(tc, test_v2_replicated_mirror_geometry);
 	tcase_add_test(tc, test_dispatch_two_mirrors_partial_shortcircuit);
 	tcase_add_test(tc, test_dispatch_null_pls_skips_stub);
