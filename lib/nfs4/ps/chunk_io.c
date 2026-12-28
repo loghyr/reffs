@@ -250,13 +250,17 @@ int ds_chunk_write_plan(uint64_t block_offset, uint32_t chunk_size,
 {
 	uint32_t count;
 
-	if (!chunk_size || !data_len || !nchunks)
+	if (!chunk_size || !nchunks)
 		return -EINVAL;
 	/* The nominal stride, not only the supplied payload, is bounded. */
 	if (chunk_size > CHUNK_MAX_PAYLOAD_BYTES)
 		return -EINVAL;
 	if (data_len > CHUNK_MAX_PAYLOAD_BYTES)
 		return -E2BIG;
+	if (!data_len) {
+		*nchunks = 0;
+		return 0;
+	}
 	count = data_len / chunk_size + (data_len % chunk_size != 0);
 	if (count > CHUNK_MAX_CHUNKS_PER_OP)
 		return -E2BIG;
@@ -359,8 +363,9 @@ int ds_chunk_write(struct mds_session *ds, const uint8_t *fh, uint32_t fh_len,
 	 * sized shards).
 	 */
 	cwa->cwa_co_ids.cwa_co_ids_len = nchunks;
-	cwa->cwa_co_ids.cwa_co_ids_val = calloc(nchunks, sizeof(uint32_t));
-	if (!cwa->cwa_co_ids.cwa_co_ids_val) {
+	cwa->cwa_co_ids.cwa_co_ids_val = nchunks ?
+		calloc(nchunks, sizeof(uint32_t)) : NULL;
+	if (nchunks && !cwa->cwa_co_ids.cwa_co_ids_val) {
 		ret = -ENOMEM;
 		goto out;
 	}
@@ -369,8 +374,8 @@ int ds_chunk_write(struct mds_session *ds, const uint8_t *fh, uint32_t fh_len,
 
 	cwa->cwa_checksums.cwa_checksums_len = nchunks;
 	cwa->cwa_checksums.cwa_checksums_val =
-		calloc(nchunks, sizeof(checksum4));
-	if (!cwa->cwa_checksums.cwa_checksums_val) {
+		nchunks ? calloc(nchunks, sizeof(checksum4)) : NULL;
+	if (nchunks && !cwa->cwa_checksums.cwa_checksums_val) {
 		ret = -ENOMEM;
 		goto out;
 	}
@@ -444,11 +449,11 @@ int ds_chunk_write(struct mds_session *ds, const uint8_t *fh, uint32_t fh_len,
 			if (ok->cwr_count != nchunks ||
 			    ok->cwr_committed != FILE_SYNC4 ||
 			    ok->cwr_block_status.cwr_block_status_len != nchunks ||
-			    !ok->cwr_block_status.cwr_block_status_val ||
+			    (nchunks && !ok->cwr_block_status.cwr_block_status_val) ||
 			    ok->cwr_block_activated.cwr_block_activated_len != nchunks ||
-			    !ok->cwr_block_activated.cwr_block_activated_val ||
+			    (nchunks && !ok->cwr_block_activated.cwr_block_activated_val) ||
 			    ok->cwr_owners.cwr_owners_len != nchunks ||
-			    !ok->cwr_owners.cwr_owners_val) {
+			    (nchunks && !ok->cwr_owners.cwr_owners_val)) {
 				ret = -EIO;
 			} else {
 				for (uint32_t i = 0; i < nchunks; i++) {
@@ -540,7 +545,7 @@ int ds_chunk_write_repair(struct mds_session *ds, const uint8_t *fh,
 	int ret;
 	uint32_t nchunks;
 
-	if (!stateid)
+	if (!stateid || !data_len)
 		return -EINVAL;
 	ret = ds_chunk_write_plan(block_offset, chunk_size, data_len,
 				  owner_id, &nchunks);

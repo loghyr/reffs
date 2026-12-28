@@ -78,6 +78,8 @@ static gid_t g_rpc_auth_gid;
 enum chunk_receipt_case {
 	CHUNK_RECEIPT_NONE,
 	CHUNK_RECEIPT_GOOD,
+	CHUNK_RECEIPT_EMPTY_WRITE,
+	CHUNK_RECEIPT_BAD_EMPTY_WRITE_COUNT,
 	CHUNK_RECEIPT_TOP_ERROR,
 	CHUNK_RECEIPT_TRUNCATED,
 	CHUNK_RECEIPT_NULL_ARRAY,
@@ -280,6 +282,24 @@ int mds_compound_send_with_auth(struct mds_compound *mc,
 			CHUNK_RECEIPT_WRONG_PRIOR_LABEL ? OP_READ : OP_PUTFH;
 		reply[2].resop = g_chunk_receipt_case ==
 			CHUNK_RECEIPT_WRONG_LABEL ? OP_READ : g_chunk_receipt_op;
+		if (g_chunk_receipt_case == CHUNK_RECEIPT_EMPTY_WRITE ||
+		    g_chunk_receipt_case == CHUNK_RECEIPT_BAD_EMPTY_WRITE_COUNT) {
+			CHUNK_WRITE4args *request = &mc->mc_args.argarray
+				.argarray_val[2].nfs_argop4_u.opchunk_write;
+			CHUNK_WRITE4resok *ok = &reply[2].nfs_resop4_u
+				.opchunk_write.CHUNK_WRITE4res_u.cwr_resok4;
+
+			ck_assert_int_eq(g_chunk_receipt_op, OP_CHUNK_WRITE);
+			ck_assert_uint_eq(request->cwa_chunks.cwa_chunks_len, 0);
+			ck_assert_ptr_null(request->cwa_chunks.cwa_chunks_val);
+			ck_assert_uint_eq(request->cwa_co_ids.cwa_co_ids_len, 0);
+			ck_assert_ptr_null(request->cwa_co_ids.cwa_co_ids_val);
+			ck_assert_uint_eq(request->cwa_checksums.cwa_checksums_len, 0);
+			ck_assert_ptr_null(request->cwa_checksums.cwa_checksums_val);
+			ok->cwr_count = g_chunk_receipt_case ==
+				CHUNK_RECEIPT_BAD_EMPTY_WRITE_COUNT ? 1 : 0;
+			ok->cwr_committed = FILE_SYNC4;
+		}
 		if (g_chunk_receipt_case == CHUNK_RECEIPT_SEQUENCE_ERROR)
 			reply[0].nfs_resop4_u.opsequence.sr_status = NFS4ERR_IO;
 		if (g_chunk_receipt_case == CHUNK_RECEIPT_PRIOR_ERROR)
@@ -1187,8 +1207,10 @@ START_TEST(test_chunk_write_plan_boundaries)
 	ck_assert_uint_eq(count, 1);
 	ck_assert_int_eq(ds_chunk_write_plan(0, 0, 10, 0, &count), -EINVAL);
 	ck_assert_uint_eq(count, 1);
-	ck_assert_int_eq(ds_chunk_write_plan(0, 10, 0, 0, &count), -EINVAL);
-	ck_assert_uint_eq(count, 1);
+	ck_assert_int_eq(ds_chunk_write_plan(UINT64_MAX, 10, 0,
+					      UINT32_MAX, &count), 0);
+	ck_assert_uint_eq(count, 0);
+	count = 1;
 	ck_assert_int_eq(ds_chunk_write_plan(0, 10, 10, 0, NULL), -EINVAL);
 	ck_assert_int_eq(ds_chunk_write_plan(UINT64_MAX, 10, 11, 0,
 					      &count), -EOVERFLOW);
@@ -1196,6 +1218,34 @@ START_TEST(test_chunk_write_plan_boundaries)
 	ck_assert_int_eq(ds_chunk_write_plan(0, 10, 11, UINT32_MAX,
 					      &count), -EOVERFLOW);
 	ck_assert_uint_eq(count, 1);
+}
+END_TEST
+
+START_TEST(test_chunk_write_zero_payload_uses_empty_result)
+{
+	uint8_t fh = 0x57;
+	stateid4 token = { .seqid = 0x1234 };
+
+	token.other[0] = 0x56;
+	g_chunk_receipt_op = OP_CHUNK_WRITE;
+	g_chunk_receipt_case = CHUNK_RECEIPT_EMPTY_WRITE;
+	ck_assert_int_eq(ds_chunk_write(g_ds_sess[0], &fh, 1, UINT64_MAX,
+			16, NULL, 0, 1, UINT32_MAX, 1,
+			CHECKSUM_ALG_CRC32, &token, NULL, NULL), 0);
+	ck_assert_uint_eq(g_rpc_send_calls, 1);
+	ck_assert(g_chunk_write_stateid_seen);
+	g_chunk_receipt_case = CHUNK_RECEIPT_BAD_EMPTY_WRITE_COUNT;
+	ck_assert_int_eq(ds_chunk_write(g_ds_sess[0], &fh, 1, 0,
+			16, NULL, 0, 1, 0, 1,
+			CHECKSUM_ALG_CRC32, &token, NULL, NULL), -EIO);
+	ck_assert_uint_eq(g_rpc_send_calls, 2);
+	ck_assert_int_eq(ds_chunk_write(g_ds_sess[0], &fh, 1, 0,
+			CHUNK_MAX_PAYLOAD_BYTES + 1, NULL, 0, 1, 0, 1,
+			CHECKSUM_ALG_CRC32, &token, NULL, NULL), -EINVAL);
+	ck_assert_int_eq(ds_chunk_write_repair(g_ds_sess[0], &fh, 1, 0,
+			16, NULL, 0, 1, 0, 1,
+			CHECKSUM_ALG_CRC32, &token, NULL), -EINVAL);
+	ck_assert_uint_eq(g_rpc_send_calls, 2);
 }
 END_TEST
 
@@ -3031,6 +3081,7 @@ static Suite *ec_pipeline_dispatch_suite(void)
 	tcase_add_test(tc, test_chunk_read_span_bounds_before_dispatch);
 	tcase_add_test(tc, test_chunk_read_static_maxima_before_rpc);
 	tcase_add_test(tc, test_chunk_write_plan_boundaries);
+	tcase_add_test(tc, test_chunk_write_zero_payload_uses_empty_result);
 	tcase_add_test(tc, test_chunk_write_refuses_unrepresentable_local_span);
 	tcase_add_test(tc, test_v2_chunk_io_uses_paired_data_token);
 	tcase_add_test(tc, test_repair_selects_paired_data_token_or_refuses);
