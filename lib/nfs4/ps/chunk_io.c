@@ -234,6 +234,9 @@ int ds_chunk_write_plan(uint64_t block_offset, uint32_t chunk_size,
 
 	if (!chunk_size || !data_len || !nchunks)
 		return -EINVAL;
+	/* The nominal stride, not only the supplied payload, is bounded. */
+	if (chunk_size > CHUNK_MAX_PAYLOAD_BYTES)
+		return -EINVAL;
 	if (data_len > CHUNK_MAX_PAYLOAD_BYTES)
 		return -E2BIG;
 	count = data_len / chunk_size + (data_len % chunk_size != 0);

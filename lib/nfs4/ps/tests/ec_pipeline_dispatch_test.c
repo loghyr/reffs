@@ -1057,11 +1057,22 @@ START_TEST(test_chunk_write_plan_boundaries)
 	ck_assert_int_eq(ds_chunk_write_plan(0, CHUNK_MAX_PAYLOAD_BYTES,
 					      CHUNK_MAX_PAYLOAD_BYTES, 0, &count), 0);
 	ck_assert_uint_eq(count, 1);
+	ck_assert_int_eq(ds_chunk_write_plan(0, CHUNK_MAX_PAYLOAD_BYTES,
+					      1, 0, &count), 0);
+	ck_assert_uint_eq(count, 1);
+	ck_assert_int_eq(ds_chunk_write_plan(0,
+					      CHUNK_MAX_PAYLOAD_BYTES + 1,
+					      1, 0, &count), -EINVAL);
+	ck_assert_uint_eq(count, 1);
 	ck_assert_int_eq(ds_chunk_write_plan(0, 1, CHUNK_MAX_CHUNKS_PER_OP,
 					      0, &count), 0);
 	ck_assert_uint_eq(count, CHUNK_MAX_CHUNKS_PER_OP);
 	count = 1;
 	ck_assert_int_eq(ds_chunk_write_plan(0, CHUNK_MAX_PAYLOAD_BYTES + 1,
+					      CHUNK_MAX_PAYLOAD_BYTES + 1, 0,
+					      &count), -EINVAL);
+	ck_assert_uint_eq(count, 1);
+	ck_assert_int_eq(ds_chunk_write_plan(0, CHUNK_MAX_PAYLOAD_BYTES,
 					      CHUNK_MAX_PAYLOAD_BYTES + 1, 0,
 					      &count), -E2BIG);
 	ck_assert_uint_eq(count, 1);
@@ -1314,6 +1325,13 @@ START_TEST(test_repair_carrier_checks_chunk_plan_before_rpc)
 	stateid4 token = { 0 };
 
 	token.other[0] = 0x56;
+	ck_assert_int_eq(ds_chunk_write(g_ds_sess[0], &fh, 1, 0,
+			CHUNK_MAX_PAYLOAD_BYTES + 1, payload, 1,
+			1, 0, 1, CHECKSUM_ALG_CRC32, &token, NULL), -EINVAL);
+	ck_assert_int_eq(ds_chunk_write_repair(g_ds_sess[0], &fh, 1,
+			0, CHUNK_MAX_PAYLOAD_BYTES + 1, payload, 1,
+			1, 0, 1, CHECKSUM_ALG_CRC32, &token), -EINVAL);
+	ck_assert_uint_eq(g_rpc_send_calls, 0);
 	ck_assert_int_eq(ds_chunk_write_repair(g_ds_sess[0], &fh, 1,
 			0, 0, payload, 16, 1, 0, 1,
 			CHECKSUM_ALG_CRC32, &token), -EINVAL);
