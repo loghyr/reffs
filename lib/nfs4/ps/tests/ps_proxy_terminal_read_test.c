@@ -330,8 +330,9 @@ int __wrap_ds_chunk_write(struct mds_session *ds,
 	if (g_variant == LAYOUT_REPLICATED) {
 		if (g_reads) {
 			ck_assert_ptr_nonnull(guard);
-			ck_assert_uint_eq(guard->cg_gen_id, 7);
-			ck_assert_uint_eq(guard->cg_client_id, 42);
+			/* Each copy's RMW guard must come from its own read. */
+			ck_assert_uint_eq(guard->cg_gen_id, 7 + index);
+			ck_assert_uint_eq(guard->cg_client_id, 42 + index);
 		}
 		ck_assert_uint_eq(g_mirror_stages[index][block_offset], 0);
 		memcpy(g_mirror_blocks[index][block_offset], data, data_len);
@@ -448,8 +449,8 @@ int __wrap_ds_chunk_read(struct mds_session *ds, const uint8_t *fh
 			out_owners->co_id = (uint32_t)block_offset;
 		}
 		if (out_guards) {
-			out_guards->cg_gen_id = 7;
-			out_guards->cg_client_id = 42;
+			out_guards->cg_gen_id = 7 + index;
+			out_guards->cg_client_id = 42 + index;
 		}
 		*nread = count;
 		return 0;
