@@ -71,6 +71,21 @@
 /* ------------------------------------------------------------------ */
 
 static int g_rpc_send_calls;
+enum chunk_receipt_case {
+	CHUNK_RECEIPT_NONE,
+	CHUNK_RECEIPT_GOOD,
+	CHUNK_RECEIPT_TOP_ERROR,
+	CHUNK_RECEIPT_TRUNCATED,
+	CHUNK_RECEIPT_NULL_ARRAY,
+	CHUNK_RECEIPT_SEQUENCE_ERROR,
+	CHUNK_RECEIPT_PRIOR_ERROR,
+	CHUNK_RECEIPT_WRONG_PRIOR_LABEL,
+	CHUNK_RECEIPT_WRONG_LABEL,
+	CHUNK_RECEIPT_FINAL_ERROR,
+	CHUNK_RECEIPT_RPC_ERROR,
+};
+static enum chunk_receipt_case g_chunk_receipt_case;
+static nfs_opnum4 g_chunk_receipt_op;
 static bool g_chunk_write_stateid_seen;
 static bool g_chunk_read_stateid_seen;
 static stateid4 g_chunk_write_stateid;
@@ -218,6 +233,61 @@ int mds_compound_send_with_auth(struct mds_compound *mc,
 				.cra_stateid;
 			g_chunk_read_stateid_seen = true;
 		}
+	}
+	if (g_chunk_receipt_case != CHUNK_RECEIPT_NONE &&
+	    mc->mc_args.argarray.argarray_len == 3 &&
+	    mc->mc_args.argarray.argarray_val[2].argop == g_chunk_receipt_op) {
+		nfs_resop4 *reply;
+
+		if (g_chunk_receipt_case == CHUNK_RECEIPT_RPC_ERROR)
+			return -EIO;
+		if (g_chunk_receipt_case == CHUNK_RECEIPT_TOP_ERROR) {
+			mc->mc_res.status = NFS4ERR_IO;
+			return 0;
+		}
+		mc->mc_res.resarray.resarray_len =
+			g_chunk_receipt_case == CHUNK_RECEIPT_TRUNCATED ? 2 : 3;
+		if (g_chunk_receipt_case == CHUNK_RECEIPT_NULL_ARRAY)
+			return 0;
+		mc->mc_res.resarray.resarray_val = calloc(3, sizeof(nfs_resop4));
+		ck_assert_ptr_nonnull(mc->mc_res.resarray.resarray_val);
+		reply = mc->mc_res.resarray.resarray_val;
+		reply[0].resop = OP_SEQUENCE;
+		reply[1].resop = g_chunk_receipt_case ==
+			CHUNK_RECEIPT_WRONG_PRIOR_LABEL ? OP_READ : OP_PUTFH;
+		reply[2].resop = g_chunk_receipt_case ==
+			CHUNK_RECEIPT_WRONG_LABEL ? OP_READ : g_chunk_receipt_op;
+		if (g_chunk_receipt_case == CHUNK_RECEIPT_SEQUENCE_ERROR)
+			reply[0].nfs_resop4_u.opsequence.sr_status = NFS4ERR_IO;
+		if (g_chunk_receipt_case == CHUNK_RECEIPT_PRIOR_ERROR)
+			reply[1].nfs_resop4_u.opputfh.status = NFS4ERR_IO;
+		if (g_chunk_receipt_case == CHUNK_RECEIPT_FINAL_ERROR) {
+			switch (g_chunk_receipt_op) {
+			case OP_CHUNK_WRITE:
+				reply[2].nfs_resop4_u.opchunk_write.cwr_status =
+					NFS4ERR_IO;
+				break;
+			case OP_CHUNK_WRITE_REPAIR:
+				reply[2].nfs_resop4_u.opchunk_write_repair
+					.cwrr_status = NFS4ERR_IO;
+				break;
+			case OP_CHUNK_READ:
+				reply[2].nfs_resop4_u.opchunk_read.crr_status =
+					NFS4ERR_IO;
+				break;
+			case OP_CHUNK_FINALIZE:
+				reply[2].nfs_resop4_u.opchunk_finalize.cfr_status =
+					NFS4ERR_IO;
+				break;
+			case OP_CHUNK_COMMIT:
+				reply[2].nfs_resop4_u.opchunk_commit.ccr_status =
+					NFS4ERR_IO;
+				break;
+			default:
+				ck_abort_msg("unexpected CHUNK receipt operation");
+			}
+		}
+		return 0;
 	}
 	if (g_cleanup_reply_case != CLEANUP_REPLY_NONE &&
 	    mc->mc_args.argarray.argarray_len == 3 &&
@@ -872,6 +942,8 @@ static void dispatch_setup(void)
 	g_plain_mirror_sessions[1] = g_ds_sess[1];
 	g_plain_mirror_write_calls = 0;
 	g_plain_layout_error_calls = 0;
+	g_chunk_receipt_case = CHUNK_RECEIPT_NONE;
+	g_chunk_receipt_op = 0;
 	g_chunk_write_stateid_seen = false;
 	g_chunk_read_stateid_seen = false;
 	memset(&g_chunk_write_stateid, 0, sizeof(g_chunk_write_stateid));
@@ -1715,6 +1787,90 @@ START_TEST(test_rpc_read_full_hole_short_projection)
 	ck_assert_uint_eq(nread, 1);
 	for (size_t i = 0; i < sizeof(data); i++)
 		ck_assert_uint_eq(data[i], i < 8 ? 0 : 0xA5);
+}
+END_TEST
+
+static int call_chunk_receipt_op(nfs_opnum4 op)
+{
+	uint8_t fh = 0x57;
+	uint8_t data[16];
+	uint8_t verifier[8];
+	uint32_t nread = 99;
+	stateid4 token = { 0 };
+	int ret;
+
+	token.other[0] = 0x56;
+	memset(data, 0xA5, sizeof(data));
+	memset(verifier, 0xA5, sizeof(verifier));
+	switch (op) {
+	case OP_CHUNK_WRITE:
+		ret = ds_chunk_write(g_ds_sess[0], &fh, 1, 0, 16, data,
+			16, 1, 0, 1, CHECKSUM_ALG_CRC32, &token, NULL);
+		break;
+	case OP_CHUNK_WRITE_REPAIR:
+		ret = ds_chunk_write_repair(g_ds_sess[0], &fh, 1, 0, 16,
+			data, 16, 1, 0, 1, CHECKSUM_ALG_CRC32, &token);
+		break;
+	case OP_CHUNK_READ:
+		ret = ds_chunk_read(g_ds_sess[0], &fh, 1, 0, 1, data,
+			16, CHECKSUM_ALG_CRC32, 16, &nread,
+			&token, NULL, NULL);
+		ck_assert_uint_eq(nread, 0);
+		for (size_t i = 0; i < sizeof(data); i++)
+			ck_assert_uint_eq(data[i], 0xA5);
+		break;
+	case OP_CHUNK_FINALIZE:
+		ret = ds_chunk_finalize(g_ds_sess[0], &fh, 1, 0, 1,
+			1, 1, 0);
+		break;
+	case OP_CHUNK_COMMIT:
+		ret = ds_chunk_commit(g_ds_sess[0], &fh, 1, 0, 1,
+			1, 1, 0, verifier);
+		if (ret)
+			for (size_t i = 0; i < sizeof(verifier); i++)
+				ck_assert_uint_eq(verifier[i], 0xA5);
+		break;
+	default:
+		ck_abort_msg("unexpected CHUNK receipt operation");
+		return -EINVAL;
+	}
+	return ret;
+}
+
+START_TEST(test_chunk_receipt_exact_three_op_shape)
+{
+	static const nfs_opnum4 ops[] = {
+		OP_CHUNK_WRITE, OP_CHUNK_WRITE_REPAIR, OP_CHUNK_READ,
+		OP_CHUNK_FINALIZE, OP_CHUNK_COMMIT,
+	};
+	static const enum chunk_receipt_case failures[] = {
+		CHUNK_RECEIPT_TOP_ERROR,
+		CHUNK_RECEIPT_TRUNCATED,
+		CHUNK_RECEIPT_NULL_ARRAY,
+		CHUNK_RECEIPT_SEQUENCE_ERROR,
+		CHUNK_RECEIPT_PRIOR_ERROR,
+		CHUNK_RECEIPT_WRONG_PRIOR_LABEL,
+		CHUNK_RECEIPT_WRONG_LABEL,
+		CHUNK_RECEIPT_FINAL_ERROR,
+		CHUNK_RECEIPT_RPC_ERROR,
+	};
+
+	for (size_t op = 0; op < sizeof(ops) / sizeof(ops[0]); op++) {
+		g_chunk_receipt_op = ops[op];
+		for (size_t i = 0; i < sizeof(failures) / sizeof(failures[0]); i++) {
+			g_chunk_receipt_case = failures[i];
+			g_rpc_send_calls = 0;
+			ck_assert_int_eq(call_chunk_receipt_op(ops[op]), -EIO);
+			ck_assert_int_eq(g_rpc_send_calls, 1);
+		}
+	}
+	for (size_t i = 3; i < sizeof(ops) / sizeof(ops[0]); i++) {
+		g_chunk_receipt_op = ops[i];
+		g_chunk_receipt_case = CHUNK_RECEIPT_GOOD;
+		g_rpc_send_calls = 0;
+		ck_assert_int_eq(call_chunk_receipt_op(ops[i]), 0);
+		ck_assert_int_eq(g_rpc_send_calls, 1);
+	}
 }
 END_TEST
 
@@ -2801,6 +2957,7 @@ static Suite *ec_pipeline_dispatch_suite(void)
 	tcase_add_test(tc, test_rpc_read_per_chunk_status);
 	tcase_add_test(tc, test_rpc_read_publishes_only_validated_reply);
 	tcase_add_test(tc, test_rpc_read_full_hole_short_projection);
+	tcase_add_test(tc, test_chunk_receipt_exact_three_op_shape);
 	tcase_add_test(tc, test_projection_final_chunk_requires_exact_bytes);
 	tcase_add_test(tc, test_chunk_read_continues_positive_prefix);
 	tcase_add_test(tc, test_chunk_read_retries_zero_then_continues);
