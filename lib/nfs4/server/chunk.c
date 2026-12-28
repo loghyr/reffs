@@ -2158,11 +2158,10 @@ uint32_t nfs4_op_chunk_error(struct compound *compound)
 	}
 
 	pthread_mutex_lock(&compound->c_inode->i_attr_mutex);
-	struct chunk_store *cs = compound->c_inode->i_chunk_store;
-
-	if (!cs) {
+	struct chunk_store *cs;
+	*status = chunk_existing_store_locked(compound, &cs);
+	if (*status != NFS4_OK) {
 		pthread_mutex_unlock(&compound->c_inode->i_attr_mutex);
-		*status = NFS4ERR_NOENT;
 		return 0;
 	}
 
@@ -2632,10 +2631,16 @@ uint32_t nfs4_op_chunk_repaired(struct compound *compound)
 
 	if (args->cpa_count > 0) {
 		if (chunk_lifecycle_check_range(args->cpa_offset,
-						args->cpa_count) != NFS4_OK ||
-		    !cs) {
+						args->cpa_count) != NFS4_OK) {
 			pthread_mutex_unlock(&compound->c_inode->i_attr_mutex);
 			*status = NFS4ERR_INVAL;
+			return 0;
+		}
+		*status = chunk_existing_store_locked(compound, &cs);
+		if (*status != NFS4_OK) {
+			if (*status == NFS4ERR_NOENT)
+				*status = NFS4ERR_INVAL;
+			pthread_mutex_unlock(&compound->c_inode->i_attr_mutex);
 			return 0;
 		}
 

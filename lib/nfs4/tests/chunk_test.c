@@ -4785,6 +4785,12 @@ START_TEST(test_chunk_error_quarantines_committed_chunk)
 		chunk_store_lookup(g_inode->i_chunk_store, 0)->cb_flags &
 			CHUNK_BLOCK_ERROR, 0);
 
+	/* A COMMITTED generation survives without the inode's cache. */
+	struct chunk_store *cold = g_inode->i_chunk_store;
+	g_inode->i_chunk_store = NULL;
+	chunk_store_destroy(cold);
+	ck_assert_ptr_null(g_inode->i_chunk_store);
+
 	cm_reset_slot(cm, 0);
 	cm_set_op(cm, 0, OP_CHUNK_ERROR);
 	{
