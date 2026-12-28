@@ -88,8 +88,12 @@ static enum chunk_receipt_case g_chunk_receipt_case;
 static nfs_opnum4 g_chunk_receipt_op;
 static bool g_chunk_write_stateid_seen;
 static bool g_chunk_read_stateid_seen;
+static bool g_chunk_finalize_stateid_seen;
+static bool g_chunk_commit_stateid_seen;
 static stateid4 g_chunk_write_stateid;
 static stateid4 g_chunk_read_stateid;
+static stateid4 g_chunk_finalize_stateid;
+static stateid4 g_chunk_commit_stateid;
 enum size_reply_case {
 	SIZE_REPLY_NONE,
 	SIZE_REPLY_GOOD,
@@ -232,6 +236,14 @@ int mds_compound_send_with_auth(struct mds_compound *mc,
 			g_chunk_read_stateid = op->nfs_argop4_u.opchunk_read
 				.cra_stateid;
 			g_chunk_read_stateid_seen = true;
+		} else if (op->argop == OP_CHUNK_FINALIZE) {
+			g_chunk_finalize_stateid = op->nfs_argop4_u
+				.opchunk_finalize.cfa_stateid;
+			g_chunk_finalize_stateid_seen = true;
+		} else if (op->argop == OP_CHUNK_COMMIT) {
+			g_chunk_commit_stateid = op->nfs_argop4_u
+				.opchunk_commit.cca_stateid;
+			g_chunk_commit_stateid_seen = true;
 		}
 	}
 	if (g_chunk_receipt_case != CHUNK_RECEIPT_NONE &&
@@ -946,8 +958,12 @@ static void dispatch_setup(void)
 	g_chunk_receipt_op = 0;
 	g_chunk_write_stateid_seen = false;
 	g_chunk_read_stateid_seen = false;
+	g_chunk_finalize_stateid_seen = false;
+	g_chunk_commit_stateid_seen = false;
 	memset(&g_chunk_write_stateid, 0, sizeof(g_chunk_write_stateid));
 	memset(&g_chunk_read_stateid, 0, sizeof(g_chunk_read_stateid));
+	memset(&g_chunk_finalize_stateid, 0, sizeof(g_chunk_finalize_stateid));
+	memset(&g_chunk_commit_stateid, 0, sizeof(g_chunk_commit_stateid));
 	g_cleanup_reply_case = CLEANUP_REPLY_NONE;
 	g_cleanup_op = 0;
 	g_mirror_read_case = MIRROR_READ_NONE;
@@ -1449,9 +1465,9 @@ START_TEST(test_chunk_mutations_refuse_unassigned_layout_client_id)
 				0, 8, payload, sizeof(payload), 1, 10, cid,
 				CHECKSUM_ALG_CRC32, &token), -EINVAL);
 		ck_assert_int_eq(ds_chunk_finalize(g_ds_sess[0], &fh, 1,
-				0, 1, 1, cid, 10), -EINVAL);
+				0, 1, 1, cid, 10, &token), -EINVAL);
 		ck_assert_int_eq(ds_chunk_commit(g_ds_sess[0], &fh, 1,
-				0, 1, 1, cid, 10, verifier), -EINVAL);
+				0, 1, 1, cid, 10, &token, verifier), -EINVAL);
 	}
 	ck_assert_uint_eq(g_rpc_send_calls, 0);
 }
@@ -1799,6 +1815,7 @@ static int call_chunk_receipt_op(nfs_opnum4 op)
 	stateid4 token = { 0 };
 	int ret;
 
+	token.seqid = 0x1234;
 	token.other[0] = 0x56;
 	memset(data, 0xA5, sizeof(data));
 	memset(verifier, 0xA5, sizeof(verifier));
@@ -1821,11 +1838,11 @@ static int call_chunk_receipt_op(nfs_opnum4 op)
 		break;
 	case OP_CHUNK_FINALIZE:
 		ret = ds_chunk_finalize(g_ds_sess[0], &fh, 1, 0, 1,
-			1, 1, 0);
+			1, 1, 0, &token);
 		break;
 	case OP_CHUNK_COMMIT:
 		ret = ds_chunk_commit(g_ds_sess[0], &fh, 1, 0, 1,
-			1, 1, 0, verifier);
+			1, 1, 0, &token, verifier);
 		if (ret)
 			for (size_t i = 0; i < sizeof(verifier); i++)
 				ck_assert_uint_eq(verifier[i], 0xA5);
@@ -1865,12 +1882,39 @@ START_TEST(test_chunk_receipt_exact_three_op_shape)
 		}
 	}
 	for (size_t i = 3; i < sizeof(ops) / sizeof(ops[0]); i++) {
+		stateid4 expected = { 0 };
+
+		expected.seqid = 0x1234;
+		expected.other[0] = 0x56;
 		g_chunk_receipt_op = ops[i];
 		g_chunk_receipt_case = CHUNK_RECEIPT_GOOD;
 		g_rpc_send_calls = 0;
 		ck_assert_int_eq(call_chunk_receipt_op(ops[i]), 0);
 		ck_assert_int_eq(g_rpc_send_calls, 1);
+		if (ops[i] == OP_CHUNK_FINALIZE) {
+			ck_assert(g_chunk_finalize_stateid_seen);
+			ck_assert_int_eq(memcmp(&g_chunk_finalize_stateid,
+						&expected, sizeof(expected)), 0);
+		} else {
+			ck_assert(g_chunk_commit_stateid_seen);
+			ck_assert_int_eq(memcmp(&g_chunk_commit_stateid,
+						&expected, sizeof(expected)), 0);
+		}
 	}
+}
+END_TEST
+
+START_TEST(test_chunk_lifecycle_refuses_missing_data_stateid)
+{
+	uint8_t fh = 0x57;
+	uint8_t verifier[8] = { 0 };
+
+	g_rpc_send_calls = 0;
+	ck_assert_int_eq(ds_chunk_finalize(g_ds_sess[0], &fh, 1, 0,
+			1, 1, 1, 0, NULL), -EINVAL);
+	ck_assert_int_eq(ds_chunk_commit(g_ds_sess[0], &fh, 1, 0,
+			1, 1, 1, 0, NULL, verifier), -EINVAL);
+	ck_assert_int_eq(g_rpc_send_calls, 0);
 }
 END_TEST
 
@@ -2958,6 +3002,7 @@ static Suite *ec_pipeline_dispatch_suite(void)
 	tcase_add_test(tc, test_rpc_read_publishes_only_validated_reply);
 	tcase_add_test(tc, test_rpc_read_full_hole_short_projection);
 	tcase_add_test(tc, test_chunk_receipt_exact_three_op_shape);
+	tcase_add_test(tc, test_chunk_lifecycle_refuses_missing_data_stateid);
 	tcase_add_test(tc, test_projection_final_chunk_requires_exact_bytes);
 	tcase_add_test(tc, test_chunk_read_continues_positive_prefix);
 	tcase_add_test(tc, test_chunk_read_retries_zero_then_continues);
