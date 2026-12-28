@@ -983,6 +983,11 @@ int plain_write(struct mds_session *ms, const char *path, const uint8_t *data,
 	struct ec_layout layout;
 	int ret;
 
+	/* This legacy helper uses NFSv3 DS RPCs and only mirror zero.  FFv2
+	 * advertises v4.2 and may supply multiple PASSTHROUGH mirrors. */
+	if (layout_type == LAYOUT4_FLEX_FILES_V2)
+		return -EOPNOTSUPP;
+
 	ret = mds_file_open(ms, path, &mf, NULL);
 	if (ret)
 		return ret;
@@ -1052,6 +1057,9 @@ int plain_read(struct mds_session *ms, const char *path, uint8_t *buf,
 	struct mds_file mf;
 	struct ec_layout layout;
 	int ret;
+
+	if (layout_type == LAYOUT4_FLEX_FILES_V2)
+		return -EOPNOTSUPP;
 
 	ret = mds_file_open(ms, path, &mf, NULL);
 	if (ret)

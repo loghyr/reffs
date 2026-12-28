@@ -1188,6 +1188,23 @@ START_TEST(test_v2_passthrough_ec_gate)
 }
 END_TEST
 
+START_TEST(test_v2_plain_helpers_refuse_legacy_ds_transport)
+{
+	uint8_t byte = 0x5A;
+	size_t out_len = 17;
+
+	/* NULL session/path make an accidental MDS or DS dispatch fail this
+	 * test; the FFv2 refusal must precede either operation. */
+	ck_assert_int_eq(plain_write(NULL, NULL, &byte, 1,
+				     LAYOUT4_FLEX_FILES_V2), -EOPNOTSUPP);
+	ck_assert_int_eq(plain_read(NULL, NULL, &byte, 1, &out_len,
+				    LAYOUT4_FLEX_FILES_V2), -EOPNOTSUPP);
+	ck_assert_uint_eq(out_len, 17);
+	ck_assert_uint_eq(byte, 0x5A);
+	ck_assert_int_eq(g_rpc_send_calls, 0);
+}
+END_TEST
+
 START_TEST(test_v2_replicated_mirror_geometry)
 {
 	struct ec_layout layout = {
@@ -1607,6 +1624,7 @@ static Suite *ec_pipeline_dispatch_suite(void)
 	tcase_add_test(tc, test_v1_tight_io_keeps_common_stateid);
 	tcase_add_test(tc, test_dispatch_remote_mirror_skips_stub);
 	tcase_add_test(tc, test_v2_passthrough_ec_gate);
+	tcase_add_test(tc, test_v2_plain_helpers_refuse_legacy_ds_transport);
 	tcase_add_test(tc, test_v2_replicated_mirror_geometry);
 	tcase_add_test(tc, test_dispatch_two_mirrors_partial_shortcircuit);
 	tcase_add_test(tc, test_dispatch_null_pls_skips_stub);
