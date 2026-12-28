@@ -3058,19 +3058,27 @@ START_TEST(test_chunk_read_partial_shard_is_not_published)
 {
 	struct ec_context ctx = build_ctx(false, false);
 	uint8_t shard[24];
+	chunk_owner4 owners[2];
+	chunk_guard4 guards[2];
 	uint32_t nread = 99;
 
 	memset(shard, 0xa5, sizeof(shard));
+	memset(owners, 0xa5, sizeof(owners));
+	memset(guards, 0xa5, sizeof(guards));
 	g_mirrors[1].em_checksum_algorithm = CHECKSUM_ALG_CRC32;
 	g_mock_read_status = NFS4_OK;
 	g_read_reply_case = READ_REPLY_PREFIX_THEN_ZERO_ALWAYS;
 	ck_assert_int_eq(ec_chunk_read(&ctx, 1, TEST_BLOCK_OFFSET, 2,
 					shard, 16, sizeof(shard), &nread,
-					NULL, NULL), -EAGAIN);
+					owners, guards), -EAGAIN);
 	ck_assert_uint_eq(nread, 0);
 	ck_assert_uint_eq(g_read_calls, 6);
 	for (size_t i = 0; i < sizeof(shard); i++)
-		ck_assert_uint_eq(shard[i], i < 16 ? 0x31 : 0xa5);
+		ck_assert_uint_eq(shard[i], 0xa5);
+	for (size_t i = 0; i < sizeof(owners); i++)
+		ck_assert_uint_eq(((uint8_t *)owners)[i], 0xa5);
+	for (size_t i = 0; i < sizeof(guards); i++)
+		ck_assert_uint_eq(((uint8_t *)guards)[i], 0xa5);
 	for (size_t i = 1; i < g_read_calls; i++) {
 		ck_assert(g_read_requests[i].offset == TEST_BLOCK_OFFSET + 1);
 		ck_assert_uint_eq(g_read_requests[i].count, 1);
