@@ -839,15 +839,19 @@ static uint32_t ec_wire_encoding(enum ec_encoding_type encoding_type)
 	}
 }
 
-static int ec_layout_validate_request(const struct ec_layout *layout, int k,
-				      int m,
-				      enum ec_encoding_type encoding_type)
+int ec_layout_validate_request(const struct ec_layout *layout, int k,
+			       int m,
+			       enum ec_encoding_type encoding_type)
 {
 	if (k < 0 || m < 0 || k > INT_MAX - m)
 		return -EINVAL;
 	if (layout->el_layout_type != LAYOUT4_FLEX_FILES_V2)
 		return layout->el_nmirrors >= (uint32_t)(k + m) ? 0 : -EINVAL;
 	uint32_t wire_type = ec_wire_encoding(encoding_type);
+
+	/* FFv2 PASSTHROUGH uses ordinary NFS I/O, never CHUNK RPCs. */
+	if (wire_type == FFV2_ENCODING_PASSTHROUGH)
+		return -EOPNOTSUPP;
 
 	if (wire_type == 0 || layout->el_coding_type != wire_type ||
 	    layout->el_k != (uint32_t)k || layout->el_m != (uint32_t)m ||
@@ -1272,10 +1276,10 @@ int ec_write_encoding_with_file(struct mds_session *ms, struct mds_file *mf,
 	ec_log("ec_write: LAYOUTGET ok: %u mirrors, type=%u\n",
 	       ctx.ctx_layout.el_nmirrors, ctx.ctx_layout.el_layout_type);
 
-	if (ec_layout_validate_request(&ctx.ctx_layout, k, m,
-				       encoding_type)) {
+	ret = ec_layout_validate_request(&ctx.ctx_layout, k, m,
+					 encoding_type);
+	if (ret) {
 		ec_log("ec_write: layout encoding/geometry mismatch\n");
-		ret = -EINVAL;
 		goto out_layout;
 	}
 
@@ -1752,10 +1756,10 @@ int ec_write_stripe_with_file(struct mds_session *ms, struct mds_file *mf,
 			goto out_encoding;
 		}
 
-		if (ec_layout_validate_request(&ctx.ctx_layout, k, m,
-					       encoding_type)) {
+		ret = ec_layout_validate_request(&ctx.ctx_layout, k, m,
+						 encoding_type);
+		if (ret) {
 			ec_log("ec_write_stripe: layout encoding/geometry mismatch\n");
-			ret = -EINVAL;
 			goto out_layout;
 		}
 
@@ -2107,10 +2111,10 @@ int ec_read_stripe_with_file(struct mds_session *ms, struct mds_file *mf,
 			goto out_encoding;
 		}
 
-		if (ec_layout_validate_request(&ctx.ctx_layout, k, m,
-					       encoding_type)) {
+		ret = ec_layout_validate_request(&ctx.ctx_layout, k, m,
+						 encoding_type);
+		if (ret) {
 			ec_log("ec_read_stripe: layout encoding/geometry mismatch\n");
-			ret = -EINVAL;
 			goto out_layout;
 		}
 
@@ -2428,9 +2432,9 @@ int ec_read_encoding_with_file(struct mds_session *ms, struct mds_file *mf,
 	if (ret)
 		goto out_encoding;
 
-	if (ec_layout_validate_request(&ctx.ctx_layout, k, m,
-				       encoding_type)) {
-		ret = -EINVAL;
+	ret = ec_layout_validate_request(&ctx.ctx_layout, k, m,
+					 encoding_type);
+	if (ret) {
 		goto out_layout;
 	}
 
@@ -2771,10 +2775,10 @@ int ec_write_encoding_range(struct mds_session *ms, const char *path,
 		goto out_encoding;
 	}
 
-	if (ec_layout_validate_request(&ctx.ctx_layout, k, m,
-				       encoding_type)) {
+	ret = ec_layout_validate_request(&ctx.ctx_layout, k, m,
+					 encoding_type);
+	if (ret) {
 		ec_log("ec_write_range: layout encoding/geometry mismatch\n");
-		ret = -EINVAL;
 		goto out_layout;
 	}
 
@@ -3029,10 +3033,10 @@ int ec_read_encoding_range(struct mds_session *ms, const char *path,
 		goto out_encoding;
 	}
 
-	if (ec_layout_validate_request(&ctx.ctx_layout, k, m,
-				       encoding_type)) {
+	ret = ec_layout_validate_request(&ctx.ctx_layout, k, m,
+					 encoding_type);
+	if (ret) {
 		ec_log("ec_read_range: layout encoding/geometry mismatch\n");
-		ret = -EINVAL;
 		goto out_layout;
 	}
 
@@ -3174,9 +3178,9 @@ int ec_repair_encoding(struct mds_session *ms, const char *path, int k, int m,
 	if (ret)
 		goto rc_encoding;
 
-	if (ec_layout_validate_request(&ctx.ctx_layout, k, m,
-				       encoding_type)) {
-		ret = -EINVAL;
+	ret = ec_layout_validate_request(&ctx.ctx_layout, k, m,
+					 encoding_type);
+	if (ret) {
 		goto rc_layout;
 	}
 

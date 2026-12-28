@@ -163,4 +163,8 @@ int ec_chunk_read(struct ec_context *ctx, int mirror_idx, uint64_t block_offset,
 int ec_repair_data_stateid(const struct ec_context *ctx, int mirror_idx,
 			   const stateid4 **out);
 
+/* The EC CHUNK path refuses FFv2 PASSTHROUGH before DS dispatch. */
+int ec_layout_validate_request(const struct ec_layout *layout, int k, int m,
+			       enum ec_encoding_type encoding_type);
+
 #endif /* EC_PIPELINE_INTERNAL_H */
