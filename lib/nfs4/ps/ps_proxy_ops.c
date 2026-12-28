@@ -3327,7 +3327,16 @@ int ps_proxy_forward_getdeviceinfo(struct mds_session *ms,
 		ret = -EREMOTEIO;
 		goto out;
 	}
-	ret = nfs4_to_errno(res->nfs_resop4_u.opgetdeviceinfo.gdir_status);
+	GETDEVICEINFO4res *gdi = &res->nfs_resop4_u.opgetdeviceinfo;
+
+	if (gdi->gdir_status == NFS4ERR_TOOSMALL) {
+		reply->upstream_toosmall = true;
+		reply->upstream_mincount =
+			gdi->GETDEVICEINFO4res_u.gdir_mincount;
+		ret = 0;
+		goto out;
+	}
+	ret = nfs4_to_errno(gdi->gdir_status);
 	if (ret)
 		goto out;
 

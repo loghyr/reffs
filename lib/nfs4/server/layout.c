@@ -865,6 +865,45 @@ nfsstat4 nfs4_getdeviceinfo_limit(GETDEVICEINFO4resok *resok,
 	return NFS4ERR_TOOSMALL;
 }
 
+/* Finish a proxied reply under this listener's own client reply budget. */
+void nfs4_getdeviceinfo_proxy_result(
+	GETDEVICEINFO4res *res, struct ps_proxy_getdeviceinfo_reply *reply,
+	count4 maxcount)
+{
+	GETDEVICEINFO4resok *resok =
+		&res->GETDEVICEINFO4res_u.gdir_resok4;
+	count4 mincount = 0;
+
+	if (reply->upstream_toosmall) {
+		res->gdir_status = NFS4ERR_TOOSMALL;
+		res->GETDEVICEINFO4res_u.gdir_mincount =
+			reply->upstream_mincount;
+		return;
+	}
+	if (reply->da_addr_body_len && !reply->da_addr_body) {
+		res->gdir_status = NFS4ERR_SERVERFAULT;
+		return;
+	}
+	resok->gdir_device_addr.da_layout_type = reply->da_layout_type;
+	resok->gdir_device_addr.da_addr_body.da_addr_body_len =
+		reply->da_addr_body_len;
+	resok->gdir_device_addr.da_addr_body.da_addr_body_val =
+		(char *)reply->da_addr_body;
+	reply->da_addr_body = NULL;
+	reply->da_addr_body_len = 0;
+	resok->gdir_notification.bitmap4_len = 0;
+	resok->gdir_notification.bitmap4_val = NULL;
+	res->gdir_status =
+		nfs4_getdeviceinfo_limit(resok, maxcount, &mincount);
+	if (res->gdir_status != NFS4_OK) {
+		free(resok->gdir_device_addr.da_addr_body.da_addr_body_val);
+		resok->gdir_device_addr.da_addr_body.da_addr_body_val = NULL;
+		resok->gdir_device_addr.da_addr_body.da_addr_body_len = 0;
+		if (res->gdir_status == NFS4ERR_TOOSMALL)
+			res->GETDEVICEINFO4res_u.gdir_mincount = mincount;
+	}
+}
+
 uint32_t nfs4_op_getdeviceinfo(struct compound *compound)
 {
 	GETDEVICEINFO4args *args = NFS4_OP_ARG_SETUP(compound, opgetdeviceinfo);
@@ -913,17 +952,8 @@ uint32_t nfs4_op_getdeviceinfo(struct compound *compound)
 				ps_proxy_getdeviceinfo_reply_free(&gdireply);
 				return 0;
 			}
-			resok->gdir_device_addr.da_layout_type =
-				gdireply.da_layout_type;
-			resok->gdir_device_addr.da_addr_body.da_addr_body_len =
-				gdireply.da_addr_body_len;
-			resok->gdir_device_addr.da_addr_body.da_addr_body_val =
-				(char *)gdireply.da_addr_body;
-			gdireply.da_addr_body = NULL;
-			gdireply.da_addr_body_len = 0;
-			resok->gdir_notification.bitmap4_len = 0;
-			resok->gdir_notification.bitmap4_val = NULL;
-			*status = NFS4_OK;
+			nfs4_getdeviceinfo_proxy_result(
+				res, &gdireply, args->gdia_maxcount);
 			ps_proxy_getdeviceinfo_reply_free(&gdireply);
 			return 0;
 		}

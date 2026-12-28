@@ -1118,6 +1118,8 @@ struct ps_proxy_getdeviceinfo_reply {
 	uint8_t *da_addr_body; /* heap, addr body bytes */
 	uint32_t da_addr_body_len;
 	uint32_t notification_mask; /* bitmap4: notification bits */
+	bool upstream_toosmall;
+	uint32_t upstream_mincount;
 };
 
 int ps_proxy_forward_getdeviceinfo(struct mds_session *ms,
