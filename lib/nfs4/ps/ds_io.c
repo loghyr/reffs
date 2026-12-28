@@ -209,37 +209,55 @@ int ds_read(struct ds_conn *dc, const uint8_t *fh, uint32_t fh_len,
 	READ3res res;
 	struct timeval tv = { .tv_sec = DS_RPC_TIMEOUT_SEC, .tv_usec = 0 };
 	enum clnt_stat rpc_stat;
+	uint32_t total = 0;
 
-	memset(&args, 0, sizeof(args));
-	memset(&res, 0, sizeof(res));
+	if (!nread || (len && !data))
+		return -EINVAL;
+	*nread = 0;
+	if (!len)
+		return 0;
 
-	args.file = make_fh3(fh, fh_len);
-	args.offset = offset;
-	args.count = len;
+	while (total < len) {
+		READ3resok *ok;
+		uint32_t want = len - total;
+		uint32_t got;
+		bool eof;
 
-	rpc_stat = clnt_call(dc->dc_clnt, NFSPROC3_READ,
-			     (xdrproc_t)xdr_READ3args, (caddr_t)&args,
-			     (xdrproc_t)xdr_READ3res, (caddr_t)&res, tv);
-
-	if (rpc_stat != RPC_SUCCESS) {
+		if (offset > UINT64_MAX - total)
+			return -EOVERFLOW;
+		memset(&args, 0, sizeof(args));
+		memset(&res, 0, sizeof(res));
+		args.file = make_fh3(fh, fh_len);
+		args.offset = offset + total;
+		args.count = want;
+		rpc_stat = clnt_call(dc->dc_clnt, NFSPROC3_READ,
+				     (xdrproc_t)xdr_READ3args, (caddr_t)&args,
+				     (xdrproc_t)xdr_READ3res, (caddr_t)&res, tv);
+		if (rpc_stat != RPC_SUCCESS) {
+			xdr_free((xdrproc_t)xdr_READ3res, (caddr_t)&res);
+			return -EIO;
+		}
+		if (res.status != NFS3_OK) {
+			xdr_free((xdrproc_t)xdr_READ3res, (caddr_t)&res);
+			return -EIO;
+		}
+		ok = &res.READ3res_u.resok;
+		got = ok->count;
+		eof = ok->eof;
+		if (got != ok->data.data_len || got > want ||
+		    (got && !ok->data.data_val)) {
+			xdr_free((xdrproc_t)xdr_READ3res, (caddr_t)&res);
+			return -EIO;
+		}
+		if (got)
+			memcpy(data + total, ok->data.data_val, got);
+		total += got;
 		xdr_free((xdrproc_t)xdr_READ3res, (caddr_t)&res);
-		return -EIO;
+		if (eof)
+			break;
+		if (!got)
+			return -EIO;
 	}
-
-	if (res.status != NFS3_OK) {
-		xdr_free((xdrproc_t)xdr_READ3res, (caddr_t)&res);
-		return -EIO;
-	}
-
-	READ3resok *resok = &res.READ3res_u.resok;
-	uint32_t got = resok->data.data_len;
-
-	if (got > len)
-		got = len;
-	if (got > 0)
-		memcpy(data, resok->data.data_val, got);
-	*nread = got;
-
-	xdr_free((xdrproc_t)xdr_READ3res, (caddr_t)&res);
+	*nread = total;
 	return 0;
 }
