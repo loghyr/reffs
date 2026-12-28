@@ -760,7 +760,8 @@ int ds_v42_plain_write_once(struct mds_session *ds, const uint8_t *fh,
 int ds_v42_plain_read_once(struct mds_session *ds, const uint8_t *fh,
 			   uint32_t fh_len, const stateid4 *stateid,
 			   uint64_t offset, uint8_t *data, uint32_t len,
-			   uint32_t *nread, bool *eof);
+			   uint32_t *nread, bool *eof,
+			   const struct authunix_parms *creds);
 
 /*
  * ds_chunk_write -- CHUNK_WRITE to a data server.

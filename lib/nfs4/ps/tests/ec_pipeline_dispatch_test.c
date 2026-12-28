@@ -115,6 +115,24 @@ static int g_plain_prior_error;
 static struct mds_session *g_plain_mirror_sessions[2];
 static int g_plain_mirror_write_calls;
 static int g_plain_layout_error_calls;
+enum mirror_read_case {
+	MIRROR_READ_NONE,
+	MIRROR_READ_SHORT,
+	MIRROR_READ_EOF,
+	MIRROR_READ_EARLY_EOF,
+	MIRROR_READ_RPC_FAIL,
+	MIRROR_READ_ZERO,
+	MIRROR_READ_CHANGE,
+	MIRROR_READ_ALL_EARLY,
+	MIRROR_READ_CHUNK_BOUNDARY,
+};
+static enum mirror_read_case g_mirror_read_case;
+static int g_mirror_read_calls;
+static int g_read_layout_error_calls;
+static uint64_t g_size_change_value = 0x0102030405060708ULL;
+static uint64_t g_size_size_value = 0x123456789abcdef0ULL;
+static int g_size_calls;
+static bool g_size_change_after_first;
 static int g_mock_read_status = -1;
 static bool g_mock_read_hole_payload_id;
 static int g_mock_read_bad_checksum_index = -1;
@@ -158,6 +176,18 @@ int mds_compound_send_with_auth(struct mds_compound *mc,
 				const struct authunix_parms *creds)
 {
 	g_rpc_send_calls++;
+	if (g_mirror_read_case != MIRROR_READ_NONE &&
+	    mc->mc_args.argarray.argarray_len == 3 &&
+	    mc->mc_args.argarray.argarray_val[2].argop == OP_LAYOUTERROR) {
+		LAYOUTERROR4args *args = &mc->mc_args.argarray.argarray_val[2]
+			.nfs_argop4_u.oplayouterror;
+
+		ck_assert_uint_eq(args->lea_errors.lea_errors_len, 1);
+		ck_assert_int_eq(args->lea_errors.lea_errors_val[0]
+			.de_opnum, OP_READ);
+		g_read_layout_error_calls++;
+		return 0;
+	}
 	if (g_plain_reply_case == PLAIN_WRITE_MIRRORS_FAIL_SECOND &&
 	    mc->mc_args.argarray.argarray_len == 3 &&
 	    mc->mc_args.argarray.argarray_val[2].argop == OP_LAYOUTERROR) {
@@ -174,17 +204,25 @@ int mds_compound_send_with_auth(struct mds_compound *mc,
 		g_plain_layout_error_calls++;
 		return 0;
 	}
-	if (g_size_reply_case != SIZE_REPLY_NONE) {
+	if (g_size_reply_case != SIZE_REPLY_NONE &&
+	    mc->mc_args.argarray.argarray_len == 3 &&
+	    mc->mc_args.argarray.argarray_val[2].argop == OP_GETATTR) {
 		nfs_argop4 *request;
 		nfs_resop4 *reply;
 		GETATTR4resok *ok;
 		bool change = g_size_reply_case >= SIZE_REPLY_CHANGE_GOOD;
-		uint32_t words[4] = { htonl(0x01020304),
-				      htonl(0x05060708),
-				      htonl(0x12345678),
-				      htonl(0x9abcdef0) };
+		uint64_t change_value = g_size_change_value +
+			(g_size_change_after_first && g_size_calls > 0);
+		uint32_t words[4] = {
+			htonl((uint32_t)(change_value >> 32)),
+			htonl((uint32_t)change_value),
+			htonl((uint32_t)(g_size_size_value >> 32)),
+			htonl((uint32_t)g_size_size_value),
+		};
 		uint32_t mask = (1U << FATTR4_SIZE) |
 			(change ? 1U << FATTR4_CHANGE : 0);
+
+		g_size_calls++;
 
 		ck_assert_uint_eq(mc->mc_args.argarray.argarray_len, 3);
 		ck_assert_int_eq(mc->mc_args.argarray.argarray_val[1].argop,
@@ -244,6 +282,73 @@ int mds_compound_send_with_auth(struct mds_compound *mc,
 		ck_assert_ptr_nonnull(ok->obj_attributes.attr_vals.attrlist4_val);
 		memcpy(ok->obj_attributes.attr_vals.attrlist4_val,
 		       change ? words : words + 2, change ? 16 : 8);
+		return 0;
+	}
+	if (g_mirror_read_case != MIRROR_READ_NONE &&
+	    mc->mc_args.argarray.argarray_len == 3 &&
+	    mc->mc_args.argarray.argarray_val[2].argop == OP_READ) {
+		int idx = ms == g_plain_mirror_sessions[0] ? 0 : 1;
+		READ4args *args = &mc->mc_args.argarray.argarray_val[2]
+			.nfs_argop4_u.opread;
+		uint32_t got = 4;
+		bool eof = false;
+		READ4resok *ok;
+
+		ck_assert_ptr_eq(ms, g_plain_mirror_sessions[idx]);
+		ck_assert_int_eq(mc->mc_args.argarray.argarray_val[1]
+			.nfs_argop4_u.opputfh.object.nfs_fh4_val[0],
+			0x50 + idx);
+		ck_assert_uint_eq(args->stateid.seqid, idx ? 0 : 0x1234);
+		if (idx) {
+			ck_assert_ptr_nonnull(creds);
+			ck_assert_uint_eq(creds->aup_uid, 1025);
+			ck_assert_uint_eq(creds->aup_gid, 1025);
+		} else {
+			ck_assert_ptr_null(creds);
+		}
+		ck_assert(args->offset ==
+			(g_mirror_read_case == MIRROR_READ_SHORT &&
+			 g_mirror_read_calls == 1 ? 2 :
+			 g_mirror_read_case == MIRROR_READ_CHUNK_BOUNDARY &&
+			 g_mirror_read_calls == 1 ? 4096 : 0));
+		ck_assert_uint_eq(args->count,
+			g_mirror_read_case == MIRROR_READ_SHORT &&
+			g_mirror_read_calls == 1 ? 2 :
+			g_mirror_read_case == MIRROR_READ_CHUNK_BOUNDARY &&
+			g_mirror_read_calls == 0 ? 4096 : 4);
+		g_mirror_read_calls++;
+		if (g_mirror_read_case == MIRROR_READ_RPC_FAIL && !idx)
+			return -EIO;
+		if (g_mirror_read_case == MIRROR_READ_SHORT)
+			got = 2;
+		if (g_mirror_read_case == MIRROR_READ_CHUNK_BOUNDARY &&
+		    g_mirror_read_calls == 1)
+			got = 4096;
+		if (g_mirror_read_case == MIRROR_READ_ZERO && !idx)
+			got = 0;
+		if (g_mirror_read_case == MIRROR_READ_EOF ||
+		    g_mirror_read_case == MIRROR_READ_CHANGE ||
+		    g_mirror_read_case == MIRROR_READ_ALL_EARLY ||
+		    (g_mirror_read_case == MIRROR_READ_EARLY_EOF && !idx)) {
+			got = 2;
+			eof = true;
+		}
+		mc->mc_res.resarray.resarray_len = 3;
+		mc->mc_res.resarray.resarray_val =
+			calloc(3, sizeof(nfs_resop4));
+		ck_assert_ptr_nonnull(mc->mc_res.resarray.resarray_val);
+		mc->mc_res.resarray.resarray_val[0].resop = OP_SEQUENCE;
+		mc->mc_res.resarray.resarray_val[1].resop = OP_PUTFH;
+		mc->mc_res.resarray.resarray_val[2].resop = OP_READ;
+		ok = &mc->mc_res.resarray.resarray_val[2]
+			.nfs_resop4_u.opread.READ4res_u.resok4;
+		ok->data.data_len = got;
+		if (got) {
+			ok->data.data_val = calloc(got, 1);
+			ck_assert_ptr_nonnull(ok->data.data_val);
+			memset(ok->data.data_val, 0x41 + idx, got);
+		}
+		ok->eof = eof;
 		return 0;
 	}
 	if (g_plain_reply_case != PLAIN_REPLY_NONE) {
@@ -674,6 +779,13 @@ static void dispatch_setup(void)
 	g_plain_mirror_sessions[1] = g_ds_sess[1];
 	g_plain_mirror_write_calls = 0;
 	g_plain_layout_error_calls = 0;
+	g_mirror_read_case = MIRROR_READ_NONE;
+	g_mirror_read_calls = 0;
+	g_read_layout_error_calls = 0;
+	g_size_change_value = 0x0102030405060708ULL;
+	g_size_size_value = 0x123456789abcdef0ULL;
+	g_size_calls = 0;
+	g_size_change_after_first = false;
 
 	g_mirrors[0].em_fh_len = 1;
 	g_mirrors[0].em_fh[0] = MIRROR0_FH_BYTE;
@@ -1561,6 +1673,121 @@ START_TEST(test_v2_plain_write_preflights_every_destination)
 }
 END_TEST
 
+static char g_plain_mds_fh = 0x5A;
+
+static struct ec_context plain_mirror_read_ctx(void)
+{
+	struct ec_context ctx = plain_mirror_write_ctx();
+
+	ctx.ctx_ms = g_ds_sess[0];
+	ctx.ctx_file.mf_fh.nfs_fh4_val = &g_plain_mds_fh;
+	ctx.ctx_file.mf_fh.nfs_fh4_len = 1;
+	return ctx;
+}
+
+START_TEST(test_v2_plain_read_continuation_and_failover)
+{
+	static const struct {
+		enum mirror_read_case mode;
+		uint64_t size;
+		bool change_after_first;
+		int result;
+		int read_calls;
+		int size_calls;
+		int reports;
+		size_t out_len;
+		int source;
+	} cases[] = {
+		{ MIRROR_READ_SHORT, 4, false, 0, 2, 1, 0, 4, 0 },
+		{ MIRROR_READ_EOF, 2, false, 0, 1, 2, 0, 2, 0 },
+		{ MIRROR_READ_EARLY_EOF, 4, false, 0, 2, 2, 1, 4, 1 },
+		{ MIRROR_READ_RPC_FAIL, 4, false, 0, 2, 1, 1, 4, 1 },
+		{ MIRROR_READ_ZERO, 4, false, 0, 4, 1, 1, 4, 1 },
+		{ MIRROR_READ_CHANGE, 2, true, 0, 2, 3, 0, 2, 1 },
+		{ MIRROR_READ_ALL_EARLY, 4, false, -EIO, 2, 3, 2, 99, -1 },
+	};
+	struct ec_context ctx = plain_mirror_read_ctx();
+
+	for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+		uint8_t data[4] = { 0xA5, 0xA5, 0xA5, 0xA5 };
+		size_t out_len = 99;
+
+		g_size_reply_case = SIZE_REPLY_CHANGE_GOOD;
+		g_mirror_read_case = cases[i].mode;
+		g_size_size_value = cases[i].size;
+		g_size_change_after_first = cases[i].change_after_first;
+		g_size_calls = 0;
+		g_mirror_read_calls = 0;
+		g_read_layout_error_calls = 0;
+		g_rpc_send_calls = 0;
+		ck_assert_int_eq(ec_v2_plain_read_mirrors(&ctx, data,
+						      sizeof(data), &out_len),
+				 cases[i].result);
+		ck_assert_int_eq(g_mirror_read_calls, cases[i].read_calls);
+		ck_assert_int_eq(g_size_calls, cases[i].size_calls);
+		ck_assert_int_eq(g_read_layout_error_calls, cases[i].reports);
+		ck_assert_int_eq(g_rpc_send_calls, cases[i].read_calls +
+			cases[i].size_calls + cases[i].reports);
+		ck_assert_uint_eq(out_len, cases[i].out_len);
+		if (cases[i].result == 0) {
+			for (size_t j = 0; j < out_len; j++)
+				ck_assert_uint_eq(data[j], 0x41 +
+					cases[i].source);
+		}
+	}
+}
+END_TEST
+
+START_TEST(test_v2_plain_read_preflight_and_size_error)
+{
+	struct ec_context ctx = plain_mirror_read_ctx();
+	uint8_t data[4] = { 0xA5, 0xA5, 0xA5, 0xA5 };
+	size_t out_len = 99;
+
+	g_mirror_read_case = MIRROR_READ_RPC_FAIL;
+	g_mirrors[0].em_flags = FFV2_DS_FLAGS_UNAVAILABLE;
+	g_mirrors[1].em_flags = FFV2_DS_FLAGS_UNAVAILABLE;
+	ck_assert_int_eq(ec_v2_plain_read_mirrors(&ctx, data,
+						sizeof(data), &out_len), -ENODATA);
+	ck_assert_int_eq(g_rpc_send_calls, 0);
+	g_mirrors[1].em_flags = FFV2_DS_FLAGS_ACTIVE;
+	g_mirrors[1].em_synthetic_ids_valid = false;
+	ck_assert_int_eq(ec_v2_plain_read_mirrors(&ctx, data,
+						sizeof(data), &out_len), -EACCES);
+	ck_assert_int_eq(g_rpc_send_calls, 0);
+	g_mirrors[1].em_synthetic_ids_valid = true;
+	g_size_reply_case = SIZE_REPLY_CHANGE_RPC_ERROR;
+	ck_assert_int_eq(ec_v2_plain_read_mirrors(&ctx, data,
+						sizeof(data), &out_len), -EIO);
+	ck_assert_int_eq(g_mirror_read_calls, 0);
+	ck_assert_uint_eq(out_len, 99);
+	for (size_t j = 0; j < sizeof(data); j++)
+		ck_assert_uint_eq(data[j], 0xA5);
+}
+END_TEST
+
+START_TEST(test_v2_plain_read_crosses_rpc_chunk_boundary)
+{
+	struct ec_context ctx = plain_mirror_read_ctx();
+	uint8_t data[4100] = { 0 };
+	size_t out_len = 99;
+
+	g_size_reply_case = SIZE_REPLY_CHANGE_GOOD;
+	g_size_size_value = sizeof(data);
+	g_mirror_read_case = MIRROR_READ_CHUNK_BOUNDARY;
+	ck_assert_int_eq(ec_v2_plain_read_mirrors(&ctx, data,
+						sizeof(data), &out_len), 0);
+	ck_assert_uint_eq(out_len, sizeof(data));
+	ck_assert_int_eq(g_mirror_read_calls, 2);
+	ck_assert_int_eq(g_size_calls, 1);
+	ck_assert_int_eq(g_read_layout_error_calls, 0);
+	ck_assert_uint_eq(data[0], 0x41);
+	ck_assert_uint_eq(data[4095], 0x41);
+	ck_assert_uint_eq(data[4096], 0x41);
+	ck_assert_uint_eq(data[4099], 0x41);
+}
+END_TEST
+
 START_TEST(test_v42_plain_write_receipt)
 {
 	static const struct {
@@ -1624,7 +1851,7 @@ START_TEST(test_v42_plain_read_receipt)
 		g_rpc_send_calls = 0;
 		ck_assert_int_eq(ds_v42_plain_read_once(
 			g_ds_sess[0], &fh, 1, &stid, 17,
-			data, sizeof(data), &got, &eof), cases[i].result);
+			data, sizeof(data), &got, &eof, NULL), cases[i].result);
 		ck_assert_int_eq(g_rpc_send_calls, 1);
 		ck_assert_uint_eq(got, cases[i].got);
 		ck_assert_int_eq(eof, cases[i].eof);
@@ -1642,7 +1869,7 @@ START_TEST(test_v42_plain_read_receipt)
 		g_plain_prior_error = 2; /* malformed prior PUTFH status */
 		g_rpc_send_calls = 0;
 		ck_assert_int_eq(ds_v42_plain_read_once(g_ds_sess[0], &fh, 1,
-			&stid, 17, data, sizeof(data), &got, &eof), -EPROTO);
+			&stid, 17, data, sizeof(data), &got, &eof, NULL), -EPROTO);
 		ck_assert_int_eq(g_rpc_send_calls, 1);
 		ck_assert_uint_eq(got, 99);
 		ck_assert_int_eq(eof, true);
@@ -1664,7 +1891,7 @@ START_TEST(test_v42_plain_rpc_input_bounds)
 	ck_assert_int_eq(ds_v42_plain_write_once(g_ds_sess[0], &fh, 1,
 		&stid, UINT64_MAX, data, sizeof(data), NULL), -EINVAL);
 	ck_assert_int_eq(ds_v42_plain_read_once(g_ds_sess[0], &fh, 1,
-		&stid, UINT64_MAX, data, sizeof(data), &got, &eof), -EINVAL);
+		&stid, UINT64_MAX, data, sizeof(data), &got, &eof, NULL), -EINVAL);
 	ck_assert_int_eq(g_rpc_send_calls, 0);
 	ck_assert_uint_eq(got, 99);
 	ck_assert_int_eq(eof, true);
@@ -2174,6 +2401,9 @@ static Suite *ec_pipeline_dispatch_suite(void)
 	tcase_add_test(tc, test_v2_plain_write_stops_at_second_mirror_error);
 	tcase_add_test(tc, test_v2_plain_write_reports_failed_mirror);
 	tcase_add_test(tc, test_v2_plain_write_preflights_every_destination);
+	tcase_add_test(tc, test_v2_plain_read_continuation_and_failover);
+	tcase_add_test(tc, test_v2_plain_read_preflight_and_size_error);
+	tcase_add_test(tc, test_v2_plain_read_crosses_rpc_chunk_boundary);
 	tcase_add_test(tc, test_v42_plain_write_receipt);
 	tcase_add_test(tc, test_v42_plain_read_receipt);
 	tcase_add_test(tc, test_v42_plain_rpc_input_bounds);
