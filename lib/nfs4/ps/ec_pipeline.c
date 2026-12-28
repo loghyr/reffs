@@ -852,10 +852,15 @@ int ec_layout_validate_request(const struct ec_layout *layout, int k,
 	/* FFv2 PASSTHROUGH uses ordinary NFS I/O, never CHUNK RPCs. */
 	if (wire_type == FFV2_ENCODING_PASSTHROUGH)
 		return -EOPNOTSUPP;
+	if (wire_type == FFV2_ENCODING_REPLICATED && (k == 0 || m != 0))
+		return -EINVAL;
+	uint32_t expected_mirrors =
+		wire_type == FFV2_ENCODING_REPLICATED ? (uint32_t)k : 1;
 
 	if (wire_type == 0 || layout->el_coding_type != wire_type ||
 	    layout->el_k != (uint32_t)k || layout->el_m != (uint32_t)m ||
-	    layout->el_nstripes != 1 || layout->el_nlayout_mirrors != 1 ||
+	    layout->el_nstripes != 1 ||
+	    layout->el_nlayout_mirrors != expected_mirrors ||
 	    layout->el_nmirrors != (uint32_t)(k + m))
 		return -EINVAL;
 	return 0;

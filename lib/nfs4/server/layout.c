@@ -1914,10 +1914,14 @@ nfsstat4 layoutget_build_v2(struct layout_segment *seg,
 	struct dstore *prototype_ds = NULL;
 	const struct ffv2_prototype_snapshot *prototype = NULL;
 	bool passthrough = ffv2m_coding_type == FFV2_ENCODING_PASSTHROUGH;
-	uint32_t mirror_count = passthrough ? seg->ls_nfiles : 1;
+	bool replicated = ffv2m_coding_type == FFV2_ENCODING_REPLICATED;
+	bool separate_copies = passthrough || replicated;
+	uint32_t mirror_count = passthrough ? seg->ls_nfiles :
+		replicated ? seg->ls_k : 1;
 	int prototype_selected;
 
-	if (!seg->ls_nfiles)
+	if (!seg->ls_nfiles || (replicated &&
+	    (!seg->ls_k || seg->ls_m || seg->ls_nfiles < seg->ls_k)))
 		return NFS4ERR_LAYOUTUNAVAILABLE;
 
 	prototype_selected = ffv2_prototype_snapshot_select(
@@ -1977,7 +1981,7 @@ nfsstat4 layoutget_build_v2(struct layout_segment *seg,
 					      .ffv2etd_protection;
 			break;
 		}
-		/* PASSTHROUGH copies live in separate mirrors, not separate shards. */
+		/* Plain and replicated copies each occupy one mirror. */
 		protection->ffv2dp_data = passthrough ? 1 : seg->ls_k;
 		protection->ffv2dp_parity =
 			passthrough ? seg->ls_nfiles - 1 : seg->ls_m;
@@ -2036,7 +2040,7 @@ nfsstat4 layoutget_build_v2(struct layout_segment *seg,
 
 		ffv2_stripes4 *stripe = &mirror->ffv2m_stripes.ffv2m_stripes_val[0];
 
-		uint32_t server_count = passthrough ? 1 : seg->ls_nfiles;
+		uint32_t server_count = separate_copies ? 1 : seg->ls_nfiles;
 
 		stripe->ffv2s_data_servers.ffv2s_data_servers_len = server_count;
 		stripe->ffv2s_data_servers.ffv2s_data_servers_val =
@@ -2047,7 +2051,7 @@ nfsstat4 layoutget_build_v2(struct layout_segment *seg,
 		}
 
 		for (uint32_t ds_idx = 0; ds_idx < server_count; ds_idx++) {
-			uint32_t i = passthrough ? mirror_idx : ds_idx;
+			uint32_t i = separate_copies ? mirror_idx : ds_idx;
 			struct layout_data_file *ldf = &seg->ls_files[i];
 			ffv2_data_server4 *ffds =
 				&stripe->ffv2s_data_servers.ffv2s_data_servers_val[ds_idx];
@@ -2130,8 +2134,8 @@ nfsstat4 layoutget_build_v2(struct layout_segment *seg,
 				goto out_v2;
 			}
 			/*
-			 * PASSTHROUGH mirrors are all data copies. Other encodings
-			 * derive ACTIVE/PARITY from the shard position. REPAIR /
+			 * Plain and replicated mirrors are data copies. Other
+			 * encodings derive ACTIVE/PARITY from shard position. REPAIR /
 			 * SPARE are mutable state stored in ldf_flags.
 			 */
 			ffds->ffv2ds_flags = ((passthrough || i < seg->ls_k) ?

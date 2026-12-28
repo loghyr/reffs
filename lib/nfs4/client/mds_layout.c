@@ -88,14 +88,14 @@ int ec_layout_validate_checksums(const struct ec_layout *layout,
 	return 0;
 }
 
-/* Flatten one canonical PASSTHROUGH copy per layout mirror. Encoded layouts
- * retain their existing single-mirror, multiple-DS representation. */
+/* Flatten one canonical PASSTHROUGH or REPLICATED copy per layout mirror.
+ * Other encoded layouts retain their single-mirror, multiple-DS shape. */
 int ec_layout_decode_ffv2(const ffv2_layout4 *ffl, struct ec_layout *layout)
 {
 	uint32_t nmirrors = ffl->ffv2l_mirrors.ffv2l_mirrors_len;
 	const ffv2_mirror4 *m0, *m;
 	const ffv2_data_protection4 *protection;
-	bool passthrough;
+	bool passthrough, replicated, per_mirror;
 	uint32_t nds = 0, idx = 0;
 
 	if (!nmirrors || !ffl->ffv2l_mirrors.ffv2l_mirrors_val)
@@ -103,6 +103,8 @@ int ec_layout_decode_ffv2(const ffv2_layout4 *ffl, struct ec_layout *layout)
 	m0 = &ffl->ffv2l_mirrors.ffv2l_mirrors_val[0];
 	layout->el_coding_type = m0->ffv2m_encoding_type_data.ffv2etd_encoding;
 	passthrough = layout->el_coding_type == FFV2_ENCODING_PASSTHROUGH;
+	replicated = layout->el_coding_type == FFV2_ENCODING_REPLICATED;
+	per_mirror = passthrough || replicated;
 	switch (layout->el_coding_type) {
 	case FFV2_ENCODING_PASSTHROUGH:
 		protection = &m0->ffv2m_encoding_type_data
@@ -125,9 +127,10 @@ int ec_layout_decode_ffv2(const ffv2_layout4 *ffl, struct ec_layout *layout)
 	layout->el_nlayout_mirrors = nmirrors;
 	layout->el_chunk_size = m0->ffv2m_striping_unit_size;
 	layout->el_stripe_unit = m0->ffv2m_striping_unit_size;
-	if (passthrough) {
-		if (layout->el_k != 1 ||
-		    layout->el_m != nmirrors - 1 || !layout->el_chunk_size ||
+	if (per_mirror) {
+		if (layout->el_k != (passthrough ? 1 : nmirrors) ||
+		    layout->el_m != (passthrough ? nmirrors - 1 : 0) ||
+		    !layout->el_chunk_size ||
 		    (m0->ffv2m_striping != FFV2_STRIPING_NONE &&
 		     m0->ffv2m_striping != FFV2_STRIPING_SPARSE &&
 		     m0->ffv2m_striping != FFV2_STRIPING_DENSE) ||
@@ -139,12 +142,17 @@ int ec_layout_decode_ffv2(const ffv2_layout4 *ffl, struct ec_layout *layout)
 			const ffv2_stripes4 *stripe;
 
 			m = &ffl->ffv2l_mirrors.ffv2l_mirrors_val[i];
-			p = &m->ffv2m_encoding_type_data
-				 .ffv2_encoding_type_data4_u
-				 .ffv2etd_passthrough_protection;
+			p = passthrough ?
+				&m->ffv2m_encoding_type_data
+				  .ffv2_encoding_type_data4_u
+				  .ffv2etd_passthrough_protection :
+				&m->ffv2m_encoding_type_data
+				  .ffv2_encoding_type_data4_u
+				  .ffv2etd_replicated_protection;
 			if (m->ffv2m_encoding_type_data.ffv2etd_encoding !=
-				FFV2_ENCODING_PASSTHROUGH ||
-			    p->ffv2dp_data != 1 || p->ffv2dp_parity != nmirrors - 1 ||
+				layout->el_coding_type ||
+			    p->ffv2dp_data != layout->el_k ||
+			    p->ffv2dp_parity != layout->el_m ||
 			    m->ffv2m_stripes.ffv2m_stripes_len != 1 ||
 			    !m->ffv2m_stripes.ffv2m_stripes_val ||
 			    m->ffv2m_striping != m0->ffv2m_striping ||
@@ -167,12 +175,12 @@ int ec_layout_decode_ffv2(const ffv2_layout4 *ffl, struct ec_layout *layout)
 	layout->el_mirrors = calloc(nds, sizeof(struct ec_mirror));
 	if (!layout->el_mirrors)
 		return -ENOMEM;
-	for (uint32_t s = 0; s < (passthrough ? nmirrors : layout->el_nstripes);
+	for (uint32_t s = 0; s < (per_mirror ? nmirrors : layout->el_nstripes);
 	     s++) {
 		const ffv2_stripes4 *st;
 
-		m = passthrough ? &ffl->ffv2l_mirrors.ffv2l_mirrors_val[s] : m0;
-		st = &m->ffv2m_stripes.ffv2m_stripes_val[passthrough ? 0 : s];
+		m = per_mirror ? &ffl->ffv2l_mirrors.ffv2l_mirrors_val[s] : m0;
+		st = &m->ffv2m_stripes.ffv2m_stripes_val[per_mirror ? 0 : s];
 		for (uint32_t d = 0;
 		     d < st->ffv2s_data_servers.ffv2s_data_servers_len; d++) {
 			const ffv2_data_server4 *ds =
