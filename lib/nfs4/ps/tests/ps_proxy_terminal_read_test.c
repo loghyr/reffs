@@ -189,11 +189,13 @@ int mds_compound_send_with_auth(struct mds_compound *mc,
 		infos[i].ffv2fi_fh_vers.nfs_fh4_len = 1;
 		infos[i].ffv2fi_fh_vers.nfs_fh4_val = &handles[i];
 	}
-	if (passthrough) {
-		/* Canonical PASSTHROUGH: one DS per copy. */
+	if (simple) {
+		/* Canonical PASSTHROUGH and REPLICATED: one DS per mirror. */
 		layout.ffv2l_mirrors.ffv2l_mirrors_len = k;
-		protection->ffv2dp_data = 1;
-		protection->ffv2dp_parity = k - 1;
+		if (passthrough) {
+			protection->ffv2dp_data = 1;
+			protection->ffv2dp_parity = k - 1;
+		}
 		stripes[0].ffv2s_data_servers.ffv2s_data_servers_len = 1;
 		if (k > 1) {
 			mirrors[1] = mirrors[0];

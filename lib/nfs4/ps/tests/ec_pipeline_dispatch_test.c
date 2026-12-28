@@ -1188,6 +1188,35 @@ START_TEST(test_v2_passthrough_ec_gate)
 }
 END_TEST
 
+START_TEST(test_v2_replicated_mirror_geometry)
+{
+	struct ec_layout layout = {
+		.el_layout_type = LAYOUT4_FLEX_FILES_V2,
+		.el_coding_type = FFV2_ENCODING_REPLICATED,
+		.el_k = 2,
+		.el_m = 0,
+		.el_nstripes = 1,
+		.el_nlayout_mirrors = 2,
+		.el_nmirrors = 2,
+	};
+
+	ck_assert_int_eq(ec_layout_validate_request(&layout, 2, 0,
+					EC_ENCODING_REPLICATED), 0);
+	layout.el_nlayout_mirrors = 1;
+	ck_assert_int_eq(ec_layout_validate_request(&layout, 2, 0,
+					EC_ENCODING_REPLICATED), -EINVAL);
+	layout.el_nlayout_mirrors = 2;
+	layout.el_coding_type = FFV2_ENCODING_RS_VANDERMONDE;
+	layout.el_m = 1;
+	layout.el_nmirrors = 3;
+	ck_assert_int_eq(ec_layout_validate_request(&layout, 2, 1,
+					EC_ENCODING_RS), -EINVAL);
+	layout.el_nlayout_mirrors = 1;
+	ck_assert_int_eq(ec_layout_validate_request(&layout, 2, 1,
+					EC_ENCODING_RS), 0);
+}
+END_TEST
+
 START_TEST(test_dispatch_remote_mirror_skips_stub)
 {
 	struct ec_context ctx = build_ctx(true, true);
@@ -1578,6 +1607,7 @@ static Suite *ec_pipeline_dispatch_suite(void)
 	tcase_add_test(tc, test_v1_tight_io_keeps_common_stateid);
 	tcase_add_test(tc, test_dispatch_remote_mirror_skips_stub);
 	tcase_add_test(tc, test_v2_passthrough_ec_gate);
+	tcase_add_test(tc, test_v2_replicated_mirror_geometry);
 	tcase_add_test(tc, test_dispatch_two_mirrors_partial_shortcircuit);
 	tcase_add_test(tc, test_dispatch_null_pls_skips_stub);
 	tcase_add_test(tc, test_dispatch_null_sc_fn_skips_stub);

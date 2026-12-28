@@ -394,8 +394,11 @@ static void check_v2_wire_shape(uint32_t encoding, uint32_t nfiles,
 	ck_assert(xdr_ffv2_layout4(&xdrs, &decoded));
 	xdr_destroy(&xdrs);
 
-	uint32_t expected_mirrors =
-		encoding == FFV2_ENCODING_PASSTHROUGH ? nfiles : 1;
+	bool passthrough = encoding == FFV2_ENCODING_PASSTHROUGH;
+	bool replicated = encoding == FFV2_ENCODING_REPLICATED;
+	bool separate_copies = passthrough || replicated;
+	uint32_t expected_mirrors = passthrough ? nfiles :
+		replicated ? k : 1;
 
 	ck_assert_uint_eq(decoded.ffv2l_mirrors.ffv2l_mirrors_len,
 			  expected_mirrors);
@@ -406,23 +409,23 @@ static void check_v2_wire_shape(uint32_t encoding, uint32_t nfiles,
 			&mirror->ffv2m_encoding_type_data
 				 .ffv2_encoding_type_data4_u.ffv2etd_protection;
 		ffv2_stripes4 *stripe;
-		uint32_t expected_servers =
-			encoding == FFV2_ENCODING_PASSTHROUGH ? 1 : nfiles;
+		uint32_t expected_servers = separate_copies ? 1 : nfiles;
 
 		ck_assert_uint_eq(mirror->ffv2m_encoding_type_data.ffv2etd_encoding,
 				  encoding);
+		ck_assert_uint_eq(mirror->ffv2m_client_id, 77);
+		ck_assert_uint_eq(mirror->ffv2m_checksum_algorithm,
+				  CHECKSUM_ALG_CRC32);
 		ck_assert_uint_eq(protection->ffv2dp_data,
-				  encoding == FFV2_ENCODING_PASSTHROUGH ? 1 : k);
+				  passthrough ? 1 : k);
 		ck_assert_uint_eq(protection->ffv2dp_parity,
-				  encoding == FFV2_ENCODING_PASSTHROUGH ?
-				  nfiles - 1 : m);
+				  passthrough ? nfiles - 1 : m);
 		ck_assert_uint_eq(mirror->ffv2m_stripes.ffv2m_stripes_len, 1);
 		stripe = &mirror->ffv2m_stripes.ffv2m_stripes_val[0];
 		ck_assert_uint_eq(stripe->ffv2s_data_servers.ffv2s_data_servers_len,
 				  expected_servers);
 		for (uint32_t di = 0; di < expected_servers; di++) {
-			uint32_t file = encoding == FFV2_ENCODING_PASSTHROUGH ?
-					mi : di;
+			uint32_t file = separate_copies ? mi : di;
 			uint32_t device_id;
 			ffv2_data_server4 *ds =
 				&stripe->ffv2s_data_servers.ffv2s_data_servers_val[di];
@@ -438,8 +441,8 @@ static void check_v2_wire_shape(uint32_t encoding, uint32_t nfiles,
 			ck_assert_uint_eq((uint8_t)fi->ffv2fi_fh_vers.nfs_fh4_val[0],
 					  0x40 + file);
 			ck_assert_uint_eq(ds->ffv2ds_flags & FFV2_DS_FLAGS_ACTIVE,
-					  (encoding == FFV2_ENCODING_PASSTHROUGH ||
-					   file < k) ? FFV2_DS_FLAGS_ACTIVE : 0);
+					  (passthrough || file < k) ?
+					  FFV2_DS_FLAGS_ACTIVE : 0);
 		}
 	}
 	xdr_free((xdrproc_t)xdr_ffv2_layout4, (caddr_t)&decoded);
@@ -461,6 +464,18 @@ END_TEST
 START_TEST(test_rs_wire_shape_preserved)
 {
 	check_v2_wire_shape(FFV2_ENCODING_RS_VANDERMONDE, 3, 2, 1);
+}
+END_TEST
+
+START_TEST(test_replicated_two_copy_wire_shape)
+{
+	check_v2_wire_shape(FFV2_ENCODING_REPLICATED, 2, 2, 0);
+}
+END_TEST
+
+START_TEST(test_replicated_surplus_runway_excluded)
+{
+	check_v2_wire_shape(FFV2_ENCODING_REPLICATED, 3, 2, 0);
 }
 END_TEST
 
@@ -491,6 +506,8 @@ static Suite *default_coding_dispatch_suite(void)
 	tcase_add_test(tc_seg, test_segment_replicated_short_runway_eagain);
 	tcase_add_test(tc_seg, test_passthrough_one_copy_wire_shape);
 	tcase_add_test(tc_seg, test_passthrough_three_copy_wire_shape);
+	tcase_add_test(tc_seg, test_replicated_two_copy_wire_shape);
+	tcase_add_test(tc_seg, test_replicated_surplus_runway_excluded);
 	tcase_add_test(tc_seg, test_rs_wire_shape_preserved);
 	suite_add_tcase(s, tc_seg);
 
