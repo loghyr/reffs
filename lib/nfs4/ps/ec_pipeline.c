@@ -1350,10 +1350,6 @@ int ec_v2_plain_read_mirrors(struct ec_context *ctx, uint8_t *buf,
 				break;
 			}
 			total += got;
-			if (total == buf_len) {
-				*out_len = total;
-				return 0;
-			}
 			if (eof) {
 				uint64_t after_change, after_size;
 
@@ -1374,6 +1370,10 @@ int ec_v2_plain_read_mirrors(struct ec_context *ctx, uint8_t *buf,
 				before_change = after_change;
 				before_size = after_size;
 				break;
+			}
+			if (total == buf_len) {
+				*out_len = total;
+				return 0;
 			}
 			if (!got && ++zero_progress == 3) {
 				last_error = -EIO;

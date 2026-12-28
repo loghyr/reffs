@@ -154,6 +154,8 @@ enum mirror_read_case {
 	MIRROR_READ_CHANGE,
 	MIRROR_READ_ALL_EARLY,
 	MIRROR_READ_CHUNK_BOUNDARY,
+	MIRROR_READ_FULL_EOF,
+	MIRROR_READ_FULL_EOF_CONFLICT,
 };
 static enum mirror_read_case g_mirror_read_case;
 static int g_mirror_read_calls;
@@ -549,6 +551,12 @@ int mds_compound_send_with_auth(struct mds_compound *mc,
 		    g_mirror_read_case == MIRROR_READ_ALL_EARLY ||
 		    (g_mirror_read_case == MIRROR_READ_EARLY_EOF && !idx)) {
 			got = 2;
+			eof = true;
+		}
+		if (g_mirror_read_case == MIRROR_READ_FULL_EOF ||
+		    g_mirror_read_case == MIRROR_READ_FULL_EOF_CONFLICT) {
+			got = g_mirror_read_case ==
+				MIRROR_READ_FULL_EOF_CONFLICT && idx ? 2 : 4;
 			eof = true;
 		}
 		mc->mc_res.resarray.resarray_len = 3;
@@ -2291,6 +2299,8 @@ START_TEST(test_v2_plain_read_continuation_and_failover)
 		{ MIRROR_READ_ZERO, 4, false, 0, 4, 1, 1, 4, 1 },
 		{ MIRROR_READ_CHANGE, 2, true, 0, 2, 3, 0, 2, 1 },
 		{ MIRROR_READ_ALL_EARLY, 4, false, -EIO, 2, 3, 2, 99, -1 },
+		{ MIRROR_READ_FULL_EOF, 4, false, 0, 1, 2, 0, 4, 0 },
+		{ MIRROR_READ_FULL_EOF_CONFLICT, 2, false, 0, 2, 3, 1, 2, 1 },
 	};
 	struct ec_context ctx = plain_mirror_read_ctx();
 
