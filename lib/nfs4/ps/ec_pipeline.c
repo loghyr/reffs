@@ -1160,6 +1160,124 @@ out_close:
 /* Plain (non-EC) read                                                 */
 /* ------------------------------------------------------------------ */
 
+/* Resolved FFv2 PASSTHROUGH read only.  The public route still needs a
+ * resolver that can skip unavailable copies without opening them.  out_len
+ * is published only on success; callers must ignore buf after an error. */
+int ec_v2_plain_read_mirrors(struct ec_context *ctx, uint8_t *buf,
+			     size_t buf_len, size_t *out_len)
+{
+	struct ec_layout *layout;
+	uint64_t before_change, before_size;
+	bool eligible = false;
+	int last_error = -ENODATA;
+	int ret;
+
+	if (!ctx || !buf || !out_len || !ctx->ctx_ms)
+		return -EINVAL;
+	layout = &ctx->ctx_layout;
+	if (layout->el_layout_type != LAYOUT4_FLEX_FILES_V2 ||
+	    layout->el_coding_type != FFV2_ENCODING_PASSTHROUGH ||
+	    !layout->el_nmirrors ||
+	    layout->el_nmirrors != layout->el_nlayout_mirrors ||
+	    !layout->el_mirrors || !ctx->ctx_ds_sess)
+		return -EINVAL;
+	for (uint32_t i = 0; i < layout->el_nmirrors; i++) {
+		const struct ec_mirror *em = &layout->el_mirrors[i];
+
+		if (em->em_flags != FFV2_DS_FLAGS_ACTIVE)
+			continue;
+		eligible = true;
+		if (!ctx->ctx_ds_sess[i] || !em->em_fh_len ||
+		    em->em_fh_len > NFS4_FHSIZE ||
+		    !em->em_data_stateid_present ||
+		    !ec_v2_data_stateid_matches_coupling(&em->em_data_stateid,
+							 em->em_tight_coupled))
+			return -EINVAL;
+		if (!em->em_tight_coupled && !em->em_synthetic_ids_valid)
+			return -EACCES;
+	}
+	if (!eligible)
+		return -ENODATA;
+	if (!buf_len) {
+		*out_len = 0;
+		return 0;
+	}
+	ret = mds_file_get_change_size(ctx->ctx_ms, &ctx->ctx_file,
+				       &before_change, &before_size);
+	if (ret)
+		return ret;
+	for (uint32_t i = 0; i < layout->el_nmirrors; i++) {
+		const struct ec_mirror *em = &layout->el_mirrors[i];
+		size_t total = 0;
+		unsigned int zero_progress = 0;
+		bool report = false;
+
+		if (em->em_flags != FFV2_DS_FLAGS_ACTIVE)
+			continue;
+		while (total < buf_len) {
+			uint32_t want = buf_len - total > PLAIN_RPC_CHUNK ?
+				PLAIN_RPC_CHUNK : (uint32_t)(buf_len - total);
+			uint32_t got = 0;
+			bool eof = false;
+			struct authunix_parms auth = {
+				.aup_machname = (char *)"ffv2",
+				.aup_uid = em->em_uid,
+				.aup_gid = em->em_gid,
+			};
+			const struct authunix_parms *creds =
+				em->em_tight_coupled ? NULL : &auth;
+
+			ret = ds_v42_plain_read_once(ctx->ctx_ds_sess[i],
+				em->em_fh, em->em_fh_len,
+				&em->em_data_stateid, (uint64_t)total,
+				buf + total, want, &got, &eof, creds);
+			if (ret) {
+				last_error = ret;
+				report = true;
+				break;
+			}
+			total += got;
+			if (total == buf_len) {
+				*out_len = total;
+				return 0;
+			}
+			if (eof) {
+				uint64_t after_change, after_size;
+
+				ret = mds_file_get_change_size(ctx->ctx_ms,
+					&ctx->ctx_file, &after_change,
+					&after_size);
+				if (ret)
+					return ret;
+				if (before_change == after_change &&
+				    before_size == after_size &&
+				    total == after_size) {
+					*out_len = total;
+					return 0;
+				}
+				last_error = before_change == after_change &&
+					before_size == after_size ? -EIO : -EAGAIN;
+				report = last_error == -EIO;
+				before_change = after_change;
+				before_size = after_size;
+				break;
+			}
+			if (!got && ++zero_progress == 3) {
+				last_error = -EIO;
+				report = true;
+				break;
+			}
+			if (got)
+				zero_progress = 0;
+		}
+		if (report)
+			(void)mds_layout_error(ctx->ctx_ms, &ctx->ctx_file,
+					       layout, i, NFS4ERR_IO,
+					       OP_READ);
+	}
+	return last_error;
+}
+
 int plain_read(struct mds_session *ms, const char *path, uint8_t *buf,
 	       size_t buf_len, size_t *out_len, layouttype4 layout_type)
 {

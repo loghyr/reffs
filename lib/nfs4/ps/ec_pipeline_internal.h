@@ -98,6 +98,8 @@ int ec_v2_plain_write_mirrors(struct ec_context *ctx, const uint8_t *data,
 			      size_t data_len, uint32_t *failed_mirror);
 int ec_v2_plain_write_reported(struct ec_context *ctx, const uint8_t *data,
 			       size_t data_len);
+int ec_v2_plain_read_mirrors(struct ec_context *ctx, uint8_t *buf,
+			     size_t buf_len, size_t *out_len);
 
 /* Checked stripe count and optional padded byte length. */
 int ec_stripe_round_up(size_t length, size_t stripe_size,
