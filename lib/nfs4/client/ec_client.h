@@ -582,6 +582,8 @@ int mds_file_close(struct mds_session *ms, struct mds_file *mf);
 int mds_file_getattr(struct mds_session *ms, struct mds_file *mf, char *owner,
 		     size_t owner_size, char *owner_group,
 		     size_t owner_group_size);
+int mds_file_get_size(struct mds_session *ms, struct mds_file *mf,
+		      uint64_t *size_out);
 int mds_file_setattr_owner(struct mds_session *ms, struct mds_file *mf,
 			   const char *owner, const char *owner_group);
 int mds_file_write(struct mds_session *ms, struct mds_file *mf,
