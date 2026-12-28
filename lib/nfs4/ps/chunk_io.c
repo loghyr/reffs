@@ -290,6 +290,8 @@ int ds_chunk_write(struct mds_session *ds, const uint8_t *fh, uint32_t fh_len,
 
 					if (ok->cwr_block_status
 						    .cwr_block_status_val[i] != NFS4_OK ||
+					    ok->cwr_block_activated
+						    .cwr_block_activated_val[i] ||
 					    owner->co_cohort_id != cohort_id ||
 					    owner->co_client_id != cwa->cwa_client_id ||
 					    owner->co_id != owner_id + i) {

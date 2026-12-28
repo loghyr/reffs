@@ -105,6 +105,7 @@ enum write_reply_case {
 	WRITE_REPLY_ARRAY_SHORT,
 	WRITE_REPLY_BLOCK_ERROR,
 	WRITE_REPLY_WRONG_OWNER,
+	WRITE_REPLY_ACTIVATED,
 	WRITE_REPLY_WEAK_STABLE,
 };
 static enum write_reply_case g_write_reply_case;
@@ -206,6 +207,9 @@ int mds_compound_send_with_auth(struct mds_compound *mc,
 					NFS4ERR_DELAY;
 			if (g_write_reply_case == WRITE_REPLY_WRONG_OWNER)
 				ok->cwr_owners.cwr_owners_val[count - 1].co_id++;
+			if (g_write_reply_case == WRITE_REPLY_ACTIVATED)
+				ok->cwr_block_activated
+					.cwr_block_activated_val[count - 1] = TRUE;
 		}
 		return 0;
 	}
@@ -874,6 +878,7 @@ START_TEST(test_chunk_write_reply_requires_all_chunks_and_owners)
 	const enum write_reply_case cases[] = {
 		WRITE_REPLY_FULL, WRITE_REPLY_SHORT, WRITE_REPLY_ARRAY_SHORT,
 		WRITE_REPLY_BLOCK_ERROR, WRITE_REPLY_WRONG_OWNER,
+		WRITE_REPLY_ACTIVATED,
 		WRITE_REPLY_WEAK_STABLE,
 	};
 
