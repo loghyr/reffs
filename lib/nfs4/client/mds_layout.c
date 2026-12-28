@@ -883,6 +883,23 @@ int mds_layout_error(struct mds_session *ms, struct mds_file *mf,
 	de->de_opnum = opnum;
 
 	ret = mds_compound_send(&mc, ms);
+	if (!ret) {
+		if (mc.mc_res.status != NFS4_OK)
+			ret = -EREMOTEIO;
+		else if (mc.mc_res.resarray.resarray_len != 3 ||
+			 !mc.mc_res.resarray.resarray_val ||
+			 mc.mc_res.resarray.resarray_val[0].resop != OP_SEQUENCE ||
+			 mc.mc_res.resarray.resarray_val[1].resop != OP_PUTFH ||
+			 mc.mc_res.resarray.resarray_val[2].resop != OP_LAYOUTERROR ||
+			 mc.mc_res.resarray.resarray_val[0].nfs_resop4_u
+				.opsequence.sr_status != NFS4_OK ||
+			 mc.mc_res.resarray.resarray_val[1].nfs_resop4_u
+				.opputfh.status != NFS4_OK)
+			ret = -EPROTO;
+		else if (mc.mc_res.resarray.resarray_val[2].nfs_resop4_u
+				 .oplayouterror.ler_status != NFS4_OK)
+			ret = -EREMOTEIO;
+	}
 	mds_compound_fini(&mc);
 	return ret;
 }

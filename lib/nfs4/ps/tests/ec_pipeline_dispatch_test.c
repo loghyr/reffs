@@ -183,6 +183,19 @@ enum write_reply_case {
 };
 static enum write_reply_case g_write_reply_case;
 
+static void mock_layout_error_success(struct mds_compound *mc)
+{
+	nfs_resop4 *reply;
+
+	mc->mc_res.resarray.resarray_len = 3;
+	mc->mc_res.resarray.resarray_val = calloc(3, sizeof(nfs_resop4));
+	ck_assert_ptr_nonnull(mc->mc_res.resarray.resarray_val);
+	reply = mc->mc_res.resarray.resarray_val;
+	reply[0].resop = OP_SEQUENCE;
+	reply[1].resop = OP_PUTFH;
+	reply[2].resop = OP_LAYOUTERROR;
+}
+
 int mds_compound_send_with_auth(struct mds_compound *mc,
 				struct mds_session *ms,
 				const struct authunix_parms *creds)
@@ -219,6 +232,9 @@ int mds_compound_send_with_auth(struct mds_compound *mc,
 		if (g_cleanup_reply_case == CLEANUP_REPLY_OP_ERROR) {
 			if (g_cleanup_op == OP_CLOSE)
 				reply->nfs_resop4_u.opclose.status = NFS4ERR_IO;
+			else if (g_cleanup_op == OP_LAYOUTERROR)
+				reply->nfs_resop4_u.oplayouterror.ler_status =
+					NFS4ERR_IO;
 			else
 				reply->nfs_resop4_u.oplayoutreturn.lorr_status =
 					NFS4ERR_IO;
@@ -235,6 +251,7 @@ int mds_compound_send_with_auth(struct mds_compound *mc,
 		ck_assert_int_eq(args->lea_errors.lea_errors_val[0]
 			.de_opnum, OP_READ);
 		g_read_layout_error_calls++;
+		mock_layout_error_success(mc);
 		return 0;
 	}
 	if (g_plain_reply_case == PLAIN_WRITE_MIRRORS_FAIL_SECOND &&
@@ -251,6 +268,7 @@ int mds_compound_send_with_auth(struct mds_compound *mc,
 		ck_assert_int_eq(args->lea_errors.lea_errors_val[0]
 			.de_opnum, OP_WRITE);
 		g_plain_layout_error_calls++;
+		mock_layout_error_success(mc);
 		return 0;
 	}
 	if (g_size_reply_case != SIZE_REPLY_NONE &&
@@ -2093,6 +2111,44 @@ START_TEST(test_mds_close_receipt_and_local_release)
 }
 END_TEST
 
+START_TEST(test_mds_layouterror_receipt)
+{
+	static const struct {
+		enum cleanup_reply_case reply;
+		int result;
+	} cases[] = {
+		{ CLEANUP_REPLY_GOOD, 0 },
+		{ CLEANUP_REPLY_TOP_ERROR, -EREMOTEIO },
+		{ CLEANUP_REPLY_TRUNCATED, -EPROTO },
+		{ CLEANUP_REPLY_PRIOR_ERROR, -EPROTO },
+		{ CLEANUP_REPLY_OP_ERROR, -EREMOTEIO },
+		{ CLEANUP_REPLY_WRONG_LABEL, -EPROTO },
+		{ CLEANUP_REPLY_RPC_ERROR, -EIO },
+	};
+	char fh = 0x5A;
+	struct mds_file mf = { 0 };
+	struct ec_layout layout = {
+		.el_nmirrors = 1,
+		.el_mirrors = g_mirrors,
+	};
+
+	mf.mf_fh.nfs_fh4_val = &fh;
+	mf.mf_fh.nfs_fh4_len = 1;
+	for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+		g_cleanup_reply_case = cases[i].reply;
+		g_cleanup_op = OP_LAYOUTERROR;
+		g_rpc_send_calls = 0;
+		ck_assert_int_eq(mds_layout_error(g_ds_sess[0], &mf,
+			&layout, 0, NFS4ERR_IO, OP_READ), cases[i].result);
+		ck_assert_int_eq(g_rpc_send_calls, 1);
+	}
+	g_rpc_send_calls = 0;
+	ck_assert_int_eq(mds_layout_error(g_ds_sess[0], &mf,
+		&layout, 1, NFS4ERR_IO, OP_READ), -EINVAL);
+	ck_assert_int_eq(g_rpc_send_calls, 0);
+}
+END_TEST
+
 START_TEST(test_v2_replicated_mirror_geometry)
 {
 	struct ec_layout layout = {
@@ -2527,6 +2583,7 @@ static Suite *ec_pipeline_dispatch_suite(void)
 	tcase_add_test(tc, test_mds_change_size_observation_receipt);
 	tcase_add_test(tc, test_mds_layoutreturn_receipt);
 	tcase_add_test(tc, test_mds_close_receipt_and_local_release);
+	tcase_add_test(tc, test_mds_layouterror_receipt);
 	tcase_add_test(tc, test_v2_replicated_mirror_geometry);
 	tcase_add_test(tc, test_dispatch_two_mirrors_partial_shortcircuit);
 	tcase_add_test(tc, test_dispatch_null_pls_skips_stub);
