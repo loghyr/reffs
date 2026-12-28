@@ -316,17 +316,25 @@ int __wrap_ds_chunk_write(struct mds_session *ds,
 			  uint32_t owner_id __attribute__((unused)),
 			  uint32_t layout_client_id,
 			  uint32_t checksum_algorithm __attribute__((unused)),
-			  const stateid4 *stateid __attribute__((unused)),
+			  const stateid4 *stateid,
 			  const chunk_guard4 *guard)
 {
 	unsigned int index = ds_index(ds);
 
 	ck_assert(g_variant == LAYOUT_PASSTHROUGH ||
-		  g_variant == LAYOUT_REPLICATED);
+		  g_variant == LAYOUT_REPLICATED ||
+		  g_variant == LAYOUT_TIGHT_TOKEN);
 	ck_assert(block_offset < (g_variant == LAYOUT_REPLICATED ? 2 : 1));
 	ck_assert_uint_eq(chunk_size, 4096);
 	ck_assert_uint_eq(data_len, 4096);
 	ck_assert_uint_eq(layout_client_id, 42);
+	if (g_variant == LAYOUT_TIGHT_TOKEN) {
+		ck_assert_ptr_nonnull(stateid);
+		ck_assert_uint_eq(stateid->seqid, 0x100 + index);
+		ck_assert_uint_eq((uint8_t)stateid->other[0], 0x40 + index);
+		g_writes++;
+		return 0;
+	}
 	if (g_variant == LAYOUT_REPLICATED) {
 		if (g_reads) {
 			ck_assert_ptr_nonnull(guard);
@@ -352,15 +360,25 @@ int __wrap_ds_chunk_finalize(struct mds_session *ds,
 			     uint64_t block_offset, uint32_t count,
 			     uint64_t cohort_id __attribute__((unused)),
 			     uint32_t layout_client_id,
-			     uint32_t owner_id __attribute__((unused)))
+			     uint32_t owner_id __attribute__((unused)),
+			     const stateid4 *stateid)
 {
 	unsigned int index = ds_index(ds);
 
 	ck_assert(g_variant == LAYOUT_PASSTHROUGH ||
-		  g_variant == LAYOUT_REPLICATED);
+		  g_variant == LAYOUT_REPLICATED ||
+		  g_variant == LAYOUT_TIGHT_TOKEN);
 	ck_assert(block_offset < (g_variant == LAYOUT_REPLICATED ? 2 : 1));
 	ck_assert_uint_eq(count, 1);
 	ck_assert_uint_eq(layout_client_id, 42);
+	ck_assert_ptr_nonnull(stateid);
+	if (g_variant == LAYOUT_TIGHT_TOKEN) {
+		ck_assert_uint_eq(stateid->seqid, 0x100 + index);
+		ck_assert_uint_eq((uint8_t)stateid->other[0], 0x40 + index);
+		ck_assert_uint_eq(g_writes, TEST_N);
+		g_finalizes++;
+		return 0;
+	}
 	if (g_variant == LAYOUT_REPLICATED) {
 		ck_assert_uint_ge(g_mirror_stages[0][block_offset], 1);
 		ck_assert_uint_ge(g_mirror_stages[1][block_offset], 1);
@@ -382,15 +400,27 @@ int __wrap_ds_chunk_commit(struct mds_session *ds,
 			   uint64_t cohort_id __attribute__((unused)),
 			   uint32_t layout_client_id,
 			   uint32_t owner_id __attribute__((unused)),
+			   const stateid4 *stateid,
 			   uint8_t writeverf_out[8])
 {
 	unsigned int index = ds_index(ds);
 
 	ck_assert(g_variant == LAYOUT_PASSTHROUGH ||
-		  g_variant == LAYOUT_REPLICATED);
+		  g_variant == LAYOUT_REPLICATED ||
+		  g_variant == LAYOUT_TIGHT_TOKEN);
 	ck_assert(block_offset < (g_variant == LAYOUT_REPLICATED ? 2 : 1));
 	ck_assert_uint_eq(count, 1);
 	ck_assert_uint_eq(layout_client_id, 42);
+	ck_assert_ptr_nonnull(stateid);
+	if (g_variant == LAYOUT_TIGHT_TOKEN) {
+		ck_assert_uint_eq(stateid->seqid, 0x100 + index);
+		ck_assert_uint_eq((uint8_t)stateid->other[0], 0x40 + index);
+		ck_assert_uint_eq(g_finalizes, TEST_N);
+		if (writeverf_out)
+			memset(writeverf_out, 0xD4, 8);
+		g_commits++;
+		return 0;
+	}
 	if (g_variant == LAYOUT_REPLICATED) {
 		ck_assert_uint_ge(g_mirror_stages[0][block_offset], 2);
 		ck_assert_uint_ge(g_mirror_stages[1][block_offset], 2);
@@ -894,6 +924,27 @@ START_TEST(test_tight_chunk_read_uses_paired_data_token)
 }
 END_TEST
 
+START_TEST(test_tight_chunk_write_lifecycle_uses_paired_data_token)
+{
+	uint8_t input[TEST_K * 4096];
+
+	memset(input, 0x5A, sizeof(input));
+	reset_fixture(false, LAYOUT_TIGHT_TOKEN);
+	ck_assert_int_eq(ec_write_encoding_range(
+		&g_mds, "synthetic-passthrough", input, sizeof(input), 0,
+		TEST_K, TEST_M, EC_ENCODING_RS,
+		LAYOUT4_FLEX_FILES_V2, 4096), 0);
+	ck_assert_uint_eq(g_writes, TEST_N);
+	ck_assert_uint_eq(g_finalizes, TEST_N);
+	ck_assert_uint_eq(g_commits, TEST_N);
+	ck_assert_uint_eq(g_layouts, 1);
+	ck_assert_uint_eq(g_devices, TEST_N);
+	ck_assert_uint_eq(g_created, TEST_N);
+	ck_assert_uint_eq(g_destroyed, TEST_N);
+	ck_assert_uint_eq(g_returns, 1);
+}
+END_TEST
+
 START_TEST(test_nonanonymous_loose_token_refused_before_session)
 {
 	uint32_t data_len;
@@ -956,6 +1007,7 @@ int main(void)
 	tcase_add_test(tc, test_refresh_geometry_change_refuses_reused_sessions);
 	tcase_add_test(tc, test_refresh_device_change_refuses_reused_sessions);
 	tcase_add_test(tc, test_tight_chunk_read_uses_paired_data_token);
+	tcase_add_test(tc, test_tight_chunk_write_lifecycle_uses_paired_data_token);
 	tcase_add_test(tc, test_nonanonymous_loose_token_refused_before_session);
 	tcase_add_test(tc, test_special_tight_token_refused_before_session);
 	tcase_add_test(tc, test_missing_file_info_refused_before_device_resolution);
