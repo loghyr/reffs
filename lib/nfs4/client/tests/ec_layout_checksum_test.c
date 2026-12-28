@@ -370,6 +370,21 @@ START_TEST(test_v2_synthetic_ids_require_exact_decimal)
 	struct ec_layout layout = { 0 };
 
 	make_passthrough_layout(&f, 2);
+	f.servers[1].ffv2ds_user.utf8string_val = "0";
+	f.servers[1].ffv2ds_user.utf8string_len = 1;
+	ck_assert_int_eq(ec_layout_decode_ffv2(&f.wire, &layout), 0);
+	ck_assert(layout.el_mirrors[1].em_synthetic_ids_valid);
+	ck_assert_uint_eq(layout.el_mirrors[1].em_uid, 0);
+	ec_layout_free(&layout);
+
+	make_passthrough_layout(&f, 2);
+	f.servers[1].ffv2ds_user.utf8string_val = "00";
+	f.servers[1].ffv2ds_user.utf8string_len = 2;
+	ck_assert_int_eq(ec_layout_decode_ffv2(&f.wire, &layout), 0);
+	ck_assert(!layout.el_mirrors[1].em_synthetic_ids_valid);
+	ec_layout_free(&layout);
+
+	make_passthrough_layout(&f, 2);
 	f.servers[1].ffv2ds_user.utf8string_val = "1025bad";
 	f.servers[1].ffv2ds_user.utf8string_len = 7;
 	ck_assert_int_eq(ec_layout_decode_ffv2(&f.wire, &layout), 0);
