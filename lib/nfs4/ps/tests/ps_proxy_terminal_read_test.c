@@ -67,6 +67,7 @@ static unsigned int g_created;
 static unsigned int g_destroyed;
 static unsigned int g_fail_session_mask;
 static unsigned int g_fail_device_mask;
+static bool g_bad_second_coupling;
 static unsigned int g_reads;
 static unsigned int g_returns;
 static unsigned int g_errors;
@@ -90,6 +91,7 @@ static void reset_fixture(bool terminal, enum layout_variant variant)
 	g_layouts = g_devices = g_created = g_destroyed = 0;
 	g_fail_session_mask = 0;
 	g_fail_device_mask = 0;
+	g_bad_second_coupling = false;
 	g_reads = g_returns = g_errors = 0;
 	g_writes = g_finalizes = g_commits = 0;
 	memset(g_passthrough_stages, 0, sizeof(g_passthrough_stages));
@@ -278,7 +280,8 @@ int __wrap_mds_getdeviceinfo(struct mds_session *ms __attribute__((unused)),
 		 (unsigned char)deviceid[0]);
 	dev->ed_port = 2049;
 	dev->ed_tight_coupled = g_variant == LAYOUT_TIGHT_TOKEN ||
-		g_variant == LAYOUT_SPECIAL_TIGHT_TOKEN;
+		g_variant == LAYOUT_SPECIAL_TIGHT_TOKEN ||
+		(g_bad_second_coupling && (unsigned char)deviceid[0] == 2);
 	return 0;
 }
 
@@ -898,6 +901,28 @@ START_TEST(test_replicated_read_refuses_no_connected_copy)
 }
 END_TEST
 
+START_TEST(test_replicated_read_refuses_invalid_copy_authority)
+{
+	uint8_t output[4096];
+	uint8_t unchanged[sizeof(output)];
+
+	memset(output, 0xA5, sizeof(output));
+	memcpy(unchanged, output, sizeof(output));
+	reset_fixture(false, LAYOUT_REPLICATED);
+	g_bad_second_coupling = true;
+	ck_assert_int_eq(ec_read_encoding_range(
+		&g_mds, "synthetic-passthrough", output,
+		sizeof(output), 0, PASSTHROUGH_K, 0,
+		EC_ENCODING_REPLICATED, LAYOUT4_FLEX_FILES_V2, 4096),
+		-EINVAL);
+	ck_assert_int_eq(memcmp(output, unchanged, sizeof(output)), 0);
+	ck_assert_uint_eq(g_devices, PASSTHROUGH_K);
+	ck_assert_uint_eq(g_created, 1);
+	ck_assert_uint_eq(g_destroyed, 1);
+	ck_assert_uint_eq(g_reads, 0);
+}
+END_TEST
+
 START_TEST(test_replicated_whole_read_tolerates_unresolved_copy)
 {
 	struct mds_file mf = { 0 };
@@ -1169,6 +1194,7 @@ int main(void)
 	tcase_add_test(tc, test_replicated_read_preserves_terminal_loss);
 	tcase_add_test(tc, test_replicated_read_tolerates_unconnected_copy);
 	tcase_add_test(tc, test_replicated_read_refuses_no_connected_copy);
+	tcase_add_test(tc, test_replicated_read_refuses_invalid_copy_authority);
 	tcase_add_test(tc, test_replicated_whole_read_tolerates_unresolved_copy);
 	tcase_add_test(tc, test_replicated_partial_write_refuses_unconnected_copy);
 	tcase_add_test(tc, test_replicated_range_read_refuses_divergent_copies);
