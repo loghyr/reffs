@@ -72,6 +72,24 @@
 /* ------------------------------------------------------------------ */
 
 static int g_rpc_send_calls;
+enum plain_reply_case {
+	PLAIN_REPLY_NONE,
+	PLAIN_WRITE_GOOD,
+	PLAIN_WRITE_SHORT,
+	PLAIN_WRITE_WEAK,
+	PLAIN_WRITE_ERROR,
+	PLAIN_READ_FULL,
+	PLAIN_READ_SHORT,
+	PLAIN_READ_EOF,
+	PLAIN_READ_OVERSIZE,
+	PLAIN_READ_NULL_DATA,
+	PLAIN_READ_BAD_EOF,
+	PLAIN_READ_ERROR,
+	PLAIN_READ_TRUNCATED,
+	PLAIN_RPC_ERROR,
+};
+static enum plain_reply_case g_plain_reply_case;
+static int g_plain_prior_error;
 static int g_mock_read_status = -1;
 static bool g_mock_read_hole_payload_id;
 static int g_mock_read_bad_checksum_index = -1;
@@ -116,6 +134,85 @@ int mds_compound_send_with_auth(struct mds_compound *mc,
 				__attribute__((unused)))
 {
 	g_rpc_send_calls++;
+	if (g_plain_reply_case != PLAIN_REPLY_NONE) {
+		nfs_argop4 *request;
+		nfs_resop4 *reply;
+		bool write = g_plain_reply_case >= PLAIN_WRITE_GOOD &&
+			g_plain_reply_case <= PLAIN_WRITE_ERROR;
+
+		ck_assert_uint_eq(mc->mc_args.argarray.argarray_len, 3);
+		request = &mc->mc_args.argarray.argarray_val[2];
+		ck_assert_int_eq(mc->mc_args.argarray.argarray_val[1].argop,
+				 OP_PUTFH);
+		ck_assert_uint_eq(mc->mc_args.argarray.argarray_val[1]
+			.nfs_argop4_u.opputfh.object.nfs_fh4_len, 1);
+		ck_assert_int_eq(mc->mc_args.argarray.argarray_val[1]
+			.nfs_argop4_u.opputfh.object.nfs_fh4_val[0], 0x5A);
+		ck_assert_int_eq(request->argop, write ? OP_WRITE : OP_READ);
+		if (write) {
+			WRITE4args *wa = &request->nfs_argop4_u.opwrite;
+
+			ck_assert_uint_eq(wa->stateid.seqid, 0x1234);
+			ck_assert(wa->offset == 17);
+			ck_assert_uint_eq(wa->stable, FILE_SYNC4);
+			ck_assert_uint_eq(wa->data.data_len, 4);
+			ck_assert_int_eq(wa->data.data_val[0], 0x31);
+		} else {
+			READ4args *ra = &request->nfs_argop4_u.opread;
+
+			ck_assert_uint_eq(ra->stateid.seqid, 0x1234);
+			ck_assert(ra->offset == 17);
+			ck_assert_uint_eq(ra->count, 4);
+		}
+		if (g_plain_reply_case == PLAIN_RPC_ERROR)
+			return -EIO;
+		mc->mc_res.resarray.resarray_len =
+			g_plain_reply_case == PLAIN_READ_TRUNCATED ? 2 : 3;
+		mc->mc_res.resarray.resarray_val =
+			calloc(3, sizeof(nfs_resop4));
+		ck_assert_ptr_nonnull(mc->mc_res.resarray.resarray_val);
+		mc->mc_res.resarray.resarray_val[0].resop = OP_SEQUENCE;
+		mc->mc_res.resarray.resarray_val[1].resop = OP_PUTFH;
+		if (g_plain_prior_error == 1)
+			mc->mc_res.resarray.resarray_val[0]
+				.nfs_resop4_u.opsequence.sr_status = NFS4ERR_IO;
+		if (g_plain_prior_error == 2)
+			mc->mc_res.resarray.resarray_val[1]
+				.nfs_resop4_u.opputfh.status = NFS4ERR_IO;
+		reply = &mc->mc_res.resarray.resarray_val[2];
+		reply->resop = request->argop;
+		if (write) {
+			WRITE4res *wr = &reply->nfs_resop4_u.opwrite;
+
+			wr->status = g_plain_reply_case == PLAIN_WRITE_ERROR ?
+				NFS4ERR_IO : NFS4_OK;
+			wr->WRITE4res_u.resok4.count =
+				g_plain_reply_case == PLAIN_WRITE_SHORT ? 3 : 4;
+			wr->WRITE4res_u.resok4.committed =
+				g_plain_reply_case == PLAIN_WRITE_WEAK ?
+				UNSTABLE4 : FILE_SYNC4;
+		} else {
+			READ4res *rr = &reply->nfs_resop4_u.opread;
+			READ4resok *ok = &rr->READ4res_u.resok4;
+
+			rr->status = g_plain_reply_case == PLAIN_READ_ERROR ?
+				NFS4ERR_IO : NFS4_OK;
+			if (rr->status != NFS4_OK ||
+			    g_plain_reply_case == PLAIN_READ_TRUNCATED)
+				return 0;
+			ok->data.data_len =
+				g_plain_reply_case == PLAIN_READ_OVERSIZE ? 5 :
+				g_plain_reply_case == PLAIN_READ_FULL ? 4 : 2;
+			if (g_plain_reply_case != PLAIN_READ_NULL_DATA) {
+				ok->data.data_val = calloc(ok->data.data_len, 1);
+				ck_assert_ptr_nonnull(ok->data.data_val);
+				memset(ok->data.data_val, 0x42, ok->data.data_len);
+			}
+			ok->eof = g_plain_reply_case == PLAIN_READ_BAD_EOF ? 2 :
+				g_plain_reply_case == PLAIN_READ_EOF;
+		}
+		return 0;
+	}
 	if (g_write_reply_case != WRITE_REPLY_NONE &&
 	    mc->mc_args.argarray.argarray_len == 3) {
 		nfs_argop4 *request = &mc->mc_args.argarray.argarray_val[2];
@@ -450,6 +547,8 @@ static void dispatch_setup(void)
 	g_mirrors[1].em_tight_coupled = false;
 
 	g_rpc_send_calls = 0;
+	g_plain_reply_case = PLAIN_REPLY_NONE;
+	g_plain_prior_error = 0;
 	g_sc_write_calls = 0;
 	g_sc_read_calls = 0;
 	g_mock_read_status = -1;
@@ -1205,6 +1304,116 @@ START_TEST(test_v2_plain_helpers_refuse_legacy_ds_transport)
 }
 END_TEST
 
+START_TEST(test_v42_plain_write_receipt)
+{
+	static const struct {
+		enum plain_reply_case reply;
+		int result;
+	} cases[] = {
+		{ PLAIN_WRITE_GOOD, 0 },
+		{ PLAIN_WRITE_SHORT, -EIO },
+		{ PLAIN_WRITE_WEAK, -EIO },
+		{ PLAIN_WRITE_ERROR, -EREMOTEIO },
+	};
+	uint8_t fh = 0x5A;
+	uint8_t data[4] = { 0x31, 0x32, 0x33, 0x34 };
+	stateid4 stid = { .seqid = 0x1234 };
+
+	for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+		g_plain_reply_case = cases[i].reply;
+		g_rpc_send_calls = 0;
+		ck_assert_int_eq(ds_v42_plain_write_once(
+			g_ds_sess[0], &fh, 1, &stid, 17,
+			data, sizeof(data)), cases[i].result);
+		ck_assert_int_eq(g_rpc_send_calls, 1);
+	}
+	ck_assert_uint_eq(data[0], 0x31);
+	g_plain_reply_case = PLAIN_WRITE_GOOD;
+	g_plain_prior_error = 1; /* malformed prior SEQUENCE status */
+	g_rpc_send_calls = 0;
+	ck_assert_int_eq(ds_v42_plain_write_once(g_ds_sess[0], &fh, 1,
+		&stid, 17, data, sizeof(data)), -EPROTO);
+	ck_assert_int_eq(g_rpc_send_calls, 1);
+}
+END_TEST
+
+START_TEST(test_v42_plain_read_receipt)
+{
+	static const struct {
+		enum plain_reply_case reply;
+		int result;
+		uint32_t got;
+		bool eof;
+	} cases[] = {
+		{ PLAIN_READ_FULL, 0, 4, false },
+		{ PLAIN_READ_SHORT, 0, 2, false },
+		{ PLAIN_READ_EOF, 0, 2, true },
+		{ PLAIN_READ_OVERSIZE, -EPROTO, 99, true },
+		{ PLAIN_READ_NULL_DATA, -EPROTO, 99, true },
+		{ PLAIN_READ_BAD_EOF, -EPROTO, 99, true },
+		{ PLAIN_READ_ERROR, -EREMOTEIO, 99, true },
+		{ PLAIN_READ_TRUNCATED, -EPROTO, 99, true },
+		{ PLAIN_RPC_ERROR, -EIO, 99, true },
+	};
+	uint8_t fh = 0x5A;
+	stateid4 stid = { .seqid = 0x1234 };
+
+	for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+		uint8_t data[4] = { 0xA5, 0xA5, 0xA5, 0xA5 };
+		uint32_t got = 99;
+		bool eof = true;
+
+		g_plain_reply_case = cases[i].reply;
+		g_rpc_send_calls = 0;
+		ck_assert_int_eq(ds_v42_plain_read_once(
+			g_ds_sess[0], &fh, 1, &stid, 17,
+			data, sizeof(data), &got, &eof), cases[i].result);
+		ck_assert_int_eq(g_rpc_send_calls, 1);
+		ck_assert_uint_eq(got, cases[i].got);
+		ck_assert_int_eq(eof, cases[i].eof);
+		for (size_t j = 0; j < sizeof(data); j++)
+			ck_assert_uint_eq(data[j],
+				j < (cases[i].result == 0 ? got : 0) ?
+				0x42 : 0xA5);
+	}
+	{
+		uint8_t data[4] = { 0xA5, 0xA5, 0xA5, 0xA5 };
+		uint32_t got = 99;
+		bool eof = true;
+
+		g_plain_reply_case = PLAIN_READ_FULL;
+		g_plain_prior_error = 2; /* malformed prior PUTFH status */
+		g_rpc_send_calls = 0;
+		ck_assert_int_eq(ds_v42_plain_read_once(g_ds_sess[0], &fh, 1,
+			&stid, 17, data, sizeof(data), &got, &eof), -EPROTO);
+		ck_assert_int_eq(g_rpc_send_calls, 1);
+		ck_assert_uint_eq(got, 99);
+		ck_assert_int_eq(eof, true);
+		ck_assert_uint_eq(data[0], 0xA5);
+	}
+}
+END_TEST
+
+START_TEST(test_v42_plain_rpc_input_bounds)
+{
+	uint8_t fh = 0x5A;
+	uint8_t data[4] = { 0 };
+	uint32_t got = 99;
+	bool eof = true;
+	stateid4 stid = { .seqid = 0x1234 };
+
+	ck_assert_int_eq(ds_v42_plain_write_once(g_ds_sess[0], &fh, 0,
+		&stid, 17, data, sizeof(data)), -EINVAL);
+	ck_assert_int_eq(ds_v42_plain_write_once(g_ds_sess[0], &fh, 1,
+		&stid, UINT64_MAX, data, sizeof(data)), -EINVAL);
+	ck_assert_int_eq(ds_v42_plain_read_once(g_ds_sess[0], &fh, 1,
+		&stid, UINT64_MAX, data, sizeof(data), &got, &eof), -EINVAL);
+	ck_assert_int_eq(g_rpc_send_calls, 0);
+	ck_assert_uint_eq(got, 99);
+	ck_assert_int_eq(eof, true);
+}
+END_TEST
+
 START_TEST(test_v2_replicated_mirror_geometry)
 {
 	struct ec_layout layout = {
@@ -1625,6 +1834,9 @@ static Suite *ec_pipeline_dispatch_suite(void)
 	tcase_add_test(tc, test_dispatch_remote_mirror_skips_stub);
 	tcase_add_test(tc, test_v2_passthrough_ec_gate);
 	tcase_add_test(tc, test_v2_plain_helpers_refuse_legacy_ds_transport);
+	tcase_add_test(tc, test_v42_plain_write_receipt);
+	tcase_add_test(tc, test_v42_plain_read_receipt);
+	tcase_add_test(tc, test_v42_plain_rpc_input_bounds);
 	tcase_add_test(tc, test_v2_replicated_mirror_geometry);
 	tcase_add_test(tc, test_dispatch_two_mirrors_partial_shortcircuit);
 	tcase_add_test(tc, test_dispatch_null_pls_skips_stub);

@@ -68,6 +68,150 @@ static bool chunk_layout_client_id_valid(uint32_t layout_client_id)
 	       layout_client_id != CHUNK_GUARD_CLIENT_ID_MDS;
 }
 
+/* Ordinary v4.2 PASSTHROUGH receipts.  The caller owns mirror selection,
+ * continuation, and any recovery after a partial operation. */
+int ds_v42_plain_write_once(struct mds_session *ds, const uint8_t *fh,
+			    uint32_t fh_len, const stateid4 *stateid,
+			    uint64_t offset, const uint8_t *data,
+			    uint32_t len)
+{
+	struct mds_compound mc;
+	nfs_argop4 *slot;
+	nfs_resop4 *reply;
+	int ret;
+
+	if (!ds || !fh || !fh_len || fh_len > NFS4_FHSIZE || !stateid ||
+	    !data || !len || offset > UINT64_MAX - (uint64_t)(len - 1))
+		return -EINVAL;
+	ret = mds_compound_init(&mc, 3, "plain_ds_write");
+	if (ret)
+		return ret;
+	ret = mds_compound_add_sequence(&mc, ds);
+	if (ret)
+		goto out;
+	slot = mds_compound_add_op(&mc, OP_PUTFH);
+	if (!slot) {
+		ret = -ENOSPC;
+		goto out;
+	}
+	slot->nfs_argop4_u.opputfh.object.nfs_fh4_val = (char *)fh;
+	slot->nfs_argop4_u.opputfh.object.nfs_fh4_len = fh_len;
+	slot = mds_compound_add_op(&mc, OP_WRITE);
+	if (!slot) {
+		ret = -ENOSPC;
+		goto out;
+	}
+	WRITE4args *wa = &slot->nfs_argop4_u.opwrite;
+
+	wa->stateid = *stateid;
+	wa->offset = offset;
+	wa->stable = FILE_SYNC4;
+	wa->data.data_val = (char *)data;
+	wa->data.data_len = len;
+	ret = mds_compound_send(&mc, ds);
+	if (ret)
+		goto out;
+	if (mc.mc_res.status != NFS4_OK ||
+	    mc.mc_res.resarray.resarray_len != 3 ||
+	    !mc.mc_res.resarray.resarray_val ||
+	    mc.mc_res.resarray.resarray_val[0].resop != OP_SEQUENCE ||
+	    mc.mc_res.resarray.resarray_val[1].resop != OP_PUTFH ||
+	    mc.mc_res.resarray.resarray_val[0].nfs_resop4_u.opsequence.sr_status !=
+		NFS4_OK ||
+	    mc.mc_res.resarray.resarray_val[1].nfs_resop4_u.opputfh.status !=
+		NFS4_OK ||
+	    mc.mc_res.resarray.resarray_val[2].resop != OP_WRITE) {
+		ret = -EPROTO;
+		goto out;
+	}
+	reply = &mc.mc_res.resarray.resarray_val[2];
+	if (reply->nfs_resop4_u.opwrite.status != NFS4_OK) {
+		ret = -EREMOTEIO;
+		goto out;
+	}
+	WRITE4resok *ok = &reply->nfs_resop4_u.opwrite.WRITE4res_u.resok4;
+
+	ret = ok->count == len && ok->committed == FILE_SYNC4 ? 0 : -EIO;
+out:
+	mds_compound_fini(&mc);
+	return ret;
+}
+
+int ds_v42_plain_read_once(struct mds_session *ds, const uint8_t *fh,
+			   uint32_t fh_len, const stateid4 *stateid,
+			   uint64_t offset, uint8_t *data, uint32_t len,
+			   uint32_t *nread, bool *eof)
+{
+	struct mds_compound mc;
+	nfs_argop4 *slot;
+	nfs_resop4 *reply;
+	int ret;
+
+	if (!ds || !fh || !fh_len || fh_len > NFS4_FHSIZE || !stateid ||
+	    !data || !len || !nread || !eof ||
+	    offset > UINT64_MAX - (uint64_t)(len - 1))
+		return -EINVAL;
+	ret = mds_compound_init(&mc, 3, "plain_ds_read");
+	if (ret)
+		return ret;
+	ret = mds_compound_add_sequence(&mc, ds);
+	if (ret)
+		goto out;
+	slot = mds_compound_add_op(&mc, OP_PUTFH);
+	if (!slot) {
+		ret = -ENOSPC;
+		goto out;
+	}
+	slot->nfs_argop4_u.opputfh.object.nfs_fh4_val = (char *)fh;
+	slot->nfs_argop4_u.opputfh.object.nfs_fh4_len = fh_len;
+	slot = mds_compound_add_op(&mc, OP_READ);
+	if (!slot) {
+		ret = -ENOSPC;
+		goto out;
+	}
+	READ4args *ra = &slot->nfs_argop4_u.opread;
+
+	ra->stateid = *stateid;
+	ra->offset = offset;
+	ra->count = len;
+	ret = mds_compound_send(&mc, ds);
+	if (ret)
+		goto out;
+	if (mc.mc_res.status != NFS4_OK ||
+	    mc.mc_res.resarray.resarray_len != 3 ||
+	    !mc.mc_res.resarray.resarray_val ||
+	    mc.mc_res.resarray.resarray_val[0].resop != OP_SEQUENCE ||
+	    mc.mc_res.resarray.resarray_val[1].resop != OP_PUTFH ||
+	    mc.mc_res.resarray.resarray_val[0].nfs_resop4_u.opsequence.sr_status !=
+		NFS4_OK ||
+	    mc.mc_res.resarray.resarray_val[1].nfs_resop4_u.opputfh.status !=
+		NFS4_OK ||
+	    mc.mc_res.resarray.resarray_val[2].resop != OP_READ) {
+		ret = -EPROTO;
+		goto out;
+	}
+	reply = &mc.mc_res.resarray.resarray_val[2];
+	if (reply->nfs_resop4_u.opread.status != NFS4_OK) {
+		ret = -EREMOTEIO;
+		goto out;
+	}
+	READ4resok *ok = &reply->nfs_resop4_u.opread.READ4res_u.resok4;
+
+	if (ok->data.data_len > len ||
+	    (ok->data.data_len && !ok->data.data_val) ||
+	    (ok->eof != FALSE && ok->eof != TRUE)) {
+		ret = -EPROTO;
+		goto out;
+	}
+	if (ok->data.data_len)
+		memcpy(data, ok->data.data_val, ok->data.data_len);
+	*nread = ok->data.data_len;
+	*eof = ok->eof;
+out:
+	mds_compound_fini(&mc);
+	return ret;
+}
+
 /*
  * A client-side generation counter used to live here and was written
  * into chunk_owner4.co_guard.cg_gen_id.  Removed: cg_gen_id is the
