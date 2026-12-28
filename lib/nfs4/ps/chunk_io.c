@@ -799,6 +799,7 @@ int ds_chunk_read(struct mds_session *ds, const uint8_t *fh, uint32_t fh_len,
 		uint32_t copy = rc->cr_chunk.cr_chunk_len;
 		uint32_t required = i + 1 == count ?
 			expected_bytes - i * chunk_size : chunk_size;
+		bool hole = rc->cr_status == NFS4ERR_NOENT;
 
 		/* A per-chunk failure is not a usable erasure-code shard. */
 		if (rc->cr_status != NFS4_OK &&
@@ -807,16 +808,20 @@ int ds_chunk_read(struct mds_session *ds, const uint8_t *fh, uint32_t fh_len,
 				FFV2_ERR_PAYLOAD_LOST : -EIO;
 			goto out;
 		}
-		if (copy > chunk_size || copy != rc->cr_effective_len ||
+		if (copy > chunk_size || copy > CHUNK_MAX_PAYLOAD_BYTES ||
+		    copy != rc->cr_effective_len ||
 		    (copy && !rc->cr_chunk.cr_chunk_val)) {
 			ret = -EIO;
 			goto out;
 		}
-		if (copy != required) {
+		/* EMPTY is always transmitted as a full nominal chunk.  A
+		 * short final caller projection limits publication, not the
+		 * synthetic zero payload or its checksum input. */
+		if (copy != (hole ? chunk_size : required)) {
 			ret = -EIO;
 			goto out;
 		}
-		if (rc->cr_status == NFS4ERR_NOENT) {
+		if (hole) {
 			/* EMPTY is a full-size, zero-filled synthetic chunk. */
 			if (copy != chunk_size || rc->cr_owner.co_cohort_id ||
 			    rc->cr_owner.co_id ||
@@ -916,9 +921,11 @@ int ds_chunk_read(struct mds_session *ds, const uint8_t *fh, uint32_t fh_len,
 	 */
 	for (uint32_t i = 0; i < got; i++) {
 		read_chunk4 *rc = &resok->crr_chunks.crr_chunks_val[i];
+		uint32_t publish = i + 1 == count ?
+			expected_bytes - i * chunk_size : chunk_size;
 
 		memcpy(out_data + (size_t)i * chunk_size,
-		       rc->cr_chunk.cr_chunk_val, rc->cr_chunk.cr_chunk_len);
+		       rc->cr_chunk.cr_chunk_val, publish);
 		if (out_owners)
 			out_owners[i] = rc->cr_owner;
 		if (out_guards)

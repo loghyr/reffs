@@ -1666,6 +1666,58 @@ START_TEST(test_rpc_read_publishes_only_validated_reply)
 }
 END_TEST
 
+START_TEST(test_rpc_read_full_hole_short_projection)
+{
+	const uint8_t fh = 0x57;
+	uint8_t data[16];
+	uint32_t nread = 99;
+
+	g_mock_read_status = NFS4ERR_NOENT;
+	g_mock_read_chunk_count = 1;
+	g_mock_read_chunk_len = 16;
+	memset(data, 0xA5, sizeof(data));
+	ck_assert_int_eq(ds_chunk_read(g_ds_sess[0], &fh, 1, 0, 1,
+		data, 16, CHECKSUM_ALG_CRC32, 8, &nread,
+		NULL, NULL, NULL), 0);
+	ck_assert_uint_eq(nread, 1);
+	for (size_t i = 0; i < sizeof(data); i++)
+		ck_assert_uint_eq(data[i], i < 8 ? 0 : 0xA5);
+
+	/* The full-size hole still needs a valid response checksum. */
+	g_mock_read_bad_checksum_index = 0;
+	nread = 99;
+	memset(data, 0xA5, sizeof(data));
+	ck_assert_int_eq(ds_chunk_read(g_ds_sess[0], &fh, 1, 0, 1,
+		data, 16, CHECKSUM_ALG_CRC32, 8, &nread,
+		NULL, NULL, NULL), -EIO);
+	ck_assert_uint_eq(nread, 0);
+	for (size_t i = 0; i < sizeof(data); i++)
+		ck_assert_uint_eq(data[i], 0xA5);
+	g_mock_read_bad_checksum_index = -1;
+
+	/* A synthetic EMPTY result cannot shrink to the projection. */
+	g_mock_read_chunk_len = 8;
+	nread = 99;
+	memset(data, 0xA5, sizeof(data));
+	ck_assert_int_eq(ds_chunk_read(g_ds_sess[0], &fh, 1, 0, 1,
+		data, 16, CHECKSUM_ALG_CRC32, 8, &nread,
+		NULL, NULL, NULL), -EIO);
+	ck_assert_uint_eq(nread, 0);
+	for (size_t i = 0; i < sizeof(data); i++)
+		ck_assert_uint_eq(data[i], 0xA5);
+
+	/* An ordinary final data chunk may be eight bytes. */
+	g_mock_read_status = NFS4_OK;
+	nread = 99;
+	ck_assert_int_eq(ds_chunk_read(g_ds_sess[0], &fh, 1, 0, 1,
+		data, 16, CHECKSUM_ALG_CRC32, 8, &nread,
+		NULL, NULL, NULL), 0);
+	ck_assert_uint_eq(nread, 1);
+	for (size_t i = 0; i < sizeof(data); i++)
+		ck_assert_uint_eq(data[i], i < 8 ? 0 : 0xA5);
+}
+END_TEST
+
 /*
  * Mirror 1 is em_local=false: the hook condition fails, dispatch
  * falls through to ds_chunk_write -> mds_compound_send_with_auth.
@@ -2748,6 +2800,7 @@ static Suite *ec_pipeline_dispatch_suite(void)
 	tcase_add_test(tc, test_dispatch_read_path_mirrors_write);
 	tcase_add_test(tc, test_rpc_read_per_chunk_status);
 	tcase_add_test(tc, test_rpc_read_publishes_only_validated_reply);
+	tcase_add_test(tc, test_rpc_read_full_hole_short_projection);
 	tcase_add_test(tc, test_projection_final_chunk_requires_exact_bytes);
 	tcase_add_test(tc, test_chunk_read_continues_positive_prefix);
 	tcase_add_test(tc, test_chunk_read_retries_zero_then_continues);
