@@ -65,6 +65,8 @@ static unsigned int g_layouts;
 static unsigned int g_devices;
 static unsigned int g_created;
 static unsigned int g_destroyed;
+static unsigned int g_fail_session_mask;
+static unsigned int g_fail_device_mask;
 static unsigned int g_reads;
 static unsigned int g_returns;
 static unsigned int g_errors;
@@ -85,6 +87,8 @@ static void reset_fixture(bool terminal, enum layout_variant variant)
 	g_terminal = terminal;
 	g_variant = variant;
 	g_layouts = g_devices = g_created = g_destroyed = 0;
+	g_fail_session_mask = 0;
+	g_fail_device_mask = 0;
 	g_reads = g_returns = g_errors = 0;
 	g_writes = g_finalizes = g_commits = 0;
 	memset(g_passthrough_stages, 0, sizeof(g_passthrough_stages));
@@ -261,6 +265,11 @@ int __wrap_mds_getdeviceinfo(struct mds_session *ms __attribute__((unused)),
 			     layouttype4 layout_type __attribute__((unused)),
 			     struct ec_device *dev)
 {
+	unsigned int device_index = (unsigned char)deviceid[0];
+
+	if (device_index >= 1 && device_index <= 32 &&
+	    (g_fail_device_mask & (1u << (device_index - 1))))
+		return -ENETUNREACH;
 	memset(dev, 0, sizeof(*dev));
 	g_devices++;
 	snprintf(dev->ed_host, sizeof(dev->ed_host), "127.0.0.%u",
@@ -275,6 +284,8 @@ int __wrap_mds_session_create(struct mds_session *ms,
 			      const char *host __attribute__((unused)))
 {
 	g_created++;
+	if (g_fail_session_mask & (1u << (g_created - 1)))
+		return -ECONNREFUSED;
 	memset(ms->ms_sessionid, 0xB6, sizeof(ms->ms_sessionid));
 	ms->ms_slot_seqid = 1;
 	return 0;
@@ -821,6 +832,92 @@ START_TEST(test_replicated_read_tolerates_missing_replica)
 }
 END_TEST
 
+START_TEST(test_replicated_read_tolerates_unconnected_copy)
+{
+	uint8_t output[4096] = { 0 };
+	uint8_t expected[sizeof(output)];
+
+	memset(expected, 0x3A, sizeof(expected));
+	reset_fixture(false, LAYOUT_REPLICATED);
+	g_fail_session_mask = 1u; /* first copy cannot establish a session */
+	ck_assert_int_eq(ec_read_encoding_range(
+		&g_mds, "synthetic-passthrough", output,
+		sizeof(output), 0, PASSTHROUGH_K, 0,
+		EC_ENCODING_REPLICATED, LAYOUT4_FLEX_FILES_V2, 4096), 0);
+	ck_assert_int_eq(memcmp(output, expected, sizeof(output)), 0);
+	ck_assert_uint_eq(g_created, PASSTHROUGH_K);
+	ck_assert_uint_eq(g_destroyed, 1);
+	ck_assert_uint_eq(g_reads, 1);
+	ck_assert_uint_ge(g_errors, 1);
+}
+END_TEST
+
+START_TEST(test_replicated_read_refuses_no_connected_copy)
+{
+	uint8_t output[4096];
+	uint8_t unchanged[sizeof(output)];
+
+	memset(output, 0xA5, sizeof(output));
+	memcpy(unchanged, output, sizeof(output));
+	reset_fixture(false, LAYOUT_REPLICATED);
+	g_fail_session_mask = (1u << PASSTHROUGH_K) - 1;
+	ck_assert_int_eq(ec_read_encoding_range(
+		&g_mds, "synthetic-passthrough", output,
+		sizeof(output), 0, PASSTHROUGH_K, 0,
+		EC_ENCODING_REPLICATED, LAYOUT4_FLEX_FILES_V2, 4096),
+		-ECONNREFUSED);
+	ck_assert_int_eq(memcmp(output, unchanged, sizeof(output)), 0);
+	ck_assert_uint_eq(g_created, PASSTHROUGH_K);
+	ck_assert_uint_eq(g_destroyed, 0);
+	ck_assert_uint_eq(g_reads, 0);
+}
+END_TEST
+
+START_TEST(test_replicated_whole_read_tolerates_unresolved_copy)
+{
+	struct mds_file mf = { 0 };
+	char fh = 0x5A;
+	uint8_t output[4096] = { 0 };
+	uint8_t expected[sizeof(output)];
+	size_t out_len = 77;
+
+	mf.mf_fh.nfs_fh4_val = &fh;
+	mf.mf_fh.nfs_fh4_len = 1;
+	memset(expected, 0x3A, sizeof(expected));
+	reset_fixture(false, LAYOUT_REPLICATED);
+	g_fail_device_mask = 1u;
+	ck_assert_int_eq(ec_read_encoding_with_file(
+		&g_mds, &mf, output, sizeof(output), &out_len,
+		PASSTHROUGH_K, 0, EC_ENCODING_REPLICATED,
+		LAYOUT4_FLEX_FILES_V2, 0, 4096, NULL, NULL), 0);
+	ck_assert_uint_eq(out_len, sizeof(output));
+	ck_assert_int_eq(memcmp(output, expected, sizeof(output)), 0);
+	ck_assert_uint_eq(g_created, 1);
+	ck_assert_uint_eq(g_destroyed, 1);
+	ck_assert_uint_eq(g_reads, 1);
+	ck_assert_uint_ge(g_errors, 1);
+}
+END_TEST
+
+START_TEST(test_replicated_partial_write_refuses_unconnected_copy)
+{
+	uint8_t patch = 0x21;
+
+	reset_fixture(false, LAYOUT_REPLICATED);
+	g_fail_session_mask = 1u;
+	ck_assert_int_eq(ec_write_encoding_range(
+		&g_mds, "synthetic-passthrough", &patch, 1, 0,
+		PASSTHROUGH_K, 0, EC_ENCODING_REPLICATED,
+		LAYOUT4_FLEX_FILES_V2, 4096), -ECONNREFUSED);
+	ck_assert_uint_eq(g_reads, 0);
+	ck_assert_uint_eq(g_writes, 0);
+	ck_assert_uint_eq(g_finalizes, 0);
+	ck_assert_uint_eq(g_commits, 0);
+	ck_assert_uint_eq(g_mirror_blocks[0][0][0], 0x3A);
+	ck_assert_uint_eq(g_mirror_blocks[1][0][0], 0x3A);
+}
+END_TEST
+
 START_TEST(test_replicated_range_read_refuses_divergent_copies)
 {
 	uint8_t output[4096];
@@ -1044,6 +1141,10 @@ int main(void)
 	tcase_add_test(tc, test_replicated_partial_write_refuses_missing_guard);
 	tcase_add_test(tc, test_replicated_partial_write_refuses_divergent_replicas);
 	tcase_add_test(tc, test_replicated_read_tolerates_missing_replica);
+	tcase_add_test(tc, test_replicated_read_tolerates_unconnected_copy);
+	tcase_add_test(tc, test_replicated_read_refuses_no_connected_copy);
+	tcase_add_test(tc, test_replicated_whole_read_tolerates_unresolved_copy);
+	tcase_add_test(tc, test_replicated_partial_write_refuses_unconnected_copy);
 	tcase_add_test(tc, test_replicated_range_read_refuses_divergent_copies);
 	tcase_add_test(tc, test_replicated_whole_read_refuses_divergent_copies);
 #if SIZE_MAX > UINT32_MAX
