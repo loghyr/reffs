@@ -71,6 +71,10 @@
 /* ------------------------------------------------------------------ */
 
 static int g_rpc_send_calls;
+static bool g_rpc_auth_present;
+static bool g_rpc_auth_ffv2;
+static uid_t g_rpc_auth_uid;
+static gid_t g_rpc_auth_gid;
 enum chunk_receipt_case {
 	CHUNK_RECEIPT_NONE,
 	CHUNK_RECEIPT_GOOD,
@@ -225,6 +229,13 @@ int mds_compound_send_with_auth(struct mds_compound *mc,
 				const struct authunix_parms *creds)
 {
 	g_rpc_send_calls++;
+	g_rpc_auth_present = creds != NULL;
+	if (creds) {
+		g_rpc_auth_ffv2 = creds->aup_machname &&
+			!strcmp(creds->aup_machname, "ffv2");
+		g_rpc_auth_uid = creds->aup_uid;
+		g_rpc_auth_gid = creds->aup_gid;
+	}
 	if (mc->mc_args.argarray.argarray_len == 3) {
 		nfs_argop4 *op = &mc->mc_args.argarray.argarray_val[2];
 
@@ -978,6 +989,7 @@ static void dispatch_setup(void)
 	g_mirrors[0].em_fh[0] = MIRROR0_FH_BYTE;
 	g_mirrors[0].em_uid = MIRROR0_UID;
 	g_mirrors[0].em_gid = MIRROR0_GID;
+	g_mirrors[0].em_synthetic_ids_valid = true;
 	g_mirrors[0].em_client_id = 0x1234;
 	g_mirrors[0].em_tight_coupled = false;
 
@@ -985,10 +997,15 @@ static void dispatch_setup(void)
 	g_mirrors[1].em_fh[0] = MIRROR1_FH_BYTE;
 	g_mirrors[1].em_uid = MIRROR1_UID;
 	g_mirrors[1].em_gid = MIRROR1_GID;
+	g_mirrors[1].em_synthetic_ids_valid = true;
 	g_mirrors[1].em_client_id = 0x1235;
 	g_mirrors[1].em_tight_coupled = false;
 
 	g_rpc_send_calls = 0;
+	g_rpc_auth_present = false;
+	g_rpc_auth_ffv2 = false;
+	g_rpc_auth_uid = 0;
+	g_rpc_auth_gid = 0;
 	g_size_reply_case = SIZE_REPLY_NONE;
 	g_plain_reply_case = PLAIN_REPLY_NONE;
 	g_plain_prior_error = 0;
@@ -1121,14 +1138,14 @@ START_TEST(test_chunk_read_static_maxima_before_rpc)
 	ck_assert_int_eq(ds_chunk_read(NULL, NULL, 0, 0,
 					 CHUNK_MAX_CHUNKS_PER_OP + 1, data,
 					 1, 0, CHUNK_MAX_CHUNKS_PER_OP + 1,
-					 &nread, NULL, NULL, NULL), -E2BIG);
+					 &nread, NULL, NULL, NULL, NULL), -E2BIG);
 	ck_assert_uint_eq(nread, 0);
 	ck_assert_uint_eq(g_rpc_send_calls, 0);
 	nread = 99;
 	ck_assert_int_eq(ds_chunk_read(NULL, NULL, 0, 0, 1, data,
 					 CHUNK_MAX_PAYLOAD_BYTES + 1, 0,
 					 CHUNK_MAX_PAYLOAD_BYTES + 1,
-					 &nread, NULL, NULL, NULL), -E2BIG);
+					 &nread, NULL, NULL, NULL, NULL), -E2BIG);
 	ck_assert_uint_eq(nread, 0);
 	ck_assert_uint_eq(g_rpc_send_calls, 0);
 }
@@ -1288,7 +1305,27 @@ START_TEST(test_v2_local_chunk_io_uses_rpc_not_raw_hook)
 		ck_assert_uint_eq(pls_counter(), 0);
 		ck_assert(g_chunk_write_stateid_seen);
 		ck_assert(g_chunk_read_stateid_seen);
+		ck_assert(g_rpc_auth_present);
+		ck_assert(g_rpc_auth_ffv2);
+		ck_assert_uint_eq(g_rpc_auth_uid, MIRROR0_UID);
+		ck_assert_uint_eq(g_rpc_auth_gid, MIRROR0_GID);
 	}
+}
+END_TEST
+
+START_TEST(test_v2_loose_chunk_refuses_missing_synthetic_identity)
+{
+	struct ec_context ctx = build_ctx(false, false);
+	uint8_t data[16] = { 0 };
+	uint32_t nread = 99;
+
+	g_mirrors[0].em_synthetic_ids_valid = false;
+	ck_assert_int_eq(ec_chunk_write(&ctx, 0, 0, 16, data,
+				sizeof(data), 1, 1, NULL), -EACCES);
+	ck_assert_int_eq(ec_chunk_read(&ctx, 0, 0, 1, data, 16,
+				16, &nread, NULL, NULL), -EACCES);
+	ck_assert_uint_eq(nread, 0);
+	ck_assert_uint_eq(g_rpc_send_calls, 0);
 }
 END_TEST
 
@@ -1350,6 +1387,7 @@ START_TEST(test_v2_chunk_io_uses_paired_data_token)
 	ck_assert_uint_eq((unsigned char)g_chunk_write_stateid.other[0],
 				  0x56);
 	ck_assert_uint_ne(g_chunk_write_stateid.seqid, 0xdead);
+	ck_assert(!g_rpc_auth_present);
 
 	ck_assert_int_eq(ec_chunk_read(&ctx, 0, 0, 1, shard, 16, 16,
 					 &nread, NULL, NULL), -EIO);
@@ -1358,6 +1396,7 @@ START_TEST(test_v2_chunk_io_uses_paired_data_token)
 	ck_assert_uint_eq((unsigned char)g_chunk_read_stateid.other[0],
 				  0x56);
 	ck_assert_uint_eq(nread, 0);
+	ck_assert(!g_rpc_auth_present);
 	ck_assert_uint_eq(g_sc_write_calls, 0);
 	ck_assert_uint_eq(g_sc_read_calls, 0);
 	ck_assert_uint_eq(pls_counter(), 0);
@@ -1386,7 +1425,7 @@ START_TEST(test_repair_selects_paired_data_token_or_refuses)
 	ck_assert_int_eq(ds_chunk_write_repair(g_ds_sess[0],
 				g_mirrors[0].em_fh, g_mirrors[0].em_fh_len,
 				0, sizeof(payload), payload, sizeof(payload),
-				1, 1, 1, CHECKSUM_ALG_CRC32, selected), -EIO);
+				1, 1, 1, CHECKSUM_ALG_CRC32, selected, NULL), -EIO);
 	ck_assert(g_repair_stateid_seen);
 	ck_assert_int_eq(memcmp(&g_repair_stateid, selected,
 				 sizeof(g_repair_stateid)), 0);
@@ -1415,28 +1454,28 @@ START_TEST(test_repair_carrier_checks_chunk_plan_before_rpc)
 	token.other[0] = 0x56;
 	ck_assert_int_eq(ds_chunk_write(g_ds_sess[0], &fh, 1, 0,
 			CHUNK_MAX_PAYLOAD_BYTES + 1, payload, 1,
-			1, 0, 1, CHECKSUM_ALG_CRC32, &token, NULL), -EINVAL);
+			1, 0, 1, CHECKSUM_ALG_CRC32, &token, NULL, NULL), -EINVAL);
 	ck_assert_int_eq(ds_chunk_write_repair(g_ds_sess[0], &fh, 1,
 			0, CHUNK_MAX_PAYLOAD_BYTES + 1, payload, 1,
-			1, 0, 1, CHECKSUM_ALG_CRC32, &token), -EINVAL);
+			1, 0, 1, CHECKSUM_ALG_CRC32, &token, NULL), -EINVAL);
 	ck_assert_uint_eq(g_rpc_send_calls, 0);
 	ck_assert_int_eq(ds_chunk_write_repair(g_ds_sess[0], &fh, 1,
 			0, 0, payload, 16, 1, 0, 1,
-			CHECKSUM_ALG_CRC32, &token), -EINVAL);
+			CHECKSUM_ALG_CRC32, &token, NULL), -EINVAL);
 	ck_assert_int_eq(ds_chunk_write_repair(g_ds_sess[0], &fh, 1,
 			0, 8, payload, 0, 1, 0, 1,
-			CHECKSUM_ALG_CRC32, &token), -EINVAL);
+			CHECKSUM_ALG_CRC32, &token, NULL), -EINVAL);
 	ck_assert_int_eq(ds_chunk_write_repair(g_ds_sess[0], &fh, 1,
 			UINT64_MAX, 8, payload, 16, 1, 0, 1,
-			CHECKSUM_ALG_CRC32, &token), -EOVERFLOW);
+			CHECKSUM_ALG_CRC32, &token, NULL), -EOVERFLOW);
 	ck_assert_int_eq(ds_chunk_write_repair(g_ds_sess[0], &fh, 1,
 			0, 8, payload, 16, 1, UINT32_MAX, 1,
-			CHECKSUM_ALG_CRC32, &token), -EOVERFLOW);
+			CHECKSUM_ALG_CRC32, &token, NULL), -EOVERFLOW);
 	ck_assert_uint_eq(g_rpc_send_calls, 0);
 
 	ck_assert_int_eq(ds_chunk_write_repair(g_ds_sess[0], &fh, 1,
 			0, 8, payload, 9, 1, 10, 1,
-			CHECKSUM_ALG_CRC32, &token), -EIO);
+			CHECKSUM_ALG_CRC32, &token, NULL), -EIO);
 	ck_assert_uint_eq(g_rpc_send_calls, 1);
 	ck_assert(g_repair_stateid_seen);
 	ck_assert_uint_eq(g_repair_count, 2);
@@ -1460,14 +1499,14 @@ START_TEST(test_chunk_mutations_refuse_unassigned_layout_client_id)
 
 		ck_assert_int_eq(ds_chunk_write(g_ds_sess[0], &fh, 1, 0,
 				8, payload, sizeof(payload), 1, 10, cid,
-				CHECKSUM_ALG_CRC32, &token, NULL), -EINVAL);
+				CHECKSUM_ALG_CRC32, &token, NULL, NULL), -EINVAL);
 		ck_assert_int_eq(ds_chunk_write_repair(g_ds_sess[0], &fh, 1,
 				0, 8, payload, sizeof(payload), 1, 10, cid,
-				CHECKSUM_ALG_CRC32, &token), -EINVAL);
+				CHECKSUM_ALG_CRC32, &token, NULL), -EINVAL);
 		ck_assert_int_eq(ds_chunk_finalize(g_ds_sess[0], &fh, 1,
-				0, 1, 1, cid, 10, &token), -EINVAL);
+				0, 1, 1, cid, 10, &token, NULL), -EINVAL);
 		ck_assert_int_eq(ds_chunk_commit(g_ds_sess[0], &fh, 1,
-				0, 1, 1, cid, 10, &token, verifier), -EINVAL);
+				0, 1, 1, cid, 10, &token, verifier, NULL), -EINVAL);
 	}
 	ck_assert_uint_eq(g_rpc_send_calls, 0);
 }
@@ -1490,7 +1529,7 @@ START_TEST(test_chunk_write_reply_requires_all_chunks_and_owners)
 		g_write_reply_case = cases[i];
 		ck_assert_int_eq(ds_chunk_write(g_ds_sess[0], &fh, 1, 0, 8,
 				payload, sizeof(payload), 1, 10, 1,
-				CHECKSUM_ALG_CRC32, NULL, NULL), expected);
+				CHECKSUM_ALG_CRC32, NULL, NULL, NULL), expected);
 		ck_assert_uint_eq(g_rpc_send_calls, i + 1);
 	}
 }
@@ -1515,7 +1554,7 @@ START_TEST(test_repair_reply_requires_all_chunks)
 		g_write_reply_case = cases[i];
 		ck_assert_int_eq(ds_chunk_write_repair(g_ds_sess[0], &fh, 1,
 				0, 8, payload, sizeof(payload), 1, 10, 1,
-				CHECKSUM_ALG_CRC32, &token), expected);
+				CHECKSUM_ALG_CRC32, &token, NULL), expected);
 		ck_assert_uint_eq(g_rpc_send_calls, i + 1);
 	}
 }
@@ -1652,7 +1691,7 @@ START_TEST(test_rpc_read_per_chunk_status)
 	memset(data, 0xa5, sizeof(data));
 	ck_assert_int_eq(ds_chunk_read(&ds, fh, sizeof(fh), 0, 1, data,
 				    sizeof(data), CHECKSUM_ALG_CRC32,
-				    sizeof(data), &nread, NULL, NULL, NULL), 0);
+				    sizeof(data), &nread, NULL, NULL, NULL, NULL), 0);
 	ck_assert_uint_eq(nread, 1);
 	for (size_t i = 0; i < sizeof(data); i++)
 		ck_assert_uint_eq(data[i], 0);
@@ -1661,7 +1700,7 @@ START_TEST(test_rpc_read_per_chunk_status)
 	memset(data, 0xa5, sizeof(data));
 	ck_assert_int_eq(ds_chunk_read(&ds, fh, sizeof(fh), 0, 1, data,
 				    sizeof(data), CHECKSUM_ALG_CRC32,
-				    sizeof(data), &nread, NULL, NULL, NULL), -EIO);
+				    sizeof(data), &nread, NULL, NULL, NULL, NULL), -EIO);
 	ck_assert_uint_eq(nread, 0);
 	ck_assert_uint_eq(data[0], 0xa5);
 	g_mock_read_hole_payload_id = false;
@@ -1670,14 +1709,14 @@ START_TEST(test_rpc_read_per_chunk_status)
 	memset(data, 0xa5, sizeof(data));
 	ck_assert_int_eq(ds_chunk_read(&ds, fh, sizeof(fh), 0, 1, data,
 				    sizeof(data), CHECKSUM_ALG_CRC32,
-				    sizeof(data), &nread, NULL, NULL, NULL), -EIO);
+				    sizeof(data), &nread, NULL, NULL, NULL, NULL), -EIO);
 	ck_assert_uint_eq(nread, 0);
 	ck_assert_uint_eq(data[0], 0xa5);
 
 	g_mock_read_status = NFS4ERR_PAYLOAD_LOST;
 	ck_assert_int_eq(ds_chunk_read(&ds, fh, sizeof(fh), 0, 1, data,
 				    sizeof(data), CHECKSUM_ALG_CRC32,
-				    sizeof(data), &nread, NULL, NULL, NULL),
+				    sizeof(data), &nread, NULL, NULL, NULL, NULL),
 			 FFV2_ERR_PAYLOAD_LOST);
 	ck_assert_uint_eq(nread, 0);
 	ck_assert_uint_eq(data[0], 0xa5);
@@ -1686,7 +1725,7 @@ START_TEST(test_rpc_read_per_chunk_status)
 	g_mock_read_op_status = NFS4ERR_PAYLOAD_LOST;
 	ck_assert_int_eq(ds_chunk_read(&ds, fh, sizeof(fh), 0, 1, data,
 				    sizeof(data), CHECKSUM_ALG_CRC32,
-				    sizeof(data), &nread, NULL, NULL, NULL),
+				    sizeof(data), &nread, NULL, NULL, NULL, NULL),
 			 FFV2_ERR_PAYLOAD_LOST);
 	ck_assert_uint_eq(nread, 0);
 
@@ -1694,7 +1733,7 @@ START_TEST(test_rpc_read_per_chunk_status)
 	g_mock_compound_status = NFS4ERR_PAYLOAD_LOST;
 	ck_assert_int_eq(ds_chunk_read(&ds, fh, sizeof(fh), 0, 1, data,
 				    sizeof(data), CHECKSUM_ALG_CRC32,
-				    sizeof(data), &nread, NULL, NULL, NULL),
+				    sizeof(data), &nread, NULL, NULL, NULL, NULL),
 			 FFV2_ERR_PAYLOAD_LOST);
 	ck_assert_uint_eq(nread, 0);
 
@@ -1711,7 +1750,7 @@ START_TEST(test_rpc_read_per_chunk_status)
 	g_mock_read_nonzero_hole = true;
 	ck_assert_int_eq(ds_chunk_read(&ds, fh, sizeof(fh), 0, 1, data,
 				    sizeof(data), CHECKSUM_ALG_CRC32,
-				    sizeof(data), &nread, NULL, NULL, NULL), -EIO);
+				    sizeof(data), &nread, NULL, NULL, NULL, NULL), -EIO);
 	ck_assert_uint_eq(nread, 0);
 }
 END_TEST
@@ -1735,7 +1774,7 @@ START_TEST(test_rpc_read_publishes_only_validated_reply)
 	g_mock_read_bad_checksum_index = 1;
 	ck_assert_int_eq(ds_chunk_read(&ds, fh, sizeof(fh), 0, 2, data,
 				    16, CHECKSUM_ALG_CRC32, sizeof(data),
-				    &nread, NULL, owners, guards), -EIO);
+				    &nread, NULL, owners, guards, NULL), -EIO);
 	ck_assert_uint_eq(nread, 0);
 	for (size_t i = 0; i < sizeof(data); i++)
 		ck_assert_uint_eq(data[i], 0xa5);
@@ -1745,7 +1784,7 @@ START_TEST(test_rpc_read_publishes_only_validated_reply)
 	g_mock_read_bad_checksum_index = -1;
 	ck_assert_int_eq(ds_chunk_read(&ds, fh, sizeof(fh), 0, 2, data,
 				    16, CHECKSUM_ALG_CRC32, sizeof(data),
-				    &nread, NULL, owners, guards), 0);
+				    &nread, NULL, owners, guards, NULL), 0);
 	ck_assert_uint_eq(nread, 2);
 	for (size_t i = 0; i < sizeof(data); i++)
 		ck_assert_uint_eq(data[i], 0);
@@ -1766,7 +1805,7 @@ START_TEST(test_rpc_read_full_hole_short_projection)
 	memset(data, 0xA5, sizeof(data));
 	ck_assert_int_eq(ds_chunk_read(g_ds_sess[0], &fh, 1, 0, 1,
 		data, 16, CHECKSUM_ALG_CRC32, 8, &nread,
-		NULL, NULL, NULL), 0);
+		NULL, NULL, NULL, NULL), 0);
 	ck_assert_uint_eq(nread, 1);
 	for (size_t i = 0; i < sizeof(data); i++)
 		ck_assert_uint_eq(data[i], i < 8 ? 0 : 0xA5);
@@ -1777,7 +1816,7 @@ START_TEST(test_rpc_read_full_hole_short_projection)
 	memset(data, 0xA5, sizeof(data));
 	ck_assert_int_eq(ds_chunk_read(g_ds_sess[0], &fh, 1, 0, 1,
 		data, 16, CHECKSUM_ALG_CRC32, 8, &nread,
-		NULL, NULL, NULL), -EIO);
+		NULL, NULL, NULL, NULL), -EIO);
 	ck_assert_uint_eq(nread, 0);
 	for (size_t i = 0; i < sizeof(data); i++)
 		ck_assert_uint_eq(data[i], 0xA5);
@@ -1789,7 +1828,7 @@ START_TEST(test_rpc_read_full_hole_short_projection)
 	memset(data, 0xA5, sizeof(data));
 	ck_assert_int_eq(ds_chunk_read(g_ds_sess[0], &fh, 1, 0, 1,
 		data, 16, CHECKSUM_ALG_CRC32, 8, &nread,
-		NULL, NULL, NULL), -EIO);
+		NULL, NULL, NULL, NULL), -EIO);
 	ck_assert_uint_eq(nread, 0);
 	for (size_t i = 0; i < sizeof(data); i++)
 		ck_assert_uint_eq(data[i], 0xA5);
@@ -1799,14 +1838,15 @@ START_TEST(test_rpc_read_full_hole_short_projection)
 	nread = 99;
 	ck_assert_int_eq(ds_chunk_read(g_ds_sess[0], &fh, 1, 0, 1,
 		data, 16, CHECKSUM_ALG_CRC32, 8, &nread,
-		NULL, NULL, NULL), 0);
+		NULL, NULL, NULL, NULL), 0);
 	ck_assert_uint_eq(nread, 1);
 	for (size_t i = 0; i < sizeof(data); i++)
 		ck_assert_uint_eq(data[i], i < 8 ? 0 : 0xA5);
 }
 END_TEST
 
-static int call_chunk_receipt_op(nfs_opnum4 op)
+static int call_chunk_receipt_op(nfs_opnum4 op,
+			 const struct authunix_parms *creds)
 {
 	uint8_t fh = 0x57;
 	uint8_t data[16];
@@ -1822,27 +1862,27 @@ static int call_chunk_receipt_op(nfs_opnum4 op)
 	switch (op) {
 	case OP_CHUNK_WRITE:
 		ret = ds_chunk_write(g_ds_sess[0], &fh, 1, 0, 16, data,
-			16, 1, 0, 1, CHECKSUM_ALG_CRC32, &token, NULL);
+			16, 1, 0, 1, CHECKSUM_ALG_CRC32, &token, NULL, creds);
 		break;
 	case OP_CHUNK_WRITE_REPAIR:
 		ret = ds_chunk_write_repair(g_ds_sess[0], &fh, 1, 0, 16,
-			data, 16, 1, 0, 1, CHECKSUM_ALG_CRC32, &token);
+			data, 16, 1, 0, 1, CHECKSUM_ALG_CRC32, &token, creds);
 		break;
 	case OP_CHUNK_READ:
 		ret = ds_chunk_read(g_ds_sess[0], &fh, 1, 0, 1, data,
 			16, CHECKSUM_ALG_CRC32, 16, &nread,
-			&token, NULL, NULL);
+			&token, NULL, NULL, creds);
 		ck_assert_uint_eq(nread, 0);
 		for (size_t i = 0; i < sizeof(data); i++)
 			ck_assert_uint_eq(data[i], 0xA5);
 		break;
 	case OP_CHUNK_FINALIZE:
 		ret = ds_chunk_finalize(g_ds_sess[0], &fh, 1, 0, 1,
-			1, 1, 0, &token);
+			1, 1, 0, &token, creds);
 		break;
 	case OP_CHUNK_COMMIT:
 		ret = ds_chunk_commit(g_ds_sess[0], &fh, 1, 0, 1,
-			1, 1, 0, &token, verifier);
+			1, 1, 0, &token, verifier, creds);
 		if (ret)
 			for (size_t i = 0; i < sizeof(verifier); i++)
 				ck_assert_uint_eq(verifier[i], 0xA5);
@@ -1877,7 +1917,7 @@ START_TEST(test_chunk_receipt_exact_three_op_shape)
 		for (size_t i = 0; i < sizeof(failures) / sizeof(failures[0]); i++) {
 			g_chunk_receipt_case = failures[i];
 			g_rpc_send_calls = 0;
-			ck_assert_int_eq(call_chunk_receipt_op(ops[op]), -EIO);
+			ck_assert_int_eq(call_chunk_receipt_op(ops[op], NULL), -EIO);
 			ck_assert_int_eq(g_rpc_send_calls, 1);
 		}
 	}
@@ -1889,7 +1929,7 @@ START_TEST(test_chunk_receipt_exact_three_op_shape)
 		g_chunk_receipt_op = ops[i];
 		g_chunk_receipt_case = CHUNK_RECEIPT_GOOD;
 		g_rpc_send_calls = 0;
-		ck_assert_int_eq(call_chunk_receipt_op(ops[i]), 0);
+		ck_assert_int_eq(call_chunk_receipt_op(ops[i], NULL), 0);
 		ck_assert_int_eq(g_rpc_send_calls, 1);
 		if (ops[i] == OP_CHUNK_FINALIZE) {
 			ck_assert(g_chunk_finalize_stateid_seen);
@@ -1904,6 +1944,32 @@ START_TEST(test_chunk_receipt_exact_three_op_shape)
 }
 END_TEST
 
+START_TEST(test_chunk_carriers_forward_selected_rpc_credentials)
+{
+	static const nfs_opnum4 ops[] = {
+		OP_CHUNK_WRITE, OP_CHUNK_WRITE_REPAIR, OP_CHUNK_READ,
+		OP_CHUNK_FINALIZE, OP_CHUNK_COMMIT,
+	};
+	struct authunix_parms auth = {
+		.aup_machname = (char *)"ffv2",
+		.aup_uid = 4001,
+		.aup_gid = 5001,
+	};
+
+	for (size_t i = 0; i < sizeof(ops) / sizeof(ops[0]); i++) {
+		g_chunk_receipt_op = ops[i];
+		g_chunk_receipt_case = CHUNK_RECEIPT_RPC_ERROR;
+		g_rpc_send_calls = 0;
+		ck_assert_int_eq(call_chunk_receipt_op(ops[i], &auth), -EIO);
+		ck_assert_int_eq(g_rpc_send_calls, 1);
+		ck_assert(g_rpc_auth_present);
+		ck_assert(g_rpc_auth_ffv2);
+		ck_assert_uint_eq(g_rpc_auth_uid, auth.aup_uid);
+		ck_assert_uint_eq(g_rpc_auth_gid, auth.aup_gid);
+	}
+}
+END_TEST
+
 START_TEST(test_chunk_lifecycle_refuses_missing_data_stateid)
 {
 	uint8_t fh = 0x57;
@@ -1911,9 +1977,9 @@ START_TEST(test_chunk_lifecycle_refuses_missing_data_stateid)
 
 	g_rpc_send_calls = 0;
 	ck_assert_int_eq(ds_chunk_finalize(g_ds_sess[0], &fh, 1, 0,
-			1, 1, 1, 0, NULL), -EINVAL);
+			1, 1, 1, 0, NULL, NULL), -EINVAL);
 	ck_assert_int_eq(ds_chunk_commit(g_ds_sess[0], &fh, 1, 0,
-			1, 1, 1, 0, NULL, verifier), -EINVAL);
+			1, 1, 1, 0, NULL, verifier, NULL), -EINVAL);
 	ck_assert_int_eq(g_rpc_send_calls, 0);
 }
 END_TEST
@@ -2762,39 +2828,39 @@ START_TEST(test_projection_final_chunk_requires_exact_bytes)
 	g_mock_read_chunk_len = 8;
 	ck_assert_int_eq(ds_chunk_read(&ds, &fh, 1, 0, 1, data, 16,
 					 CHECKSUM_ALG_CRC32, 8, &nread,
-					 NULL, NULL, NULL), 0);
+					 NULL, NULL, NULL, NULL), 0);
 	ck_assert_uint_eq(nread, 1);
 
 	g_mock_read_chunk_len = 7;
 	ck_assert_int_eq(ds_chunk_read(&ds, &fh, 1, 0, 1, data, 16,
 					 CHECKSUM_ALG_CRC32, 8, &nread,
-					 NULL, NULL, NULL), -EIO);
+					 NULL, NULL, NULL, NULL), -EIO);
 	ck_assert_uint_eq(nread, 0);
 
 	g_mock_read_chunk_len = 9;
 	ck_assert_int_eq(ds_chunk_read(&ds, &fh, 1, 0, 1, data, 16,
 					 CHECKSUM_ALG_CRC32, 8, &nread,
-					 NULL, NULL, NULL), -EIO);
+					 NULL, NULL, NULL, NULL), -EIO);
 	ck_assert_uint_eq(nread, 0);
 
 	g_mock_read_chunk_count = 2;
 	g_mock_read_chunk_len = 8;
 	ck_assert_int_eq(ds_chunk_read(&ds, &fh, 1, 0, 2, data, 16,
 					 CHECKSUM_ALG_CRC32, 24, &nread,
-					 NULL, NULL, NULL), 0);
+					 NULL, NULL, NULL, NULL), 0);
 	ck_assert_uint_eq(nread, 2);
 
 	g_mock_read_chunk_len = 7;
 	ck_assert_int_eq(ds_chunk_read(&ds, &fh, 1, 0, 2, data, 16,
 					 CHECKSUM_ALG_CRC32, 24, &nread,
-					 NULL, NULL, NULL), -EIO);
+					 NULL, NULL, NULL, NULL), -EIO);
 	ck_assert_uint_eq(nread, 0);
 
 	g_mock_read_chunk_len = 16;
 	g_mock_read_chunk_count = 1;
 	ck_assert_int_eq(ds_chunk_read(&ds, &fh, 1, 0, 2, data, 16,
 					 CHECKSUM_ALG_CRC32, 24, &nread,
-					 NULL, NULL, NULL), 0);
+					 NULL, NULL, NULL, NULL), 0);
 	ck_assert_uint_eq(nread, 1);
 }
 END_TEST
@@ -2959,6 +3025,7 @@ static Suite *ec_pipeline_dispatch_suite(void)
 	tcase_add_checked_fixture(tc, dispatch_setup, dispatch_teardown);
 	tcase_add_test(tc, test_dispatch_local_mirror_writes_via_stub);
 	tcase_add_test(tc, test_v2_local_chunk_io_uses_rpc_not_raw_hook);
+	tcase_add_test(tc, test_v2_loose_chunk_refuses_missing_synthetic_identity);
 	tcase_add_test(tc, test_local_write_requires_assigned_v2_client_id);
 	tcase_add_test(tc, test_local_read_refuses_unrepresentable_byte_offset);
 	tcase_add_test(tc, test_chunk_read_span_bounds_before_dispatch);
@@ -3002,6 +3069,7 @@ static Suite *ec_pipeline_dispatch_suite(void)
 	tcase_add_test(tc, test_rpc_read_publishes_only_validated_reply);
 	tcase_add_test(tc, test_rpc_read_full_hole_short_projection);
 	tcase_add_test(tc, test_chunk_receipt_exact_three_op_shape);
+	tcase_add_test(tc, test_chunk_carriers_forward_selected_rpc_credentials);
 	tcase_add_test(tc, test_chunk_lifecycle_refuses_missing_data_stateid);
 	tcase_add_test(tc, test_projection_final_chunk_requires_exact_bytes);
 	tcase_add_test(tc, test_chunk_read_continues_positive_prefix);
