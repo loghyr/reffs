@@ -68,6 +68,24 @@ static bool chunk_layout_client_id_valid(uint32_t layout_client_id)
 	       layout_client_id != CHUNK_GUARD_CLIENT_ID_MDS;
 }
 
+/* A transport-successful COMPOUND is not an operation receipt until its
+ * ordered NFS result array and preceding operation statuses are validated. */
+static nfs_resop4 *chunk_compound_result(struct mds_compound *mc,
+					nfs_opnum4 final_op)
+{
+	nfs_resop4 *ops = mc->mc_res.resarray.resarray_val;
+
+	if (mc->mc_res.status != NFS4_OK ||
+	    mc->mc_res.resarray.resarray_len != 3 || !ops ||
+	    ops[0].resop != OP_SEQUENCE ||
+	    ops[0].nfs_resop4_u.opsequence.sr_status != NFS4_OK ||
+	    ops[1].resop != OP_PUTFH ||
+	    ops[1].nfs_resop4_u.opputfh.status != NFS4_OK ||
+	    ops[2].resop != final_op)
+		return NULL;
+	return &ops[2];
+}
+
 /* Ordinary v4.2 PASSTHROUGH receipts.  The caller owns mirror selection,
  * continuation, and any recovery after a partial operation. */
 int ds_v42_plain_write_once(struct mds_session *ds, const uint8_t *fh,
@@ -404,7 +422,7 @@ int ds_chunk_write(struct mds_session *ds, const uint8_t *fh, uint32_t fh_len,
 	if (ret)
 		goto out_crc;
 
-	nfs_resop4 *res_slot = mds_compound_result(&mc, 2);
+	nfs_resop4 *res_slot = chunk_compound_result(&mc, OP_CHUNK_WRITE);
 
 	if (!res_slot) {
 		ret = -EIO;
@@ -617,7 +635,8 @@ int ds_chunk_write_repair(struct mds_session *ds, const uint8_t *fh,
 	if (ret)
 		goto out_crc;
 
-	nfs_resop4 *res_slot = mds_compound_result(&mc, 2);
+	nfs_resop4 *res_slot = chunk_compound_result(&mc,
+						   OP_CHUNK_WRITE_REPAIR);
 
 	if (!res_slot) {
 		ret = -EIO;
@@ -763,7 +782,7 @@ int ds_chunk_read(struct mds_session *ds, const uint8_t *fh, uint32_t fh_len,
 	if (ret)
 		goto out;
 
-	nfs_resop4 *res_slot = mds_compound_result(&mc, 2);
+	nfs_resop4 *res_slot = chunk_compound_result(&mc, OP_CHUNK_READ);
 
 	if (!res_slot) {
 		ret = -EIO;
@@ -1015,7 +1034,7 @@ int ds_chunk_finalize(struct mds_session *ds, const uint8_t *fh,
 	if (ret)
 		goto out;
 
-	nfs_resop4 *res_slot = mds_compound_result(&mc, 2);
+	nfs_resop4 *res_slot = chunk_compound_result(&mc, OP_CHUNK_FINALIZE);
 
 	if (!res_slot ||
 	    res_slot->nfs_resop4_u.opchunk_finalize.cfr_status != NFS4_OK)
@@ -1109,7 +1128,7 @@ int ds_chunk_commit(struct mds_session *ds, const uint8_t *fh, uint32_t fh_len,
 	if (ret)
 		goto out;
 
-	nfs_resop4 *res_slot = mds_compound_result(&mc, 2);
+	nfs_resop4 *res_slot = chunk_compound_result(&mc, OP_CHUNK_COMMIT);
 
 	if (!res_slot ||
 	    res_slot->nfs_resop4_u.opchunk_commit.ccr_status != NFS4_OK) {
