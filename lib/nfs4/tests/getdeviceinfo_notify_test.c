@@ -36,6 +36,7 @@
 
 #include "nfsv42_xdr.h"
 #include "nfs4/client.h"
+#include "../ps/ps_proxy_ops.h"
 
 #include "nfs4_test_harness.h"
 
@@ -44,6 +45,9 @@
 
 nfsstat4 nfs4_getdeviceinfo_limit(GETDEVICEINFO4resok *resok,
 				  count4 maxcount, count4 *mincount);
+void nfs4_getdeviceinfo_proxy_result(
+	GETDEVICEINFO4res *res, struct ps_proxy_getdeviceinfo_reply *reply,
+	count4 maxcount);
 
 static struct nfs4_client *alloc_client(uint32_t ip, clientid4 clid)
 {
@@ -395,6 +399,101 @@ START_TEST(test_getdeviceinfo_toosmall_error_arm)
 }
 END_TEST
 
+static struct ps_proxy_getdeviceinfo_reply proxy_device_reply(void)
+{
+	struct ps_proxy_getdeviceinfo_reply reply = { 0 };
+
+	reply.da_layout_type = LAYOUT4_FLEX_FILES_V2;
+	reply.da_addr_body_len = 5;
+	reply.da_addr_body = (uint8_t *)strdup("addr!");
+	ck_assert_ptr_nonnull(reply.da_addr_body);
+	return reply;
+}
+
+static count4 proxy_reply_size(void)
+{
+	GETDEVICEINFO4resok resok = { 0 };
+	char body[] = "addr!";
+
+	resok.gdir_device_addr.da_layout_type = LAYOUT4_FLEX_FILES_V2;
+	resok.gdir_device_addr.da_addr_body.da_addr_body_len = 5;
+	resok.gdir_device_addr.da_addr_body.da_addr_body_val = body;
+	return xdr_sizeof((xdrproc_t)xdr_GETDEVICEINFO4resok, &resok);
+}
+
+START_TEST(test_proxy_getdeviceinfo_fitting_reply)
+{
+	GETDEVICEINFO4res res = { 0 };
+	struct ps_proxy_getdeviceinfo_reply reply = proxy_device_reply();
+	count4 needed = proxy_reply_size();
+
+	nfs4_getdeviceinfo_proxy_result(&res, &reply, needed);
+	ck_assert_int_eq(res.gdir_status, NFS4_OK);
+	ck_assert_ptr_null(reply.da_addr_body);
+	ck_assert_uint_eq(res.GETDEVICEINFO4res_u.gdir_resok4
+			.gdir_device_addr.da_addr_body.da_addr_body_len, 5);
+	ck_assert_int_eq(memcmp(res.GETDEVICEINFO4res_u.gdir_resok4
+			.gdir_device_addr.da_addr_body.da_addr_body_val,
+			"addr!", 5), 0);
+	free(res.GETDEVICEINFO4res_u.gdir_resok4.gdir_device_addr
+			.da_addr_body.da_addr_body_val);
+}
+END_TEST
+
+START_TEST(test_proxy_getdeviceinfo_local_toosmall)
+{
+	GETDEVICEINFO4res res = { 0 };
+	struct ps_proxy_getdeviceinfo_reply reply = proxy_device_reply();
+	count4 needed = proxy_reply_size();
+	char wire[32] = { 0 };
+	XDR xdrs;
+
+	nfs4_getdeviceinfo_proxy_result(&res, &reply, needed - 1);
+	ck_assert_int_eq(res.gdir_status, NFS4ERR_TOOSMALL);
+	ck_assert_uint_eq(res.GETDEVICEINFO4res_u.gdir_mincount, needed);
+	ck_assert_ptr_null(reply.da_addr_body);
+	xdrmem_create(&xdrs, wire, sizeof(wire), XDR_ENCODE);
+	ck_assert(xdr_GETDEVICEINFO4res(&xdrs, &res));
+	ck_assert_uint_eq(xdr_getpos(&xdrs), 8);
+	xdr_destroy(&xdrs);
+}
+END_TEST
+
+START_TEST(test_proxy_getdeviceinfo_zero_budget)
+{
+	GETDEVICEINFO4res res = { 0 };
+	struct ps_proxy_getdeviceinfo_reply reply = proxy_device_reply();
+
+	nfs4_getdeviceinfo_proxy_result(&res, &reply, 0);
+	ck_assert_int_eq(res.gdir_status, NFS4_OK);
+	ck_assert_ptr_null(reply.da_addr_body);
+	ck_assert_ptr_null(res.GETDEVICEINFO4res_u.gdir_resok4
+			.gdir_device_addr.da_addr_body.da_addr_body_val);
+	ck_assert_uint_eq(res.GETDEVICEINFO4res_u.gdir_resok4
+			.gdir_device_addr.da_addr_body.da_addr_body_len, 0);
+}
+END_TEST
+
+START_TEST(test_proxy_getdeviceinfo_upstream_toosmall)
+{
+	GETDEVICEINFO4res res = { 0 };
+	struct ps_proxy_getdeviceinfo_reply reply = {
+		.upstream_toosmall = true,
+		.upstream_mincount = 37,
+	};
+	char wire[32] = { 0 };
+	XDR xdrs;
+
+	nfs4_getdeviceinfo_proxy_result(&res, &reply, 100);
+	ck_assert_int_eq(res.gdir_status, NFS4ERR_TOOSMALL);
+	ck_assert_uint_eq(res.GETDEVICEINFO4res_u.gdir_mincount, 37);
+	xdrmem_create(&xdrs, wire, sizeof(wire), XDR_ENCODE);
+	ck_assert(xdr_GETDEVICEINFO4res(&xdrs, &res));
+	ck_assert_uint_eq(xdr_getpos(&xdrs), 8);
+	xdr_destroy(&xdrs);
+}
+END_TEST
+
 static Suite *notify_suite(void)
 {
 	Suite *s = suite_create("getdeviceinfo_notify");
@@ -417,6 +516,10 @@ static Suite *notify_suite(void)
 	tcase_add_test(tc_addr, test_getdeviceinfo_full_resok_budget);
 	tcase_add_test(tc_addr, test_getdeviceinfo_zero_budget_is_notification_only);
 	tcase_add_test(tc_addr, test_getdeviceinfo_toosmall_error_arm);
+	tcase_add_test(tc_addr, test_proxy_getdeviceinfo_fitting_reply);
+	tcase_add_test(tc_addr, test_proxy_getdeviceinfo_local_toosmall);
+	tcase_add_test(tc_addr, test_proxy_getdeviceinfo_zero_budget);
+	tcase_add_test(tc_addr, test_proxy_getdeviceinfo_upstream_toosmall);
 	suite_add_tcase(s, tc_addr);
 	return s;
 }
