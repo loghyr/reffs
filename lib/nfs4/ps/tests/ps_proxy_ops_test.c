@@ -899,6 +899,192 @@ START_TEST(test_ds_write_rejects_rpc_and_nfs_errors)
 }
 END_TEST
 
+struct read_step {
+	uint64_t offset;
+	uint32_t requested;
+	uint32_t count;
+	uint32_t data_len;
+	bool_t eof;
+	nfsstat3 status;
+	enum clnt_stat rpc_status;
+};
+
+static const struct read_step *read_steps;
+static size_t read_nsteps;
+static size_t read_call;
+
+static enum clnt_stat synthetic_read_call(CLIENT *cl __attribute__((unused)),
+					  rpcproc_t proc,
+					  xdrproc_t xargs __attribute__((unused)),
+					  void *arg,
+					  xdrproc_t xres __attribute__((unused)),
+					  void *result,
+					  struct timeval timeout __attribute__((unused)))
+{
+	READ3args *request = arg;
+	READ3res *reply = result;
+	const struct read_step *step;
+
+	ck_assert_uint_eq(proc, NFSPROC3_READ);
+	ck_assert(read_call < read_nsteps);
+	step = &read_steps[read_call++];
+	ck_assert_uint_eq(request->offset, step->offset);
+	ck_assert_uint_eq(request->count, step->requested);
+	if (step->rpc_status != RPC_SUCCESS)
+		return step->rpc_status;
+	reply->status = step->status;
+	if (step->status == NFS3_OK) {
+		READ3resok *ok = &reply->READ3res_u.resok;
+
+		ok->count = step->count;
+		ok->eof = step->eof;
+		ok->data.data_len = step->data_len;
+		if (step->data_len) {
+			ok->data.data_val = malloc(step->data_len);
+			ck_assert_ptr_nonnull(ok->data.data_val);
+			memset(ok->data.data_val, 'a' + read_call - 1,
+			       step->data_len);
+		}
+	}
+	return RPC_SUCCESS;
+}
+
+static int synthetic_ds_read(const struct read_step *steps, size_t nsteps,
+			     uint64_t offset, uint8_t *data, uint32_t len,
+			     uint32_t *nread)
+{
+	struct clnt_ops ops = { .cl_call = synthetic_read_call };
+	CLIENT client = { .cl_ops = &ops };
+	struct ds_conn dc = { .dc_clnt = &client };
+	uint8_t fh[] = { 0x12 };
+	int ret;
+
+	read_steps = steps;
+	read_nsteps = nsteps;
+	read_call = 0;
+	ret = ds_read(&dc, fh, sizeof(fh), offset, data, len, nread);
+	ck_assert_uint_eq(read_call, nsteps);
+	return ret;
+}
+
+START_TEST(test_ds_read_full_reply)
+{
+	const struct read_step steps[] = {
+		{ 7, 4, 4, 4, FALSE, NFS3_OK, RPC_SUCCESS },
+	};
+	uint8_t data[4] = { 0 };
+	uint32_t nread = 99;
+
+	ck_assert_int_eq(synthetic_ds_read(steps, 1, 7, data, 4, &nread), 0);
+	ck_assert_uint_eq(nread, 4);
+	ck_assert_int_eq(memcmp(data, "aaaa", 4), 0);
+}
+END_TEST
+
+START_TEST(test_ds_read_short_non_eof_continues)
+{
+	const struct read_step steps[] = {
+		{ 7, 4, 2, 2, FALSE, NFS3_OK, RPC_SUCCESS },
+		{ 9, 2, 2, 2, FALSE, NFS3_OK, RPC_SUCCESS },
+	};
+	uint8_t data[4] = { 0 };
+	uint32_t nread = 99;
+
+	ck_assert_int_eq(synthetic_ds_read(steps, 2, 7, data, 4, &nread), 0);
+	ck_assert_uint_eq(nread, 4);
+	ck_assert_int_eq(memcmp(data, "aabb", 4), 0);
+}
+END_TEST
+
+START_TEST(test_ds_read_short_eof_is_final)
+{
+	const struct read_step steps[] = {
+		{ 7, 4, 2, 2, TRUE, NFS3_OK, RPC_SUCCESS },
+	};
+	uint8_t data[4] = { 0 };
+	uint32_t nread = 99;
+
+	ck_assert_int_eq(synthetic_ds_read(steps, 1, 7, data, 4, &nread), 0);
+	ck_assert_uint_eq(nread, 2);
+	ck_assert_int_eq(memcmp(data, "aa", 2), 0);
+}
+END_TEST
+
+START_TEST(test_ds_read_rejects_inconsistent_lengths)
+{
+	const struct read_step mismatch[] = {
+		{ 7, 4, 2, 1, FALSE, NFS3_OK, RPC_SUCCESS },
+	};
+	const struct read_step over[] = {
+		{ 7, 4, 5, 5, FALSE, NFS3_OK, RPC_SUCCESS },
+	};
+	uint8_t data[4] = { 0 };
+	uint32_t nread = 99;
+
+	ck_assert_int_eq(synthetic_ds_read(mismatch, 1, 7, data, 4,
+					 &nread), -EIO);
+	ck_assert_uint_eq(nread, 0);
+	ck_assert_int_eq(synthetic_ds_read(over, 1, 7, data, 4,
+					 &nread), -EIO);
+	ck_assert_uint_eq(nread, 0);
+}
+END_TEST
+
+START_TEST(test_ds_read_rejects_zero_progress_and_errors)
+{
+	const struct read_step zero[] = {
+		{ 7, 4, 0, 0, FALSE, NFS3_OK, RPC_SUCCESS },
+	};
+	const struct read_step nfs_error[] = {
+		{ 7, 4, 0, 0, FALSE, NFS3ERR_IO, RPC_SUCCESS },
+	};
+	const struct read_step rpc_error[] = {
+		{ 7, 4, 0, 0, FALSE, NFS3_OK, RPC_TIMEDOUT },
+	};
+	uint8_t data[4] = { 0 };
+	uint32_t nread = 99;
+
+	ck_assert_int_eq(synthetic_ds_read(zero, 1, 7, data, 4,
+					 &nread), -EIO);
+	ck_assert_uint_eq(nread, 0);
+	ck_assert_int_eq(synthetic_ds_read(nfs_error, 1, 7, data, 4,
+					 &nread), -EIO);
+	ck_assert_uint_eq(nread, 0);
+	ck_assert_int_eq(synthetic_ds_read(rpc_error, 1, 7, data, 4,
+					 &nread), -EIO);
+	ck_assert_uint_eq(nread, 0);
+}
+END_TEST
+
+START_TEST(test_ds_read_partial_then_error_reports_no_count)
+{
+	const struct read_step steps[] = {
+		{ 7, 4, 2, 2, FALSE, NFS3_OK, RPC_SUCCESS },
+		{ 9, 2, 0, 0, FALSE, NFS3_OK, RPC_TIMEDOUT },
+	};
+	uint8_t data[4] = { 0 };
+	uint32_t nread = 99;
+
+	ck_assert_int_eq(synthetic_ds_read(steps, 2, 7, data, 4,
+					 &nread), -EIO);
+	ck_assert_uint_eq(nread, 0);
+}
+END_TEST
+
+START_TEST(test_ds_read_continuation_offset_overflow)
+{
+	const struct read_step steps[] = {
+		{ UINT64_MAX, 4, 2, 2, FALSE, NFS3_OK, RPC_SUCCESS },
+	};
+	uint8_t data[4] = { 0 };
+	uint32_t nread = 99;
+
+	ck_assert_int_eq(synthetic_ds_read(steps, 1, UINT64_MAX, data, 4,
+					 &nread), -EOVERFLOW);
+	ck_assert_uint_eq(nread, 0);
+}
+END_TEST
+
 static Suite *ps_proxy_ops_suite(void)
 {
 	Suite *s = suite_create("ps_proxy_ops");
@@ -945,6 +1131,15 @@ static Suite *ps_proxy_ops_suite(void)
 	tcase_add_test(tc_ds_write, test_ds_write_rejects_weak_stability);
 	tcase_add_test(tc_ds_write, test_ds_write_rejects_rpc_and_nfs_errors);
 	suite_add_tcase(s, tc_ds_write);
+	TCase *tc_ds_read = tcase_create("ds_read_continuation");
+	tcase_add_test(tc_ds_read, test_ds_read_full_reply);
+	tcase_add_test(tc_ds_read, test_ds_read_short_non_eof_continues);
+	tcase_add_test(tc_ds_read, test_ds_read_short_eof_is_final);
+	tcase_add_test(tc_ds_read, test_ds_read_rejects_inconsistent_lengths);
+	tcase_add_test(tc_ds_read, test_ds_read_rejects_zero_progress_and_errors);
+	tcase_add_test(tc_ds_read, test_ds_read_partial_then_error_reports_no_count);
+	tcase_add_test(tc_ds_read, test_ds_read_continuation_offset_overflow);
+	suite_add_tcase(s, tc_ds_read);
 	return s;
 }
 
