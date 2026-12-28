@@ -92,6 +92,13 @@ struct ec_context {
 	bool ctx_read_owners_valid;
 };
 
+/* One FFv2 PASSTHROUGH stable-write pass over every selected mirror.
+ * Tests supply resolved sessions without opening network connections. */
+int ec_v2_plain_write_mirrors(struct ec_context *ctx, const uint8_t *data,
+			      size_t data_len, uint32_t *failed_mirror);
+int ec_v2_plain_write_reported(struct ec_context *ctx, const uint8_t *data,
+			       size_t data_len);
+
 /* Checked stripe count and optional padded byte length. */
 int ec_stripe_round_up(size_t length, size_t stripe_size,
 		       size_t *stripe_count, size_t *padded_length);

@@ -976,6 +976,117 @@ static void ec_disconnect_all(struct ec_context *ctx)
 /* Plain (non-EC) write                                                */
 /* ------------------------------------------------------------------ */
 
+/* The FFv2 PASSTHROUGH layout names one DS per mirror.  Writing every
+ * mirror is valid even when WRITE_ONE_MIRROR would permit fewer writes.
+ * Validate all destinations before the first mutation; a later DS failure
+ * still leaves a partial multi-mirror write and must be reported upstream. */
+int ec_v2_plain_write_mirrors(struct ec_context *ctx, const uint8_t *data,
+			      size_t data_len, uint32_t *failed_mirror)
+{
+	struct ec_layout *layout;
+
+	if (!ctx || (!data && data_len) || !failed_mirror)
+		return -EINVAL;
+	layout = &ctx->ctx_layout;
+	if (layout->el_layout_type != LAYOUT4_FLEX_FILES_V2 ||
+	    layout->el_coding_type != FFV2_ENCODING_PASSTHROUGH ||
+	    !layout->el_nmirrors ||
+	    layout->el_nmirrors != layout->el_nlayout_mirrors ||
+	    !layout->el_mirrors || !ctx->ctx_ds_sess)
+		return -EINVAL;
+	for (uint32_t i = 0; i < layout->el_nmirrors; i++) {
+		const struct ec_mirror *em = &layout->el_mirrors[i];
+
+		if (!ctx->ctx_ds_sess[i] || !em->em_fh_len ||
+		    em->em_fh_len > NFS4_FHSIZE ||
+		    em->em_flags != FFV2_DS_FLAGS_ACTIVE ||
+		    !em->em_data_stateid_present ||
+		    !ec_v2_data_stateid_matches_coupling(&em->em_data_stateid,
+							 em->em_tight_coupled))
+			return -EINVAL;
+		if (!em->em_tight_coupled && !em->em_synthetic_ids_valid)
+			return -EACCES;
+	}
+	for (size_t off = 0; off < data_len;) {
+		uint32_t chunk = data_len - off > PLAIN_RPC_CHUNK ?
+			PLAIN_RPC_CHUNK : (uint32_t)(data_len - off);
+
+		for (uint32_t i = 0; i < layout->el_nmirrors; i++) {
+			const struct ec_mirror *em = &layout->el_mirrors[i];
+			struct authunix_parms auth = {
+				.aup_machname = (char *)"ffv2",
+				.aup_uid = em->em_uid,
+				.aup_gid = em->em_gid,
+			};
+			const struct authunix_parms *creds =
+				em->em_tight_coupled ? NULL : &auth;
+			int ret = ds_v42_plain_write_once(ctx->ctx_ds_sess[i],
+				em->em_fh, em->em_fh_len,
+				&em->em_data_stateid, (uint64_t)off,
+				data + off, chunk, creds);
+
+			if (ret) {
+				*failed_mirror = i;
+				return ret;
+			}
+		}
+		off += chunk;
+	}
+	return 0;
+}
+
+int ec_v2_plain_write_reported(struct ec_context *ctx, const uint8_t *data,
+			       size_t data_len)
+{
+	uint32_t failed_mirror = UINT32_MAX;
+	int ret = ec_v2_plain_write_mirrors(ctx, data, data_len,
+					   &failed_mirror);
+
+	if (ret && failed_mirror != UINT32_MAX)
+		(void)mds_layout_error(ctx->ctx_ms, &ctx->ctx_file,
+				       &ctx->ctx_layout, failed_mirror,
+				       NFS4ERR_IO, OP_WRITE);
+	return ret;
+}
+
+static int plain_write_v2(struct mds_session *ms, const char *path,
+			  const uint8_t *data, size_t data_len)
+{
+	struct ec_context ctx = { .ctx_ms = ms };
+	int cleanup_ret;
+	int ret;
+
+	if (!ms || !path || (!data && data_len))
+		return -EINVAL;
+	ret = mds_file_open(ms, path, &ctx.ctx_file, NULL);
+	if (ret)
+		return ret;
+	ret = mds_layout_get(ms, &ctx.ctx_file, LAYOUTIOMODE4_RW,
+			     LAYOUT4_FLEX_FILES_V2, NULL, &ctx.ctx_layout);
+	if (ret)
+		goto out_close;
+	if (ctx.ctx_layout.el_coding_type != FFV2_ENCODING_PASSTHROUGH) {
+		ret = -EOPNOTSUPP;
+		goto out_layout;
+	}
+	ret = ec_resolve_mirrors(&ctx);
+	if (ret)
+		goto out_layout;
+	ret = ec_v2_plain_write_reported(&ctx, data, data_len);
+	ec_disconnect_all(&ctx);
+out_layout:
+	cleanup_ret = mds_layout_return(ms, &ctx.ctx_file, NULL,
+					&ctx.ctx_layout);
+	if (!ret)
+		ret = cleanup_ret;
+	ec_layout_free(&ctx.ctx_layout);
+out_close:
+	cleanup_ret = mds_file_close(ms, &ctx.ctx_file);
+	if (!ret)
+		ret = cleanup_ret;
+	return ret;
+}
+
 int plain_write(struct mds_session *ms, const char *path, const uint8_t *data,
 		size_t data_len, layouttype4 layout_type)
 {
@@ -983,10 +1094,8 @@ int plain_write(struct mds_session *ms, const char *path, const uint8_t *data,
 	struct ec_layout layout;
 	int ret;
 
-	/* This legacy helper uses NFSv3 DS RPCs and only mirror zero.  FFv2
-	 * advertises v4.2 and may supply multiple PASSTHROUGH mirrors. */
 	if (layout_type == LAYOUT4_FLEX_FILES_V2)
-		return -EOPNOTSUPP;
+		return plain_write_v2(ms, path, data, data_len);
 
 	ret = mds_file_open(ms, path, &mf, NULL);
 	if (ret)

@@ -356,9 +356,33 @@ START_TEST(test_v2_passthrough_mirrors_roundtrip)
 	ck_assert_uint_eq(layout.el_mirrors[1].em_client_id, 124);
 	ck_assert_uint_eq(layout.el_mirrors[1].em_fh[2], '1');
 	ck_assert_uint_eq(layout.el_mirrors[1].em_uid, 1000);
+	ck_assert(layout.el_mirrors[0].em_synthetic_ids_valid);
+	ck_assert(layout.el_mirrors[1].em_synthetic_ids_valid);
 	free(layout.el_mirrors);
 	xdr_free((xdrproc_t)xdr_ffv2_layout4, (caddr_t)&decoded);
 	free(buffer);
+}
+END_TEST
+
+START_TEST(test_v2_synthetic_ids_require_exact_decimal)
+{
+	struct passthrough_layout_fixture f;
+	struct ec_layout layout = { 0 };
+
+	make_passthrough_layout(&f, 2);
+	f.servers[1].ffv2ds_user.utf8string_val = "1025bad";
+	f.servers[1].ffv2ds_user.utf8string_len = 7;
+	ck_assert_int_eq(ec_layout_decode_ffv2(&f.wire, &layout), 0);
+	ck_assert(layout.el_mirrors[0].em_synthetic_ids_valid);
+	ck_assert(!layout.el_mirrors[1].em_synthetic_ids_valid);
+	ec_layout_free(&layout);
+
+	make_passthrough_layout(&f, 2);
+	f.servers[1].ffv2ds_group.utf8string_val = "4294967296";
+	f.servers[1].ffv2ds_group.utf8string_len = 10;
+	ck_assert_int_eq(ec_layout_decode_ffv2(&f.wire, &layout), 0);
+	ck_assert(!layout.el_mirrors[1].em_synthetic_ids_valid);
+	ec_layout_free(&layout);
 }
 END_TEST
 
@@ -408,6 +432,7 @@ static Suite *ec_layout_checksum_suite(void)
 	tcase_add_test(tc, test_validate_null_layout);
 	tcase_add_test(tc, test_v2_single_tuple_coupling_selection);
 	tcase_add_test(tc, test_v2_passthrough_mirrors_roundtrip);
+	tcase_add_test(tc, test_v2_synthetic_ids_require_exact_decimal);
 	tcase_add_test(tc, test_v2_passthrough_shape_refusal);
 	tcase_add_test(tc, test_v2_replicated_mirrors_roundtrip);
 	tcase_add_test(tc, test_v2_replicated_shape_refusal);
