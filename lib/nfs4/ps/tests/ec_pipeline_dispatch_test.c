@@ -90,6 +90,8 @@ enum plain_reply_case {
 	PLAIN_WRITE_SHORT,
 	PLAIN_WRITE_WEAK,
 	PLAIN_WRITE_ERROR,
+	PLAIN_WRITE_MIRRORS,
+	PLAIN_WRITE_MIRRORS_FAIL_SECOND,
 	PLAIN_READ_FULL,
 	PLAIN_READ_SHORT,
 	PLAIN_READ_EOF,
@@ -102,6 +104,9 @@ enum plain_reply_case {
 };
 static enum plain_reply_case g_plain_reply_case;
 static int g_plain_prior_error;
+static struct mds_session *g_plain_mirror_sessions[2];
+static int g_plain_mirror_write_calls;
+static int g_plain_layout_error_calls;
 static int g_mock_read_status = -1;
 static bool g_mock_read_hole_payload_id;
 static int g_mock_read_bad_checksum_index = -1;
@@ -141,11 +146,26 @@ enum write_reply_case {
 static enum write_reply_case g_write_reply_case;
 
 int mds_compound_send_with_auth(struct mds_compound *mc,
-				struct mds_session *ms __attribute__((unused)),
-				const struct authunix_parms *creds
-				__attribute__((unused)))
+				struct mds_session *ms,
+				const struct authunix_parms *creds)
 {
 	g_rpc_send_calls++;
+	if (g_plain_reply_case == PLAIN_WRITE_MIRRORS_FAIL_SECOND &&
+	    mc->mc_args.argarray.argarray_len == 3 &&
+	    mc->mc_args.argarray.argarray_val[2].argop == OP_LAYOUTERROR) {
+		LAYOUTERROR4args *args = &mc->mc_args.argarray.argarray_val[2]
+			.nfs_argop4_u.oplayouterror;
+
+		ck_assert_uint_eq(args->lea_errors.lea_errors_len, 1);
+		ck_assert_int_eq(args->lea_errors.lea_errors_val[0]
+			.de_deviceid[0], 0x61);
+		ck_assert_int_eq(args->lea_errors.lea_errors_val[0]
+			.de_status, NFS4ERR_IO);
+		ck_assert_int_eq(args->lea_errors.lea_errors_val[0]
+			.de_opnum, OP_WRITE);
+		g_plain_layout_error_calls++;
+		return 0;
+	}
 	if (g_size_reply_case != SIZE_REPLY_NONE) {
 		nfs_argop4 *request;
 		nfs_resop4 *reply;
@@ -206,8 +226,10 @@ int mds_compound_send_with_auth(struct mds_compound *mc,
 	if (g_plain_reply_case != PLAIN_REPLY_NONE) {
 		nfs_argop4 *request;
 		nfs_resop4 *reply;
+		bool mirror_write = g_plain_reply_case == PLAIN_WRITE_MIRRORS ||
+			g_plain_reply_case == PLAIN_WRITE_MIRRORS_FAIL_SECOND;
 		bool write = g_plain_reply_case >= PLAIN_WRITE_GOOD &&
-			g_plain_reply_case <= PLAIN_WRITE_ERROR;
+			g_plain_reply_case <= PLAIN_WRITE_MIRRORS_FAIL_SECOND;
 
 		ck_assert_uint_eq(mc->mc_args.argarray.argarray_len, 3);
 		request = &mc->mc_args.argarray.argarray_val[2];
@@ -216,16 +238,37 @@ int mds_compound_send_with_auth(struct mds_compound *mc,
 		ck_assert_uint_eq(mc->mc_args.argarray.argarray_val[1]
 			.nfs_argop4_u.opputfh.object.nfs_fh4_len, 1);
 		ck_assert_int_eq(mc->mc_args.argarray.argarray_val[1]
-			.nfs_argop4_u.opputfh.object.nfs_fh4_val[0], 0x5A);
+			.nfs_argop4_u.opputfh.object.nfs_fh4_val[0],
+			mirror_write ? 0x50 + g_plain_mirror_write_calls % 2 : 0x5A);
 		ck_assert_int_eq(request->argop, write ? OP_WRITE : OP_READ);
 		if (write) {
 			WRITE4args *wa = &request->nfs_argop4_u.opwrite;
 
-			ck_assert_uint_eq(wa->stateid.seqid, 0x1234);
-			ck_assert(wa->offset == 17);
+			ck_assert_uint_eq(wa->stateid.seqid,
+				mirror_write && g_plain_mirror_write_calls % 2 ?
+				0 : 0x1234);
+			ck_assert(wa->offset == (mirror_write ?
+				(uint64_t)(g_plain_mirror_write_calls / 2) * 4096 : 17));
 			ck_assert_uint_eq(wa->stable, FILE_SYNC4);
-			ck_assert_uint_eq(wa->data.data_len, 4);
-			ck_assert_int_eq(wa->data.data_val[0], 0x31);
+			ck_assert_uint_eq(wa->data.data_len,
+				mirror_write && g_plain_mirror_write_calls < 2 ?
+				4096 : 4);
+			ck_assert_int_eq(wa->data.data_val[0],
+				mirror_write ? 0x31 +
+				(g_plain_mirror_write_calls / 2) % 2 : 0x31);
+			if (mirror_write) {
+				if (g_plain_mirror_write_calls % 2 == 0)
+					ck_assert_ptr_null(creds);
+				else {
+					ck_assert_ptr_nonnull(creds);
+					ck_assert_uint_eq(creds->aup_uid, 1025);
+					ck_assert_uint_eq(creds->aup_gid, 1025);
+					ck_assert_uint_eq(creds->aup_len, 0);
+				}
+				ck_assert_ptr_eq(ms, g_plain_mirror_sessions[
+					g_plain_mirror_write_calls % 2]);
+				g_plain_mirror_write_calls++;
+			}
 		} else {
 			READ4args *ra = &request->nfs_argop4_u.opread;
 
@@ -253,10 +296,14 @@ int mds_compound_send_with_auth(struct mds_compound *mc,
 		if (write) {
 			WRITE4res *wr = &reply->nfs_resop4_u.opwrite;
 
-			wr->status = g_plain_reply_case == PLAIN_WRITE_ERROR ?
+			wr->status = g_plain_reply_case == PLAIN_WRITE_ERROR ||
+				(g_plain_reply_case == PLAIN_WRITE_MIRRORS_FAIL_SECOND &&
+				 g_plain_mirror_write_calls == 2) ?
 				NFS4ERR_IO : NFS4_OK;
 			wr->WRITE4res_u.resok4.count =
-				g_plain_reply_case == PLAIN_WRITE_SHORT ? 3 : 4;
+				g_plain_reply_case == PLAIN_WRITE_SHORT ? 3 :
+				mirror_write ?
+				request->nfs_argop4_u.opwrite.data.data_len : 4;
 			wr->WRITE4res_u.resok4.committed =
 				g_plain_reply_case == PLAIN_WRITE_WEAK ?
 				UNSTABLE4 : FILE_SYNC4;
@@ -600,6 +647,10 @@ static void dispatch_setup(void)
 	memset(g_ds_sess_backing, 0, sizeof(g_ds_sess_backing));
 	g_ds_sess[0] = &g_ds_sess_backing[0];
 	g_ds_sess[1] = &g_ds_sess_backing[1];
+	g_plain_mirror_sessions[0] = g_ds_sess[0];
+	g_plain_mirror_sessions[1] = g_ds_sess[1];
+	g_plain_mirror_write_calls = 0;
+	g_plain_layout_error_calls = 0;
 
 	g_mirrors[0].em_fh_len = 1;
 	g_mirrors[0].em_fh[0] = MIRROR0_FH_BYTE;
@@ -1365,12 +1416,125 @@ START_TEST(test_v2_plain_helpers_refuse_legacy_ds_transport)
 	/* NULL session/path make an accidental MDS or DS dispatch fail this
 	 * test; the FFv2 refusal must precede either operation. */
 	ck_assert_int_eq(plain_write(NULL, NULL, &byte, 1,
-				     LAYOUT4_FLEX_FILES_V2), -EOPNOTSUPP);
+				     LAYOUT4_FLEX_FILES_V2), -EINVAL);
 	ck_assert_int_eq(plain_read(NULL, NULL, &byte, 1, &out_len,
 				    LAYOUT4_FLEX_FILES_V2), -EOPNOTSUPP);
 	ck_assert_uint_eq(out_len, 17);
 	ck_assert_uint_eq(byte, 0x5A);
 	ck_assert_int_eq(g_rpc_send_calls, 0);
+}
+END_TEST
+
+static struct ec_context plain_mirror_write_ctx(void)
+{
+	struct ec_context ctx = { 0 };
+
+	ctx.ctx_layout.el_layout_type = LAYOUT4_FLEX_FILES_V2;
+	ctx.ctx_layout.el_coding_type = FFV2_ENCODING_PASSTHROUGH;
+	ctx.ctx_layout.el_flags = FFV2_FLAGS_WRITE_ONE_MIRROR;
+	ctx.ctx_layout.el_nmirrors = 2;
+	ctx.ctx_layout.el_nlayout_mirrors = 2;
+	ctx.ctx_layout.el_mirrors = g_mirrors;
+	ctx.ctx_ds_sess = g_ds_sess;
+	for (size_t i = 0; i < 2; i++) {
+		g_mirrors[i].em_fh[0] = 0x50 + i;
+		g_mirrors[i].em_deviceid[0] = 0x60 + i;
+		g_mirrors[i].em_flags = FFV2_DS_FLAGS_ACTIVE;
+		g_mirrors[i].em_data_stateid_present = true;
+		g_mirrors[i].em_synthetic_ids_valid = true;
+		g_mirrors[i].em_tight_coupled = i == 0;
+		g_mirrors[i].em_data_stateid.seqid = i == 0 ? 0x1234 : 0;
+		g_mirrors[i].em_data_stateid.other[0] = i == 0 ? 1 : 0;
+	}
+	return ctx;
+}
+
+START_TEST(test_v2_plain_write_all_mirrors_and_chunks)
+{
+	struct ec_context ctx = plain_mirror_write_ctx();
+	uint8_t data[4100];
+	uint32_t failed = UINT32_MAX;
+
+	memset(data, 0x31, 4096);
+	memset(data + 4096, 0x32, 4);
+	g_plain_reply_case = PLAIN_WRITE_MIRRORS;
+	ck_assert_int_eq(ec_v2_plain_write_mirrors(&ctx, data,
+						sizeof(data), &failed), 0);
+	ck_assert_int_eq(g_plain_mirror_write_calls, 4);
+	ck_assert_uint_eq(failed, UINT32_MAX);
+	ck_assert_int_eq(g_rpc_send_calls, 4);
+}
+END_TEST
+
+START_TEST(test_v2_plain_write_stops_at_second_mirror_error)
+{
+	struct ec_context ctx = plain_mirror_write_ctx();
+	uint8_t data[4100] = { 0 };
+	uint32_t failed = UINT32_MAX;
+
+	memset(data, 0x31, 4096);
+	memset(data + 4096, 0x32, 4);
+	g_plain_reply_case = PLAIN_WRITE_MIRRORS_FAIL_SECOND;
+	ck_assert_int_eq(ec_v2_plain_write_mirrors(&ctx, data,
+						sizeof(data), &failed), -EREMOTEIO);
+	ck_assert_int_eq(g_plain_mirror_write_calls, 2);
+	ck_assert_uint_eq(failed, 1);
+	ck_assert_int_eq(g_rpc_send_calls, 2);
+}
+END_TEST
+
+START_TEST(test_v2_plain_write_reports_failed_mirror)
+{
+	struct ec_context ctx = plain_mirror_write_ctx();
+	uint8_t data[4100];
+	char fh = 0x5A;
+
+	memset(data, 0x31, 4096);
+	memset(data + 4096, 0x32, 4);
+	ctx.ctx_ms = g_ds_sess[0];
+	ctx.ctx_file.mf_fh.nfs_fh4_val = &fh;
+	ctx.ctx_file.mf_fh.nfs_fh4_len = 1;
+	g_plain_reply_case = PLAIN_WRITE_MIRRORS_FAIL_SECOND;
+	ck_assert_int_eq(ec_v2_plain_write_reported(&ctx, data,
+						sizeof(data)), -EREMOTEIO);
+	ck_assert_int_eq(g_plain_mirror_write_calls, 2);
+	ck_assert_int_eq(g_plain_layout_error_calls, 1);
+	ck_assert_int_eq(g_rpc_send_calls, 3);
+}
+END_TEST
+
+START_TEST(test_v2_plain_write_preflights_every_destination)
+{
+	struct ec_context ctx = plain_mirror_write_ctx();
+	uint8_t data = 0x31;
+	uint32_t failed = UINT32_MAX;
+
+	g_plain_reply_case = PLAIN_WRITE_MIRRORS;
+	g_mirrors[1].em_fh_len = 0;
+	ck_assert_int_eq(ec_v2_plain_write_mirrors(&ctx, &data, 1,
+						 &failed), -EINVAL);
+	ck_assert_int_eq(g_rpc_send_calls, 0);
+	g_mirrors[1].em_fh_len = 1;
+	g_mirrors[1].em_data_stateid_present = false;
+	ck_assert_int_eq(ec_v2_plain_write_mirrors(&ctx, &data, 1,
+						 &failed), -EINVAL);
+	ck_assert_int_eq(g_rpc_send_calls, 0);
+	g_mirrors[1].em_data_stateid_present = true;
+	g_mirrors[1].em_flags = FFV2_DS_FLAGS_UNAVAILABLE;
+	ck_assert_int_eq(ec_v2_plain_write_mirrors(&ctx, &data, 1,
+						 &failed), -EINVAL);
+	ck_assert_int_eq(g_rpc_send_calls, 0);
+	g_mirrors[1].em_flags = FFV2_DS_FLAGS_ACTIVE;
+	g_mirrors[1].em_synthetic_ids_valid = false;
+	ck_assert_int_eq(ec_v2_plain_write_mirrors(&ctx, &data, 1,
+						 &failed), -EACCES);
+	ck_assert_int_eq(g_rpc_send_calls, 0);
+	g_mirrors[1].em_synthetic_ids_valid = true;
+	ctx.ctx_layout.el_coding_type = FFV2_ENCODING_REPLICATED;
+	ck_assert_int_eq(ec_v2_plain_write_mirrors(&ctx, &data, 1,
+						 &failed), -EINVAL);
+	ck_assert_int_eq(g_rpc_send_calls, 0);
+	ck_assert_uint_eq(failed, UINT32_MAX);
 }
 END_TEST
 
@@ -1394,7 +1558,7 @@ START_TEST(test_v42_plain_write_receipt)
 		g_rpc_send_calls = 0;
 		ck_assert_int_eq(ds_v42_plain_write_once(
 			g_ds_sess[0], &fh, 1, &stid, 17,
-			data, sizeof(data)), cases[i].result);
+			data, sizeof(data), NULL), cases[i].result);
 		ck_assert_int_eq(g_rpc_send_calls, 1);
 	}
 	ck_assert_uint_eq(data[0], 0x31);
@@ -1402,7 +1566,7 @@ START_TEST(test_v42_plain_write_receipt)
 	g_plain_prior_error = 1; /* malformed prior SEQUENCE status */
 	g_rpc_send_calls = 0;
 	ck_assert_int_eq(ds_v42_plain_write_once(g_ds_sess[0], &fh, 1,
-		&stid, 17, data, sizeof(data)), -EPROTO);
+		&stid, 17, data, sizeof(data), NULL), -EPROTO);
 	ck_assert_int_eq(g_rpc_send_calls, 1);
 }
 END_TEST
@@ -1473,9 +1637,9 @@ START_TEST(test_v42_plain_rpc_input_bounds)
 	stateid4 stid = { .seqid = 0x1234 };
 
 	ck_assert_int_eq(ds_v42_plain_write_once(g_ds_sess[0], &fh, 0,
-		&stid, 17, data, sizeof(data)), -EINVAL);
+		&stid, 17, data, sizeof(data), NULL), -EINVAL);
 	ck_assert_int_eq(ds_v42_plain_write_once(g_ds_sess[0], &fh, 1,
-		&stid, UINT64_MAX, data, sizeof(data)), -EINVAL);
+		&stid, UINT64_MAX, data, sizeof(data), NULL), -EINVAL);
 	ck_assert_int_eq(ds_v42_plain_read_once(g_ds_sess[0], &fh, 1,
 		&stid, UINT64_MAX, data, sizeof(data), &got, &eof), -EINVAL);
 	ck_assert_int_eq(g_rpc_send_calls, 0);
@@ -1942,6 +2106,10 @@ static Suite *ec_pipeline_dispatch_suite(void)
 	tcase_add_test(tc, test_dispatch_remote_mirror_skips_stub);
 	tcase_add_test(tc, test_v2_passthrough_ec_gate);
 	tcase_add_test(tc, test_v2_plain_helpers_refuse_legacy_ds_transport);
+	tcase_add_test(tc, test_v2_plain_write_all_mirrors_and_chunks);
+	tcase_add_test(tc, test_v2_plain_write_stops_at_second_mirror_error);
+	tcase_add_test(tc, test_v2_plain_write_reports_failed_mirror);
+	tcase_add_test(tc, test_v2_plain_write_preflights_every_destination);
 	tcase_add_test(tc, test_v42_plain_write_receipt);
 	tcase_add_test(tc, test_v42_plain_read_receipt);
 	tcase_add_test(tc, test_v42_plain_rpc_input_bounds);

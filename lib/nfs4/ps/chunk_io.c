@@ -73,7 +73,7 @@ static bool chunk_layout_client_id_valid(uint32_t layout_client_id)
 int ds_v42_plain_write_once(struct mds_session *ds, const uint8_t *fh,
 			    uint32_t fh_len, const stateid4 *stateid,
 			    uint64_t offset, const uint8_t *data,
-			    uint32_t len)
+			    uint32_t len, const struct authunix_parms *creds)
 {
 	struct mds_compound mc;
 	nfs_argop4 *slot;
@@ -108,7 +108,7 @@ int ds_v42_plain_write_once(struct mds_session *ds, const uint8_t *fh,
 	wa->stable = FILE_SYNC4;
 	wa->data.data_val = (char *)data;
 	wa->data.data_len = len;
-	ret = mds_compound_send(&mc, ds);
+	ret = mds_compound_send_with_auth(&mc, ds, creds);
 	if (ret)
 		goto out;
 	if (mc.mc_res.status != NFS4_OK ||

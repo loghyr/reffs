@@ -63,6 +63,31 @@ static uint32_t parse_owner_id(const char *str, uint32_t len)
 	return (uint32_t)strtoul(buf, NULL, 10);
 }
 
+/* The prototype can present synthetic AUTH_SYS IDs only when the layout
+ * supplies exact decimal values.  Leave other owner strings unusable on
+ * loose coupling; a partial strtoul conversion must not become a credential. */
+static bool parse_synthetic_id(const char *str, uint32_t len, uint32_t *id)
+{
+	uint32_t value = 0;
+
+	if (!str || !len || len > 10 || (len > 1 && str[0] == '0'))
+		return false;
+	for (uint32_t i = 0; i < len; i++) {
+		uint32_t digit;
+
+		if (str[i] < '0' || str[i] > '9')
+			return false;
+		digit = str[i] - '0';
+		if (value > (UINT32_MAX - digit) / 10)
+			return false;
+		value = value * 10 + digit;
+	}
+	if (!value)
+		return false;
+	*id = value;
+	return true;
+}
+
 /*
  * Enumerate which CHECKSUM_ALG_* values this
  * client knows how to compute end-to-end.
@@ -211,10 +236,13 @@ int ec_layout_decode_ffv2(const ffv2_layout4 *ffl, struct ec_layout *layout)
 					       em->em_fh_len);
 				}
 			}
-			em->em_uid = parse_owner_id(ds->ffv2ds_user.utf8string_val,
-						    ds->ffv2ds_user.utf8string_len);
-			em->em_gid = parse_owner_id(ds->ffv2ds_group.utf8string_val,
-						    ds->ffv2ds_group.utf8string_len);
+			em->em_synthetic_ids_valid =
+				parse_synthetic_id(ds->ffv2ds_user.utf8string_val,
+						   ds->ffv2ds_user.utf8string_len,
+						   &em->em_uid) &&
+				parse_synthetic_id(ds->ffv2ds_group.utf8string_val,
+						   ds->ffv2ds_group.utf8string_len,
+						   &em->em_gid);
 		}
 	}
 	return 0;

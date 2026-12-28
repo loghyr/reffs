@@ -612,6 +612,7 @@ struct ec_mirror {
 	bool em_data_stateid_present;
 	uint32_t em_uid;
 	uint32_t em_gid;
+	bool em_synthetic_ids_valid; /* v2: exact decimal uid and gid */
 	uint32_t em_flags; /* FFV2_DS_FLAGS_* (v2 only, 0 for v1) */
 	bool em_tight_coupled; /* DS supports TRUST_STATEID */
 	/*
@@ -753,7 +754,7 @@ int ds_read(struct ds_conn *dc, const uint8_t *fh, uint32_t fh_len,
 int ds_v42_plain_write_once(struct mds_session *ds, const uint8_t *fh,
 			    uint32_t fh_len, const stateid4 *stateid,
 			    uint64_t offset, const uint8_t *data,
-			    uint32_t len);
+			    uint32_t len, const struct authunix_parms *creds);
 int ds_v42_plain_read_once(struct mds_session *ds, const uint8_t *fh,
 			   uint32_t fh_len, const stateid4 *stateid,
 			   uint64_t offset, uint8_t *data, uint32_t len,
