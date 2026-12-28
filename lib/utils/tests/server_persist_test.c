@@ -21,6 +21,7 @@
 #include <check.h>
 
 #include "reffs/server.h"
+#include "reffs/server_persist.h"
 #include "reffs/log.h"
 
 static char state_dir[] = "/tmp/reffs-srvpersist-XXXXXX";
@@ -149,6 +150,23 @@ START_TEST(test_clean_shutdown_flag)
 }
 END_TEST
 
+START_TEST(test_startup_abort_keeps_dirty_marker)
+{
+	struct server_state *ss = server_state_init(
+		state_dir, 2049, reffs_text_case_sensitive, REFFS_STORAGE_RAM);
+	struct server_persistent_state saved;
+
+	ck_assert_ptr_nonnull(ss);
+	ck_assert_int_eq(server_persist_load(state_dir, &saved), 0);
+	ck_assert_uint_eq(saved.sps_clean_shutdown, 0);
+
+	server_state_abort_startup(ss);
+	ck_assert_ptr_null(server_state_find());
+	ck_assert_int_eq(server_persist_load(state_dir, &saved), 0);
+	ck_assert_uint_eq(saved.sps_clean_shutdown, 0);
+}
+END_TEST
+
 /* ------------------------------------------------------------------ */
 /* Suite                                                               */
 /* ------------------------------------------------------------------ */
@@ -164,6 +182,7 @@ static Suite *server_persist_suite(void)
 	tcase_add_test(tc, test_uuid_preserved);
 	tcase_add_test(tc, test_slot_next_preserved);
 	tcase_add_test(tc, test_clean_shutdown_flag);
+	tcase_add_test(tc, test_startup_abort_keeps_dirty_marker);
 	suite_add_tcase(s, tc);
 
 	return s;
