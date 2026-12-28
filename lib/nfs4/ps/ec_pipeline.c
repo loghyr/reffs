@@ -282,6 +282,29 @@ struct ec_context {
 	bool ctx_read_owners_valid;
 };
 
+/* Scope the synthetic AUTH_SYS override to the selected FFv2 mirror.
+ * A failed or absent layout credential must not fall back to the
+ * session's default identity.  The caller owns auth until its RPC ends. */
+static int ec_chunk_auth(const struct ec_context *ctx,
+			 const struct ec_mirror *em,
+			 struct authunix_parms *auth,
+			 const struct authunix_parms **creds)
+{
+	*creds = NULL;
+	if (ctx->ctx_layout.el_layout_type != LAYOUT4_FLEX_FILES_V2 ||
+	    em->em_tight_coupled)
+		return 0;
+	if (!em->em_synthetic_ids_valid)
+		return -EACCES;
+	*auth = (struct authunix_parms) {
+		.aup_machname = (char *)"ffv2",
+		.aup_uid = em->em_uid,
+		.aup_gid = em->em_gid,
+	};
+	*creds = auth;
+	return 0;
+}
+
 int ec_repair_data_stateid(const struct ec_context *ctx, int mirror_idx,
 			   const stateid4 **out)
 {
@@ -408,6 +431,11 @@ static int ec_resolve_mirrors(struct ec_context *ctx)
 		     !ec_v2_data_stateid_matches_coupling(
 			     &em->em_data_stateid, em->em_tight_coupled))) {
 			ret = -EINVAL;
+			goto out_err;
+		}
+		if (use_v2 && !em->em_tight_coupled &&
+		    !em->em_synthetic_ids_valid) {
+			ret = -EACCES;
 			goto out_err;
 		}
 
@@ -577,6 +605,12 @@ int ec_chunk_write(struct ec_context *ctx, int mirror_idx,
 	    (!em->em_data_stateid_present ||
 	     ec_data_stateid_is_special(&em->em_data_stateid)))
 		return -EINVAL;
+	struct authunix_parms auth;
+	const struct authunix_parms *creds;
+	int auth_ret = ec_chunk_auth(ctx, em, &auth, &creds);
+
+	if (auth_ret)
+		return auth_ret;
 
 	/*
 	 * Legacy v1 short-circuit: when the mirror lives on this same PS,
@@ -616,7 +650,7 @@ int ec_chunk_write(struct ec_context *ctx, int mirror_idx,
 		ret = ds_chunk_write(ctx->ctx_ds_sess[mirror_idx], em->em_fh,
 				     em->em_fh_len, block_offset, chunk_sz, src,
 				     wsz, cohort_id, owner_id, em->em_client_id,
-				     em->em_checksum_algorithm, stid, guard);
+				     em->em_checksum_algorithm, stid, guard, creds);
 		if (ret != -ESTALE)
 			return ret;
 
@@ -673,6 +707,12 @@ int ec_chunk_read(struct ec_context *ctx, int mirror_idx, uint64_t block_offset,
 	    (!em->em_data_stateid_present ||
 	     ec_data_stateid_is_special(&em->em_data_stateid)))
 		return -EINVAL;
+	struct authunix_parms auth;
+	const struct authunix_parms *creds;
+	int auth_ret = ec_chunk_auth(ctx, em, &auth, &creds);
+
+	if (auth_ret)
+		return auth_ret;
 
 	/*
 	 * Legacy v1 short-circuit.  Mirrors the write-side hook:
@@ -723,7 +763,7 @@ int ec_chunk_read(struct ec_context *ctx, int mirror_idx, uint64_t block_offset,
 			shard + byte_offset, rd_chunk_sz, em->em_checksum_algorithm,
 			expected_bytes - byte_offset, &got, stid,
 			out_owners ? out_owners + completed : NULL,
-			out_guards ? out_guards + completed : NULL);
+			out_guards ? out_guards + completed : NULL, creds);
 
 		if (!ret && got) {
 			completed += got;
@@ -1947,21 +1987,31 @@ retry_stripe:
 		 */
 		for (int i = 0; i < k + m && ret == 0; i++) {
 			struct ec_mirror *em = &ctx.ctx_layout.el_mirrors[i];
+			struct authunix_parms auth;
+			const struct authunix_parms *creds;
 
+			ret = ec_chunk_auth(&ctx, em, &auth, &creds);
+			if (ret)
+				break;
 			ret = ds_chunk_finalize(ctx.ctx_ds_sess[i], em->em_fh,
 						em->em_fh_len, 0, total_blocks,
 						ctx.ctx_cohort_id,
 						em->em_client_id, 0,
-						&em->em_data_stateid);
+						&em->em_data_stateid, creds);
 		}
 		for (int i = 0; i < k + m && ret == 0; i++) {
 			struct ec_mirror *em = &ctx.ctx_layout.el_mirrors[i];
+			struct authunix_parms auth;
+			const struct authunix_parms *creds;
 
+			ret = ec_chunk_auth(&ctx, em, &auth, &creds);
+			if (ret)
+				break;
 			ret = ds_chunk_commit(ctx.ctx_ds_sess[i], em->em_fh,
 					      em->em_fh_len, 0, total_blocks,
 					      ctx.ctx_cohort_id,
 					      em->em_client_id, 0,
-					      &em->em_data_stateid, NULL);
+					      &em->em_data_stateid, NULL, creds);
 		}
 	}
 
@@ -2315,16 +2365,27 @@ retry_stripe:
 
 		for (int i = 0; i < k + m && ret == 0; i++) {
 			struct ec_mirror *em = &ctx.ctx_layout.el_mirrors[i];
+			struct authunix_parms auth;
+			const struct authunix_parms *creds;
 
+			ret = ec_chunk_auth(&ctx, em, &auth, &creds);
+			if (ret)
+				break;
 			ret = ds_chunk_finalize(ctx.ctx_ds_sess[i], em->em_fh,
 						em->em_fh_len, base_block,
 						blocks_per_stripe,
 						ctx.ctx_cohort_id,
 						em->em_client_id,
-						owner_id, &em->em_data_stateid);
+						owner_id, &em->em_data_stateid, creds);
 		}
 		for (int i = 0; i < k + m && ret == 0; i++) {
 			struct ec_mirror *em = &ctx.ctx_layout.el_mirrors[i];
+			struct authunix_parms auth;
+			const struct authunix_parms *creds;
+
+			ret = ec_chunk_auth(&ctx, em, &auth, &creds);
+			if (ret)
+				break;
 			/*
 			 * Capture the writeverf from mirror 0 only.  The loop exits on the
 			 * first error (ret != 0 in the for-condition);
@@ -2342,7 +2403,7 @@ retry_stripe:
 				base_block, blocks_per_stripe,
 				ctx.ctx_cohort_id, em->em_client_id,
 				owner_id, &em->em_data_stateid,
-				captured_verf ? NULL : first_verf);
+				captured_verf ? NULL : first_verf, creds);
 			if (ret == 0 && !captured_verf)
 				captured_verf = true;
 		}
@@ -3644,7 +3705,7 @@ int ec_repair_encoding(struct mds_session *ms, const char *path, int k, int m,
 				blk_off, rd_chunk_sz, shards[i], rsz,
 				ctx.ctx_cohort_id, (uint32_t)blk_off,
 				em->em_client_id, em->em_checksum_algorithm,
-				repair_stateid);
+				repair_stateid, NULL);
 			if (ret)
 				break;
 			stats.shards_repaired++;
@@ -3673,7 +3734,7 @@ rc_free_shards:
 		ret = ds_chunk_finalize(ctx.ctx_ds_sess[i], em->em_fh,
 					em->em_fh_len, 0, total_blocks,
 					ctx.ctx_cohort_id, em->em_client_id, 0,
-					&em->em_data_stateid);
+					&em->em_data_stateid, NULL);
 	}
 	stats.total_finalize_ns += repair_now_ns() - t_fin;
 	if (ret)
@@ -3690,7 +3751,7 @@ rc_free_shards:
 				      em->em_fh_len, 0, total_blocks,
 				      ctx.ctx_cohort_id, em->em_client_id, 0,
 				      &em->em_data_stateid,
-				      NULL);
+				      NULL, NULL);
 	}
 	stats.total_commit_ns += repair_now_ns() - t_cmt;
 	if (ret)

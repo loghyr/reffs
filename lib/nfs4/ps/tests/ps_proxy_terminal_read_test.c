@@ -52,6 +52,7 @@ enum layout_variant {
 	LAYOUT_SPECIAL_TIGHT_TOKEN,
 	LAYOUT_MISSING_FILE_INFO,
 	LAYOUT_MULTIPLE_FILE_INFO,
+	LAYOUT_MISSING_SECOND_SYNTHETIC,
 	LAYOUT_PASSTHROUGH,
 	LAYOUT_PASSTHROUGH_ONE_COPY,
 	LAYOUT_REPLICATED,
@@ -129,6 +130,8 @@ int mds_compound_send_with_auth(struct mds_compound *mc,
 	ffv2_file_info4 infos[TEST_N] = { 0 };
 	ffv2_file_info4 extra_infos[2] = { 0 };
 	char handles[TEST_N];
+	char users[TEST_N][16];
+	char groups[TEST_N][16];
 	bool passthrough = variant == LAYOUT_PASSTHROUGH ||
 		variant == LAYOUT_PASSTHROUGH_ONE_COPY;
 	bool simple = passthrough ||
@@ -172,6 +175,14 @@ int mds_compound_send_with_auth(struct mds_compound *mc,
 	stripes[0].ffv2s_data_servers.ffv2s_data_servers_len = n;
 	stripes[0].ffv2s_data_servers.ffv2s_data_servers_val = servers;
 	for (int i = 0; i < n; i++) {
+		snprintf(users[i], sizeof(users[i]), "%u", 1001U + i);
+		snprintf(groups[i], sizeof(groups[i]), "%u", 2001U + i);
+		servers[i].ffv2ds_user.utf8string_val = users[i];
+		servers[i].ffv2ds_user.utf8string_len =
+			variant == LAYOUT_MISSING_SECOND_SYNTHETIC && i == 1 ?
+			0 : strlen(users[i]);
+		servers[i].ffv2ds_group.utf8string_val = groups[i];
+		servers[i].ffv2ds_group.utf8string_len = strlen(groups[i]);
 		servers[i].ffv2ds_deviceid[0] =
 			(char)(i + 1 + (changed_device && i == 0 ? 10 : 0));
 		servers[i].ffv2ds_flags = i < k ?
@@ -307,6 +318,19 @@ static unsigned int ds_index(const struct mds_session *ds)
 	return index;
 }
 
+static void assert_chunk_auth(unsigned int index,
+			      const struct authunix_parms *creds)
+{
+	if (g_variant == LAYOUT_TIGHT_TOKEN) {
+		ck_assert_ptr_null(creds);
+		return;
+	}
+	ck_assert_ptr_nonnull(creds);
+	ck_assert_str_eq(creds->aup_machname, "ffv2");
+	ck_assert_uint_eq(creds->aup_uid, 1001 + index);
+	ck_assert_uint_eq(creds->aup_gid, 2001 + index);
+}
+
 int __wrap_ds_chunk_write(struct mds_session *ds,
 			  const uint8_t *fh __attribute__((unused)),
 			  uint32_t fh_len __attribute__((unused)),
@@ -317,7 +341,8 @@ int __wrap_ds_chunk_write(struct mds_session *ds,
 			  uint32_t layout_client_id,
 			  uint32_t checksum_algorithm __attribute__((unused)),
 			  const stateid4 *stateid,
-			  const chunk_guard4 *guard)
+			  const chunk_guard4 *guard,
+			  const struct authunix_parms *creds)
 {
 	unsigned int index = ds_index(ds);
 
@@ -328,6 +353,7 @@ int __wrap_ds_chunk_write(struct mds_session *ds,
 	ck_assert_uint_eq(chunk_size, 4096);
 	ck_assert_uint_eq(data_len, 4096);
 	ck_assert_uint_eq(layout_client_id, 42);
+	assert_chunk_auth(index, creds);
 	if (g_variant == LAYOUT_TIGHT_TOKEN) {
 		ck_assert_ptr_nonnull(stateid);
 		ck_assert_uint_eq(stateid->seqid, 0x100 + index);
@@ -361,7 +387,8 @@ int __wrap_ds_chunk_finalize(struct mds_session *ds,
 			     uint64_t cohort_id __attribute__((unused)),
 			     uint32_t layout_client_id,
 			     uint32_t owner_id __attribute__((unused)),
-			     const stateid4 *stateid)
+			     const stateid4 *stateid,
+			     const struct authunix_parms *creds)
 {
 	unsigned int index = ds_index(ds);
 
@@ -371,6 +398,7 @@ int __wrap_ds_chunk_finalize(struct mds_session *ds,
 	ck_assert(block_offset < (g_variant == LAYOUT_REPLICATED ? 2 : 1));
 	ck_assert_uint_eq(count, 1);
 	ck_assert_uint_eq(layout_client_id, 42);
+	assert_chunk_auth(index, creds);
 	ck_assert_ptr_nonnull(stateid);
 	if (g_variant == LAYOUT_TIGHT_TOKEN) {
 		ck_assert_uint_eq(stateid->seqid, 0x100 + index);
@@ -401,7 +429,8 @@ int __wrap_ds_chunk_commit(struct mds_session *ds,
 			   uint32_t layout_client_id,
 			   uint32_t owner_id __attribute__((unused)),
 			   const stateid4 *stateid,
-			   uint8_t writeverf_out[8])
+			   uint8_t writeverf_out[8],
+			   const struct authunix_parms *creds)
 {
 	unsigned int index = ds_index(ds);
 
@@ -411,6 +440,7 @@ int __wrap_ds_chunk_commit(struct mds_session *ds,
 	ck_assert(block_offset < (g_variant == LAYOUT_REPLICATED ? 2 : 1));
 	ck_assert_uint_eq(count, 1);
 	ck_assert_uint_eq(layout_client_id, 42);
+	assert_chunk_auth(index, creds);
 	ck_assert_ptr_nonnull(stateid);
 	if (g_variant == LAYOUT_TIGHT_TOKEN) {
 		ck_assert_uint_eq(stateid->seqid, 0x100 + index);
@@ -446,9 +476,11 @@ int __wrap_ds_chunk_read(struct mds_session *ds, const uint8_t *fh
 			 uint32_t *nread,
 			 const stateid4 *stateid,
 			 chunk_owner4 *out_owners,
-			 chunk_guard4 *out_guards)
+			 chunk_guard4 *out_guards,
+			 const struct authunix_parms *creds)
 {
 	unsigned int index = ds_index(ds);
+	assert_chunk_auth(index, creds);
 	ck_assert_uint_eq(expected_bytes, 4096);
 	if (g_variant == LAYOUT_TIGHT_TOKEN) {
 		ck_assert_ptr_nonnull(stateid);
@@ -945,6 +977,23 @@ START_TEST(test_tight_chunk_write_lifecycle_uses_paired_data_token)
 }
 END_TEST
 
+START_TEST(test_loose_chunk_write_preflights_all_mirror_credentials)
+{
+	uint8_t input[TEST_K * 4096];
+
+	memset(input, 0x5A, sizeof(input));
+	reset_fixture(false, LAYOUT_MISSING_SECOND_SYNTHETIC);
+	ck_assert_int_eq(ec_write_encoding_range(
+		&g_mds, "synthetic-passthrough", input, sizeof(input), 0,
+		TEST_K, TEST_M, EC_ENCODING_RS,
+		LAYOUT4_FLEX_FILES_V2, 4096), -EACCES);
+	ck_assert_uint_eq(g_writes, 0);
+	ck_assert_uint_eq(g_finalizes, 0);
+	ck_assert_uint_eq(g_commits, 0);
+	ck_assert_uint_eq(g_created, g_destroyed);
+}
+END_TEST
+
 START_TEST(test_nonanonymous_loose_token_refused_before_session)
 {
 	uint32_t data_len;
@@ -1008,6 +1057,7 @@ int main(void)
 	tcase_add_test(tc, test_refresh_device_change_refuses_reused_sessions);
 	tcase_add_test(tc, test_tight_chunk_read_uses_paired_data_token);
 	tcase_add_test(tc, test_tight_chunk_write_lifecycle_uses_paired_data_token);
+	tcase_add_test(tc, test_loose_chunk_write_preflights_all_mirror_credentials);
 	tcase_add_test(tc, test_nonanonymous_loose_token_refused_before_session);
 	tcase_add_test(tc, test_special_tight_token_refused_before_session);
 	tcase_add_test(tc, test_missing_file_info_refused_before_device_resolution);

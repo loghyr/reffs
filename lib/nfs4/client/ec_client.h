@@ -792,7 +792,8 @@ int ds_chunk_write(struct mds_session *ds, const uint8_t *fh, uint32_t fh_len,
 		   const uint8_t *data, uint32_t data_len, uint64_t cohort_id,
 		   uint32_t owner_id, uint32_t layout_client_id,
 		   uint32_t checksum_algorithm, const stateid4 *stateid,
-		   const chunk_guard4 *guard);
+		   const chunk_guard4 *guard,
+		   const struct authunix_parms *creds);
 
 /*
  * ds_chunk_write_repair -- OP_CHUNK_WRITE_REPAIR to a data server.
@@ -805,7 +806,8 @@ int ds_chunk_write_repair(struct mds_session *ds, const uint8_t *fh,
 			  uint32_t chunk_size, const uint8_t *data,
 			  uint32_t data_len, uint64_t cohort_id,
 			  uint32_t owner_id, uint32_t layout_client_id,
-			  uint32_t checksum_algorithm, const stateid4 *stateid);
+			  uint32_t checksum_algorithm, const stateid4 *stateid,
+			  const struct authunix_parms *creds);
 
 /*
  * mds_chunk_repaired -- OP_CHUNK_REPAIRED to the MDS.
@@ -872,7 +874,8 @@ int ds_chunk_read(struct mds_session *ds, const uint8_t *fh, uint32_t fh_len,
 		  uint32_t chunk_size, uint32_t checksum_algorithm,
 		  uint32_t expected_bytes, uint32_t *nread,
 		  const stateid4 *stateid,
-		  chunk_owner4 *out_owners, chunk_guard4 *out_guards);
+		  chunk_owner4 *out_owners, chunk_guard4 *out_guards,
+		  const struct authunix_parms *creds);
 
 /*
  * ds_chunk_finalize -- CHUNK_FINALIZE on a data server.
@@ -880,7 +883,8 @@ int ds_chunk_read(struct mds_session *ds, const uint8_t *fh, uint32_t fh_len,
 int ds_chunk_finalize(struct mds_session *ds, const uint8_t *fh,
 		      uint32_t fh_len, uint64_t block_offset, uint32_t count,
 		      uint64_t cohort_id, uint32_t layout_client_id,
-		      uint32_t owner_id, const stateid4 *stateid);
+		      uint32_t owner_id, const stateid4 *stateid,
+		      const struct authunix_parms *creds);
 
 /*
  * ds_chunk_commit -- CHUNK_COMMIT on a data server.
@@ -897,7 +901,8 @@ int ds_chunk_commit(struct mds_session *ds, const uint8_t *fh, uint32_t fh_len,
 		    uint64_t block_offset, uint32_t count, uint64_t cohort_id,
 		    uint32_t layout_client_id, uint32_t owner_id,
 		    const stateid4 *stateid,
-		    uint8_t writeverf_out[8]);
+		    uint8_t writeverf_out[8],
+		    const struct authunix_parms *creds);
 
 /* ------------------------------------------------------------------ */
 /* Plain I/O -- write/read through layout, no erasure coding            */

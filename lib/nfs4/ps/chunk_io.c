@@ -272,7 +272,8 @@ int ds_chunk_write(struct mds_session *ds, const uint8_t *fh, uint32_t fh_len,
 		   const uint8_t *data, uint32_t data_len, uint64_t cohort_id,
 		   uint32_t owner_id, uint32_t layout_client_id,
 		   uint32_t checksum_algorithm, const stateid4 *stateid,
-		   const chunk_guard4 *guard)
+		   const chunk_guard4 *guard,
+		   const struct authunix_parms *creds)
 {
 	struct mds_compound mc;
 	nfs_argop4 *slot;
@@ -390,7 +391,7 @@ int ds_chunk_write(struct mds_session *ds, const uint8_t *fh, uint32_t fh_len,
 	cwa->cwa_chunks.cwa_chunks_len = data_len;
 	cwa->cwa_chunks.cwa_chunks_val = (char *)data;
 
-	ret = mds_compound_send(&mc, ds);
+	ret = mds_compound_send_with_auth(&mc, ds, creds);
 	/*
 	 * mds_compound_send returns -EREMOTEIO when any op in the
 	 * COMPOUND replied with status != NFS4_OK; mc_res.status holds
@@ -531,7 +532,8 @@ int ds_chunk_write_repair(struct mds_session *ds, const uint8_t *fh,
 			  uint32_t chunk_size, const uint8_t *data,
 			  uint32_t data_len, uint64_t cohort_id,
 			  uint32_t owner_id, uint32_t layout_client_id,
-			  uint32_t checksum_algorithm, const stateid4 *stateid)
+			  uint32_t checksum_algorithm, const stateid4 *stateid,
+			  const struct authunix_parms *creds)
 {
 	struct mds_compound mc;
 	nfs_argop4 *slot;
@@ -625,7 +627,7 @@ int ds_chunk_write_repair(struct mds_session *ds, const uint8_t *fh,
 	cwra->cwra_chunks.cwra_chunks_len = data_len;
 	cwra->cwra_chunks.cwra_chunks_val = (char *)data;
 
-	ret = mds_compound_send(&mc, ds);
+	ret = mds_compound_send_with_auth(&mc, ds, creds);
 	if (ret == -EREMOTEIO) {
 		if (mc.mc_res.status == NFS4ERR_BAD_STATEID)
 			ret = -ESTALE;
@@ -715,7 +717,8 @@ int ds_chunk_read(struct mds_session *ds, const uint8_t *fh, uint32_t fh_len,
 		  uint32_t chunk_size, uint32_t checksum_algorithm,
 		  uint32_t expected_bytes, uint32_t *nread,
 		  const stateid4 *stateid,
-		  chunk_owner4 *out_owners, chunk_guard4 *out_guards)
+		  chunk_owner4 *out_owners, chunk_guard4 *out_guards,
+		  const struct authunix_parms *creds)
 {
 	struct mds_compound mc;
 	nfs_argop4 *slot;
@@ -764,7 +767,7 @@ int ds_chunk_read(struct mds_session *ds, const uint8_t *fh, uint32_t fh_len,
 	cra->cra_offset = block_offset;
 	cra->cra_count = count;
 
-	ret = mds_compound_send(&mc, ds);
+	ret = mds_compound_send_with_auth(&mc, ds, creds);
 	/* Surface CHUNK_READ BAD_STATEID as -ESTALE
 	 * so the retry path can recognise it.  NFS4ERR_DELAY
 	 * is the "in-flight write, retry shortly" signal --
@@ -971,7 +974,8 @@ out:
 int ds_chunk_finalize(struct mds_session *ds, const uint8_t *fh,
 		      uint32_t fh_len, uint64_t block_offset, uint32_t count,
 		      uint64_t cohort_id, uint32_t layout_client_id,
-		      uint32_t owner_id, const stateid4 *stateid)
+		      uint32_t owner_id, const stateid4 *stateid,
+		      const struct authunix_parms *creds)
 {
 	struct mds_compound mc;
 	nfs_argop4 *slot;
@@ -1030,7 +1034,7 @@ int ds_chunk_finalize(struct mds_session *ds, const uint8_t *fh,
 		cfa->cfa_chunks.cfa_chunks_val[i].co_id = owner_id + i;
 	}
 
-	ret = mds_compound_send(&mc, ds);
+	ret = mds_compound_send_with_auth(&mc, ds, creds);
 	if (ret)
 		goto out;
 
@@ -1066,7 +1070,8 @@ int ds_chunk_commit(struct mds_session *ds, const uint8_t *fh, uint32_t fh_len,
 		    uint64_t block_offset, uint32_t count, uint64_t cohort_id,
 		    uint32_t layout_client_id, uint32_t owner_id,
 		    const stateid4 *stateid,
-		    uint8_t writeverf_out[8])
+		    uint8_t writeverf_out[8],
+		    const struct authunix_parms *creds)
 {
 	struct mds_compound mc;
 	nfs_argop4 *slot;
@@ -1124,7 +1129,7 @@ int ds_chunk_commit(struct mds_session *ds, const uint8_t *fh, uint32_t fh_len,
 		cca->cca_chunks.cca_chunks_val[i].co_id = owner_id + i;
 	}
 
-	ret = mds_compound_send(&mc, ds);
+	ret = mds_compound_send_with_auth(&mc, ds, creds);
 	if (ret)
 		goto out;
 
