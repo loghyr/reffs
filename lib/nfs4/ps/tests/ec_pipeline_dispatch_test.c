@@ -153,6 +153,9 @@ static int g_mock_read_bad_checksum_index = -1;
 static int g_mock_read_op_status = -1;
 static int g_mock_compound_status = -1;
 static bool g_mock_read_nonzero_hole;
+static bool g_mock_replica_payload;
+static bool g_mock_replica_diverge;
+static bool g_mock_replica_corrupt_second;
 static uint32_t g_mock_read_chunk_len = 16;
 static uint32_t g_mock_read_chunk_count = 1;
 enum read_reply_case {
@@ -717,6 +720,11 @@ int mds_compound_send_with_auth(struct mds_compound *mc,
 				chunk->cr_owner.co_id = 100 + call;
 				chunk->cr_guard.cg_gen_id = 200 + call;
 			}
+			if (g_mock_replica_payload)
+				memset(chunk->cr_chunk.cr_chunk_val,
+					ms == g_plain_mirror_sessions[1] &&
+					g_mock_replica_diverge ?
+					0xB4 : 0x3A, len);
 			if (g_mock_read_nonzero_hole)
 				chunk->cr_chunk.cr_chunk_val[0] = 1;
 			ck_assert_int_eq(chunk_checksum_pack_data(
@@ -724,7 +732,10 @@ int mds_compound_send_with_auth(struct mds_compound *mc,
 					CHECKSUM_ALG_CRC32,
 					(const uint8_t *)chunk->cr_chunk.cr_chunk_val,
 					len), 0);
-			if (g_mock_read_bad_checksum_index == (int)i)
+			if (g_mock_read_bad_checksum_index == (int)i ||
+			    (g_mock_replica_payload &&
+			     g_mock_replica_corrupt_second &&
+			     ms == g_plain_mirror_sessions[1]))
 				chunk->cr_checksum.cs_value.cs_value_val[0] ^= 1;
 		}
 		return 0;
@@ -901,6 +912,9 @@ static void dispatch_setup(void)
 	g_mock_read_op_status = -1;
 	g_mock_compound_status = -1;
 	g_mock_read_nonzero_hole = false;
+	g_mock_replica_payload = false;
+	g_mock_replica_diverge = false;
+	g_mock_replica_corrupt_second = false;
 	g_mock_read_chunk_len = 16;
 	g_mock_read_chunk_count = 1;
 	g_read_reply_case = READ_REPLY_DEFAULT;
@@ -2236,6 +2250,69 @@ START_TEST(test_v2_replicated_mirror_geometry)
 }
 END_TEST
 
+START_TEST(test_v2_replicated_valid_checksums_cannot_elect_copy)
+{
+	struct ec_context ctx = build_ctx(false, false);
+	struct mds_file mf = { 0 };
+	char fh = 0x5A;
+	uint8_t output[16];
+
+	mf.mf_fh.nfs_fh4_val = &fh;
+	mf.mf_fh.nfs_fh4_len = 1;
+	ctx.ctx_ms = g_ds_sess[0];
+	ctx.ctx_file = mf;
+	ctx.ctx_k = 2;
+	ctx.ctx_m = 0;
+	ctx.ctx_layout.el_chunk_size = sizeof(output);
+	ctx.ctx_layout.el_coding_type = FFV2_ENCODING_REPLICATED;
+	ctx.ctx_encoding = ec_mirror_create(2);
+	ck_assert_ptr_nonnull(ctx.ctx_encoding);
+	g_mirrors[0].em_checksum_algorithm = CHECKSUM_ALG_CRC32;
+	g_mirrors[1].em_checksum_algorithm = CHECKSUM_ALG_CRC32;
+	g_mock_read_status = NFS4_OK;
+	g_mock_replica_payload = true;
+
+	/* Both checksums cover the same payload: ordinary success. */
+	memset(output, 0xA5, sizeof(output));
+	ck_assert_int_eq(ec_read_stripe_with_file(g_ds_sess[0], &mf, 0,
+		output, sizeof(output), 2, 0, EC_ENCODING_REPLICATED,
+		LAYOUT4_FLEX_FILES_V2, sizeof(output), NULL, NULL, &ctx), 0);
+	ck_assert_uint_eq(g_read_calls, 2);
+	ck_assert_int_eq(g_rpc_send_calls, 2);
+	for (size_t i = 0; i < sizeof(output); i++)
+		ck_assert_uint_eq(output[i], 0x3A);
+
+	/* Each reply now has a valid checksum for different bytes. */
+	g_mock_replica_diverge = true;
+	g_read_calls = 0;
+	g_rpc_send_calls = 0;
+	memset(output, 0xA5, sizeof(output));
+	ck_assert_int_eq(ec_read_stripe_with_file(g_ds_sess[0], &mf, 0,
+		output, sizeof(output), 2, 0, EC_ENCODING_REPLICATED,
+		LAYOUT4_FLEX_FILES_V2, sizeof(output), NULL, NULL, &ctx), -EIO);
+	ck_assert_uint_eq(g_read_calls, 2);
+	ck_assert_int_eq(g_rpc_send_calls, 2);
+	for (size_t i = 0; i < sizeof(output); i++)
+		ck_assert_uint_eq(output[i], 0xA5);
+
+	/* A corrupt second checksum is rejected before the comparison. */
+	g_mock_replica_corrupt_second = true;
+	g_cleanup_reply_case = CLEANUP_REPLY_GOOD;
+	g_cleanup_op = OP_LAYOUTERROR;
+	g_read_calls = 0;
+	g_rpc_send_calls = 0;
+	memset(output, 0xA5, sizeof(output));
+	ck_assert_int_eq(ec_read_stripe_with_file(g_ds_sess[0], &mf, 0,
+		output, sizeof(output), 2, 0, EC_ENCODING_REPLICATED,
+		LAYOUT4_FLEX_FILES_V2, sizeof(output), NULL, NULL, &ctx), 0);
+	ck_assert_uint_eq(g_read_calls, 2);
+	ck_assert_int_eq(g_rpc_send_calls, 3); /* two reads, one report */
+	for (size_t i = 0; i < sizeof(output); i++)
+		ck_assert_uint_eq(output[i], 0x3A);
+	ec_encoding_destroy(ctx.ctx_encoding);
+}
+END_TEST
+
 START_TEST(test_dispatch_remote_mirror_skips_stub)
 {
 	struct ec_context ctx = build_ctx(true, true);
@@ -2646,6 +2723,7 @@ static Suite *ec_pipeline_dispatch_suite(void)
 	tcase_add_test(tc, test_mds_close_receipt_and_local_release);
 	tcase_add_test(tc, test_mds_layouterror_receipt);
 	tcase_add_test(tc, test_v2_replicated_mirror_geometry);
+	tcase_add_test(tc, test_v2_replicated_valid_checksums_cannot_elect_copy);
 	tcase_add_test(tc, test_dispatch_two_mirrors_partial_shortcircuit);
 	tcase_add_test(tc, test_dispatch_null_pls_skips_stub);
 	tcase_add_test(tc, test_dispatch_null_sc_fn_skips_stub);
