@@ -74,6 +74,7 @@
 static int g_rpc_send_calls;
 static int g_mock_read_status = -1;
 static bool g_mock_read_hole_payload_id;
+static int g_mock_read_bad_checksum_index = -1;
 static int g_mock_read_op_status = -1;
 static int g_mock_compound_status = -1;
 static bool g_mock_read_nonzero_hole;
@@ -296,6 +297,8 @@ int mds_compound_send_with_auth(struct mds_compound *mc,
 					CHECKSUM_ALG_CRC32,
 					(const uint8_t *)chunk->cr_chunk.cr_chunk_val,
 					len), 0);
+			if (g_mock_read_bad_checksum_index == (int)i)
+				chunk->cr_checksum.cs_value.cs_value_val[0] ^= 1;
 		}
 		return 0;
 	}
@@ -447,6 +450,7 @@ static void dispatch_setup(void)
 	g_sc_read_calls = 0;
 	g_mock_read_status = -1;
 	g_mock_read_hole_payload_id = false;
+	g_mock_read_bad_checksum_index = -1;
 	g_mock_read_op_status = -1;
 	g_mock_compound_status = -1;
 	g_mock_read_nonzero_hole = false;
@@ -1105,6 +1109,44 @@ START_TEST(test_rpc_read_per_chunk_status)
 }
 END_TEST
 
+START_TEST(test_rpc_read_publishes_only_validated_reply)
+{
+	struct mds_session ds = { 0 };
+	const uint8_t fh[] = { 0x57 };
+	uint8_t data[32];
+	chunk_owner4 owners[2], original_owners[2];
+	chunk_guard4 guards[2], original_guards[2];
+	uint32_t nread = 99;
+
+	memset(data, 0xa5, sizeof(data));
+	memset(owners, 0xa5, sizeof(owners));
+	memset(guards, 0xa5, sizeof(guards));
+	memcpy(original_owners, owners, sizeof(owners));
+	memcpy(original_guards, guards, sizeof(guards));
+	g_mock_read_status = NFS4_OK;
+	g_mock_read_chunk_count = 2;
+	g_mock_read_bad_checksum_index = 1;
+	ck_assert_int_eq(ds_chunk_read(&ds, fh, sizeof(fh), 0, 2, data,
+				    16, CHECKSUM_ALG_CRC32, sizeof(data),
+				    &nread, NULL, owners, guards), -EIO);
+	ck_assert_uint_eq(nread, 0);
+	for (size_t i = 0; i < sizeof(data); i++)
+		ck_assert_uint_eq(data[i], 0xa5);
+	ck_assert_int_eq(memcmp(owners, original_owners, sizeof(owners)), 0);
+	ck_assert_int_eq(memcmp(guards, original_guards, sizeof(guards)), 0);
+
+	g_mock_read_bad_checksum_index = -1;
+	ck_assert_int_eq(ds_chunk_read(&ds, fh, sizeof(fh), 0, 2, data,
+				    16, CHECKSUM_ALG_CRC32, sizeof(data),
+				    &nread, NULL, owners, guards), 0);
+	ck_assert_uint_eq(nread, 2);
+	for (size_t i = 0; i < sizeof(data); i++)
+		ck_assert_uint_eq(data[i], 0);
+	ck_assert_uint_eq(owners[0].co_id, 0);
+	ck_assert_uint_eq(guards[1].cg_gen_id, 0);
+}
+END_TEST
+
 /*
  * Mirror 1 is em_local=false: the hook condition fails, dispatch
  * falls through to ds_chunk_write -> mds_compound_send_with_auth.
@@ -1447,6 +1489,8 @@ START_TEST(test_chunk_read_short_eof_is_terminal)
 	ck_assert_uint_eq(g_read_calls, 1);
 	ck_assert(g_read_requests[0].offset == TEST_BLOCK_OFFSET);
 	ck_assert_uint_eq(g_read_requests[0].count, 2);
+	for (size_t i = 0; i < sizeof(shard); i++)
+		ck_assert_uint_eq(shard[i], 0xa5);
 }
 END_TEST
 
@@ -1504,6 +1548,7 @@ static Suite *ec_pipeline_dispatch_suite(void)
 	tcase_add_test(tc, test_dispatch_null_sc_fn_skips_stub);
 	tcase_add_test(tc, test_dispatch_read_path_mirrors_write);
 	tcase_add_test(tc, test_rpc_read_per_chunk_status);
+	tcase_add_test(tc, test_rpc_read_publishes_only_validated_reply);
 	tcase_add_test(tc, test_projection_final_chunk_requires_exact_bytes);
 	tcase_add_test(tc, test_chunk_read_continues_positive_prefix);
 	tcase_add_test(tc, test_chunk_read_retries_zero_then_continues);
