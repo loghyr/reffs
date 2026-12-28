@@ -400,6 +400,8 @@ static void check_v2_wire_shape(uint32_t encoding, uint32_t nfiles,
 	uint32_t expected_mirrors = passthrough ? nfiles :
 		replicated ? k : 1;
 
+	ck_assert_uint_eq(decoded.ffv2l_flags & FFV2_FLAGS_NO_IO_THRU_MDS,
+			  FFV2_FLAGS_NO_IO_THRU_MDS);
 	ck_assert_uint_eq(decoded.ffv2l_mirrors.ffv2l_mirrors_len,
 			  expected_mirrors);
 	for (uint32_t mi = 0; mi < expected_mirrors; mi++) {
