@@ -1809,6 +1809,16 @@ START_TEST(test_repaired_clears_quarantined_committed_chunk)
 			FFV2_DS_FLAGS_REPAIR,
 		FFV2_DS_FLAGS_REPAIR);
 
+	/* The quarantine existed before this callback's cold inode view. */
+	pthread_mutex_lock(&g_inode->i_attr_mutex);
+	ck_assert_int_eq(chunk_store_persist(
+		cs, cm->compound->c_server_state->ss_state_dir,
+		g_inode->i_ino), 0);
+	g_inode->i_chunk_store = NULL;
+	chunk_store_destroy(cs);
+	pthread_mutex_unlock(&g_inode->i_attr_mutex);
+	ck_assert_ptr_null(g_inode->i_chunk_store);
+
 	cm_reset_slot(cm, 0);
 	set_repaired_args(cm, &stid, 0, 1);
 	session.ns_maxresponsesize = encoded_size + CHUNK_RPC_HEADER_BYTES;
