@@ -736,6 +736,13 @@ static int nfs3_op_read(struct rpc_trans *rt)
 		struct layout_segments *lss = inode->i_layout_segments;
 
 		if (lss && lss->lss_count > 0) {
+			/* Ordinary I/O cannot select one file from a stripe or mirror. */
+			if (lss->lss_count != 1 ||
+			    lss->lss_segs[0].ls_nfiles != 1 ||
+			    !lss->lss_segs[0].ls_files) {
+				ret = -EIO;
+				goto out;
+			}
 			struct layout_data_file *ldf =
 				&lss->lss_segs[0].ls_files[0];
 			struct dstore *ds = dstore_find(ldf->ldf_dstore_id);
@@ -772,8 +779,13 @@ static int nfs3_op_read(struct rpc_trans *rt)
 					inode, &poa->post_op_attr_u.attributes);
 				goto out;
 			}
-			if (ds)
+			if (ds) {
 				dstore_put(ds);
+				ret = -EIO;
+			} else {
+				ret = -EAGAIN;
+			}
+			goto out;
 		}
 	}
 
@@ -1042,6 +1054,12 @@ static int nfs3_op_write(struct rpc_trans *rt)
 		struct layout_segments *lss = inode->i_layout_segments;
 
 		if (lss && lss->lss_count > 0) {
+			if (lss->lss_count != 1 ||
+			    lss->lss_segs[0].ls_nfiles != 1 ||
+			    !lss->lss_segs[0].ls_files) {
+				ret = -EIO;
+				goto out;
+			}
 			struct layout_data_file *ldf =
 				&lss->lss_segs[0].ls_files[0];
 			struct dstore *ds = dstore_find(ldf->ldf_dstore_id);
@@ -1085,8 +1103,13 @@ static int nfs3_op_write(struct rpc_trans *rt)
 				ret = 0;
 				goto out;
 			}
-			if (ds)
+			if (ds) {
 				dstore_put(ds);
+				ret = -EIO;
+			} else {
+				ret = -EAGAIN;
+			}
+			goto out;
 		}
 	}
 
