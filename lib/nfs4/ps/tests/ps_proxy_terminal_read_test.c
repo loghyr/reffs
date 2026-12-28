@@ -53,6 +53,7 @@ enum layout_variant {
 	LAYOUT_MISSING_FILE_INFO,
 	LAYOUT_MULTIPLE_FILE_INFO,
 	LAYOUT_PASSTHROUGH,
+	LAYOUT_PASSTHROUGH_ONE_COPY,
 	LAYOUT_REPLICATED,
 };
 
@@ -128,9 +129,12 @@ int mds_compound_send_with_auth(struct mds_compound *mc,
 	ffv2_file_info4 infos[TEST_N] = { 0 };
 	ffv2_file_info4 extra_infos[2] = { 0 };
 	char handles[TEST_N];
-	bool simple = variant == LAYOUT_PASSTHROUGH ||
+	bool passthrough = variant == LAYOUT_PASSTHROUGH ||
+		variant == LAYOUT_PASSTHROUGH_ONE_COPY;
+	bool simple = passthrough ||
 		variant == LAYOUT_REPLICATED;
-	int k = simple ? PASSTHROUGH_K : TEST_K;
+	int k = variant == LAYOUT_PASSTHROUGH_ONE_COPY ? 1 :
+		simple ? PASSTHROUGH_K : TEST_K;
 	int m = simple ? 0 : TEST_M;
 	int n = k + m;
 
@@ -140,12 +144,12 @@ int mds_compound_send_with_auth(struct mds_compound *mc,
 	mirror->ffv2m_encoding_type_data.ffv2etd_encoding =
 		variant == LAYOUT_WRONG_ENCODING ?
 		FFV2_ENCODING_MOJETTE_SYSTEMATIC :
-		variant == LAYOUT_PASSTHROUGH ?
+		passthrough ?
 		FFV2_ENCODING_PASSTHROUGH :
 		variant == LAYOUT_REPLICATED ?
 		FFV2_ENCODING_REPLICATED : FFV2_ENCODING_RS_VANDERMONDE;
 	ffv2_data_protection4 *protection =
-		variant == LAYOUT_PASSTHROUGH ?
+		passthrough ?
 		&mirror->ffv2m_encoding_type_data
 			.ffv2_encoding_type_data4_u
 			.ffv2etd_passthrough_protection :
@@ -184,6 +188,19 @@ int mds_compound_send_with_auth(struct mds_compound *mc,
 		}
 		infos[i].ffv2fi_fh_vers.nfs_fh4_len = 1;
 		infos[i].ffv2fi_fh_vers.nfs_fh4_val = &handles[i];
+	}
+	if (passthrough) {
+		/* Canonical PASSTHROUGH: one DS per copy. */
+		layout.ffv2l_mirrors.ffv2l_mirrors_len = k;
+		protection->ffv2dp_data = 1;
+		protection->ffv2dp_parity = k - 1;
+		stripes[0].ffv2s_data_servers.ffv2s_data_servers_len = 1;
+		if (k > 1) {
+			mirrors[1] = mirrors[0];
+			mirrors[1].ffv2m_stripes.ffv2m_stripes_val = &stripes[1];
+			stripes[1].ffv2s_data_servers.ffv2s_data_servers_len = 1;
+			stripes[1].ffv2s_data_servers.ffv2s_data_servers_val = &servers[1];
+		}
 	}
 	if (variant == LAYOUT_MISSING_FILE_INFO)
 		servers[0].ffv2ds_file_info.ffv2ds_file_info_len = 0;
@@ -548,40 +565,48 @@ START_TEST(test_ordinary_shard_failure_remains_reconstructable)
 }
 END_TEST
 
-START_TEST(test_passthrough_range_read_joins_distinct_shards)
+START_TEST(test_passthrough_range_read_refuses_chunk_path)
 {
 	uint8_t data[PASSTHROUGH_BYTES] = { 0 };
-	uint8_t boundary[12] = { 0 };
 
 	reset_fixture(false, LAYOUT_PASSTHROUGH);
 	ck_assert_int_eq(ec_read_encoding_range(
 		&g_mds, "synthetic-passthrough", data, sizeof(data), 0,
 		PASSTHROUGH_K, 0, EC_ENCODING_STRIPE,
-		LAYOUT4_FLEX_FILES_V2, 4096), 0);
-	for (size_t i = 0; i < 4096; i++) {
-		ck_assert_uint_eq(data[i], 0x3A);
-		ck_assert_uint_eq(data[4096 + i], 0xC7);
-	}
-	ck_assert_int_eq(ec_read_encoding_range(
-		&g_mds, "synthetic-passthrough", boundary,
-		sizeof(boundary), 4092, PASSTHROUGH_K, 0,
-		EC_ENCODING_STRIPE, LAYOUT4_FLEX_FILES_V2, 4096), 0);
-	for (size_t i = 0; i < sizeof(boundary); i++)
-		ck_assert_uint_eq(boundary[i], i < 4 ? 0x3A : 0xC7);
-	ck_assert_uint_eq(g_layouts, 2);
-	ck_assert_uint_eq(g_devices, 2 * PASSTHROUGH_K);
-	ck_assert_uint_eq(g_created, 2 * PASSTHROUGH_K);
-	ck_assert_uint_eq(g_destroyed, 2 * PASSTHROUGH_K);
-	ck_assert_uint_eq(g_reads, 2 * PASSTHROUGH_K);
-	ck_assert_uint_eq(g_returns, 2);
+		LAYOUT4_FLEX_FILES_V2, 4096), -EOPNOTSUPP);
+	ck_assert_uint_eq(g_layouts, 1);
+	ck_assert_uint_eq(g_devices, 0);
+	ck_assert_uint_eq(g_created, 0);
+	ck_assert_uint_eq(g_destroyed, 0);
+	ck_assert_uint_eq(g_reads, 0);
+	ck_assert_uint_eq(g_writes, 0);
+	ck_assert_uint_eq(g_finalizes, 0);
+	ck_assert_uint_eq(g_commits, 0);
+	ck_assert_uint_eq(g_returns, 1);
 	ck_assert_uint_eq(g_errors, 0);
 }
 END_TEST
 
-START_TEST(test_passthrough_range_write_read_round_trip)
+START_TEST(test_passthrough_one_copy_refuses_chunk_path)
+{
+	uint8_t data[4096] = { 0 };
+
+	reset_fixture(false, LAYOUT_PASSTHROUGH_ONE_COPY);
+	ck_assert_int_eq(ec_read_encoding_range(
+		&g_mds, "synthetic-passthrough", data, sizeof(data), 0,
+		1, 0, EC_ENCODING_STRIPE, LAYOUT4_FLEX_FILES_V2, 4096),
+		-EOPNOTSUPP);
+	ck_assert_uint_eq(g_layouts, 1);
+	ck_assert_uint_eq(g_devices, 0);
+	ck_assert_uint_eq(g_created, 0);
+	ck_assert_uint_eq(g_reads, 0);
+	ck_assert_uint_eq(g_returns, 1);
+}
+END_TEST
+
+START_TEST(test_passthrough_range_write_refuses_chunk_path)
 {
 	uint8_t input[PASSTHROUGH_BYTES];
-	uint8_t output[PASSTHROUGH_BYTES] = { 0 };
 
 	memset(input, 0x27, 4096);
 	memset(input + 4096, 0xE1, 4096);
@@ -589,26 +614,16 @@ START_TEST(test_passthrough_range_write_read_round_trip)
 	ck_assert_int_eq(ec_write_encoding_range(
 		&g_mds, "synthetic-passthrough", input, sizeof(input), 0,
 		PASSTHROUGH_K, 0, EC_ENCODING_STRIPE,
-		LAYOUT4_FLEX_FILES_V2, 4096), 0);
-	ck_assert_uint_eq(g_writes, PASSTHROUGH_K);
-	ck_assert_uint_eq(g_finalizes, PASSTHROUGH_K);
-	ck_assert_uint_eq(g_commits, PASSTHROUGH_K);
-	for (size_t i = 0; i < PASSTHROUGH_K; i++) {
-		ck_assert_uint_eq(g_passthrough_stages[i], 3);
-		ck_assert_int_eq(memcmp(g_passthrough_blocks[i],
-					input + i * 4096, 4096), 0);
-	}
-	ck_assert_int_eq(ec_read_encoding_range(
-		&g_mds, "synthetic-passthrough", output,
-		sizeof(output), 0, PASSTHROUGH_K, 0,
-		EC_ENCODING_STRIPE, LAYOUT4_FLEX_FILES_V2, 4096), 0);
-	ck_assert_int_eq(memcmp(output, input, sizeof(output)), 0);
-	ck_assert_uint_eq(g_layouts, 2);
-	ck_assert_uint_eq(g_devices, 2 * PASSTHROUGH_K);
-	ck_assert_uint_eq(g_created, 2 * PASSTHROUGH_K);
-	ck_assert_uint_eq(g_destroyed, 2 * PASSTHROUGH_K);
-	ck_assert_uint_eq(g_reads, PASSTHROUGH_K);
-	ck_assert_uint_eq(g_returns, 2);
+		LAYOUT4_FLEX_FILES_V2, 4096), -EOPNOTSUPP);
+	ck_assert_uint_eq(g_layouts, 1);
+	ck_assert_uint_eq(g_devices, 0);
+	ck_assert_uint_eq(g_created, 0);
+	ck_assert_uint_eq(g_destroyed, 0);
+	ck_assert_uint_eq(g_reads, 0);
+	ck_assert_uint_eq(g_writes, 0);
+	ck_assert_uint_eq(g_finalizes, 0);
+	ck_assert_uint_eq(g_commits, 0);
+	ck_assert_uint_eq(g_returns, 1);
 	ck_assert_uint_eq(g_errors, 0);
 }
 END_TEST
@@ -733,8 +748,9 @@ START_TEST(test_replicated_read_tolerates_missing_replica)
 		&g_mds, "synthetic-passthrough", output,
 		sizeof(output), 0, PASSTHROUGH_K, 0,
 		EC_ENCODING_REPLICATED, LAYOUT4_FLEX_FILES_V2, 4096), 0);
-	for (size_t i = 0; i < sizeof(output); i++)
-		ck_assert_uint_eq(output[i], 0x3A);
+	uint8_t expected[sizeof(output)];
+	memset(expected, 0x3A, sizeof(expected));
+	ck_assert_int_eq(memcmp(output, expected, sizeof(output)), 0);
 	ck_assert_uint_eq(g_reads, PASSTHROUGH_K);
 	ck_assert_uint_ge(g_errors, 1);
 }
@@ -876,8 +892,6 @@ int main(void)
 	TCase *tc = tcase_create("offline-layout");
 	tcase_add_test(tc, test_terminal_shard_reaches_nfs_read_result);
 	tcase_add_test(tc, test_ordinary_shard_failure_remains_reconstructable);
-	tcase_add_test(tc, test_passthrough_range_read_joins_distinct_shards);
-	tcase_add_test(tc, test_passthrough_range_write_read_round_trip);
 	tcase_add_test(tc, test_replicated_range_uses_same_offset_copies);
 	tcase_add_test(tc, test_replicated_partial_range_updates_both_copies);
 	tcase_add_test(tc, test_replicated_partial_write_refuses_missing_guard);
@@ -899,6 +913,11 @@ int main(void)
 	tcase_add_test(tc, test_multiple_file_info_refused_before_device_resolution);
 	tcase_set_timeout(tc, 15);
 	suite_add_tcase(suite, tc);
+	TCase *pt = tcase_create("passthrough-refusal");
+	tcase_add_test(pt, test_passthrough_range_read_refuses_chunk_path);
+	tcase_add_test(pt, test_passthrough_one_copy_refuses_chunk_path);
+	tcase_add_test(pt, test_passthrough_range_write_refuses_chunk_path);
+	suite_add_tcase(suite, pt);
 	SRunner *runner = srunner_create(suite);
 	srunner_run_all(runner, CK_NORMAL);
 	int failed = srunner_ntests_failed(runner);

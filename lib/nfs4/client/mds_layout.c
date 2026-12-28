@@ -56,7 +56,9 @@ static uint32_t parse_owner_id(const char *str, uint32_t len)
 	char buf[32];
 	uint32_t copy_len = len < sizeof(buf) - 1 ? len : sizeof(buf) - 1;
 
-	memcpy(buf, str, copy_len);
+	/* XDR represents an empty owner string with a NULL value pointer. */
+	if (copy_len)
+		memcpy(buf, str, copy_len);
 	buf[copy_len] = '\0';
 	return (uint32_t)strtoul(buf, NULL, 10);
 }
