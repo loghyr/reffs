@@ -1820,6 +1820,8 @@ uint32_t nfs4_op_read(struct compound *compound)
 		if (lss && lss->lss_count > 0) {
 			/* This path addresses one file, not a stripe or mirror set. */
 			if (lss->lss_count != 1 ||
+			    lss->lss_segs[0].ls_layout_type ==
+				    LAYOUT4_FLEX_FILES_V2 ||
 			    lss->lss_segs[0].ls_nfiles != 1 ||
 			    !lss->lss_segs[0].ls_files) {
 				*status = NFS4ERR_IO;
@@ -2332,6 +2334,8 @@ uint32_t nfs4_op_write(struct compound *compound)
 
 		/* Reject before SUID/SGID changes or any data write. */
 		if (lss->lss_count != 1 ||
+		    lss->lss_segs[0].ls_layout_type ==
+			    LAYOUT4_FLEX_FILES_V2 ||
 		    lss->lss_segs[0].ls_nfiles != 1 ||
 		    !lss->lss_segs[0].ls_files) {
 			*status = NFS4ERR_IO;

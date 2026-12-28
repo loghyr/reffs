@@ -100,7 +100,7 @@ static struct layout_segments *make_layout(unsigned int nfiles)
 		.ls_length = 4096,
 		.ls_k = nfiles,
 		.ls_nfiles = nfiles,
-		.ls_layout_type = LAYOUT4_FLEX_FILES_V2,
+		.ls_layout_type = LAYOUT4_FLEX_FILES,
 		.ls_files = files,
 	};
 
@@ -210,7 +210,7 @@ START_TEST(test_refuses_two_segments)
 		.ls_length = 4096,
 		.ls_k = 1,
 		.ls_nfiles = 1,
-		.ls_layout_type = LAYOUT4_FLEX_FILES_V2,
+		.ls_layout_type = LAYOUT4_FLEX_FILES,
 		.ls_files = second,
 	};
 
@@ -254,6 +254,19 @@ START_TEST(test_single_file_uses_remote_dstore)
 }
 END_TEST
 
+START_TEST(test_ffv2_single_file_refuses_mds_io)
+{
+	test_inode->i_layout_segments = make_layout(1);
+	test_inode->i_layout_segments->lss_segs[0].ls_layout_type =
+		LAYOUT4_FLEX_FILES_V2;
+	test_ds = dstore_mock_alloc(900);
+	ck_assert_ptr_nonnull(test_ds);
+	test_ds->dm_ops.read = mock_read;
+	test_ds->dm_ops.write = mock_write;
+	assert_refused(NFS3ERR_IO);
+}
+END_TEST
+
 int main(void)
 {
 	Suite *suite = suite_create("NFSv3 in-band layout safety");
@@ -265,6 +278,7 @@ int main(void)
 	tcase_add_test(tc, test_refuses_missing_dstore);
 	tcase_add_test(tc, test_refuses_dstore_without_io_ops);
 	tcase_add_test(tc, test_single_file_uses_remote_dstore);
+	tcase_add_test(tc, test_ffv2_single_file_refuses_mds_io);
 	suite_add_tcase(suite, tc);
 	return fs_test_run(suite);
 }
