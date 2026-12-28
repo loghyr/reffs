@@ -28,8 +28,9 @@ uint32_t nfs4_op_getfh(struct compound *compound)
 		return 0;
 	}
 
-	resok->object.nfs_fh4_val =
-		memdup(&compound->c_curr_nfh, sizeof(compound->c_curr_nfh));
+	resok->object.nfs_fh4_val = (char *)network_file_handle_construct(
+		compound->c_curr_nfh.nfh_sb,
+		compound->c_curr_nfh.nfh_ino);
 	if (!resok->object.nfs_fh4_val) {
 		*status = NFS4ERR_DELAY; // Yes, not valid, but a missing error!
 		return 0;
