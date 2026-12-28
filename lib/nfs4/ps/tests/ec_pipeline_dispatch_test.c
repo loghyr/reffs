@@ -8,14 +8,12 @@
 #endif
 
 /*
- * Dispatch-hook coverage for
- * `test_shortcircuit_partial_2_mirrors`, complementary to the
- * short-circuit counter test.
+ * Dispatch-hook coverage for the legacy v1 short-circuit and the FFv2
+ * requirement to keep CHUNK operations on the integrity-preserving DS path.
  *
  * The counter primitive
  * (ps_listener_record_shortcircuit) in isolation.  This file pins
- * the dispatch decision at ec_pipeline.c:262-269 (write) and
- * :321-329 (read): the hook fires only when
+ * the dispatch decision in ec_pipeline.c: the hook fires only for v1 when
  *   em->em_local && ctx->ctx_pls && ctx->ctx_pls->pls_sc_write_fn
  * (read variant uses pls_sc_read_fn).  Each test builds a synthetic
  * struct ec_context with two mirrors, drives the dispatch via the
@@ -73,6 +71,10 @@
 /* ------------------------------------------------------------------ */
 
 static int g_rpc_send_calls;
+static bool g_chunk_write_stateid_seen;
+static bool g_chunk_read_stateid_seen;
+static stateid4 g_chunk_write_stateid;
+static stateid4 g_chunk_read_stateid;
 enum size_reply_case {
 	SIZE_REPLY_NONE,
 	SIZE_REPLY_GOOD,
@@ -201,6 +203,19 @@ int mds_compound_send_with_auth(struct mds_compound *mc,
 				const struct authunix_parms *creds)
 {
 	g_rpc_send_calls++;
+	if (mc->mc_args.argarray.argarray_len == 3) {
+		nfs_argop4 *op = &mc->mc_args.argarray.argarray_val[2];
+
+		if (op->argop == OP_CHUNK_WRITE) {
+			g_chunk_write_stateid = op->nfs_argop4_u.opchunk_write
+				.cwa_stateid;
+			g_chunk_write_stateid_seen = true;
+		} else if (op->argop == OP_CHUNK_READ) {
+			g_chunk_read_stateid = op->nfs_argop4_u.opchunk_read
+				.cra_stateid;
+			g_chunk_read_stateid_seen = true;
+		}
+	}
 	if (g_cleanup_reply_case != CLEANUP_REPLY_NONE &&
 	    mc->mc_args.argarray.argarray_len == 3 &&
 	    mc->mc_args.argarray.argarray_val[2].argop == g_cleanup_op) {
@@ -846,6 +861,10 @@ static void dispatch_setup(void)
 	g_plain_mirror_sessions[1] = g_ds_sess[1];
 	g_plain_mirror_write_calls = 0;
 	g_plain_layout_error_calls = 0;
+	g_chunk_write_stateid_seen = false;
+	g_chunk_read_stateid_seen = false;
+	memset(&g_chunk_write_stateid, 0, sizeof(g_chunk_write_stateid));
+	memset(&g_chunk_read_stateid, 0, sizeof(g_chunk_read_stateid));
 	g_cleanup_reply_case = CLEANUP_REPLY_NONE;
 	g_cleanup_op = 0;
 	g_mirror_read_case = MIRROR_READ_NONE;
@@ -948,6 +967,7 @@ START_TEST(test_local_read_refuses_unrepresentable_byte_offset)
 	uint8_t shard[16] = { 0 };
 	uint32_t nread = 0;
 
+	ctx.ctx_layout.el_layout_type = LAYOUT4_FLEX_FILES;
 	g_mirrors[0].em_local = true;
 	ck_assert_int_eq(ec_chunk_read(&ctx, 0, UINT64_MAX, 1, shard,
 					16, 16, &nread, NULL, NULL), -EOVERFLOW);
@@ -963,6 +983,7 @@ START_TEST(test_chunk_read_span_bounds_before_dispatch)
 	uint32_t nread = 99;
 	const uint64_t last_fitting_block = ((uint64_t)INT64_MAX - 9) / 10;
 
+	ctx.ctx_layout.el_layout_type = LAYOUT4_FLEX_FILES;
 	g_mirrors[0].em_local = true;
 	ck_assert_int_eq(ec_chunk_read(&ctx, 0,
 					(uint64_t)INT64_MAX / 10, 1,
@@ -1054,6 +1075,7 @@ START_TEST(test_chunk_write_refuses_unrepresentable_local_span)
 	uint8_t payload[16] = { 0 };
 	const uint64_t last_fitting_block = ((uint64_t)INT64_MAX - 9) / 10;
 
+	ctx.ctx_layout.el_layout_type = LAYOUT4_FLEX_FILES;
 	g_mirrors[0].em_local = true;
 	ck_assert_int_eq(ec_chunk_write(&ctx, 0,
 					  (uint64_t)INT64_MAX / 10,
@@ -1093,6 +1115,7 @@ START_TEST(test_dispatch_local_mirror_writes_via_stub)
 	uint8_t payload[16];
 
 	memset(payload, 0xAB, sizeof(payload));
+	ctx.ctx_layout.el_layout_type = LAYOUT4_FLEX_FILES;
 	g_mirrors[0].em_local = true;
 	g_mirrors[1].em_local = false; /* unused this test */
 
@@ -1124,6 +1147,38 @@ START_TEST(test_dispatch_local_mirror_writes_via_stub)
 }
 END_TEST
 
+START_TEST(test_v2_local_chunk_io_uses_rpc_not_raw_hook)
+{
+	const uint32_t encodings[] = {
+		FFV2_ENCODING_REPLICATED,
+		FFV2_ENCODING_RS_VANDERMONDE,
+	};
+	struct ec_context ctx = build_ctx(true, true);
+	uint8_t payload[16] = { 0 };
+	uint8_t shard[16] = { 0 };
+	uint32_t nread = 99;
+
+	g_mirrors[0].em_local = true;
+	for (size_t i = 0; i < sizeof(encodings) / sizeof(encodings[0]); i++) {
+		ctx.ctx_layout.el_coding_type = encodings[i];
+		g_rpc_send_calls = 0;
+		g_chunk_write_stateid_seen = false;
+		g_chunk_read_stateid_seen = false;
+		ck_assert_int_eq(ec_chunk_write(&ctx, 0, 0, 16, payload,
+				sizeof(payload), 1, 1, NULL), -EIO);
+		ck_assert_int_eq(ec_chunk_read(&ctx, 0, 0, 1, shard,
+				16, 16, &nread, NULL, NULL), -EIO);
+		ck_assert_uint_eq(nread, 0);
+		ck_assert_int_eq(g_rpc_send_calls, 2);
+		ck_assert_uint_eq(g_sc_write_calls, 0);
+		ck_assert_uint_eq(g_sc_read_calls, 0);
+		ck_assert_uint_eq(pls_counter(), 0);
+		ck_assert(g_chunk_write_stateid_seen);
+		ck_assert(g_chunk_read_stateid_seen);
+	}
+}
+END_TEST
+
 START_TEST(test_local_write_requires_assigned_v2_client_id)
 {
 	struct ec_context ctx = build_ctx(true, true);
@@ -1146,18 +1201,18 @@ START_TEST(test_local_write_requires_assigned_v2_client_id)
 
 	g_mirrors[0].em_client_id = 0x1234;
 	ck_assert_int_eq(ec_chunk_write(&ctx, 0, 0, 16, payload,
-					   sizeof(payload), 1, 1, NULL), 0);
-	ck_assert_uint_eq(g_sc_write_calls, 1);
-	ck_assert_uint_eq(g_rpc_send_calls, 0);
-	ck_assert_uint_eq(pls_counter(), 1);
+					   sizeof(payload), 1, 1, NULL), -EIO);
+	ck_assert_uint_eq(g_sc_write_calls, 0);
+	ck_assert_uint_eq(g_rpc_send_calls, 1);
+	ck_assert_uint_eq(pls_counter(), 0);
 
 	ctx.ctx_layout.el_layout_type = LAYOUT4_FLEX_FILES;
 	g_mirrors[0].em_client_id = CHUNK_GUARD_CLIENT_ID_NONE;
 	ck_assert_int_eq(ec_chunk_write(&ctx, 0, 0, 16, payload,
 					   sizeof(payload), 1, 1, NULL), 0);
-	ck_assert_uint_eq(g_sc_write_calls, 2);
-	ck_assert_uint_eq(g_rpc_send_calls, 0);
-	ck_assert_uint_eq(pls_counter(), 2);
+	ck_assert_uint_eq(g_sc_write_calls, 1);
+	ck_assert_uint_eq(g_rpc_send_calls, 1);
+	ck_assert_uint_eq(pls_counter(), 1);
 }
 END_TEST
 
@@ -1176,20 +1231,23 @@ START_TEST(test_v2_chunk_io_uses_paired_data_token)
 	ctx.ctx_layout.el_stateid.seqid = 0xdead;
 
 	ck_assert_int_eq(ec_chunk_write(&ctx, 0, 0, 16, payload,
-					 sizeof(payload), 1, 1, NULL), 0);
-	ck_assert(g_sc_write_record.has_stid);
-	ck_assert_uint_eq(g_sc_write_record.stid.seqid, 0x1234);
-	ck_assert_uint_eq((unsigned char)g_sc_write_record.stid.other[0],
+					 sizeof(payload), 1, 1, NULL), -EIO);
+	ck_assert(g_chunk_write_stateid_seen);
+	ck_assert_uint_eq(g_chunk_write_stateid.seqid, 0x1234);
+	ck_assert_uint_eq((unsigned char)g_chunk_write_stateid.other[0],
 				  0x56);
-	ck_assert_uint_ne(g_sc_write_record.stid.seqid, 0xdead);
+	ck_assert_uint_ne(g_chunk_write_stateid.seqid, 0xdead);
 
 	ck_assert_int_eq(ec_chunk_read(&ctx, 0, 0, 1, shard, 16, 16,
-					 &nread, NULL, NULL), 0);
-	ck_assert(g_sc_read_record.has_stid);
-	ck_assert_uint_eq(g_sc_read_record.stid.seqid, 0x1234);
-	ck_assert_uint_eq((unsigned char)g_sc_read_record.stid.other[0],
+					 &nread, NULL, NULL), -EIO);
+	ck_assert(g_chunk_read_stateid_seen);
+	ck_assert_uint_eq(g_chunk_read_stateid.seqid, 0x1234);
+	ck_assert_uint_eq((unsigned char)g_chunk_read_stateid.other[0],
 				  0x56);
-	ck_assert_uint_eq(nread, 1);
+	ck_assert_uint_eq(nread, 0);
+	ck_assert_uint_eq(g_sc_write_calls, 0);
+	ck_assert_uint_eq(g_sc_read_calls, 0);
+	ck_assert_uint_eq(pls_counter(), 0);
 }
 END_TEST
 
@@ -2211,6 +2269,7 @@ START_TEST(test_dispatch_two_mirrors_partial_shortcircuit)
 	uint8_t payload[16];
 
 	memset(payload, 0xEF, sizeof(payload));
+	ctx.ctx_layout.el_layout_type = LAYOUT4_FLEX_FILES;
 	g_mirrors[0].em_local = true; /* short-circuit */
 	g_mirrors[1].em_local = false; /* RPC fallback */
 
@@ -2313,6 +2372,7 @@ START_TEST(test_dispatch_read_path_mirrors_write)
 	uint8_t shard1[TEST_CHUNK_SZ];
 	uint32_t nread0 = 0, nread1 = 0;
 
+	ctx.ctx_layout.el_layout_type = LAYOUT4_FLEX_FILES;
 	g_mirrors[0].em_local = true;
 	g_mirrors[1].em_local = false;
 
@@ -2551,6 +2611,7 @@ static Suite *ec_pipeline_dispatch_suite(void)
 
 	tcase_add_checked_fixture(tc, dispatch_setup, dispatch_teardown);
 	tcase_add_test(tc, test_dispatch_local_mirror_writes_via_stub);
+	tcase_add_test(tc, test_v2_local_chunk_io_uses_rpc_not_raw_hook);
 	tcase_add_test(tc, test_local_write_requires_assigned_v2_client_id);
 	tcase_add_test(tc, test_local_read_refuses_unrepresentable_byte_offset);
 	tcase_add_test(tc, test_chunk_read_span_bounds_before_dispatch);
