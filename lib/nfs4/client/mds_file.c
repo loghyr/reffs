@@ -359,6 +359,23 @@ int mds_file_close(struct mds_session *ms, struct mds_file *mf)
 	memcpy(&close_args->open_stateid, &mf->mf_stateid, sizeof(stateid4));
 
 	ret = mds_compound_send(&mc, ms);
+	if (!ret) {
+		if (mc.mc_res.status != NFS4_OK)
+			ret = -EREMOTEIO;
+		else if (mc.mc_res.resarray.resarray_len != 3 ||
+			 !mc.mc_res.resarray.resarray_val ||
+			 mc.mc_res.resarray.resarray_val[0].resop != OP_SEQUENCE ||
+			 mc.mc_res.resarray.resarray_val[1].resop != OP_PUTFH ||
+			 mc.mc_res.resarray.resarray_val[2].resop != OP_CLOSE ||
+			 mc.mc_res.resarray.resarray_val[0].nfs_resop4_u
+				.opsequence.sr_status != NFS4_OK ||
+			 mc.mc_res.resarray.resarray_val[1].nfs_resop4_u
+				.opputfh.status != NFS4_OK)
+			ret = -EPROTO;
+		else if (mc.mc_res.resarray.resarray_val[2].nfs_resop4_u
+				 .opclose.status != NFS4_OK)
+			ret = -EREMOTEIO;
+	}
 	mds_compound_fini(&mc);
 
 	free(mf->mf_fh.nfs_fh4_val);
