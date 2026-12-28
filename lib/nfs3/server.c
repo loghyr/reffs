@@ -26,6 +26,7 @@
 #include <rpc/auth_unix.h>
 #include <zlib.h>
 #include "nfsv3_xdr.h"
+#include "nfsv42_xdr.h"
 #include "reffs/rcu.h"
 #include "reffs/rpc.h"
 #include "reffs/cmp.h"
@@ -738,6 +739,8 @@ static int nfs3_op_read(struct rpc_trans *rt)
 		if (lss && lss->lss_count > 0) {
 			/* Ordinary I/O cannot select one file from a stripe or mirror. */
 			if (lss->lss_count != 1 ||
+			    lss->lss_segs[0].ls_layout_type ==
+				    LAYOUT4_FLEX_FILES_V2 ||
 			    lss->lss_segs[0].ls_nfiles != 1 ||
 			    !lss->lss_segs[0].ls_files) {
 				ret = -EIO;
@@ -1055,6 +1058,8 @@ static int nfs3_op_write(struct rpc_trans *rt)
 
 		if (lss && lss->lss_count > 0) {
 			if (lss->lss_count != 1 ||
+			    lss->lss_segs[0].ls_layout_type ==
+				    LAYOUT4_FLEX_FILES_V2 ||
 			    lss->lss_segs[0].ls_nfiles != 1 ||
 			    !lss->lss_segs[0].ls_files) {
 				ret = -EIO;

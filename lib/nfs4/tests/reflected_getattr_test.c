@@ -493,7 +493,7 @@ static struct layout_segments *make_inband_layout(unsigned int nfiles)
 		.ls_k = nfiles,
 		.ls_nfiles = nfiles,
 		.ls_files = files,
-		.ls_layout_type = LAYOUT4_FLEX_FILES_V2,
+		.ls_layout_type = LAYOUT4_FLEX_FILES,
 	};
 
 	ck_assert_ptr_nonnull(lss);
@@ -586,7 +586,7 @@ START_TEST(test_inband_refuses_multiple_segments)
 		.ls_k = 1,
 		.ls_nfiles = 1,
 		.ls_files = second,
-		.ls_layout_type = LAYOUT4_FLEX_FILES_V2,
+		.ls_layout_type = LAYOUT4_FLEX_FILES,
 	};
 
 	ck_assert_ptr_nonnull(second);
@@ -673,6 +673,28 @@ START_TEST(test_inband_single_file_uses_remote_dstore)
 	ck_assert_ptr_null(inode_a->i_db);
 
 	free_rg_ctx(ctx);
+	layout_segments_free(inode_a->i_layout_segments);
+	inode_a->i_layout_segments = NULL;
+	dstore_mock_free(dm);
+}
+END_TEST
+
+START_TEST(test_inband_ffv2_single_file_refuses_mds_io)
+{
+	struct dstore_mock *dm = dstore_mock_alloc(900);
+
+	ck_assert_ptr_nonnull(dm);
+	dm->dm_ops.read = inband_mock_read;
+	dm->dm_ops.write = inband_mock_write;
+	inband_read_calls = 0;
+	inband_write_calls = 0;
+	inode_a->i_layout_segments = make_inband_layout(1);
+	inode_a->i_layout_segments->lss_segs[0].ls_layout_type =
+		LAYOUT4_FLEX_FILES_V2;
+	inband_assert_refused(false, NFS4ERR_IO);
+	inband_assert_refused(true, NFS4ERR_IO);
+	ck_assert_uint_eq(inband_read_calls, 0);
+	ck_assert_uint_eq(inband_write_calls, 0);
 	layout_segments_free(inode_a->i_layout_segments);
 	inode_a->i_layout_segments = NULL;
 	dstore_mock_free(dm);
@@ -3736,6 +3758,7 @@ Suite *reflected_getattr_suite(void)
 	tcase_add_test(tc_inband, test_inband_refuses_dstore_without_io_ops);
 	tcase_add_test(tc_inband, test_inband_refuses_multiple_segments);
 	tcase_add_test(tc_inband, test_inband_single_file_uses_remote_dstore);
+	tcase_add_test(tc_inband, test_inband_ffv2_single_file_refuses_mds_io);
 	suite_add_tcase(s, tc_inband);
 
 	return s;
