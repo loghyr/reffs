@@ -78,6 +78,7 @@ static unsigned int g_commits;
 static uint8_t g_mirror_blocks[PASSTHROUGH_K][2][4096];
 static unsigned int g_mirror_stages[PASSTHROUGH_K][2];
 static bool g_mirror_fail_read;
+static bool g_mirror_terminal_read;
 
 static void reset_fixture(bool terminal, enum layout_variant variant)
 {
@@ -100,6 +101,7 @@ static void reset_fixture(bool terminal, enum layout_variant variant)
 	}
 	memset(g_mirror_stages, 0, sizeof(g_mirror_stages));
 	g_mirror_fail_read = false;
+	g_mirror_terminal_read = false;
 }
 
 /* mds_layout_get itself remains real; supply its successful wire body. */
@@ -513,6 +515,8 @@ int __wrap_ds_chunk_read(struct mds_session *ds, const uint8_t *fh
 	if (g_variant == LAYOUT_REPLICATED) {
 		ck_assert_uint_eq(count, 1);
 		ck_assert(block_offset < 2);
+		if (g_mirror_terminal_read && index == 0)
+			return FFV2_ERR_PAYLOAD_LOST;
 		if (g_mirror_fail_read && index == 1)
 			return -EIO;
 		memcpy(out_data, g_mirror_blocks[index][block_offset],
@@ -832,6 +836,27 @@ START_TEST(test_replicated_read_tolerates_missing_replica)
 }
 END_TEST
 
+START_TEST(test_replicated_read_preserves_terminal_loss)
+{
+	uint8_t output[4096];
+	uint8_t unchanged[sizeof(output)];
+
+	memset(output, 0xA5, sizeof(output));
+	memcpy(unchanged, output, sizeof(output));
+	reset_fixture(false, LAYOUT_REPLICATED);
+	g_mirror_terminal_read = true;
+	ck_assert_int_eq(ec_read_encoding_range(
+		&g_mds, "synthetic-passthrough", output,
+		sizeof(output), 0, PASSTHROUGH_K, 0,
+		EC_ENCODING_REPLICATED, LAYOUT4_FLEX_FILES_V2, 4096),
+		FFV2_ERR_PAYLOAD_LOST);
+	ck_assert_int_eq(memcmp(output, unchanged, sizeof(output)), 0);
+	ck_assert_uint_eq(g_created, PASSTHROUGH_K);
+	ck_assert_uint_eq(g_reads, 1);
+	ck_assert_uint_eq(g_writes, 0);
+}
+END_TEST
+
 START_TEST(test_replicated_read_tolerates_unconnected_copy)
 {
 	uint8_t output[4096] = { 0 };
@@ -1141,6 +1166,7 @@ int main(void)
 	tcase_add_test(tc, test_replicated_partial_write_refuses_missing_guard);
 	tcase_add_test(tc, test_replicated_partial_write_refuses_divergent_replicas);
 	tcase_add_test(tc, test_replicated_read_tolerates_missing_replica);
+	tcase_add_test(tc, test_replicated_read_preserves_terminal_loss);
 	tcase_add_test(tc, test_replicated_read_tolerates_unconnected_copy);
 	tcase_add_test(tc, test_replicated_read_refuses_no_connected_copy);
 	tcase_add_test(tc, test_replicated_whole_read_tolerates_unresolved_copy);
