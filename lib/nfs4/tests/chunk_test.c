@@ -4586,6 +4586,128 @@ START_TEST(test_chunk_read_loads_persisted_store_after_restart)
 }
 END_TEST
 
+/* FINALIZE makes metadata durable; a cold inode must still find it. */
+START_TEST(test_chunk_commit_loads_finalized_store)
+{
+	static char payload[CHUNK_SZ];
+	chunk_owner4 owner = { .co_client_id = 0xBEEF, .co_id = 99 };
+	struct cm_ctx *cm = cm_alloc(1);
+	struct chunk_store *old;
+	CHUNK_COMMIT4res *res;
+
+	cm_set_inode(cm, g_inode);
+	ck_assert_int_eq(run_chunk_write(cm, payload), NFS4_OK);
+	ck_assert_int_eq(run_chunk_finalize(cm, &owner), NFS4_OK);
+	old = g_inode->i_chunk_store;
+	ck_assert_ptr_nonnull(old);
+	g_inode->i_chunk_store = NULL;
+	chunk_store_destroy(old);
+
+	cm_reset_slot(cm, 0);
+	set_single_lifecycle_args(cm, OP_CHUNK_COMMIT, 0, &owner);
+	nfs4_op_chunk_commit(cm->compound);
+	res = &cm->compound->c_res->resarray.resarray_val[0]
+		       .nfs_resop4_u.opchunk_commit;
+	ck_assert_int_eq(res->ccr_status, NFS4_OK);
+	ck_assert_uint_eq(res->CHUNK_COMMIT4res_u.ccr_resok4.ccr_status
+				.ccr_status_len, 1);
+	ck_assert_int_eq(res->CHUNK_COMMIT4res_u.ccr_resok4.ccr_status
+				.ccr_status_val[0], NFS4_OK);
+	ck_assert_ptr_nonnull(g_inode->i_chunk_store);
+	ck_assert_int_eq(chunk_store_lookup(g_inode->i_chunk_store, 0)
+				->cb_state, CHUNK_STATE_COMMITTED);
+	free_commit_res(cm);
+	cm_free(cm);
+}
+END_TEST
+
+START_TEST(test_chunk_rollback_loads_finalized_store)
+{
+	static char payload[CHUNK_SZ];
+	chunk_owner4 owner = { .co_client_id = 0xBEEF, .co_id = 99 };
+	struct cm_ctx *cm = cm_alloc(1);
+	struct chunk_store *old;
+	struct chunk_store *reloaded = NULL;
+	CHUNK_ROLLBACK4res *res;
+
+	cm_set_inode(cm, g_inode);
+	ck_assert_int_eq(run_chunk_write(cm, payload), NFS4_OK);
+	ck_assert_int_eq(run_chunk_finalize(cm, &owner), NFS4_OK);
+	old = g_inode->i_chunk_store;
+	ck_assert_ptr_nonnull(old);
+	g_inode->i_chunk_store = NULL;
+	chunk_store_destroy(old);
+
+	cm_reset_slot(cm, 0);
+	set_single_lifecycle_args(cm, OP_CHUNK_ROLLBACK, 0, &owner);
+	nfs4_op_chunk_rollback(cm->compound);
+	res = &cm->compound->c_res->resarray.resarray_val[0]
+		       .nfs_resop4_u.opchunk_rollback;
+	ck_assert_int_eq(res->crr_status, NFS4_OK);
+	ck_assert_ptr_nonnull(g_inode->i_chunk_store);
+	ck_assert_ptr_null(chunk_store_lookup(g_inode->i_chunk_store, 0));
+	old = g_inode->i_chunk_store;
+	g_inode->i_chunk_store = NULL;
+	chunk_store_destroy(old);
+	ck_assert_int_eq(chunk_store_load_checked(
+		cm->compound->c_server_state->ss_state_dir,
+		g_inode->i_ino, &reloaded), 0);
+	ck_assert_ptr_nonnull(reloaded);
+	ck_assert_int_eq(chunk_store_lookup_any(reloaded, 0)->cb_state,
+			 CHUNK_STATE_EMPTY);
+	g_inode->i_chunk_store = reloaded;
+	cm_free(cm);
+}
+END_TEST
+
+START_TEST(test_chunk_cold_commit_refuses_unreadable_store)
+{
+	static char payload[CHUNK_SZ];
+	chunk_owner4 owner = { .co_client_id = 0xBEEF, .co_id = 99 };
+	struct cm_ctx *cm = cm_alloc(1);
+	const char *state_dir;
+	struct chunk_store *old;
+	struct chunk_store_header header, after;
+	char path[512];
+	int fd, len;
+
+	cm_set_inode(cm, g_inode);
+	ck_assert_int_eq(run_chunk_write(cm, payload), NFS4_OK);
+	ck_assert_int_eq(run_chunk_finalize(cm, &owner), NFS4_OK);
+	state_dir = cm->compound->c_server_state->ss_state_dir;
+	len = snprintf(path, sizeof(path), "%s/chunks/%" PRIu64 ".meta",
+		       state_dir, g_inode->i_ino);
+	ck_assert_int_ge(len, 0);
+	ck_assert_uint_lt((size_t)len, sizeof(path));
+	fd = open(path, O_RDWR);
+	ck_assert_int_ge(fd, 0);
+	ck_assert_int_eq(pread(fd, &header, sizeof(header), 0),
+			 (ssize_t)sizeof(header));
+	header.csh_version = UINT32_MAX;
+	ck_assert_int_eq(pwrite(fd, &header, sizeof(header), 0),
+			 (ssize_t)sizeof(header));
+	ck_assert_int_eq(fsync(fd), 0);
+	ck_assert_int_eq(close(fd), 0);
+	old = g_inode->i_chunk_store;
+	g_inode->i_chunk_store = NULL;
+	chunk_store_destroy(old);
+
+	cm_reset_slot(cm, 0);
+	set_single_lifecycle_args(cm, OP_CHUNK_COMMIT, 0, &owner);
+	nfs4_op_chunk_commit(cm->compound);
+	ck_assert_int_eq(cm->compound->c_res->resarray.resarray_val[0]
+			 .nfs_resop4_u.opchunk_commit.ccr_status, NFS4ERR_IO);
+	ck_assert_ptr_null(g_inode->i_chunk_store);
+	fd = open(path, O_RDONLY);
+	ck_assert_int_ge(fd, 0);
+	ck_assert_int_eq(pread(fd, &after, sizeof(after), 0),
+			 (ssize_t)sizeof(after));
+	ck_assert_int_eq(close(fd), 0);
+	ck_assert_int_eq(memcmp(&header, &after, sizeof(header)), 0);
+	cm_free(cm);
+}
+END_TEST
+
 START_TEST(test_chunk_error_quarantines_committed_chunk)
 {
 	static char wbuf[CHUNK_SZ];
@@ -6350,6 +6472,9 @@ static Suite *chunk_suite(void)
 	tcase_add_test(tc_f, test_chunk_error_quarantines_committed_chunk);
 	tcase_add_test(tc_f,
 		       test_chunk_read_loads_persisted_store_after_restart);
+	tcase_add_test(tc_f, test_chunk_commit_loads_finalized_store);
+	tcase_add_test(tc_f, test_chunk_rollback_loads_finalized_store);
+	tcase_add_test(tc_f, test_chunk_cold_commit_refuses_unreadable_store);
 	suite_add_tcase(s, tc_f);
 
 	TCase *tc_g = tcase_create("collision_counter");

@@ -1774,6 +1774,29 @@ uint32_t nfs4_op_chunk_read(struct compound *compound)
 /* CHUNK_FINALIZE                                                      */
 /* ------------------------------------------------------------------ */
 
+/* The caller holds i_attr_mutex.  Lifecycle operations must not create an
+ * empty store when a persisted one is absent or cannot be read. */
+static nfsstat4 chunk_existing_store_locked(struct compound *compound,
+					    struct chunk_store **out)
+{
+	struct inode *inode = compound->c_inode;
+	const char *state_dir = compound->c_server_state->ss_state_dir;
+	int ret;
+
+	*out = inode->i_chunk_store;
+	if (*out)
+		return NFS4_OK;
+	if (!state_dir)
+		return NFS4ERR_NOENT;
+	ret = chunk_store_load_checked(state_dir, inode->i_ino, out);
+	if (ret == -ENOENT)
+		return NFS4ERR_NOENT;
+	if (ret)
+		return ret == -ENOMEM ? NFS4ERR_DELAY : NFS4ERR_IO;
+	inode->i_chunk_store = *out;
+	return NFS4_OK;
+}
+
 uint32_t nfs4_op_chunk_finalize(struct compound *compound)
 {
 	CHUNK_FINALIZE4args *args =
@@ -1836,11 +1859,10 @@ uint32_t nfs4_op_chunk_finalize(struct compound *compound)
 
 	pthread_mutex_lock(&compound->c_inode->i_attr_mutex);
 
-	struct chunk_store *cs = compound->c_inode->i_chunk_store;
-
-	if (!cs) {
+	struct chunk_store *cs;
+	*status = chunk_existing_store_locked(compound, &cs);
+	if (*status != NFS4_OK) {
 		pthread_mutex_unlock(&compound->c_inode->i_attr_mutex);
-		*status = NFS4ERR_NOENT;
 		return 0;
 	}
 
@@ -1993,11 +2015,10 @@ uint32_t nfs4_op_chunk_commit(struct compound *compound)
 
 	pthread_mutex_lock(&compound->c_inode->i_attr_mutex);
 
-	struct chunk_store *cs = compound->c_inode->i_chunk_store;
-
-	if (!cs) {
+	struct chunk_store *cs;
+	*status = chunk_existing_store_locked(compound, &cs);
+	if (*status != NFS4_OK) {
 		pthread_mutex_unlock(&compound->c_inode->i_attr_mutex);
-		*status = NFS4ERR_NOENT;
 		return 0;
 	}
 
@@ -2779,11 +2800,10 @@ uint32_t nfs4_op_chunk_rollback(struct compound *compound)
 
 	pthread_mutex_lock(&compound->c_inode->i_attr_mutex);
 
-	struct chunk_store *cs = compound->c_inode->i_chunk_store;
-
-	if (!cs) {
+	struct chunk_store *cs;
+	*status = chunk_existing_store_locked(compound, &cs);
+	if (*status != NFS4_OK) {
 		pthread_mutex_unlock(&compound->c_inode->i_attr_mutex);
-		*status = NFS4ERR_NOENT;
 		return 0;
 	}
 
