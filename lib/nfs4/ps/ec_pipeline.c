@@ -238,6 +238,7 @@ struct ec_context {
 	 * set correctly.
 	 */
 	struct ps_listener_state *ctx_pls;
+	bool ctx_plain_read; /* FFv2 PASSTHROUGH eligible-copy resolution */
 	/*
 	 * RMW-prefix-read guard capture.  When the RMW prefix
 	 * read in ec_write_encoding_range captures per-shard chunk_owner4
@@ -330,6 +331,11 @@ static int ec_resolve_mirrors(struct ec_context *ctx)
 {
 	uint32_t n = ctx->ctx_layout.el_nmirrors;
 	bool use_v2 = (ctx->ctx_layout.el_layout_type == LAYOUT4_FLEX_FILES_V2);
+	bool plain_read = ctx->ctx_plain_read && use_v2 &&
+		ctx->ctx_layout.el_coding_type == FFV2_ENCODING_PASSTHROUGH;
+	uint32_t connected = 0;
+	bool saw_active = false;
+	int last_connection_error = -ENOTCONN;
 
 	ctx->ctx_devs = calloc(n, sizeof(struct ec_device));
 	if (!ctx->ctx_devs)
@@ -375,11 +381,20 @@ static int ec_resolve_mirrors(struct ec_context *ctx)
 	for (uint32_t i = 0; i < n; i++) {
 		struct ec_mirror *em = &ctx->ctx_layout.el_mirrors[i];
 
+		if (plain_read && em->em_flags != FFV2_DS_FLAGS_ACTIVE)
+			continue;
+		if (plain_read)
+			saw_active = true;
 		ret = mds_getdeviceinfo(ctx->ctx_ms, em->em_deviceid,
 					ctx->ctx_layout.el_layout_type,
 					&ctx->ctx_devs[i]);
-		if (ret)
+		if (ret) {
+			if (plain_read && ret != -ENOMEM) {
+				last_connection_error = ret;
+				continue;
+			}
 			goto out_err;
+		}
 
 		/*
 		 * Propagate the tight-coupling flag from the device to the
@@ -411,7 +426,7 @@ static int ec_resolve_mirrors(struct ec_context *ctx)
 			/* NFSv4.2 session to each DS -- unique owner per mirror. */
 			int existing = find_existing_conn(ctx, i);
 
-			if (existing >= 0) {
+			if (existing >= 0 && ctx->ctx_ds_sess[existing]) {
 				/*
 				 * Pointer dedup: share the SAME session
 				 * struct, so ms_call_mutex + ms_slot_seqid
@@ -455,7 +470,22 @@ static int ec_resolve_mirrors(struct ec_context *ctx)
 						 ctx->ctx_devs[i].ed_host);
 				ret = mds_session_create(ctx->ctx_ds_sess[i],
 							 host_arg);
+				if (ret) {
+					/* create already unwound its own transport and
+					 * mutex; the outer array owns only this struct. */
+					free(ctx->ctx_ds_sess[i]);
+					ctx->ctx_ds_sess[i] = NULL;
+				}
+				if (ret && plain_read && ret != -ENOMEM) {
+					last_connection_error = ret;
+					(void)mds_layout_error(ctx->ctx_ms,
+						&ctx->ctx_file, &ctx->ctx_layout,
+						i, NFS4ERR_IO, OP_READ);
+					continue;
+				}
 			}
+			if (!ret)
+				connected++;
 		} else {
 			/*
 			 * NFSv3: share one connection per unique DS.
@@ -479,6 +509,10 @@ static int ec_resolve_mirrors(struct ec_context *ctx)
 			goto out_err;
 	}
 
+	if (plain_read && !connected) {
+		ret = saw_active ? last_connection_error : -ENODATA;
+		goto out_err;
+	}
 	return 0;
 
 out_err:
@@ -1184,10 +1218,11 @@ int ec_v2_plain_read_mirrors(struct ec_context *ctx, uint8_t *buf,
 	for (uint32_t i = 0; i < layout->el_nmirrors; i++) {
 		const struct ec_mirror *em = &layout->el_mirrors[i];
 
-		if (em->em_flags != FFV2_DS_FLAGS_ACTIVE)
+		if (em->em_flags != FFV2_DS_FLAGS_ACTIVE ||
+		    !ctx->ctx_ds_sess[i])
 			continue;
 		eligible = true;
-		if (!ctx->ctx_ds_sess[i] || !em->em_fh_len ||
+		if (!em->em_fh_len ||
 		    em->em_fh_len > NFS4_FHSIZE ||
 		    !em->em_data_stateid_present ||
 		    !ec_v2_data_stateid_matches_coupling(&em->em_data_stateid,
@@ -1212,7 +1247,8 @@ int ec_v2_plain_read_mirrors(struct ec_context *ctx, uint8_t *buf,
 		unsigned int zero_progress = 0;
 		bool report = false;
 
-		if (em->em_flags != FFV2_DS_FLAGS_ACTIVE)
+		if (em->em_flags != FFV2_DS_FLAGS_ACTIVE ||
+		    !ctx->ctx_ds_sess[i])
 			continue;
 		while (total < buf_len) {
 			uint32_t want = buf_len - total > PLAIN_RPC_CHUNK ?
@@ -1278,6 +1314,47 @@ int ec_v2_plain_read_mirrors(struct ec_context *ctx, uint8_t *buf,
 	return last_error;
 }
 
+static int plain_read_v2(struct mds_session *ms, const char *path,
+			 uint8_t *buf, size_t buf_len, size_t *out_len)
+{
+	struct ec_context ctx = { .ctx_ms = ms, .ctx_plain_read = true };
+	size_t read_len = 0;
+	int cleanup_ret;
+	int ret;
+
+	if (!ms || !path || !buf || !out_len)
+		return -EINVAL;
+	ret = mds_file_open(ms, path, &ctx.ctx_file, NULL);
+	if (ret)
+		return ret;
+	ret = mds_layout_get(ms, &ctx.ctx_file, LAYOUTIOMODE4_READ,
+			     LAYOUT4_FLEX_FILES_V2, NULL, &ctx.ctx_layout);
+	if (ret)
+		goto out_close;
+	if (ctx.ctx_layout.el_coding_type != FFV2_ENCODING_PASSTHROUGH) {
+		ret = -EOPNOTSUPP;
+		goto out_layout;
+	}
+	ret = ec_resolve_mirrors(&ctx);
+	if (ret)
+		goto out_layout;
+	ret = ec_v2_plain_read_mirrors(&ctx, buf, buf_len, &read_len);
+	ec_disconnect_all(&ctx);
+out_layout:
+	cleanup_ret = mds_layout_return(ms, &ctx.ctx_file, NULL,
+					&ctx.ctx_layout);
+	if (!ret)
+		ret = cleanup_ret;
+	ec_layout_free(&ctx.ctx_layout);
+out_close:
+	cleanup_ret = mds_file_close(ms, &ctx.ctx_file);
+	if (!ret)
+		ret = cleanup_ret;
+	if (!ret)
+		*out_len = read_len;
+	return ret;
+}
+
 int plain_read(struct mds_session *ms, const char *path, uint8_t *buf,
 	       size_t buf_len, size_t *out_len, layouttype4 layout_type)
 {
@@ -1286,7 +1363,7 @@ int plain_read(struct mds_session *ms, const char *path, uint8_t *buf,
 	int ret;
 
 	if (layout_type == LAYOUT4_FLEX_FILES_V2)
-		return -EOPNOTSUPP;
+		return plain_read_v2(ms, path, buf, buf_len, out_len);
 
 	ret = mds_file_open(ms, path, &mf, NULL);
 	if (ret)

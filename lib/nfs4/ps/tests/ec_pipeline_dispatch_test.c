@@ -1553,7 +1553,7 @@ START_TEST(test_v2_plain_helpers_refuse_legacy_ds_transport)
 	ck_assert_int_eq(plain_write(NULL, NULL, &byte, 1,
 				     LAYOUT4_FLEX_FILES_V2), -EINVAL);
 	ck_assert_int_eq(plain_read(NULL, NULL, &byte, 1, &out_len,
-				    LAYOUT4_FLEX_FILES_V2), -EOPNOTSUPP);
+				    LAYOUT4_FLEX_FILES_V2), -EINVAL);
 	ck_assert_uint_eq(out_len, 17);
 	ck_assert_uint_eq(byte, 0x5A);
 	ck_assert_int_eq(g_rpc_send_calls, 0);
