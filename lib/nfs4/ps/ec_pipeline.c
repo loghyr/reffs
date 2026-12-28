@@ -239,6 +239,7 @@ struct ec_context {
 	 */
 	struct ps_listener_state *ctx_pls;
 	bool ctx_plain_read; /* FFv2 PASSTHROUGH eligible-copy resolution */
+	bool ctx_replicated_read; /* pure FFv2 read may use an available copy */
 	/*
 	 * RMW-prefix-read guard capture.  When the RMW prefix
 	 * read in ec_write_encoding_range captures per-shard chunk_owner4
@@ -356,8 +357,11 @@ static int ec_resolve_mirrors(struct ec_context *ctx)
 	bool use_v2 = (ctx->ctx_layout.el_layout_type == LAYOUT4_FLEX_FILES_V2);
 	bool plain_read = ctx->ctx_plain_read && use_v2 &&
 		ctx->ctx_layout.el_coding_type == FFV2_ENCODING_PASSTHROUGH;
+	bool replicated_read = ctx->ctx_replicated_read && use_v2 &&
+		ctx->ctx_layout.el_coding_type == FFV2_ENCODING_REPLICATED;
+	bool copy_read = plain_read || replicated_read;
 	uint32_t connected = 0;
-	bool saw_active = false;
+	bool saw_eligible = false;
 	int last_connection_error = -ENOTCONN;
 
 	ctx->ctx_devs = calloc(n, sizeof(struct ec_device));
@@ -406,13 +410,13 @@ static int ec_resolve_mirrors(struct ec_context *ctx)
 
 		if (plain_read && em->em_flags != FFV2_DS_FLAGS_ACTIVE)
 			continue;
-		if (plain_read)
-			saw_active = true;
+		if (copy_read)
+			saw_eligible = true;
 		ret = mds_getdeviceinfo(ctx->ctx_ms, em->em_deviceid,
 					ctx->ctx_layout.el_layout_type,
 					&ctx->ctx_devs[i]);
 		if (ret) {
-			if (plain_read && ret != -ENOMEM) {
+			if (copy_read && ret != -ENOMEM) {
 				last_connection_error = ret;
 				continue;
 			}
@@ -504,11 +508,13 @@ static int ec_resolve_mirrors(struct ec_context *ctx)
 					free(ctx->ctx_ds_sess[i]);
 					ctx->ctx_ds_sess[i] = NULL;
 				}
-				if (ret && plain_read && ret != -ENOMEM) {
+				if (ret && copy_read && ret != -ENOMEM) {
 					last_connection_error = ret;
-					(void)mds_layout_error(ctx->ctx_ms,
-						&ctx->ctx_file, &ctx->ctx_layout,
-						i, NFS4ERR_IO, OP_READ);
+					if (plain_read)
+						(void)mds_layout_error(ctx->ctx_ms,
+							&ctx->ctx_file,
+							&ctx->ctx_layout, i,
+							NFS4ERR_IO, OP_READ);
 					continue;
 				}
 			}
@@ -537,8 +543,8 @@ static int ec_resolve_mirrors(struct ec_context *ctx)
 			goto out_err;
 	}
 
-	if (plain_read && !connected) {
-		ret = saw_active ? last_connection_error : -ENODATA;
+	if (copy_read && !connected) {
+		ret = saw_eligible ? last_connection_error : -ENODATA;
 		goto out_err;
 	}
 	return 0;
@@ -694,8 +700,11 @@ int ec_chunk_read(struct ec_context *ctx, int mirror_idx, uint64_t block_offset,
 	    (uint32_t)mirror_idx >= ctx->ctx_layout.el_nmirrors ||
 	    !ctx->ctx_layout.el_mirrors)
 		return -EINVAL;
-	em = &ctx->ctx_layout.el_mirrors[mirror_idx];
 	*nread = 0;
+	if (ctx->ctx_layout.el_layout_type == LAYOUT4_FLEX_FILES_V2 &&
+	    (!ctx->ctx_ds_sess || !ctx->ctx_ds_sess[mirror_idx]))
+		return -ENOTCONN;
+	em = &ctx->ctx_layout.el_mirrors[mirror_idx];
 	if (!rd_chunk_sz || !expected_bytes ||
 	    nblk != ((uint64_t)expected_bytes + rd_chunk_sz - 1) /
 		    rd_chunk_sz)
@@ -2533,6 +2542,7 @@ int ec_read_stripe_with_file(struct mds_session *ms, struct mds_file *mf,
 		ctx.ctx_m = m;
 		ctx.ctx_pls = pls;
 		ctx.ctx_file = *mf; /* shallow copy; caller owns mf */
+		ctx.ctx_replicated_read = is_mirror;
 
 		ctx.ctx_encoding = ec_create_encoding(k, m, encoding_type);
 		if (!ctx.ctx_encoding)
@@ -2858,6 +2868,7 @@ int ec_read_encoding_with_file(struct mds_session *ms, struct mds_file *mf,
 	ctx.ctx_m = m;
 	ctx.ctx_pls = pls;
 	ctx.ctx_file = *mf; /* caller owns the underlying mf; we shallow-copy */
+	ctx.ctx_replicated_read = is_mirror;
 
 	ctx.ctx_encoding = ec_create_encoding(k, m, encoding_type);
 	if (!ctx.ctx_encoding)
@@ -3467,6 +3478,7 @@ int ec_read_encoding_range(struct mds_session *ms, const char *path,
 	ctx.ctx_k = k;
 	ctx.ctx_m = m;
 	ctx.ctx_file = mf;
+	ctx.ctx_replicated_read = is_mirror;
 
 	ctx.ctx_encoding = ec_create_encoding(k, m, encoding_type);
 	if (!ctx.ctx_encoding) {
