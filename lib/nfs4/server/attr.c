@@ -4666,7 +4666,9 @@ uint32_t nfs4_op_setattr(struct compound *compound)
 			goto out;
 		struct layout_segments *lss =
 			compound->c_inode->i_layout_segments;
-		if (nattr.size != 0 && layout_segments_has_ffv2(lss)) {
+		/* This fan-out reaches only the first segment's data files. */
+		if (layout_segments_has_ffv2(lss) &&
+		    (nattr.size != 0 || lss->lss_count != 1)) {
 			nattr_release(&nattr);
 			*status = NFS4ERR_NOTSUPP;
 			goto out;
