@@ -87,6 +87,36 @@ class FormatSelectionTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     formats.select_cold(marker, self.root)
 
+    def test_format_transition_cuts_never_select_v4_early(self):
+        old = formats.InodeMarker(17, 1)
+        expected = {
+            "before_root_sync": (1, 1),
+            "after_root_sync": (1,),
+            "after_marker_rename": (1, 4),
+            "after_marker_sync": (4,),
+        }
+        for cut, versions in expected.items():
+            with self.subTest(cut=cut):
+                images = formats.transition_images(old, self.marker,
+                                                    self.root, cut)
+                self.assertEqual(tuple(formats.select_cold(*image).format
+                                       for image in images), versions)
+
+    def test_transition_refuses_invalid_root_before_marker_choice(self):
+        old = formats.InodeMarker(17, 1)
+        for root in (None, replace(self.root, birth_id=b"n" * 16)):
+            with self.subTest(root=root):
+                with self.assertRaises(ValueError):
+                    formats.transition_images(old, self.marker, root,
+                                              "after_marker_rename")
+        with self.assertRaisesRegex(ValueError, "changes inode number"):
+            formats.transition_images(formats.InodeMarker(18, 1),
+                                      self.marker, self.root,
+                                      "after_marker_rename")
+        with self.assertRaisesRegex(ValueError, "unknown format-transition"):
+            formats.transition_images(old, self.marker, self.root,
+                                      "invented_cut")
+
 
 if __name__ == "__main__":
     unittest.main()
