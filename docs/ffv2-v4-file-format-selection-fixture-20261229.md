@@ -19,3 +19,11 @@ exclusion, backend persistence, superblock binding, or safe deletion and
 inode reuse. The existing V3 store and production CHUNK handlers remain
 unchanged. A V4 production route still requires a versioned inode record,
 exclusive format transition and cold tests on both POSIX and RocksDB.
+
+The abstract `transition_images` table treats root staging and marker
+publication as separate cuts. Before marker rename, every cold image keeps
+the V1 marker, even if a staged root name survives. Immediately after an
+unsynced marker rename, either V1 or V4 may be present; the model permits
+V4 only because the root was validated before that cut. After marker sync,
+only V4 is modeled. These choices do not predict a filesystem's power-loss
+image or establish that the root or inode marker really reached stable media.

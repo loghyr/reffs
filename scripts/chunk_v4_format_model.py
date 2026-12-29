@@ -70,3 +70,27 @@ def select_cold(marker, root=None, *, v3_sidecar=False,
        snapshot.manifest.file_id != marker.birth_id:
         raise ValueError("V4 snapshot and inode identity differ")
     return Selection(4, snapshot)
+
+
+def transition_images(v1_marker, v4_marker, root, cut):
+    """List conservative abstract cold images at a V1-to-V4 format cut.
+
+    These are possible inputs to select_cold, not filesystem predictions.
+    The proposed transition assumes exclusive ownership and a validated,
+    durable root before the V4 marker can become the selected inode record.
+    """
+    if cut not in ("before_root_sync", "after_root_sync",
+                   "after_marker_rename", "after_marker_sync"):
+        raise ValueError("unknown format-transition cut")
+    select_cold(v1_marker)
+    if not isinstance(v4_marker, InodeMarker) or \
+       v1_marker.version != 1 or v1_marker.inode_no != v4_marker.inode_no:
+        raise ValueError("format transition changes inode number")
+    select_cold(v4_marker, root)
+    if cut == "before_root_sync":
+        return ((v1_marker, None), (v1_marker, root))
+    if cut == "after_root_sync":
+        return ((v1_marker, root),)
+    if cut == "after_marker_rename":
+        return ((v1_marker, root), (v4_marker, root))
+    return ((v4_marker, root),)
