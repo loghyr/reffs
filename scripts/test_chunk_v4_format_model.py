@@ -1,0 +1,92 @@
+#!/usr/bin/env python3
+
+# SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com>
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+"""Cold selection controls for an uncommitted V4 inode-format proposal."""
+
+from dataclasses import replace
+import unittest
+
+import chunk_v4_format_model as formats
+import chunk_v4_model as generations
+import chunk_v4_publication_model as publication
+from test_chunk_v4_publication_model import FILE, STORE, fixture
+
+
+class FormatSelectionTest(unittest.TestCase):
+    def setUp(self):
+        before, after, old_slot, new_slot, _receipt, _manifest = fixture()
+        self.marker = formats.InodeMarker(17, 4, STORE, FILE)
+        self.root = formats.V4Root(17, STORE, FILE, old_slot, new_slot,
+                                   {(0, 1): before, (0, 2): after})
+
+    def test_v1_keeps_staged_root_unselected(self):
+        selected = formats.select_cold(formats.InodeMarker(17, 1),
+                                       self.root, v3_sidecar=True)
+        self.assertEqual(selected.format, 1)
+        self.assertIsNone(selected.snapshot)
+        with self.assertRaisesRegex(ValueError, "V1 marker"):
+            formats.select_cold(formats.InodeMarker(17, 1, STORE, FILE))
+
+    def test_exact_v4_binding_selects_complete_snapshot(self):
+        selected = formats.select_cold(self.marker, self.root)
+        self.assertEqual(selected.format, 4)
+        self.assertEqual(selected.snapshot.manifest.sequence, 2)
+
+    def test_missing_or_damaged_root_refuses(self):
+        with self.assertRaisesRegex(ValueError, "root and inode"):
+            formats.select_cold(self.marker)
+        with self.assertRaisesRegex(ValueError, "no manifest slot"):
+            formats.select_cold(self.marker,
+                                replace(self.root, slot0=None, slot1=None))
+        damaged = self.root.slot1[:-1] + bytes([self.root.slot1[-1] ^ 1])
+        with self.assertRaisesRegex(ValueError, "snapshot digest"):
+            formats.select_cold(self.marker,
+                                replace(self.root, slot1=damaged))
+        old_only = {(0, 1): self.root.objects[(0, 1)]}
+        with self.assertRaisesRegex(ValueError, "missing or changed"):
+            formats.select_cold(self.marker,
+                                replace(self.root, objects=old_only))
+
+    def test_inode_reuse_requires_new_birth_and_root(self):
+        new_birth = b"n" * 16
+        reborn = replace(self.marker, birth_id=new_birth)
+        with self.assertRaisesRegex(ValueError, "root and inode"):
+            formats.select_cold(reborn, self.root)
+        with self.assertRaisesRegex(ValueError, "root and inode"):
+            formats.select_cold(replace(self.marker, inode_no=18), self.root)
+        with self.assertRaisesRegex(ValueError, "snapshot and inode"):
+            formats.select_cold(reborn,
+                                replace(self.root, birth_id=new_birth))
+
+    def test_zero_truncate_retains_birth_and_selects_empty_snapshot(self):
+        empty = generations.Manifest(STORE, FILE, 3, 0, ())
+        slot = publication.encode_snapshot(
+            generations.encode_manifest(empty), ())
+        # Retain the prior selected slot and its referenced generation.
+        old_only = {(0, 1): self.root.objects[(0, 1)]}
+        truncated = replace(self.root, slot1=slot, objects=old_only)
+        selected = formats.select_cold(self.marker, truncated)
+        self.assertEqual(selected.snapshot.manifest.logical_size, 0)
+        self.assertEqual(selected.snapshot.manifest.entries, ())
+        with self.assertRaisesRegex(ValueError, "root and inode"):
+            formats.select_cold(replace(self.marker, birth_id=b"n" * 16),
+                                truncated)
+
+    def test_v4_refuses_legacy_overlap_and_unknown_marker(self):
+        for field in ("v3_sidecar", "legacy_payload"):
+            with self.subTest(field=field):
+                with self.assertRaisesRegex(ValueError, "overlaps legacy"):
+                    formats.select_cold(self.marker, self.root,
+                                        **{field: True})
+        for marker in (formats.InodeMarker(17, 5),
+                       formats.InodeMarker(17, 4, STORE, bytes(16)),
+                       formats.InodeMarker(0, 4, STORE, FILE)):
+            with self.subTest(marker=marker):
+                with self.assertRaises(ValueError):
+                    formats.select_cold(marker, self.root)
+
+
+if __name__ == "__main__":
+    unittest.main()
