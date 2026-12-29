@@ -15,6 +15,7 @@
 #endif
 
 #include <errno.h>
+#include <fcntl.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -23,6 +24,7 @@
 #include <check.h>
 
 #include "reffs/client_match.h"
+#include "reffs/backend.h"
 #include "reffs/dirent.h"
 #include "reffs/fs.h"
 #include "reffs/inode.h"
@@ -123,6 +125,32 @@ END_TEST
 START_TEST(test_registry_load_missing)
 {
 	ck_assert_int_eq(sb_registry_load(state_dir), -ENOENT);
+}
+END_TEST
+
+START_TEST(test_registry_refuses_unusable_child_root_layout)
+{
+	struct super_block *child = super_block_alloc(
+		31, (char *)"/failed_layout", REFFS_STORAGE_POSIX,
+		state_dir);
+	ck_assert_ptr_nonnull(child);
+	ck_assert_int_eq(super_block_dirent_create(
+		child, NULL, reffs_life_action_birth), 0);
+	inode_sync_to_disk(child->sb_dirent->rd_inode);
+	ck_assert_int_eq(sb_registry_save(state_dir), 0);
+	super_block_release_dirents(child);
+	super_block_put(child);
+	rcu_barrier();
+
+	char path[512];
+	snprintf(path, sizeof(path), "%s/sb_31/ino_1.layouts", state_dir);
+	int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+	ck_assert_int_ge(fd, 0);
+	const char bad = 0x42;
+	ck_assert_int_eq(write(fd, &bad, sizeof(bad)), sizeof(bad));
+	ck_assert_int_eq(close(fd), 0);
+	ck_assert_int_lt(sb_registry_load(state_dir), 0);
+	ck_assert_int_eq(access(path, F_OK), 0);
 }
 END_TEST
 
@@ -699,6 +727,7 @@ static Suite *sb_persistence_suite(void)
 	tcase_add_test(tc, test_registry_persist_load);
 	tcase_add_test(tc, test_registry_empty_round_trip);
 	tcase_add_test(tc, test_registry_load_missing);
+	tcase_add_test(tc, test_registry_refuses_unusable_child_root_layout);
 	suite_add_tcase(s, tc);
 
 	tc = tcase_create("orphan");

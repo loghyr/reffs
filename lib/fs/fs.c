@@ -956,17 +956,23 @@ out:
 	return ret;
 }
 
-void reffs_fs_recover(struct super_block *sb)
+int reffs_fs_recover(struct super_block *sb)
 {
 	if (!sb || !sb->sb_ops || !sb->sb_ops->recover)
-		return;
+		return 0;
 
 	TRACE("Starting recovery for sb %" PRIu64 " from %s", sb->sb_id,
 	      sb->sb_backend_path ? sb->sb_backend_path : "(none)");
 
-	sb->sb_ops->recover(sb);
+	int ret = sb->sb_ops->recover(sb);
+	if (ret) {
+		LOG("Recovery failed for sb %" PRIu64 ": %d", sb->sb_id,
+		    ret);
+		return ret;
+	}
 
 	TRACE("Recovery complete. Max inode: %" PRIu64, sb->sb_next_ino);
+	return 0;
 }
 
 int reffs_fs_usage(struct reffs_fs_usage_stats *stats)

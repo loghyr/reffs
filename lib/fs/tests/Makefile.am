@@ -132,6 +132,7 @@ TESTS = \
 	posix_recovery_14 \
 	posix_recovery_15 \
 	posix_recovery_16 \
+	posix_recovery_17 \
 	posix_force_load \
 	root_identity_test \
 	fs_usage_ram \

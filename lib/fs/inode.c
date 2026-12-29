@@ -382,6 +382,7 @@ struct inode *inode_alloc(struct super_block *sb, uint64_t ino)
 	struct inode *inode;
 	struct inode *tmp;
 	struct cds_lfht_node *node;
+	bool inserted = false;
 	unsigned long hash = XXH3_64bits(&ino, sizeof(ino));
 
 	/* If it already exists, hand back an active ref. */
@@ -466,6 +467,7 @@ struct inode *inode_alloc(struct super_block *sb, uint64_t ino)
 				inode_put(inode);
 				inode = inode_active_get(tmp);
 			} else {
+				inserted = true;
 				__atomic_fetch_or(&inode->i_state,
 						  INODE_IS_HASHED,
 						  __ATOMIC_ACQUIRE);
@@ -500,6 +502,12 @@ struct inode *inode_alloc(struct super_block *sb, uint64_t ino)
 	    inode->i_sb->sb_ops->inode_alloc) {
 		int ret = inode->i_sb->sb_ops->inode_alloc(inode);
 		if (ret != 0) {
+			/* A failed load is not an unlink.  A partly decoded
+			 * zero link count must never delete the persisted record
+			 * when this temporary inode is released. */
+			if (inserted)
+				atomic_store_explicit(&inode->i_nlink, 1,
+						      memory_order_relaxed);
 			inode_active_put(inode);
 			return NULL;
 		}

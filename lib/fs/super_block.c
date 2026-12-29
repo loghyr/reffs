@@ -382,7 +382,9 @@ int super_block_dirent_create(struct super_block *sb, struct reffs_dirent *rd,
 	 */
 	struct inode *root_inode = inode_alloc(sb, new_ino);
 	if (!root_inode) {
-		dirent_put(sb->sb_dirent);
+		struct reffs_dirent *failed_root = sb->sb_dirent;
+		sb->sb_dirent = NULL;
+		dirent_put(failed_root);
 		return -ENOMEM;
 	}
 	sb->sb_dirent->rd_ino = new_ino;

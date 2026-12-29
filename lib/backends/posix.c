@@ -553,26 +553,52 @@ static int inode_load_from_disk(struct inode *inode)
 	/* Re-load layout segments if they exist (MDS mode). */
 	snprintf(path, sizeof(path), "%s/ino_%" PRIu64 ".layouts",
 		 sb_priv->sb_dir, inode->i_ino);
-	if (!inode->i_layout_segments && access(path, F_OK) == 0) {
+	if (!inode->i_layout_segments) {
 		fd = open(path, O_RDONLY);
-		if (fd >= 0) {
+		if (fd < 0) {
+			if (errno != ENOENT)
+				return -errno;
+		} else {
 			struct reffs_disk_header hdr;
 			uint32_t count;
 			bool ok = true;
+			int layout_error = -EINVAL;
+			struct stat st;
+
+			if (fstat(fd, &st) < 0) {
+				layout_error = -errno;
+				ok = false;
+			}
+			if (ok && (st.st_size < (off_t)(sizeof(hdr) +
+							 sizeof(count) + sizeof(uint64_t)) ||
+				!S_ISREG(st.st_mode)))
+				ok = false;
 
 			ok = ok && read(fd, &hdr, sizeof(hdr)) == sizeof(hdr);
 			ok = ok && hdr.rdh_magic == REFFS_DISK_MAGIC_LAY;
-			ok = ok && hdr.rdh_version == REFFS_DISK_VERSION_1;
+			if (ok && hdr.rdh_version != REFFS_DISK_VERSION_1) {
+				layout_error = -EOPNOTSUPP;
+				ok = false;
+			}
 			ok = ok &&
 			     read(fd, &count, sizeof(count)) == sizeof(count);
 			uint64_t gen_disk = 0;
 			ok = ok && read(fd, &gen_disk, sizeof(gen_disk)) ==
 					   sizeof(gen_disk);
+			/* Every segment needs at least its fixed-size header. */
+			if (ok && count >
+				    (uint64_t)(st.st_size - sizeof(hdr) -
+					       sizeof(count) - sizeof(gen_disk)) /
+					    sizeof(struct layout_segment_disk))
+				ok = false;
 
 			if (ok && count > 0) {
 				struct layout_segments *lss =
 					layout_segments_alloc();
-				if (lss) {
+				if (!lss) {
+					layout_error = -ENOMEM;
+					ok = false;
+				} else {
 					for (uint32_t s = 0; ok && s < count;
 					     s++) {
 						struct layout_segment_disk lsd;
@@ -592,6 +618,7 @@ static int inode_load_from_disk(struct inode *inode)
 							calloc(lsd.ls_nfiles,
 							       sizeof(*files));
 						if (!files) {
+							layout_error = -ENOMEM;
 							ok = false;
 							break;
 						}
@@ -672,6 +699,7 @@ static int inode_load_from_disk(struct inode *inode)
 							if (layout_segments_add(
 								    lss, &seg) != 0) {
 								free(files);
+								layout_error = -ENOMEM;
 								ok = false;
 							}
 						} else {
@@ -679,6 +707,8 @@ static int inode_load_from_disk(struct inode *inode)
 						}
 					}
 
+					if (ok && lseek(fd, 0, SEEK_CUR) != st.st_size)
+						ok = false;
 					if (ok) {
 						/*
 						 * Reconstruction used
@@ -697,8 +727,15 @@ static int inode_load_from_disk(struct inode *inode)
 						layout_segments_free(lss);
 					}
 				}
+			} else if (ok && lseek(fd, 0, SEEK_CUR) != st.st_size) {
+				ok = false;
 			}
 			close(fd);
+			if (!ok) {
+				LOG("Cannot recover layout %s: %d", path,
+				    layout_error);
+				return layout_error;
+			}
 		}
 	}
 
@@ -904,13 +941,13 @@ static void posix_inode_free(struct inode *inode)
 /* Recovery                                                            */
 /* ------------------------------------------------------------------ */
 
-static void posix_recover_directory_recursive(struct reffs_dirent *parent)
+static int posix_recover_directory_recursive(struct reffs_dirent *parent)
 {
 	struct inode *inode = parent->rd_inode;
 	struct super_block *sb = inode->i_sb;
 	struct posix_sb_private *sb_priv = sb->sb_storage_private;
 	if (!sb_priv)
-		return;
+		return -EINVAL;
 
 	char path[PATH_MAX];
 	snprintf(path, sizeof(path), "%s/ino_%" PRIu64 ".dir", sb_priv->sb_dir,
@@ -918,32 +955,33 @@ static void posix_recover_directory_recursive(struct reffs_dirent *parent)
 
 	int fd = open(path, O_RDONLY);
 	if (fd < 0)
-		return;
+		return errno == ENOENT ? 0 : -errno;
+	int ret = 0;
 
 	struct reffs_disk_header hdr;
 	if (read(fd, &hdr, sizeof(hdr)) != sizeof(hdr)) {
-		close(fd);
-		return;
+		ret = -EIO;
+		goto out;
 	}
 
 	if (hdr.rdh_magic != REFFS_DISK_MAGIC_DIR) {
 		LOG("Invalid directory magic 0x%x for %s", hdr.rdh_magic, path);
-		close(fd);
-		return;
+		ret = -EINVAL;
+		goto out;
 	}
 
 	if (hdr.rdh_version != REFFS_DISK_VERSION_1) {
 		LOG("Unsupported directory version %u for %s", hdr.rdh_version,
 		    path);
-		close(fd);
-		return;
+		ret = -EOPNOTSUPP;
+		goto out;
 	}
 
 	uint64_t cookie_next;
 	if (read(fd, &cookie_next, sizeof(cookie_next)) !=
 	    sizeof(cookie_next)) {
-		close(fd);
-		return;
+		ret = -EIO;
+		goto out;
 	}
 	parent->rd_cookie_next = cookie_next;
 
@@ -952,15 +990,25 @@ static void posix_recover_directory_recursive(struct reffs_dirent *parent)
 	uint16_t name_len;
 	char name[256];
 
-	while (read(fd, &cookie, sizeof(cookie)) == sizeof(cookie)) {
-		if (read(fd, &ino, sizeof(ino)) != sizeof(ino))
+	ssize_t nread;
+	while ((nread = read(fd, &cookie, sizeof(cookie))) != 0) {
+		if (nread != sizeof(cookie) ||
+		    read(fd, &ino, sizeof(ino)) != sizeof(ino)) {
+			ret = -EIO;
 			break;
-		if (read(fd, &name_len, sizeof(name_len)) != sizeof(name_len))
+		}
+		if (read(fd, &name_len, sizeof(name_len)) != sizeof(name_len)) {
+			ret = -EIO;
 			break;
-		if (name_len >= sizeof(name))
+		}
+		if (name_len >= sizeof(name)) {
+			ret = -EINVAL;
 			break; /* corrupt entry */
-		if (read(fd, name, name_len) != (ssize_t)name_len)
+		}
+		if (read(fd, name, name_len) != (ssize_t)name_len) {
+			ret = -EIO;
 			break;
+		}
 		name[name_len] = '\0';
 
 		/* ino=0 is never valid (root is ino=1).  Skip entries
@@ -985,20 +1033,28 @@ static void posix_recover_directory_recursive(struct reffs_dirent *parent)
 			if (recovered) {
 				dirent_attach_inode(rd, recovered);
 				if (S_ISDIR(recovered->i_mode))
-					posix_recover_directory_recursive(rd);
+					ret = posix_recover_directory_recursive(rd);
 				inode_active_put(recovered);
+			} else {
+				ret = -EIO;
 			}
 			dirent_put(rd);
+		} else {
+			ret = -ENOMEM;
 		}
+		if (ret)
+			break;
 	}
+out:
 	close(fd);
+	return ret;
 }
 
-static void posix_recover(struct super_block *sb)
+static int posix_recover(struct super_block *sb)
 {
 	struct posix_sb_private *sb_priv = sb->sb_storage_private;
 	if (!sb_priv || !sb->sb_backend_path)
-		return;
+		return -EINVAL;
 
 	/* Scan directory for all .meta files to find max inode number */
 	DIR *dir = opendir(sb_priv->sb_dir);
@@ -1019,15 +1075,20 @@ static void posix_recover(struct super_block *sb)
 			}
 		}
 		closedir(dir);
+	} else {
+		return -errno;
 	}
 
 	/* Load root inode fields from disk */
 	struct inode *root_inode = sb->sb_dirent->rd_inode;
-	if (sb->sb_ops->inode_alloc)
-		sb->sb_ops->inode_alloc(root_inode);
+	if (sb->sb_ops->inode_alloc) {
+		int ret = sb->sb_ops->inode_alloc(root_inode);
+		if (ret)
+			return ret;
+	}
 
 	/* Walk directory tree recursively */
-	posix_recover_directory_recursive(sb->sb_dirent);
+	return posix_recover_directory_recursive(sb->sb_dirent);
 }
 
 /*
