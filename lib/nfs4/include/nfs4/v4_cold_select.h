@@ -1,0 +1,36 @@
+/* SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> */
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+
+#ifndef _REFFS_NFS4_V4_COLD_SELECT_H
+#define _REFFS_NFS4_V4_COLD_SELECT_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#include "reffs/v4_manifest_codec.h"
+
+#define REFFS_V4_COLD_MAX_OBJECTS (2U * REFFS_V4_MANIFEST_MAX_ENTRIES * 3U)
+
+struct reffs_v4_cold_slot {
+	const uint8_t *bytes; /* NULL with length zero means absent */
+	size_t length;
+};
+
+struct reffs_v4_cold_object {
+	uint64_t index;
+	uint64_t generation_id;
+	const uint8_t *bytes;
+	size_t length;
+};
+
+/* objects must be sorted uniquely by (index, generation_id). Validates every
+ * present slot and every nonempty reference, including the unselected slot.
+ * On success, caller owns *result and frees it with reffs_v4_manifest_free().
+ * On refusal, *result and *selected_slot remain unchanged. Offline only. */
+int reffs_v4_cold_select(const struct reffs_v4_cold_slot slots[2],
+			 const struct reffs_v4_cold_object *objects,
+			 size_t object_count,
+			 struct reffs_v4_manifest **result,
+			 unsigned int *selected_slot);
+
+#endif
