@@ -53,7 +53,7 @@ struct trust_entry {
 	uint64_t te_ino; /* inode (from current FH) */
 	clientid4 te_issuer_clientid; /* metadata server control session */
 	clientid4 te_target_clientid; /* pNFS client whose layout is trusted */
-	layoutiomode4 te_iomode; /* LAYOUTIOMODE4_READ or _RW */
+	layoutiomode4 te_iomode; /* immutable READ or RW grant mode */
 
 	/*
 	 * Expiry in CLOCK_MONOTONIC nanoseconds.

@@ -439,6 +439,12 @@ int trust_stateid_register_fh(const stateid4 *stateid, uint64_t sb,
 {
 	if (!trust_ht)
 		return -EINVAL;
+	const char *binding_principal = principal ? principal : "";
+
+	/* A truncated principal would change the registered identity. */
+	if (strnlen(binding_principal, TRUST_PRINCIPAL_MAX) ==
+	    TRUST_PRINCIPAL_MAX)
+		return -EINVAL;
 
 	unsigned long hash = trust_hash((const uint8_t *)stateid->other);
 
@@ -467,7 +473,9 @@ int trust_stateid_register_fh(const stateid4 *stateid, uint64_t sb,
 			    (te->te_sb != 0 && te->te_sb != sb) ||
 			    te->te_issuer_clientid != issuer_clientid ||
 			    te->te_target_clientid != target_clientid ||
-			    te->te_client_id != client_id) {
+			    te->te_client_id != client_id ||
+			    te->te_iomode != iomode ||
+			    strcmp(te->te_principal, binding_principal) != 0) {
 				/* A stateid cannot be rebound to another file. */
 				trust_entry_put(te);
 				rcu_read_unlock();
@@ -479,15 +487,6 @@ int trust_stateid_register_fh(const stateid4 *stateid, uint64_t sb,
 					      memory_order_relaxed);
 			atomic_store_explicit(&te->te_flags, TRUST_ACTIVE,
 					      memory_order_release);
-			/*
-			 * te_iomode is a plain field
-			 * updated here while the entry is live in the
-			 * hash table.  If CHUNK_WRITE ever enforces
-			 * read-only constraints via te_iomode, convert
-			 * this field to _Atomic layoutiomode4 and use
-			 * atomic_store_explicit(memory_order_release).
-			 */
-			te->te_iomode = iomode;
 			rcu_read_unlock();
 			trust_entry_put(te);
 			ts_bump(&ts_renewals);
@@ -514,10 +513,8 @@ int trust_stateid_register_fh(const stateid4 *stateid, uint64_t sb,
 	atomic_store_explicit(&te->te_flags, TRUST_ACTIVE,
 			      memory_order_release);
 
-	if (principal && *principal) {
-		strncpy(te->te_principal, principal, TRUST_PRINCIPAL_MAX - 1);
-		te->te_principal[TRUST_PRINCIPAL_MAX - 1] = '\0';
-	}
+	memcpy(te->te_principal, binding_principal,
+	       strlen(binding_principal) + 1);
 
 	urcu_ref_init(&te->te_ref);
 

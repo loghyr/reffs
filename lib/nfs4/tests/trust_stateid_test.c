@@ -174,23 +174,49 @@ START_TEST(test_register_basic)
 END_TEST
 
 /*
- * Registering the same stateid.other twice is idempotent: the existing
- * entry is updated in-place and find() still returns one entry.
+ * An exact renewal keeps the original grant and find() returns one entry.
  */
 START_TEST(test_register_idempotent)
 {
 	stateid4 s = make_stateid(0x02);
 
-	trust_stateid_register(&s, 10, 0xCAFE, CHUNK_GUARD_CLIENT_ID_NONE,
-			       LAYOUTIOMODE4_READ, future_expire_ns(), "");
-	trust_stateid_register(&s, 10, 0xCAFE, CHUNK_GUARD_CLIENT_ID_NONE,
-			       LAYOUTIOMODE4_RW, future_expire_ns(), "");
+	ck_assert_int_eq(trust_stateid_register(
+		&s, 10, 0xCAFE, CHUNK_GUARD_CLIENT_ID_NONE,
+		LAYOUTIOMODE4_READ, future_expire_ns(), ""), 0);
+	ck_assert_int_eq(trust_stateid_register(
+		&s, 10, 0xCAFE, CHUNK_GUARD_CLIENT_ID_NONE,
+		LAYOUTIOMODE4_READ, future_expire_ns(), ""), 0);
 
 	struct trust_entry *te = trust_stateid_find(&s);
 
 	ck_assert_ptr_nonnull(te);
-	/* Second call updated the iomode. */
-	ck_assert_int_eq(te->te_iomode, LAYOUTIOMODE4_RW);
+	ck_assert_int_eq(te->te_iomode, LAYOUTIOMODE4_READ);
+	trust_entry_put(te);
+}
+END_TEST
+
+START_TEST(test_register_rejects_changed_grant)
+{
+	stateid4 s = make_stateid(0x92);
+	uint64_t expiry = future_expire_ns();
+
+	ck_assert_int_eq(trust_stateid_register_fh(
+		&s, 7, 41, 0x110, 0x210, 0x14,
+		LAYOUTIOMODE4_READ, expiry, "alice@REALM"), 0);
+	ck_assert_int_eq(trust_stateid_register_fh(
+		&s, 7, 41, 0x110, 0x210, 0x14,
+		LAYOUTIOMODE4_RW, expiry + 1, "alice@REALM"), -EINVAL);
+	ck_assert_int_eq(trust_stateid_register_fh(
+		&s, 7, 41, 0x110, 0x210, 0x14,
+		LAYOUTIOMODE4_READ, expiry + 1, "bob@REALM"), -EINVAL);
+
+	struct trust_entry *te = trust_stateid_find_fh(&s, 7, 41);
+
+	ck_assert_ptr_nonnull(te);
+	ck_assert_int_eq(te->te_iomode, LAYOUTIOMODE4_READ);
+	ck_assert_str_eq(te->te_principal, "alice@REALM");
+	ck_assert_uint_eq(atomic_load_explicit(&te->te_expire_ns,
+					       memory_order_relaxed), expiry);
 	trust_entry_put(te);
 }
 END_TEST
@@ -215,26 +241,34 @@ START_TEST(test_register_with_principal)
 END_TEST
 
 /*
- * Principal longer than TRUST_PRINCIPAL_MAX-1 must be safely truncated.
+ * A principal longer than the stored bound must be refused, not truncated.
  */
-START_TEST(test_register_principal_truncated)
+START_TEST(test_register_principal_bound)
 {
 	stateid4 s = make_stateid(0x04);
-	char long_principal[TRUST_PRINCIPAL_MAX + 64];
+	char principal[TRUST_PRINCIPAL_MAX + 1];
 
-	memset(long_principal, 'x', sizeof(long_principal) - 1);
-	long_principal[sizeof(long_principal) - 1] = '\0';
-
-	trust_stateid_register(&s, 1, 0, CHUNK_GUARD_CLIENT_ID_NONE,
-			       LAYOUTIOMODE4_RW, future_expire_ns(),
-			       long_principal);
-
+	memset(principal, 'x', sizeof(principal));
+	principal[TRUST_PRINCIPAL_MAX - 1] = '\0';
+	ck_assert_int_eq(trust_stateid_register(
+		&s, 1, 0, CHUNK_GUARD_CLIENT_ID_NONE,
+		LAYOUTIOMODE4_RW, future_expire_ns(), principal), 0);
 	struct trust_entry *te = trust_stateid_find(&s);
 
 	ck_assert_ptr_nonnull(te);
-	/* Must be NUL-terminated and within bound. */
-	ck_assert_int_lt((int)strlen(te->te_principal), TRUST_PRINCIPAL_MAX);
-	ck_assert_int_eq(te->te_principal[TRUST_PRINCIPAL_MAX - 1], '\0');
+	ck_assert_int_eq(strlen(te->te_principal),
+			 TRUST_PRINCIPAL_MAX - 1);
+	trust_entry_put(te);
+
+	principal[TRUST_PRINCIPAL_MAX - 1] = 'x';
+	principal[TRUST_PRINCIPAL_MAX] = '\0';
+	ck_assert_int_eq(trust_stateid_register(
+		&s, 1, 0, CHUNK_GUARD_CLIENT_ID_NONE,
+		LAYOUTIOMODE4_RW, future_expire_ns(), principal), -EINVAL);
+	te = trust_stateid_find(&s);
+	ck_assert_ptr_nonnull(te);
+	ck_assert_int_eq(strlen(te->te_principal),
+			 TRUST_PRINCIPAL_MAX - 1);
 	trust_entry_put(te);
 }
 END_TEST
@@ -868,6 +902,90 @@ START_TEST(test_op_trust_stateid_ok)
 	ck_assert_uint_eq(te->te_client_id, args->tsa_client_id);
 	trust_entry_put(te);
 
+	cm_free(cm);
+}
+END_TEST
+
+START_TEST(test_op_trust_stateid_mode_change_is_inval)
+{
+	struct cm_ctx *cm = cm_alloc(1, EXCHGID4_FLAG_USE_PNFS_MDS);
+
+	cm_set_inode(cm, g_op_inode);
+	cm_set_op(cm, 0, OP_TRUST_STATEID);
+	TRUST_STATEID4args *args =
+		&cm->compound->c_args->argarray.argarray_val[0]
+			 .nfs_argop4_u.optrust_stateid;
+	TRUST_STATEID4res *res =
+		&cm->compound->c_res->resarray.resarray_val[0]
+			 .nfs_resop4_u.optrust_stateid;
+	struct timespec now;
+
+	args->tsa_stateid = make_stateid(0x91);
+	args->tsa_pnfs_clientid = 0x123456789ULL;
+	args->tsa_client_id = 0x4321;
+	args->tsa_iomode = LAYOUTIOMODE4_READ;
+	clock_gettime(CLOCK_REALTIME, &now);
+	args->tsa_expire.seconds = (int64_t)now.tv_sec + 30;
+	args->tsa_expire.nseconds = 0;
+	nfs4_op_trust_stateid(cm->compound);
+	ck_assert_int_eq(res->tsr_status, NFS4_OK);
+
+	args->tsa_iomode = LAYOUTIOMODE4_RW;
+	args->tsa_expire.seconds++;
+	nfs4_op_trust_stateid(cm->compound);
+	ck_assert_int_eq(res->tsr_status, NFS4ERR_INVAL);
+	struct trust_entry *te = trust_stateid_find_fh(
+		&args->tsa_stateid, g_op_sb->sb_id, g_op_inode->i_ino);
+
+	ck_assert_ptr_nonnull(te);
+	ck_assert_int_eq(te->te_iomode, LAYOUTIOMODE4_READ);
+	trust_entry_put(te);
+	cm_free(cm);
+}
+END_TEST
+
+START_TEST(test_op_trust_stateid_principal_uses_wire_length)
+{
+	struct cm_ctx *cm = cm_alloc(1, EXCHGID4_FLAG_USE_PNFS_MDS);
+	char exact[] = { 'a', 'l', 'i', 'c', 'e' };
+	char embedded[] = { 'a', '\0', 'b' };
+	struct timespec now;
+
+	cm_set_inode(cm, g_op_inode);
+	cm_set_op(cm, 0, OP_TRUST_STATEID);
+	cm->compound->c_gss_principal = "mds@REALM";
+	TRUST_STATEID4args *args =
+		&cm->compound->c_args->argarray.argarray_val[0]
+			 .nfs_argop4_u.optrust_stateid;
+	TRUST_STATEID4res *res =
+		&cm->compound->c_res->resarray.resarray_val[0]
+			 .nfs_resop4_u.optrust_stateid;
+
+	args->tsa_stateid = make_stateid(0x93);
+	args->tsa_pnfs_clientid = 0x123456789ULL;
+	args->tsa_client_id = 0x4321;
+	args->tsa_iomode = LAYOUTIOMODE4_READ;
+	clock_gettime(CLOCK_REALTIME, &now);
+	args->tsa_expire.seconds = (int64_t)now.tv_sec + 30;
+	args->tsa_expire.nseconds = 0;
+	args->tsa_principal.utf8string_val = exact;
+	args->tsa_principal.utf8string_len = sizeof(exact);
+	nfs4_op_trust_stateid(cm->compound);
+	ck_assert_int_eq(res->tsr_status, NFS4_OK);
+	struct trust_entry *te = trust_stateid_find_fh(
+		&args->tsa_stateid, g_op_sb->sb_id, g_op_inode->i_ino);
+
+	ck_assert_ptr_nonnull(te);
+	ck_assert_str_eq(te->te_principal, "alice");
+	trust_entry_put(te);
+
+	args->tsa_stateid = make_stateid(0x94);
+	args->tsa_principal.utf8string_val = embedded;
+	args->tsa_principal.utf8string_len = sizeof(embedded);
+	nfs4_op_trust_stateid(cm->compound);
+	ck_assert_int_eq(res->tsr_status, NFS4ERR_INVAL);
+	ck_assert_ptr_null(trust_stateid_find_fh(
+		&args->tsa_stateid, g_op_sb->sb_id, g_op_inode->i_ino));
 	cm_free(cm);
 }
 END_TEST
@@ -2365,8 +2483,9 @@ static Suite *trust_stateid_suite(void)
 	tcase_add_checked_fixture(tc_register, setup, teardown);
 	tcase_add_test(tc_register, test_register_basic);
 	tcase_add_test(tc_register, test_register_idempotent);
+	tcase_add_test(tc_register, test_register_rejects_changed_grant);
 	tcase_add_test(tc_register, test_register_with_principal);
-	tcase_add_test(tc_register, test_register_principal_truncated);
+	tcase_add_test(tc_register, test_register_principal_bound);
 	tcase_add_test(tc_register, test_register_two_entries);
 	tcase_add_test(tc_register,
 		       test_register_same_stateid_for_multiple_shards);
@@ -2409,6 +2528,8 @@ static Suite *trust_stateid_suite(void)
 	TCase *tc_f = tcase_create("op_trust_stateid");
 	tcase_add_checked_fixture(tc_f, op_setup, op_teardown);
 	tcase_add_test(tc_f, test_op_trust_stateid_ok);
+	tcase_add_test(tc_f, test_op_trust_stateid_mode_change_is_inval);
+	tcase_add_test(tc_f, test_op_trust_stateid_principal_uses_wire_length);
 	tcase_add_test(tc_f, test_op_trust_stateid_not_from_mds);
 	tcase_add_test(tc_f, test_op_trust_stateid_plain_client_rejected);
 	tcase_add_test(tc_f, test_op_trust_stateid_anon_rejected);
