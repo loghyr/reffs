@@ -404,6 +404,26 @@ chunk_lock_conflict(struct chunk_store *cs, uint64_t offset, uint32_t count,
 	return NULL;
 }
 
+static bool chunk_lifecycle_owner_offset(struct chunk_store *cs,
+					 uint64_t offset, uint32_t count,
+					 const chunk_owner4 *owner,
+					 uint64_t *owner_offset)
+{
+	for (uint32_t i = 0; i < count; i++) {
+		struct chunk_block *blk =
+			chunk_store_lookup_any(cs, offset + i);
+
+		if (!blk || blk->cb_state == CHUNK_STATE_EMPTY ||
+		    blk->cb_cohort_id != owner->co_cohort_id ||
+		    blk->cb_client_id != owner->co_client_id ||
+		    blk->cb_owner_id != owner->co_id)
+			continue;
+		*owner_offset = offset + i;
+		return true;
+	}
+	return false;
+}
+
 /*
  * chunk_check_trusted_stateid -- trust-table validation shared by
  * every CHUNK op that presents a layout stateid.
@@ -1878,18 +1898,6 @@ uint32_t nfs4_op_chunk_finalize(struct compound *compound)
 		return 0;
 	}
 
-	for (uint32_t i = 0; i < args->cfa_chunks.cfa_chunks_len; i++) {
-		chunk_owner4 *co = &args->cfa_chunks.cfa_chunks_val[i];
-
-		if (chunk_lock_conflict(cs, args->cfa_offset, count,
-					co->co_cohort_id, co->co_client_id,
-					co->co_id)) {
-			pthread_mutex_unlock(&compound->c_inode->i_attr_mutex);
-			*status = NFS4ERR_CHUNK_LOCKED;
-			return 0;
-		}
-	}
-
 	/*
 	 * Transition each owner's blocks from PENDING --> FINALIZED.
 	 * The cfa_chunks array lists the chunk_owner4 entries to finalize.
@@ -1914,6 +1922,16 @@ uint32_t nfs4_op_chunk_finalize(struct compound *compound)
 
 	for (uint32_t i = 0; i < nowners; i++) {
 		chunk_owner4 *co = &args->cfa_chunks.cfa_chunks_val[i];
+		uint64_t owner_offset;
+
+		if (chunk_lifecycle_owner_offset(cs, args->cfa_offset, count,
+					 co, &owner_offset) &&
+		    chunk_lock_conflict(cs, owner_offset, 1,
+					co->co_cohort_id, co->co_client_id,
+					co->co_id)) {
+			resok->cfr_status.cfr_status_val[i] = NFS4ERR_CHUNK_LOCKED;
+			continue;
+		}
 		int ret = chunk_store_transition(cs, args->cfa_offset, count,
 						 co->co_cohort_id,
 						 co->co_client_id, co->co_id,
@@ -2034,18 +2052,6 @@ uint32_t nfs4_op_chunk_commit(struct compound *compound)
 		return 0;
 	}
 
-	for (uint32_t i = 0; i < args->cca_chunks.cca_chunks_len; i++) {
-		chunk_owner4 *co = &args->cca_chunks.cca_chunks_val[i];
-
-		if (chunk_lock_conflict(cs, args->cca_offset, count,
-					co->co_cohort_id, co->co_client_id,
-					co->co_id)) {
-			pthread_mutex_unlock(&compound->c_inode->i_attr_mutex);
-			*status = NFS4ERR_CHUNK_LOCKED;
-			return 0;
-		}
-	}
-
 	uint32_t nowners = args->cca_chunks.cca_chunks_len;
 	nfsstat4 size_err = chunk_lifecycle_response_preflight(
 		compound, OP_CHUNK_COMMIT, nowners);
@@ -2066,6 +2072,16 @@ uint32_t nfs4_op_chunk_commit(struct compound *compound)
 
 	for (uint32_t i = 0; i < nowners; i++) {
 		chunk_owner4 *co = &args->cca_chunks.cca_chunks_val[i];
+		uint64_t owner_offset;
+
+		if (chunk_lifecycle_owner_offset(cs, args->cca_offset, count,
+					 co, &owner_offset) &&
+		    chunk_lock_conflict(cs, owner_offset, 1,
+					co->co_cohort_id, co->co_client_id,
+					co->co_id)) {
+			resok->ccr_status.ccr_status_val[i] = NFS4ERR_CHUNK_LOCKED;
+			continue;
+		}
 		int ret = chunk_store_transition(cs, args->cca_offset, count,
 						 co->co_cohort_id,
 						 co->co_client_id, co->co_id,
@@ -2837,11 +2853,15 @@ uint32_t nfs4_op_chunk_rollback(struct compound *compound)
 
 	for (uint32_t i = 0; i < nowners; i++) {
 		chunk_owner4 *co = &args->cra_chunks.cra_chunks_val[i];
+		uint64_t owner_offset;
+
 		if (chunk_cid_is_reserved(co->co_client_id)) {
 			entry_status[i] = NFS4ERR_INVAL;
 			continue;
 		}
-		if (chunk_lock_conflict(cs, args->cra_offset, count,
+		if (chunk_lifecycle_owner_offset(cs, args->cra_offset, count,
+					 co, &owner_offset) &&
+		    chunk_lock_conflict(cs, owner_offset, 1,
 					co->co_cohort_id, co->co_client_id,
 					co->co_id)) {
 			entry_status[i] = NFS4ERR_CHUNK_LOCKED;

@@ -815,6 +815,156 @@ START_TEST(test_chunk_rollback_reports_each_owner_on_wire)
 }
 END_TEST
 
+static void check_lifecycle_mixed_lock(nfs_opnum4 op)
+{
+	static char payload[2 * CHUNK_SZ];
+	chunk_owner4 owners[2] = {
+		{ .co_client_id = 0xBEEF, .co_id = 99 },
+		{ .co_client_id = 0xBEEF, .co_id = 100 },
+	};
+	struct cm_ctx *cm = cm_alloc(1);
+	struct chunk_store *old, *reloaded = NULL;
+	struct chunk_block *locked;
+	enum chunk_state first_state, second_state;
+	nfsstat4 *entries;
+	nfsstat4 status;
+
+	cm_set_inode(cm, g_inode);
+	set_write_args(cm, payload, sizeof(payload), CHUNK_SZ, 0, NULL, 0);
+	nfs4_op_chunk_write(cm->compound);
+	ck_assert_int_eq(cm->compound->c_res->resarray.resarray_val[0]
+			.nfs_resop4_u.opchunk_write.cwr_status, NFS4_OK);
+	free_write_res(cm);
+	free_write_args(cm);
+	if (op == OP_CHUNK_COMMIT) {
+		cm_reset_slot(cm, 0);
+		set_single_lifecycle_args(cm, OP_CHUNK_FINALIZE, 0, owners);
+		CHUNK_FINALIZE4args *args =
+			&cm->compound->c_args->argarray.argarray_val[0]
+				 .nfs_argop4_u.opchunk_finalize;
+
+		args->cfa_count = 2;
+		args->cfa_chunks.cfa_chunks_len = 2;
+		nfs4_op_chunk_finalize(cm->compound);
+		ck_assert_int_eq(cm->compound->c_res->resarray.resarray_val[0]
+				.nfs_resop4_u.opchunk_finalize.cfr_status,
+				 NFS4_OK);
+		free_finalize_res(cm);
+	}
+	locked = chunk_store_lookup(g_inode->i_chunk_store, 1);
+	ck_assert_ptr_nonnull(locked);
+	locked->cb_flags |= CHUNK_BLOCK_LOCKED;
+	locked->cb_lock_cohort_id = 7;
+	locked->cb_lock_client_id = 0xBEEF;
+	locked->cb_lock_owner_id = 777;
+	g_inode->i_chunk_store->cs_dirty = true;
+
+	cm_reset_slot(cm, 0);
+	set_single_lifecycle_args(cm, op, 0, owners);
+	if (op == OP_CHUNK_FINALIZE) {
+		CHUNK_FINALIZE4args *args =
+			&cm->compound->c_args->argarray.argarray_val[0]
+				 .nfs_argop4_u.opchunk_finalize;
+
+		args->cfa_count = 2;
+		args->cfa_chunks.cfa_chunks_len = 2;
+		nfs4_op_chunk_finalize(cm->compound);
+		CHUNK_FINALIZE4res *res =
+			&cm->compound->c_res->resarray.resarray_val[0]
+				 .nfs_resop4_u.opchunk_finalize;
+
+		status = res->cfr_status;
+		ck_assert_uint_eq(res->CHUNK_FINALIZE4res_u.cfr_resok4
+					.cfr_status.cfr_status_len, 2);
+		entries = res->CHUNK_FINALIZE4res_u.cfr_resok4
+				 .cfr_status.cfr_status_val;
+		first_state = CHUNK_STATE_FINALIZED;
+		second_state = CHUNK_STATE_PENDING;
+	} else if (op == OP_CHUNK_COMMIT) {
+		CHUNK_COMMIT4args *args =
+			&cm->compound->c_args->argarray.argarray_val[0]
+				 .nfs_argop4_u.opchunk_commit;
+
+		args->cca_count = 2;
+		args->cca_chunks.cca_chunks_len = 2;
+		nfs4_op_chunk_commit(cm->compound);
+		CHUNK_COMMIT4res *res =
+			&cm->compound->c_res->resarray.resarray_val[0]
+				 .nfs_resop4_u.opchunk_commit;
+
+		status = res->ccr_status;
+		ck_assert_uint_eq(res->CHUNK_COMMIT4res_u.ccr_resok4
+					.ccr_status.ccr_status_len, 2);
+		entries = res->CHUNK_COMMIT4res_u.ccr_resok4
+				 .ccr_status.ccr_status_val;
+		first_state = CHUNK_STATE_COMMITTED;
+		second_state = CHUNK_STATE_FINALIZED;
+	} else {
+		CHUNK_ROLLBACK4args *args =
+			&cm->compound->c_args->argarray.argarray_val[0]
+				 .nfs_argop4_u.opchunk_rollback;
+
+		args->cra_count = 2;
+		args->cra_chunks.cra_chunks_len = 2;
+		nfs4_op_chunk_rollback(cm->compound);
+		CHUNK_ROLLBACK4res *res =
+			&cm->compound->c_res->resarray.resarray_val[0]
+				 .nfs_resop4_u.opchunk_rollback;
+
+		status = res->crr_status;
+		ck_assert_uint_eq(res->CHUNK_ROLLBACK4res_u.crr_resok4
+					.crr_chunk_status.crr_chunk_status_len, 2);
+		entries = res->CHUNK_ROLLBACK4res_u.crr_resok4
+				 .crr_chunk_status.crr_chunk_status_val;
+		first_state = CHUNK_STATE_EMPTY;
+		second_state = CHUNK_STATE_PENDING;
+	}
+	ck_assert_int_eq(status, NFS4_OK);
+	ck_assert_int_eq(entries[0], NFS4_OK);
+	ck_assert_int_eq(entries[1], NFS4ERR_CHUNK_LOCKED);
+	ck_assert_int_eq(chunk_store_lookup_any(g_inode->i_chunk_store, 0)
+			->cb_state, first_state);
+	ck_assert_int_eq(chunk_store_lookup_any(g_inode->i_chunk_store, 1)
+			->cb_state, second_state);
+	if (op == OP_CHUNK_FINALIZE)
+		free_finalize_res(cm);
+	else if (op == OP_CHUNK_COMMIT)
+		free_commit_res(cm);
+	else
+		free_rollback_res(cm);
+
+	old = g_inode->i_chunk_store;
+	g_inode->i_chunk_store = NULL;
+	chunk_store_destroy(old);
+	ck_assert_int_eq(chunk_store_load_checked(
+		cm->compound->c_server_state->ss_state_dir,
+		g_inode->i_ino, &reloaded), 0);
+	ck_assert_int_eq(chunk_store_lookup_any(reloaded, 0)->cb_state,
+			 first_state);
+	ck_assert_int_eq(chunk_store_lookup_any(reloaded, 1)->cb_state,
+			 second_state);
+	g_inode->i_chunk_store = reloaded;
+	cm_free(cm);
+}
+
+START_TEST(test_chunk_finalize_mixed_lock_is_per_owner)
+{
+	check_lifecycle_mixed_lock(OP_CHUNK_FINALIZE);
+}
+END_TEST
+
+START_TEST(test_chunk_commit_mixed_lock_is_per_owner)
+{
+	check_lifecycle_mixed_lock(OP_CHUNK_COMMIT);
+}
+END_TEST
+
+START_TEST(test_chunk_rollback_mixed_lock_is_per_owner)
+{
+	check_lifecycle_mixed_lock(OP_CHUNK_ROLLBACK);
+}
+END_TEST
+
 START_TEST(test_chunk_rollback_error_arm_has_no_array)
 {
 	nfsstat4 entry = NFS4_OK;
@@ -6537,6 +6687,9 @@ static Suite *chunk_suite(void)
 	tcase_add_test(tc_a, test_chunk_write_preflight_counts_prior_result);
 	tcase_add_test(tc_a, test_chunk_lifecycle_preflights_encoded_response);
 	tcase_add_test(tc_a, test_chunk_rollback_reports_each_owner_on_wire);
+	tcase_add_test(tc_a, test_chunk_finalize_mixed_lock_is_per_owner);
+	tcase_add_test(tc_a, test_chunk_commit_mixed_lock_is_per_owner);
+	tcase_add_test(tc_a, test_chunk_rollback_mixed_lock_is_per_owner);
 	tcase_add_test(tc_a, test_chunk_rollback_error_arm_has_no_array);
 	tcase_add_test(tc_a, test_chunk_store_reserve_does_not_publish);
 	tcase_add_test(tc_a, test_chunk_write_capacity_refusal_preserves_payload);
