@@ -4,6 +4,7 @@
 #ifndef _REFFS_V4_INODE_IO_H
 #define _REFFS_V4_INODE_IO_H
 
+#include <stdbool.h>
 #include <stdint.h>
 
 #include "reffs/v4_inode_codec.h"
@@ -18,5 +19,16 @@ int reffs_v4_inode_read_at(int dirfd, const char *name,
 			   const uint8_t store_id[16],
 			   const uint8_t super_id[16], uint64_t inode_no,
 			   struct reffs_v4_inode_record *record);
+
+/*
+ * Publish only a PREPARING record in a caller-owned, serialized directory.
+ * `temp_name` and `final_name` must be distinct, absent basenames. On a
+ * failure after linkat, *linked is true: the final name may be visible but
+ * its durability is uncertain, and the caller must cold-read/adjudicate.
+ * This helper deliberately cannot publish ENABLED or replace V1 metadata.
+ */
+int reffs_v4_inode_publish_preparing_at(
+	int dirfd, const char *temp_name, const char *final_name,
+	const struct reffs_v4_inode_record *record, bool *linked);
 
 #endif

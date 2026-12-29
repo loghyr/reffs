@@ -21,9 +21,31 @@
 
 static char root[PATH_MAX];
 static int rootfd;
+static bool fail_file_sync;
+static bool fail_directory_sync;
+
+int reffs_v4_inode_sync_file(int fd)
+{
+	if (fail_file_sync) {
+		errno = EIO;
+		return -1;
+	}
+	return fsync(fd);
+}
+
+int reffs_v4_inode_sync_directory(int fd)
+{
+	if (fail_directory_sync) {
+		errno = EIO;
+		return -1;
+	}
+	return fsync(fd);
+}
 
 static void setup(void)
 {
+	fail_file_sync = false;
+	fail_directory_sync = false;
 	const char *tmp = getenv("TMPDIR");
 	if (!tmp)
 		tmp = "/tmp";
@@ -37,6 +59,7 @@ static void setup(void)
 static void teardown(void)
 {
 	unlinkat(rootfd, "alias", 0);
+	unlinkat(rootfd, "staging", 0);
 	unlinkat(rootfd, "inode", 0);
 	close(rootfd);
 	rmdir(root);
@@ -158,6 +181,86 @@ START_TEST(test_short_trailing_and_damaged_records_refuse)
 }
 END_TEST
 
+START_TEST(test_preparing_publication_and_cold_read)
+{
+	struct reffs_v4_inode_record r = fixture();
+	struct reffs_v4_inode_record loaded = { 0 };
+	bool linked = true;
+	ck_assert_int_eq(reffs_v4_inode_publish_preparing_at(
+		rootfd, "staging", "inode", &r, &linked), 0);
+	ck_assert(linked);
+	ck_assert_int_eq(faccessat(rootfd, "staging", F_OK, 0), -1);
+	ck_assert_int_eq(errno, ENOENT);
+	ck_assert_int_eq(read_record(r.store_id, r.super_id, r.inode_no,
+				     "inode", &loaded), 0);
+	ck_assert_uint_eq(loaded.phase, REFFS_V4_INODE_PREPARING);
+	ck_assert_uint_eq(loaded.file_id[0], r.file_id[0]);
+	linked = false;
+	ck_assert_int_eq(reffs_v4_inode_publish_preparing_at(
+		rootfd, "staging", "inode", &r, &linked), -EEXIST);
+	ck_assert(!linked);
+	ck_assert_int_eq(faccessat(rootfd, "staging", F_OK, 0), -1);
+}
+END_TEST
+
+START_TEST(test_preparing_preflight_and_temp_collision)
+{
+	struct reffs_v4_inode_record r = fixture();
+	bool linked = true;
+	r.phase = REFFS_V4_INODE_ENABLED;
+	ck_assert_int_eq(reffs_v4_inode_publish_preparing_at(
+		rootfd, "staging", "inode", &r, &linked), -EINVAL);
+	ck_assert(!linked);
+	ck_assert_int_eq(faccessat(rootfd, "inode", F_OK, 0), -1);
+	r = fixture();
+	memset(r.file_id, 0, sizeof(r.file_id));
+	ck_assert_int_eq(reffs_v4_inode_publish_preparing_at(
+		rootfd, "staging", "inode", &r, &linked), -EINVAL);
+	ck_assert(!linked);
+	r = fixture();
+	ck_assert_int_eq(reffs_v4_inode_publish_preparing_at(
+		rootfd, "inode", "inode", &r, &linked), -EINVAL);
+	int fd = openat(rootfd, "staging", O_WRONLY | O_CREAT | O_EXCL,
+			0600);
+	ck_assert_int_ge(fd, 0);
+	ck_assert_int_eq(close(fd), 0);
+	ck_assert_int_eq(reffs_v4_inode_publish_preparing_at(
+		rootfd, "staging", "inode", &r, &linked), -EEXIST);
+	ck_assert(!linked);
+	ck_assert_int_eq(faccessat(rootfd, "inode", F_OK, 0), -1);
+}
+END_TEST
+
+START_TEST(test_preparing_file_sync_stop_retains_temp)
+{
+	struct reffs_v4_inode_record r = fixture();
+	bool linked = true;
+	fail_file_sync = true;
+	ck_assert_int_eq(reffs_v4_inode_publish_preparing_at(
+		rootfd, "staging", "inode", &r, &linked), -EIO);
+	ck_assert(!linked);
+	ck_assert_int_eq(faccessat(rootfd, "staging", F_OK, 0), 0);
+	ck_assert_int_eq(faccessat(rootfd, "inode", F_OK, 0), -1);
+}
+END_TEST
+
+START_TEST(test_preparing_directory_sync_stop_reports_visible_final)
+{
+	struct reffs_v4_inode_record r = fixture();
+	struct reffs_v4_inode_record loaded = { 0 };
+	bool linked = false;
+	fail_directory_sync = true;
+	ck_assert_int_eq(reffs_v4_inode_publish_preparing_at(
+		rootfd, "staging", "inode", &r, &linked), -EIO);
+	ck_assert(linked);
+	ck_assert_int_eq(faccessat(rootfd, "inode", F_OK, 0), 0);
+	/* Visibility during this process is not durable-success evidence. */
+	ck_assert_int_eq(read_record(r.store_id, r.super_id, r.inode_no,
+				     "inode", &loaded), 0);
+	ck_assert_uint_eq(loaded.phase, REFFS_V4_INODE_PREPARING);
+}
+END_TEST
+
 int main(void)
 {
 	Suite *suite = suite_create("v4_inode_io");
@@ -166,6 +269,11 @@ int main(void)
 	tcase_add_test(tc, test_read_both_phases_without_admission);
 	tcase_add_test(tc, test_expected_identity_and_nofollow);
 	tcase_add_test(tc, test_short_trailing_and_damaged_records_refuse);
+	tcase_add_test(tc, test_preparing_publication_and_cold_read);
+	tcase_add_test(tc, test_preparing_preflight_and_temp_collision);
+	tcase_add_test(tc, test_preparing_file_sync_stop_retains_temp);
+	tcase_add_test(tc,
+		       test_preparing_directory_sync_stop_reports_visible_final);
 	suite_add_tcase(suite, tc);
 	SRunner *runner = srunner_create(suite);
 	srunner_run_all(runner, CK_NORMAL);
