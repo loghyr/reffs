@@ -92,6 +92,50 @@ static void put_layout_value(uint64_t sb_id, uint64_t ino,
 	rocksdb_options_destroy(opts);
 }
 
+/* Read or replace one test inode value while the backend is closed. */
+static char *inode_value(uint64_t sb_id, uint64_t ino, size_t *len,
+			 const void *replacement, size_t replacement_len)
+{
+	const char *names[] = { "default",  "inodes",  "dirs",
+				"symlinks", "layouts", "chunks" };
+	rocksdb_column_family_handle_t *handles[6] = { 0 };
+	const rocksdb_options_t *cf_opts[6];
+	rocksdb_options_t *opts = rocksdb_options_create();
+	rocksdb_readoptions_t *ropts = rocksdb_readoptions_create();
+	rocksdb_writeoptions_t *wopts = rocksdb_writeoptions_create();
+	uint8_t key[ROCKSDB_KEY_INO_SIZE];
+	char path[512], *err = NULL, *value;
+	size_t klen = rocksdb_key_ino(key, ino);
+	int n;
+
+	for (size_t i = 0; i < 6; i++)
+		cf_opts[i] = opts;
+	n = snprintf(path, sizeof(path), "%s/sb_%lu/md.rocksdb", state_dir,
+		     (unsigned long)sb_id);
+	ck_assert(n > 0 && (size_t)n < sizeof(path));
+	rocksdb_t *db = rocksdb_open_column_families(opts, path, 6, names,
+						     cf_opts, handles, &err);
+	ck_assert_ptr_null(err);
+	ck_assert_ptr_nonnull(db);
+	if (replacement) {
+		rocksdb_writeoptions_set_sync(wopts, 1);
+		rocksdb_put_cf(db, wopts, handles[1], (const char *)key, klen,
+			       replacement, replacement_len, &err);
+		ck_assert_ptr_null(err);
+	}
+	value = rocksdb_get_cf(db, ropts, handles[1], (const char *)key, klen,
+			       len, &err);
+	ck_assert_ptr_null(err);
+	ck_assert_ptr_nonnull(value);
+	rocksdb_writeoptions_destroy(wopts);
+	rocksdb_readoptions_destroy(ropts);
+	for (size_t i = 0; i < 6; i++)
+		rocksdb_column_family_handle_destroy(handles[i]);
+	rocksdb_close(db);
+	rocksdb_options_destroy(opts);
+	return value;
+}
+
 static void assert_layout_value_preserved(uint64_t sb_id, uint64_t ino,
 					  const void *bytes, size_t len)
 {
@@ -958,6 +1002,85 @@ START_TEST(test_rocksdb_old_reader_rejects_versioned_prefix)
 }
 END_TEST
 
+START_TEST(test_rocksdb_inode_extension_refuses_cold_recovery)
+{
+	const uint64_t sb_id = 309;
+	struct super_block *sb = super_block_alloc(
+		sb_id, "/rdb_inode_version", REFFS_STORAGE_ROCKSDB, state_dir);
+	struct inode *root, *child;
+	struct reffs_dirent *rd;
+	uint64_t child_ino;
+	char *original, *actual, *extended;
+	size_t length, actual_len;
+
+	ck_assert_ptr_nonnull(sb);
+	ck_assert_int_eq(super_block_dirent_create(sb, NULL,
+						   reffs_life_action_birth),
+			 0);
+	root = sb->sb_dirent->rd_inode;
+	inode_sync_to_disk(root);
+	rd = dirent_alloc(sb->sb_dirent, "child", reffs_life_action_birth,
+			  false);
+	ck_assert_ptr_nonnull(rd);
+	child_ino = ++sb->sb_next_ino;
+	child = inode_alloc(sb, child_ino);
+	ck_assert_ptr_nonnull(child);
+	child->i_mode = S_IFREG | 0644;
+	child->i_nlink = 1;
+	dirent_attach_inode(rd, child);
+	rd->rd_ino = child_ino;
+	inode_sync_to_disk(child);
+	sb->sb_ops->dir_sync(root);
+	inode_active_put(child);
+	dirent_put(rd);
+	super_block_release_dirents(sb);
+	super_block_put(sb);
+	rcu_barrier();
+
+	/* The exact existing V1 value remains readable on cold recovery. */
+	sb = super_block_alloc(sb_id, "/rdb_inode_version",
+			       REFFS_STORAGE_ROCKSDB, state_dir);
+	ck_assert_ptr_nonnull(sb);
+	ck_assert_int_eq(super_block_dirent_create(sb, NULL,
+						   reffs_life_action_birth),
+			 0);
+	ck_assert_int_eq(reffs_fs_recover(sb), 0);
+	super_block_release_dirents(sb);
+	super_block_put(sb);
+	rcu_barrier();
+
+	original = inode_value(sb_id, child_ino, &length, NULL, 0);
+	ck_assert_uint_eq(length, sizeof(struct inode_disk));
+	extended = malloc(length + 1);
+	ck_assert_ptr_nonnull(extended);
+	memcpy(extended, original, length);
+	extended[length] = 0x5a;
+	rocksdb_free(original);
+	actual = inode_value(sb_id, child_ino, &actual_len, extended,
+			     length + 1);
+	ck_assert_uint_eq(actual_len, length + 1);
+	ck_assert_int_eq(memcmp(actual, extended, actual_len), 0);
+	rocksdb_free(actual);
+
+	sb = super_block_alloc(sb_id, "/rdb_inode_version",
+			       REFFS_STORAGE_ROCKSDB, state_dir);
+	ck_assert_ptr_nonnull(sb);
+	ck_assert_int_eq(super_block_dirent_create(sb, NULL,
+						   reffs_life_action_birth),
+			 0);
+	/* Descendant allocation maps the invalid value to a recovery EIO. */
+	ck_assert_int_eq(reffs_fs_recover(sb), -EIO);
+	super_block_release_dirents(sb);
+	super_block_put(sb);
+	rcu_barrier();
+	actual = inode_value(sb_id, child_ino, &actual_len, NULL, 0);
+	ck_assert_uint_eq(actual_len, length + 1);
+	ck_assert_int_eq(memcmp(actual, extended, actual_len), 0);
+	rocksdb_free(actual);
+	free(extended);
+}
+END_TEST
+
 START_TEST(test_rocksdb_key_ordering)
 {
 	/* Verify BE64 keys sort correctly in RocksDB */
@@ -1166,6 +1289,7 @@ static Suite *rocksdb_suite(void)
 	tcase_add_test(tc, test_rocksdb_versioned_maximum_layout);
 	tcase_add_test(tc, test_rocksdb_corrupt_descendant_layout_stops_recovery);
 	tcase_add_test(tc, test_rocksdb_old_reader_rejects_versioned_prefix);
+	tcase_add_test(tc, test_rocksdb_inode_extension_refuses_cold_recovery);
 	tcase_add_test(tc, test_rocksdb_key_ordering);
 	suite_add_tcase(s, tc);
 
