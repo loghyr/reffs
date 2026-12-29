@@ -1564,7 +1564,7 @@ bool ec_write_stripe_retry_safe(size_t earlier_stripes,
 
 static int ec_layout_refresh(struct ec_context *ctx, struct mds_session *ms,
 			     layouttype4 layout_type, layoutiomode4 iomode,
-			     int attempt)
+			     const struct authunix_parms *creds, int attempt)
 {
 	struct timespec delay = { 0, (long)(100 * 1000000) << (attempt - 1) };
 	struct ec_layout fresh = { 0 };
@@ -1576,19 +1576,8 @@ static int ec_layout_refresh(struct ec_context *ctx, struct mds_session *ms,
 	clock_nanosleep(CLOCK_MONOTONIC, 0, &delay, NULL);
 #endif
 
-	/*
-	 * ec_layout_refresh is the recovery path inside ec_chunk_write
-	 * / ec_chunk_read after the DS rejected an op with -ESTALE.
-	 * It re-fetches the layout using the session's default auth
-	 * (NULL creds) -- the original LAYOUTGET's caller-supplied
-	 * creds are not plumbed down into the per-shard recovery loop
-	 * yet.  Acceptable for now: the recovery path runs against the
-	 * same MDS the original LAYOUTGET hit, so a different cred
-	 * would not unblock the current recovery path.  Threading the
-	 * caller's credentials through remains a follow-up task for
-	 * end-to-end DS credential forwarding.
-	 */
-	ret = mds_layout_get(ms, &ctx->ctx_file, iomode, layout_type, NULL,
+	/* Recovery must use the same caller authority as the initial layout. */
+	ret = mds_layout_get(ms, &ctx->ctx_file, iomode, layout_type, creds,
 			     &fresh);
 	if (ret) {
 		ec_log("ec_layout_refresh: LAYOUTGET failed: %d\n", ret);
@@ -1616,7 +1605,7 @@ static int ec_layout_refresh(struct ec_context *ctx, struct mds_session *ms,
 	}
 	if (!same) {
 		ec_log("ec_layout_refresh: layout shape or DS pool changed\n");
-		(void)mds_layout_return(ms, &ctx->ctx_file, NULL, &fresh);
+		(void)mds_layout_return(ms, &ctx->ctx_file, creds, &fresh);
 		ec_layout_free(&fresh);
 		return -EINVAL;
 	}
@@ -2040,7 +2029,7 @@ retry_stripe:
 			       "outer retry %d/%d (re-LAYOUTGET)\n",
 			       s, outer_retry, EC_OUTER_RETRY_MAX);
 			ret = ec_layout_refresh(&ctx, ms, layout_type,
-						LAYOUTIOMODE4_RW, outer_retry);
+						LAYOUTIOMODE4_RW, creds, outer_retry);
 			if (ret == 0)
 				goto retry_stripe;
 			ec_log("ec_write: stripe %zu refresh failed: %d, "
@@ -2124,7 +2113,7 @@ retry_stripe:
 			       "outer retry %d/%d (re-LAYOUTGET)\n",
 			       s, outer_retry, EC_OUTER_RETRY_MAX);
 			ret = ec_layout_refresh(&ctx, ms, layout_type,
-						LAYOUTIOMODE4_RW, outer_retry);
+						LAYOUTIOMODE4_RW, creds, outer_retry);
 			if (ret == 0)
 				goto retry_stripe;
 			ec_log("ec_write: stripe %zu refresh failed: %d, "
@@ -2515,7 +2504,7 @@ retry_stripe:
 		       (unsigned long long)stripe_no, outer_retry,
 		       EC_OUTER_RETRY_MAX);
 		ret = ec_layout_refresh(&ctx, ms, layout_type, LAYOUTIOMODE4_RW,
-					outer_retry);
+					creds, outer_retry);
 		if (ret == 0)
 			goto retry_stripe;
 		ret = -ESTALE;
@@ -2572,7 +2561,7 @@ retry_stripe:
 		       (unsigned long long)stripe_no, outer_retry,
 		       EC_OUTER_RETRY_MAX);
 		ret = ec_layout_refresh(&ctx, ms, layout_type, LAYOUTIOMODE4_RW,
-					outer_retry);
+					creds, outer_retry);
 		if (ret == 0)
 			goto retry_stripe;
 		ret = -ESTALE;
@@ -2967,7 +2956,7 @@ retry_stripe_read: {
 		       (unsigned long long)stripe_no, outer_retry,
 		       EC_OUTER_RETRY_MAX);
 		ret = ec_layout_refresh(&ctx, ms, layout_type,
-					LAYOUTIOMODE4_READ, outer_retry);
+						LAYOUTIOMODE4_READ, creds, outer_retry);
 		if (ret == 0)
 			goto retry_stripe_read;
 		ec_log("ec_read_stripe: stripe %llu refresh failed: "
@@ -3316,7 +3305,7 @@ retry_stripe_read:
 			       s, outer_retry, EC_OUTER_RETRY_MAX);
 			ret = ec_layout_refresh(&ctx, ms, layout_type,
 						LAYOUTIOMODE4_READ,
-						outer_retry);
+						creds, outer_retry);
 			if (ret == 0)
 				goto retry_stripe_read;
 			ec_log("ec_read: stripe %zu refresh failed: %d, "
