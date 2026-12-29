@@ -918,6 +918,17 @@ int ds_chunk_commit(struct mds_session *ds, const uint8_t *fh, uint32_t fh_len,
 		    uint8_t writeverf_out[8],
 		    const struct authunix_parms *creds);
 
+/* Roll back only the accepted indices from a validated CHUNK_WRITE
+ * observation. This carrier does not decide whether or when to retry a
+ * transaction. A zero accepted_count is a no-op without an RPC. */
+int ds_chunk_rollback_accepted(struct mds_session *ds, const uint8_t *fh,
+			       uint32_t fh_len, uint64_t block_offset,
+			       uint32_t requested_count, uint64_t cohort_id,
+			       uint32_t layout_client_id, uint32_t first_owner_id,
+			       const uint32_t *accepted_indices,
+			       uint32_t accepted_count, const stateid4 *stateid,
+			       const struct authunix_parms *creds);
+
 /* ------------------------------------------------------------------ */
 /* Plain I/O -- write/read through layout, no erasure coding            */
 /* ------------------------------------------------------------------ */
