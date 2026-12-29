@@ -4979,6 +4979,80 @@ START_TEST(test_chunk_commit_loads_finalized_store)
 }
 END_TEST
 
+/* A failed final directory sync leaves the renamed metadata visible.  The
+ * request must fail, but the in-memory state must agree with a cold load. */
+START_TEST(test_chunk_finalize_post_rename_error_keeps_visible_state)
+{
+	static char payload[CHUNK_SZ];
+	chunk_owner4 owner = { .co_client_id = 0xBEEF, .co_id = 99 };
+	struct cm_ctx *cm = cm_alloc(1);
+	struct chunk_store *reloaded = NULL;
+	const char *state_dir;
+	char chunks_dir[512];
+	int len;
+	nfsstat4 status;
+
+	cm_set_inode(cm, g_inode);
+	ck_assert_int_eq(run_chunk_write(cm, payload), NFS4_OK);
+	state_dir = cm->compound->c_server_state->ss_state_dir;
+	ck_assert_int_eq(chunk_store_persist(g_inode->i_chunk_store,
+					   state_dir, g_inode->i_ino), 0);
+	len = snprintf(chunks_dir, sizeof(chunks_dir), "%s/chunks", state_dir);
+	ck_assert_int_ge(len, 0);
+	ck_assert_uint_lt((size_t)len, sizeof(chunks_dir));
+	ck_assert_int_eq(chmod(chunks_dir, 0300), 0);
+	status = run_chunk_finalize(cm, &owner);
+	ck_assert_int_eq(chmod(chunks_dir, 0700), 0);
+	ck_assert_int_eq(status, NFS4ERR_SERVERFAULT);
+	ck_assert_int_eq(chunk_store_lookup(g_inode->i_chunk_store, 0)
+				->cb_state, CHUNK_STATE_FINALIZED);
+	ck_assert_int_eq(chunk_store_load_checked(state_dir, g_inode->i_ino,
+					      &reloaded), 0);
+	ck_assert_ptr_nonnull(reloaded);
+	ck_assert_int_eq(chunk_store_lookup(reloaded, 0)->cb_state,
+			 CHUNK_STATE_FINALIZED);
+	chunk_store_destroy(reloaded);
+	cm_free(cm);
+}
+END_TEST
+
+/* Failure to open the temporary file precedes rename and must retain the
+ * pending state in memory and in the prior metadata file. */
+START_TEST(test_chunk_finalize_pre_rename_error_restores_state)
+{
+	static char payload[CHUNK_SZ];
+	chunk_owner4 owner = { .co_client_id = 0xBEEF, .co_id = 99 };
+	struct cm_ctx *cm = cm_alloc(1);
+	struct chunk_store *reloaded = NULL;
+	const char *state_dir;
+	char chunks_dir[512];
+	int len;
+	nfsstat4 status;
+
+	cm_set_inode(cm, g_inode);
+	ck_assert_int_eq(run_chunk_write(cm, payload), NFS4_OK);
+	state_dir = cm->compound->c_server_state->ss_state_dir;
+	ck_assert_int_eq(chunk_store_persist(g_inode->i_chunk_store,
+					   state_dir, g_inode->i_ino), 0);
+	len = snprintf(chunks_dir, sizeof(chunks_dir), "%s/chunks", state_dir);
+	ck_assert_int_ge(len, 0);
+	ck_assert_uint_lt((size_t)len, sizeof(chunks_dir));
+	ck_assert_int_eq(chmod(chunks_dir, 0500), 0);
+	status = run_chunk_finalize(cm, &owner);
+	ck_assert_int_eq(chmod(chunks_dir, 0700), 0);
+	ck_assert_int_eq(status, NFS4ERR_SERVERFAULT);
+	ck_assert_int_eq(chunk_store_lookup(g_inode->i_chunk_store, 0)
+				->cb_state, CHUNK_STATE_PENDING);
+	ck_assert_int_eq(chunk_store_load_checked(state_dir, g_inode->i_ino,
+					      &reloaded), 0);
+	ck_assert_ptr_nonnull(reloaded);
+	ck_assert_int_eq(chunk_store_lookup(reloaded, 0)->cb_state,
+			 CHUNK_STATE_PENDING);
+	chunk_store_destroy(reloaded);
+	cm_free(cm);
+}
+END_TEST
+
 START_TEST(test_chunk_rollback_loads_finalized_store)
 {
 	static char payload[CHUNK_SZ];
@@ -6845,6 +6919,8 @@ static Suite *chunk_suite(void)
 	tcase_add_test(tc_f,
 		       test_chunk_read_loads_persisted_store_after_restart);
 	tcase_add_test(tc_f, test_chunk_commit_loads_finalized_store);
+	tcase_add_test(tc_f, test_chunk_finalize_post_rename_error_keeps_visible_state);
+	tcase_add_test(tc_f, test_chunk_finalize_pre_rename_error_restores_state);
 	tcase_add_test(tc_f, test_chunk_rollback_loads_finalized_store);
 	tcase_add_test(tc_f, test_chunk_cold_commit_refuses_unreadable_store);
 	suite_add_tcase(s, tc_f);

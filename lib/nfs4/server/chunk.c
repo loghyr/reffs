@@ -1947,10 +1947,11 @@ uint32_t nfs4_op_chunk_finalize(struct compound *compound)
 	}
 
 	/* Persist metadata -- FINALIZED state must survive DS restart. */
-	if (cs && chunk_store_persist(cs,
+	bool renamed = false;
+	if (cs && chunk_store_persist_outcome(cs,
 				compound->c_server_state->ss_state_dir,
-				compound->c_inode->i_ino) != 0) {
-		for (uint32_t i = 0; i < nowners; i++) {
+				compound->c_inode->i_ino, &renamed) != 0) {
+		for (uint32_t i = 0; !renamed && i < nowners; i++) {
 			if (resok->cfr_status.cfr_status_val[i] == NFS4_OK) {
 				chunk_owner4 *co =
 					&args->cfa_chunks.cfa_chunks_val[i];
@@ -2103,10 +2104,11 @@ uint32_t nfs4_op_chunk_commit(struct compound *compound)
 	}
 
 	/* Persist metadata -- COMMITTED state is the durability guarantee. */
-	if (cs && chunk_store_persist(cs,
+	bool renamed = false;
+	if (cs && chunk_store_persist_outcome(cs,
 				compound->c_server_state->ss_state_dir,
-				compound->c_inode->i_ino) != 0) {
-		for (uint32_t i = 0; i < nowners; i++) {
+				compound->c_inode->i_ino, &renamed) != 0) {
+		for (uint32_t i = 0; !renamed && i < nowners; i++) {
 			if (resok->ccr_status.ccr_status_val[i] == NFS4_OK) {
 				chunk_owner4 *co =
 					&args->cca_chunks.cca_chunks_val[i];
@@ -2550,10 +2552,12 @@ uint32_t nfs4_op_chunk_lock(struct compound *compound)
 		cs->cs_dirty = true;
 	}
 
+	bool renamed = false;
 	if (chunk_test_persist_failure(compound->c_server_state) ||
-	    chunk_store_persist(cs, compound->c_server_state->ss_state_dir,
-				compound->c_inode->i_ino) != 0) {
-		for (uint32_t i = 0; i < args->cla_count; i++) {
+	    chunk_store_persist_outcome(cs,
+				compound->c_server_state->ss_state_dir,
+				compound->c_inode->i_ino, &renamed) != 0) {
+		for (uint32_t i = 0; !renamed && i < args->cla_count; i++) {
 			struct chunk_block *blk = chunk_store_lookup_any(
 				cs, args->cla_offset + i);
 			if (blk)
@@ -2704,10 +2708,12 @@ uint32_t nfs4_op_chunk_repaired(struct compound *compound)
 			cs->cs_dirty = true;
 		}
 
-		if (chunk_store_persist(cs,
+		bool renamed = false;
+		if (chunk_store_persist_outcome(cs,
 					compound->c_server_state->ss_state_dir,
-					compound->c_inode->i_ino) != 0) {
-			for (uint32_t i = 0; i < args->cpa_count; i++) {
+					compound->c_inode->i_ino,
+					&renamed) != 0) {
+			for (uint32_t i = 0; !renamed && i < args->cpa_count; i++) {
 				struct chunk_block *blk = chunk_store_lookup(
 					cs, args->cpa_offset + i);
 				blk->cb_flags |= CHUNK_BLOCK_ERROR;
@@ -2993,9 +2999,11 @@ uint32_t nfs4_op_chunk_unlock(struct compound *compound)
 		cs->cs_dirty = true;
 	}
 
-	if (chunk_store_persist(cs, compound->c_server_state->ss_state_dir,
-				compound->c_inode->i_ino) != 0) {
-		for (uint32_t i = 0; i < args->cua_count; i++) {
+	bool renamed = false;
+	if (chunk_store_persist_outcome(cs,
+				compound->c_server_state->ss_state_dir,
+				compound->c_inode->i_ino, &renamed) != 0) {
+		for (uint32_t i = 0; !renamed && i < args->cua_count; i++) {
 			struct chunk_block *blk = chunk_store_lookup_any(
 				cs, args->cua_offset + i);
 			if (saved[i].cb_flags & CHUNK_BLOCK_LOCKED)
@@ -3637,11 +3645,15 @@ uint32_t nfs4_op_chunk_escrow_install(struct compound *compound)
 		cs->cs_dirty = true;
 	}
 
+	bool renamed = false;
 	if (chunk_test_persist_failure(compound->c_server_state) ||
-	    chunk_store_persist(cs, compound->c_server_state->ss_state_dir,
-				compound->c_inode->i_ino) != 0) {
-		chunk_escrow_restore_install(cs, args->ceia_offset,
-					     args->ceia_count, saved, created);
+	    chunk_store_persist_outcome(cs,
+				compound->c_server_state->ss_state_dir,
+				compound->c_inode->i_ino, &renamed) != 0) {
+		if (!renamed)
+			chunk_escrow_restore_install(cs, args->ceia_offset,
+						     args->ceia_count, saved,
+						     created);
 		pthread_mutex_unlock(&compound->c_inode->i_attr_mutex);
 		free(saved);
 		free(created);
@@ -3745,10 +3757,12 @@ uint32_t nfs4_op_chunk_escrow_release(struct compound *compound)
 		chunk_lock_clear(blk);
 		cs->cs_dirty = true;
 	}
+	bool renamed = false;
 	if (chunk_test_persist_failure(compound->c_server_state) ||
-	    chunk_store_persist(cs, compound->c_server_state->ss_state_dir,
-				compound->c_inode->i_ino) != 0) {
-		for (uint32_t i = 0; i < args->cera_count; i++) {
+	    chunk_store_persist_outcome(cs,
+				compound->c_server_state->ss_state_dir,
+				compound->c_inode->i_ino, &renamed) != 0) {
+		for (uint32_t i = 0; !renamed && i < args->cera_count; i++) {
 			struct chunk_block *blk = chunk_store_lookup_any(
 				cs, args->cera_offset + i);
 			if (blk)
