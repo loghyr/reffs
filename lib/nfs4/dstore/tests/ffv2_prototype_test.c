@@ -981,10 +981,23 @@ static void fixed_inode_destroy(struct inode *inode)
 }
 
 static unsigned int fixed_inode_sync_calls;
+static int fixed_inode_sync_error;
 
 static void fixed_inode_sync(struct inode *inode __attribute__((unused)))
 {
 	fixed_inode_sync_calls++;
+}
+
+static int fixed_inode_sync_checked(struct inode *inode, bool *renamed)
+{
+	fixed_inode_sync_calls++;
+	if (fixed_inode_sync_error)
+		return fixed_inode_sync_error;
+	atomic_store(&inode->i_layout_segments->lss_disk_version,
+		     REFFS_DISK_VERSION_2);
+	if (renamed)
+		*renamed = false;
+	return 0;
 }
 
 struct fixed_assign_context {
@@ -1045,6 +1058,7 @@ START_TEST(test_fixed_layout_claim_retry_and_exhaustion)
 	struct super_block sb = { 0 };
 	const struct reffs_storage_ops storage_ops = {
 		.inode_sync = fixed_inode_sync,
+		.inode_sync_checked = fixed_inode_sync_checked,
 	};
 	struct inode first, second;
 	uint64_t ordinary_before = 0;
@@ -1077,6 +1091,9 @@ START_TEST(test_fixed_layout_claim_retry_and_exhaustion)
 	sb.sb_block_size = 4096;
 	sb.sb_stripe_unit = 4096;
 	sb.sb_checksum_algorithm = LAYOUT_CHECKSUM_ALG_CRC32;
+	sb.sb_default_coding.cs_encoding_type = REFFS_ENCODING_RS_VANDERMONDE;
+	sb.sb_default_coding.cs_k = 1;
+	sb.sb_default_coding.cs_m = 1;
 	sb.sb_ops = &storage_ops;
 	fixed_inode_init(&first, &sb, 101);
 	fixed_inode_init(&second, &sb, 102);
@@ -1111,6 +1128,17 @@ START_TEST(test_fixed_layout_claim_retry_and_exhaustion)
 					     memory_order_relaxed);
 
 	fixed_inode_sync_calls = 0;
+	fixed_inode_sync_error = -EIO;
+	ck_assert_int_eq(
+		ffv2_fixed_layout_assign(&first, LAYOUT4_FLEX_FILES_V2, 17),
+		-EIO);
+	ck_assert_uint_eq(fixed_inode_sync_calls, 1);
+	ck_assert_int_eq(ds->ds_fixed_inventory->state,
+			 FFV2_INVENTORY_CLAIMED);
+	ck_assert_uint_eq(first.i_layout_segments->lss_disk_version, 0);
+
+	fixed_inode_sync_calls = 0;
+	fixed_inode_sync_error = 0;
 	ck_assert_int_eq(
 		ffv2_fixed_layout_assign(&first, LAYOUT4_FLEX_FILES_V2, 17), 1);
 	ck_assert_uint_eq(fixed_inode_sync_calls, 1);
@@ -1119,15 +1147,27 @@ START_TEST(test_fixed_layout_claim_retry_and_exhaustion)
 	ck_assert_uint_eq(ds->ds_fixed_inventory->owner_ino, first.i_ino);
 	ck_assert_uint_eq(first.i_layout_segments->lss_count, 1);
 	ck_assert_uint_eq(first.i_layout_segments->lss_segs[0].ls_nfiles, 2);
+	/* The fixed record pins the chosen tag before assignment publishes. */
+	uint32_t grant_encoding = 0xdeadbeef;
+
+	ck_assert_int_eq(layout_segments_ffv2_grant_ready(
+					  &first, &grant_encoding), 0);
+	ck_assert_uint_eq(grant_encoding, REFFS_ENCODING_RS_VANDERMONDE);
 	ck_assert(!nfs4_layout_remove_lock(&first));
 	uint64_t assigned_generation = ds->ds_fixed_inventory->generation;
 
+	/* Once claimed, a policy change cannot relabel this file. */
+	sb.sb_default_coding.cs_encoding_type = REFFS_ENCODING_MOJETTE_SYSTEMATIC;
 	fixed_inode_sync_calls = 0;
 	ck_assert_int_eq(
 		ffv2_fixed_layout_assign(&first, LAYOUT4_FLEX_FILES_V2, 17), 1);
-	ck_assert_uint_eq(fixed_inode_sync_calls, 0);
+	ck_assert_uint_eq(fixed_inode_sync_calls, 1);
 	ck_assert_uint_eq(ds->ds_fixed_inventory->generation,
 			  assigned_generation);
+	grant_encoding = LAYOUT_ENCODING_UNKNOWN;
+	ck_assert_int_eq(layout_segments_ffv2_grant_ready(
+					  &first, &grant_encoding), 0);
+	ck_assert_uint_eq(grant_encoding, REFFS_ENCODING_RS_VANDERMONDE);
 	stateid4 layout_stateid = { .seqid = 3 };
 	sessionid4 sessionid = { 0 };
 
@@ -1228,6 +1268,8 @@ START_TEST(test_fixed_layout_restart_rebinds_only_clean_owner)
 	struct dstore *ds = make_dstore();
 	struct super_block *sb;
 	struct inode *owner;
+	const struct reffs_storage_ops *original_ops;
+	struct reffs_storage_ops test_ops;
 
 	ck_assert_ptr_nonnull(mkdtemp(directory));
 	ds->ds_prototype_config.fixed_inventory = true;
@@ -1258,6 +1300,13 @@ START_TEST(test_fixed_layout_restart_rebinds_only_clean_owner)
 	sb->sb_block_size = 4096;
 	sb->sb_stripe_unit = 4096;
 	sb->sb_checksum_algorithm = LAYOUT_CHECKSUM_ALG_CRC32;
+	sb->sb_default_coding.cs_encoding_type = REFFS_ENCODING_RS_VANDERMONDE;
+	sb->sb_default_coding.cs_k = 1;
+	sb->sb_default_coding.cs_m = 1;
+	original_ops = sb->sb_ops;
+	test_ops = *original_ops;
+	test_ops.inode_sync_checked = fixed_inode_sync_checked;
+	sb->sb_ops = &test_ops;
 	owner = inode_alloc(sb, 101);
 	ck_assert_ptr_nonnull(owner);
 	ck_assert_int_eq(
@@ -1291,6 +1340,7 @@ START_TEST(test_fixed_layout_restart_rebinds_only_clean_owner)
 	ck_assert(!owner->i_layout_barrier.active);
 
 	inode_active_put(owner);
+	sb->sb_ops = original_ops;
 	super_block_drain(sb);
 	super_block_put(sb);
 	ds->ds_prototype_config.enabled = false;
