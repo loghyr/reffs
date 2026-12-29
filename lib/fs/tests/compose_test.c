@@ -217,6 +217,20 @@ START_TEST(test_compose_posix_checked_layout_sync)
 	ck_assert_uint_eq(count, 1);
 	ck_assert_uint_eq(saved.ls_stripe_unit, 4096);
 	ck_assert_uint_eq(saved.ls_nfiles, 1);
+	if (getenv("REFFS_V1_POSIX_CAPTURE")) {
+		FILE *in = fopen(path, "rb");
+		FILE *out = fopen(getenv("REFFS_V1_POSIX_CAPTURE"), "wbx");
+		char bytes[4096];
+		size_t n;
+
+		ck_assert_ptr_nonnull(in);
+		ck_assert_ptr_nonnull(out);
+		while ((n = fread(bytes, 1, sizeof(bytes), in)) != 0)
+			ck_assert_int_eq(fwrite(bytes, 1, n, out), n);
+		ck_assert(feof(in));
+		ck_assert_int_eq(fclose(in), 0);
+		ck_assert_int_eq(fclose(out), 0);
+	}
 
 	/* A layout-open failure must be returned even after metadata saved. */
 	char tmp_path[600];

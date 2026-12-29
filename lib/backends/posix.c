@@ -245,14 +245,16 @@ static int posix_layout_sync_checked(struct inode *inode, bool *renamed)
 		.rdh_magic = REFFS_DISK_MAGIC_LAY,
 		.rdh_version = REFFS_DISK_VERSION_1,
 	};
-	int fd, ret, n;
+	int fd, ret, n, format;
 
 	if (renamed)
 		*renamed = false;
 	if (!lss || !lss->lss_count)
 		return 0;
-	if (!lss->lss_segs)
-		return -EINVAL;
+	format = layout_segments_disk_format(lss);
+	if (format < 0)
+		return format;
+	hdr.rdh_version = (uint32_t)format;
 	if (!sb_priv)
 		return -EINVAL;
 	n = snprintf(path, sizeof(path), "%s/ino_%" PRIu64 ".layouts",
@@ -302,6 +304,12 @@ static int posix_layout_sync_checked(struct inode *inode, bool *renamed)
 		ret = posix_layout_write_full(fd, &lsd, sizeof(lsd));
 		if (ret)
 			goto out_file;
+		if (format == REFFS_DISK_VERSION_2) {
+			ret = posix_layout_write_full(fd, &seg->ls_encoding_type,
+					      LAYOUT_SEG_V2_TAG_SIZE);
+			if (ret)
+				goto out_file;
+		}
 		for (uint32_t f = 0; f < seg->ls_nfiles; f++) {
 			struct layout_data_file *ldf = &seg->ls_files[f];
 			struct layout_data_file_disk ldfd = {
@@ -342,6 +350,8 @@ static int posix_layout_sync_checked(struct inode *inode, bool *renamed)
 		ret = -errno;
 		goto out_unlink;
 	}
+	atomic_store_explicit(&lss->lss_disk_version, (uint32_t)format,
+			      memory_order_relaxed);
 	if (renamed)
 		*renamed = true;
 	fd = open(sb_priv->sb_dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
@@ -709,7 +719,8 @@ static int inode_load_from_disk(struct inode *inode)
 
 			ok = ok && read(fd, &hdr, sizeof(hdr)) == sizeof(hdr);
 			ok = ok && hdr.rdh_magic == REFFS_DISK_MAGIC_LAY;
-			if (ok && hdr.rdh_version != REFFS_DISK_VERSION_1) {
+			if (ok && hdr.rdh_version != REFFS_DISK_VERSION_1 &&
+			    hdr.rdh_version != REFFS_DISK_VERSION_2) {
 				layout_error = -EOPNOTSUPP;
 				ok = false;
 			}
@@ -718,11 +729,16 @@ static int inode_load_from_disk(struct inode *inode)
 			uint64_t gen_disk = 0;
 			ok = ok && read(fd, &gen_disk, sizeof(gen_disk)) ==
 					   sizeof(gen_disk);
+			if (ok && hdr.rdh_version == REFFS_DISK_VERSION_2 &&
+			    count == 0)
+				ok = false;
 			/* Every segment needs at least its fixed-size header. */
 			if (ok && count >
 				    (uint64_t)(st.st_size - sizeof(hdr) -
 					       sizeof(count) - sizeof(gen_disk)) /
-					    sizeof(struct layout_segment_disk))
+				    (sizeof(struct layout_segment_disk) +
+				     (hdr.rdh_version == REFFS_DISK_VERSION_2 ?
+				      LAYOUT_SEG_V2_TAG_SIZE : 0)))
 				ok = false;
 
 			if (ok && count > 0) {
@@ -735,12 +751,21 @@ static int inode_load_from_disk(struct inode *inode)
 					for (uint32_t s = 0; ok && s < count;
 					     s++) {
 						struct layout_segment_disk lsd;
+						uint32_t encoding_type =
+							LAYOUT_ENCODING_UNKNOWN;
 
 						ok = read(fd, &lsd,
 							  sizeof(lsd)) ==
 						     sizeof(lsd);
 						if (!ok)
 							break;
+						if (hdr.rdh_version == REFFS_DISK_VERSION_2) {
+							ok = read(fd, &encoding_type,
+								  LAYOUT_SEG_V2_TAG_SIZE) ==
+								     LAYOUT_SEG_V2_TAG_SIZE;
+							if (!ok)
+								break;
+						}
 						if (lsd.ls_nfiles >
 						    LAYOUT_SEG_MAX_FILES) {
 							ok = false;
@@ -825,11 +850,18 @@ static int inode_load_from_disk(struct inode *inode)
 									lsd.ls_layout_type,
 								.ls_checksum_algorithm =
 									alg,
+								.ls_encoding_type =
+									encoding_type,
 								.ls_files =
 									files,
 							};
 
-							if (layout_segments_add(
+							if (hdr.rdh_version ==
+							    REFFS_DISK_VERSION_2 &&
+							    !layout_segment_encoding_valid(&seg)) {
+								free(files);
+								ok = false;
+							} else if (layout_segments_add(
 								    lss, &seg) != 0) {
 								free(files);
 								layout_error = -ENOMEM;
@@ -854,6 +886,10 @@ static int inode_load_from_disk(struct inode *inode)
 						 */
 						atomic_store_explicit(
 							&lss->lss_gen, gen_disk,
+							memory_order_relaxed);
+						atomic_store_explicit(
+							&lss->lss_disk_version,
+							hdr.rdh_version,
 							memory_order_relaxed);
 						inode->i_layout_segments = lss;
 					} else {

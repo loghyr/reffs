@@ -40,6 +40,7 @@ enum reffs_data_type {
 #define REFFS_DISK_MAGIC_LAY 0x52454659 /* 'REFY' (layouts) */
 
 #define REFFS_DISK_VERSION_1 1
+#define REFFS_DISK_VERSION_2 2 /* layout encoding identity only */
 
 struct reffs_disk_header {
 	uint32_t rdh_magic;

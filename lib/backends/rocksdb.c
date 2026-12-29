@@ -258,6 +258,7 @@ static int rocksdb_inode_sync_common(struct inode *inode, bool *renamed)
 	struct super_block *sb;
 	struct rocksdb_sb_private *priv;
 	int result = 0;
+	int layout_format = 0;
 
 	if (renamed)
 		*renamed = false;
@@ -326,10 +327,12 @@ static int rocksdb_inode_sync_common(struct inode *inode, bool *renamed)
 	if (inode->i_layout_segments &&
 	    inode->i_layout_segments->lss_count > 0) {
 		struct layout_segments *lss = inode->i_layout_segments;
-		if (!lss->lss_segs) {
-			result = -EINVAL;
+		int format = layout_segments_disk_format(lss);
+		if (format < 0) {
+			result = format;
 			goto out_batch;
 		}
+		layout_format = format;
 
 		/*
 		 * Serialize layout segments in the same binary format as
@@ -337,6 +340,9 @@ static int rocksdb_inode_sync_common(struct inode *inode, bool *renamed)
 		 */
 		size_t buf_sz = sizeof(uint32_t); /* count */
 		buf_sz += sizeof(uint64_t); /* lss_gen */
+		if (format == REFFS_DISK_VERSION_2)
+			buf_sz += LAYOUT_ROCKSDB_V2_PREFIX_SIZE -
+				(sizeof(uint32_t) + sizeof(uint64_t));
 		for (uint32_t s = 0; s < lss->lss_count; s++) {
 			struct layout_segment *seg = &lss->lss_segs[s];
 
@@ -352,11 +358,15 @@ static int rocksdb_inode_sync_common(struct inode *inode, bool *renamed)
 					goto out_batch;
 				}
 			if (buf_sz > SIZE_MAX - sizeof(struct layout_segment_disk) -
+				(format == REFFS_DISK_VERSION_2 ?
+				 LAYOUT_SEG_V2_TAG_SIZE : 0) -
 				seg->ls_nfiles * sizeof(struct layout_data_file_disk)) {
 				result = -EOVERFLOW;
 				goto out_batch;
 			}
 			buf_sz += sizeof(struct layout_segment_disk);
+			if (format == REFFS_DISK_VERSION_2)
+				buf_sz += LAYOUT_SEG_V2_TAG_SIZE;
 			buf_sz += seg->ls_nfiles *
 				  sizeof(struct layout_data_file_disk);
 		}
@@ -368,6 +378,17 @@ static int rocksdb_inode_sync_common(struct inode *inode, bool *renamed)
 		}
 		{
 			char *p = buf;
+			if (format == REFFS_DISK_VERSION_2) {
+				uint32_t zero = 0, version = REFFS_DISK_VERSION_2;
+
+				memcpy(p, &zero, sizeof(zero));
+				p += sizeof(zero);
+				memcpy(p, LAYOUT_ROCKSDB_V2_MARKER,
+				       LAYOUT_ROCKSDB_V2_MARKER_SIZE);
+				p += LAYOUT_ROCKSDB_V2_MARKER_SIZE;
+				memcpy(p, &version, sizeof(version));
+				p += sizeof(version);
+			}
 			memcpy(p, &lss->lss_count, sizeof(uint32_t));
 			p += sizeof(uint32_t);
 			/*
@@ -395,6 +416,11 @@ static int rocksdb_inode_sync_common(struct inode *inode, bool *renamed)
 				};
 				memcpy(p, &lsd, sizeof(lsd));
 				p += sizeof(lsd);
+				if (format == REFFS_DISK_VERSION_2) {
+					memcpy(p, &seg->ls_encoding_type,
+					       LAYOUT_SEG_V2_TAG_SIZE);
+					p += LAYOUT_SEG_V2_TAG_SIZE;
+				}
 
 				for (uint32_t f = 0; f < seg->ls_nfiles; f++) {
 					struct layout_data_file *ldf =
@@ -442,6 +468,10 @@ static int rocksdb_inode_sync_common(struct inode *inode, bool *renamed)
 		rocksdb_free(err);
 		result = -EIO;
 	}
+	if (!result && layout_format)
+		atomic_store_explicit(
+			&inode->i_layout_segments->lss_disk_version,
+			(uint32_t)layout_format, memory_order_relaxed);
 
 out_batch:
 	rocksdb_writebatch_destroy(batch);
@@ -592,16 +622,39 @@ static int rocksdb_inode_alloc(struct inode *inode)
 			goto out;
 		} else if (val && vlen >= sizeof(uint32_t) + sizeof(uint64_t)) {
 			const char *p = val;
-			uint32_t count;
-			memcpy(&count, p, sizeof(count));
-			p += sizeof(count);
-			uint64_t gen_disk;
-			memcpy(&gen_disk, p, sizeof(gen_disk));
-			p += sizeof(gen_disk);
-			bool ok = count <=
-				(vlen - sizeof(count) - sizeof(gen_disk)) /
-					sizeof(struct layout_segment_disk);
+			uint32_t count, first, version = REFFS_DISK_VERSION_1;
+			uint64_t gen_disk = 0;
+			bool ok = true;
 			int layout_error = -EINVAL;
+
+			memcpy(&first, p, sizeof(first));
+			p += sizeof(first);
+			if (first == 0 && vlen > sizeof(first) + sizeof(gen_disk)) {
+				/* The old V1 reader sees count zero and refuses the
+				 * additional bytes; it cannot reinterpret this prefix. */
+				if (vlen < LAYOUT_ROCKSDB_V2_PREFIX_SIZE ||
+				    memcmp(p, LAYOUT_ROCKSDB_V2_MARKER,
+					   LAYOUT_ROCKSDB_V2_MARKER_SIZE))
+					ok = false;
+				if (ok) {
+					p += LAYOUT_ROCKSDB_V2_MARKER_SIZE;
+					memcpy(&version, p, sizeof(version));
+					p += sizeof(version);
+					memcpy(&count, p, sizeof(count));
+					p += sizeof(count);
+					ok = version == REFFS_DISK_VERSION_2 && count;
+				}
+			} else {
+				count = first;
+			}
+			if (ok) {
+				memcpy(&gen_disk, p, sizeof(gen_disk));
+				p += sizeof(gen_disk);
+				ok = count <= (vlen - (size_t)(p - val)) /
+					(sizeof(struct layout_segment_disk) +
+					 (version == REFFS_DISK_VERSION_2 ?
+					  LAYOUT_SEG_V2_TAG_SIZE : 0));
+			}
 
 			if (ok && count > 0) {
 				struct layout_segments *lss =
@@ -612,15 +665,23 @@ static int rocksdb_inode_alloc(struct inode *inode)
 				} else {
 					for (uint32_t s = 0; ok && s < count;
 					     s++) {
-						if ((size_t)(p - val) +
-							    sizeof(struct layout_segment_disk) >
-						    vlen) {
+						if (vlen - (size_t)(p - val) <
+							    sizeof(struct layout_segment_disk) +
+							    (version == REFFS_DISK_VERSION_2 ?
+							     LAYOUT_SEG_V2_TAG_SIZE : 0)) {
 							ok = false;
 							break;
 						}
 						struct layout_segment_disk lsd;
+						uint32_t encoding_type =
+							LAYOUT_ENCODING_UNKNOWN;
 						memcpy(&lsd, p, sizeof(lsd));
 						p += sizeof(lsd);
+						if (version == REFFS_DISK_VERSION_2) {
+							memcpy(&encoding_type, p,
+							       LAYOUT_SEG_V2_TAG_SIZE);
+							p += LAYOUT_SEG_V2_TAG_SIZE;
+						}
 						if (lsd.ls_nfiles >
 						    LAYOUT_SEG_MAX_FILES) {
 							ok = false;
@@ -639,9 +700,8 @@ static int rocksdb_inode_alloc(struct inode *inode)
 						for (uint32_t f = 0;
 						     ok && f < lsd.ls_nfiles;
 						     f++) {
-							if ((size_t)(p - val) +
-								    sizeof(struct layout_data_file_disk) >
-							    vlen) {
+							if (vlen - (size_t)(p - val) <
+							    sizeof(struct layout_data_file_disk)) {
 								ok = false;
 								break;
 							}
@@ -707,10 +767,16 @@ static int rocksdb_inode_alloc(struct inode *inode)
 									lsd.ls_layout_type,
 								.ls_checksum_algorithm =
 									alg,
+								.ls_encoding_type =
+									encoding_type,
 								.ls_files =
 									files,
 							};
-							if (layout_segments_add(
+							if (version == REFFS_DISK_VERSION_2 &&
+							    !layout_segment_encoding_valid(&seg)) {
+								free(files);
+								ok = false;
+							} else if (layout_segments_add(
 								    lss,
 								    &seg) !=
 							    0) {
@@ -737,6 +803,10 @@ static int rocksdb_inode_alloc(struct inode *inode)
 						 */
 						atomic_store_explicit(
 							&lss->lss_gen, gen_disk,
+							memory_order_relaxed);
+						atomic_store_explicit(
+							&lss->lss_disk_version,
+							version,
 							memory_order_relaxed);
 						inode->i_layout_segments = lss;
 					} else {
