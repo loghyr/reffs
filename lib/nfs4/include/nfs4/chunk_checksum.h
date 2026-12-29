@@ -128,6 +128,21 @@ int chunk_checksum_generation_input(uint32_t algorithm,
 				    const uint8_t *payload, uint32_t effective_len,
 				    uint8_t *out, size_t capacity, size_t *out_len);
 
+/* Compute the same canonical checksum without a payload-sized input copy.
+ * The generation form also covers a response using its transmitted guard.
+ * These pure helpers do not select a retained format or change wire callers.
+ * On failure, value and *value_len are unchanged. */
+int chunk_checksum_request_digest(uint32_t algorithm,
+				  const write_chunk_guard4 *guard,
+				  const chunk_owner4 *owner, uint32_t payload_id,
+				  const uint8_t *payload, uint32_t effective_len,
+				  uint8_t *value, uint32_t *value_len);
+int chunk_checksum_generation_digest(uint32_t algorithm,
+				     const chunk_guard4 *guard,
+				     const chunk_owner4 *owner, uint32_t payload_id,
+				     const uint8_t *payload, uint32_t effective_len,
+				     uint8_t *value, uint32_t *value_len);
+
 /*
  * Encode an arbitrary algorithm + raw value bytes into a checksum4.
  * Allocates a fresh cs_value buffer of `len` bytes.  Caller-owned on
