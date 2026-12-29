@@ -44,6 +44,8 @@ AM_TESTS_ENVIRONMENT = \
 
 dist_check_SCRIPTS = \
 	run-python-test.sh \
-	test_reffs_probe_parser.py
+	test_reffs_probe_parser.py \
+	chunk_store_inventory.py \
+	test_chunk_store_inventory.py
 
-TESTS = test_reffs_probe_parser.py
+TESTS = test_reffs_probe_parser.py test_chunk_store_inventory.py

@@ -154,6 +154,9 @@ struct chunk_store_header {
 	uint32_t csh_escrow_record_size;
 };
 
+static_assert(sizeof(struct chunk_store_header) == 40,
+	      "chunk_store_header size changed -- update the V3 inventory");
+
 struct chunk_escrow_range_disk {
 	uint64_t cerd_offset;
 	uint32_t cerd_count;
