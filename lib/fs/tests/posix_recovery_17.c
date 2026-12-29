@@ -11,6 +11,7 @@
 #include <inttypes.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include "posix_recovery.h"
@@ -117,6 +118,80 @@ START_TEST(test_unsupported_layout_version_reaches_recovery)
 }
 END_TEST
 
+START_TEST(test_inode_v1_trailing_byte_reaches_recovery)
+{
+	struct test_context ctx;
+	char path[PATH_MAX];
+	struct stat before, after;
+	uint8_t extra = 0x5a;
+	int n, fd;
+
+	ck_assert_int_eq(test_setup(&ctx), 0);
+	write_root_meta(&ctx);
+	n = snprintf(path, sizeof(path), "%s/sb_1/ino_1.meta",
+		     ctx.backend_path);
+	ck_assert(n > 0 && (size_t)n < sizeof(path));
+	ck_assert_int_eq(stat(path, &before), 0);
+	fd = open(path, O_WRONLY | O_APPEND);
+	ck_assert_int_ge(fd, 0);
+	ck_assert_int_eq(write(fd, &extra, sizeof(extra)), sizeof(extra));
+	ck_assert_int_eq(close(fd), 0);
+	ck_assert_int_eq(reffs_fs_recover(ctx.sb), -EINVAL);
+	ck_assert_int_eq(stat(path, &after), 0);
+	ck_assert_int_eq(after.st_size, before.st_size + 1);
+	test_teardown(&ctx);
+}
+END_TEST
+
+START_TEST(test_inode_v1_short_record_keeps_io_refusal)
+{
+	struct test_context ctx;
+	char path[PATH_MAX];
+	struct stat before, after;
+	int n, fd;
+
+	ck_assert_int_eq(test_setup(&ctx), 0);
+	write_root_meta(&ctx);
+	n = snprintf(path, sizeof(path), "%s/sb_1/ino_1.meta",
+		     ctx.backend_path);
+	ck_assert(n > 0 && (size_t)n < sizeof(path));
+	ck_assert_int_eq(stat(path, &before), 0);
+	fd = open(path, O_WRONLY);
+	ck_assert_int_ge(fd, 0);
+	ck_assert_int_eq(ftruncate(fd, before.st_size - 1), 0);
+	ck_assert_int_eq(close(fd), 0);
+	ck_assert_int_eq(reffs_fs_recover(ctx.sb), -EIO);
+	ck_assert_int_eq(stat(path, &after), 0);
+	ck_assert_int_eq(after.st_size, before.st_size - 1);
+	test_teardown(&ctx);
+}
+END_TEST
+
+START_TEST(test_inode_new_version_reaches_recovery)
+{
+	struct test_context ctx;
+	char path[PATH_MAX];
+	struct reffs_disk_header hdr = {
+		.rdh_magic = REFFS_DISK_MAGIC_META,
+		.rdh_version = REFFS_DISK_VERSION_2,
+	};
+	int n, fd;
+
+	ck_assert_int_eq(test_setup(&ctx), 0);
+	write_root_meta(&ctx);
+	n = snprintf(path, sizeof(path), "%s/sb_1/ino_1.meta",
+		     ctx.backend_path);
+	ck_assert(n > 0 && (size_t)n < sizeof(path));
+	fd = open(path, O_WRONLY);
+	ck_assert_int_ge(fd, 0);
+	ck_assert_int_eq(pwrite(fd, &hdr, sizeof(hdr), 0), sizeof(hdr));
+	ck_assert_int_eq(close(fd), 0);
+	ck_assert_int_eq(reffs_fs_recover(ctx.sb), -EOPNOTSUPP);
+	ck_assert_int_eq(access(path, F_OK), 0);
+	test_teardown(&ctx);
+}
+END_TEST
+
 START_TEST(test_layout_trailing_bytes_are_rejected)
 {
 	struct test_context ctx;
@@ -156,6 +231,9 @@ Suite *recovery_suite(void)
 	tcase_add_test(tc, test_present_layout_errors_reach_recovery);
 	tcase_add_test(tc, test_root_create_error_clears_dirent);
 	tcase_add_test(tc, test_unsupported_layout_version_reaches_recovery);
+	tcase_add_test(tc, test_inode_v1_trailing_byte_reaches_recovery);
+	tcase_add_test(tc, test_inode_v1_short_record_keeps_io_refusal);
+	tcase_add_test(tc, test_inode_new_version_reaches_recovery);
 	tcase_add_test(tc, test_layout_trailing_bytes_are_rejected);
 	tcase_add_test(tc, test_descendant_layout_error_reaches_recovery);
 	suite_add_tcase(s, tc);
