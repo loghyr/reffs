@@ -970,6 +970,41 @@ START_TEST(test_load_prototype_registration)
 }
 END_TEST
 
+START_TEST(test_load_prototype_chunk_size_bounds)
+{
+	static const char old_value[] = "chunk_size = 4096";
+	static const struct {
+		uint32_t size;
+		int expected;
+	} cases[] = {
+		{ 63, -EINVAL },
+		{ 64, 0 },
+		{ 4096, 0 },
+		{ REFFS_CONFIG_PROTOTYPE_MAX_CHUNK_SIZE + 1, -EINVAL },
+	};
+	const char *position = strstr(prototype_config_prefix, old_value);
+	char text[4096];
+
+	ck_assert_ptr_nonnull(position);
+	for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+		struct reffs_config cfg;
+		char *path;
+
+		snprintf(text, sizeof(text), "%.*schunk_size = %u%s",
+			 (int)(position - prototype_config_prefix),
+			 prototype_config_prefix, cases[i].size,
+			 position + strlen(old_value));
+		reffs_config_defaults(&cfg);
+		path = write_toml(text);
+		ck_assert_ptr_nonnull(path);
+		ck_assert_int_eq(reffs_config_load(&cfg, path),
+				 cases[i].expected);
+		unlink(path);
+		free(path);
+	}
+}
+END_TEST
+
 START_TEST(test_load_prototype_full_width_pnfs_clientid)
 {
 	static const char old_value[] = "pnfs_clientid = 23";
@@ -1663,6 +1698,7 @@ Suite *config_suite(void)
 	tcase_add_test(tc_load, test_load_data_server_none);
 	tcase_add_test(tc_load, test_load_data_server_mount_port);
 	tcase_add_test(tc_load, test_load_prototype_registration);
+	tcase_add_test(tc_load, test_load_prototype_chunk_size_bounds);
 	tcase_add_test(tc_load, test_load_prototype_full_width_pnfs_clientid);
 	tcase_add_test(tc_load, test_load_prototype_rejects_missing_identity);
 	tcase_add_test(tc_load,

@@ -539,6 +539,36 @@ START_TEST(test_request_rejects_incomplete_identity_before_encoding)
 }
 END_TEST
 
+START_TEST(test_request_rejects_unsupported_chunk_size)
+{
+	struct reffs_prototype_registration_config config;
+	uint8_t message[2048], nonce[32] = { 1 };
+	size_t len = 0;
+
+	fill_config(&config);
+	config.chunk_size = 63;
+	ck_assert_int_eq(ffv2_prototype_request_build(&config, nonce, 55, 7,
+						      message, sizeof(message),
+						      &len),
+			 -EINVAL);
+	config.chunk_size = 64;
+	ck_assert_int_eq(ffv2_prototype_request_build(&config, nonce, 55, 7,
+						      message, sizeof(message),
+						      &len),
+			 0);
+	config.chunk_size = 4096;
+	ck_assert_int_eq(ffv2_prototype_request_build(&config, nonce, 55, 7,
+						      message, sizeof(message),
+						      &len),
+			 0);
+	config.chunk_size = REFFS_CONFIG_PROTOTYPE_MAX_CHUNK_SIZE + 1;
+	ck_assert_int_eq(ffv2_prototype_request_build(&config, nonce, 55, 7,
+						      message, sizeof(message),
+						      &len),
+			 -EINVAL);
+}
+END_TEST
+
 START_TEST(test_reply_requires_complete_ordered_distinct_vector)
 {
 	struct reffs_prototype_registration_config config;
@@ -1638,6 +1668,7 @@ static Suite *prototype_suite(void)
 		test_nl_open_ignores_unmatched_sequence_with_bounded_input);
 	tcase_add_test(
 		test, test_request_rejects_incomplete_identity_before_encoding);
+	tcase_add_test(test, test_request_rejects_unsupported_chunk_size);
 	tcase_add_test(test, test_challenge_requires_nonce_and_expiry);
 	tcase_add_test(test,
 		       test_reply_requires_complete_ordered_distinct_vector);
