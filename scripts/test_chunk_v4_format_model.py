@@ -11,25 +11,26 @@ import unittest
 import chunk_v4_format_model as formats
 import chunk_v4_model as generations
 import chunk_v4_publication_model as publication
-from test_chunk_v4_publication_model import FILE, STORE, fixture
+from test_chunk_v4_publication_model import FILE, INO, STORE, SUPER, fixture
 
 
 class FormatSelectionTest(unittest.TestCase):
     def setUp(self):
         before, after, old_slot, new_slot, _receipt, _manifest = fixture()
-        self.marker = formats.InodeMarker(17, 4, STORE, FILE, "enabled")
+        self.marker = formats.InodeMarker(INO, 4, STORE, SUPER, FILE,
+                                          "enabled")
         self.preparing = replace(self.marker, phase="preparing")
-        self.root = formats.V4Root(17, STORE, FILE, old_slot, new_slot,
+        self.root = formats.V4Root(INO, STORE, SUPER, FILE, old_slot, new_slot,
                                    {(0, 1): before, (0, 2): after})
 
     def test_v1_keeps_staged_root_unselected(self):
-        selected = formats.select_cold(formats.InodeMarker(17, 1),
+        selected = formats.select_cold(formats.InodeMarker(INO, 1),
                                        self.root, v3_sidecar=True)
         self.assertEqual(selected.format, 1)
         self.assertEqual(selected.phase, "legacy")
         self.assertIsNone(selected.snapshot)
         with self.assertRaisesRegex(ValueError, "V1 marker"):
-            formats.select_cold(formats.InodeMarker(17, 1, STORE, FILE))
+            formats.select_cold(formats.InodeMarker(INO, 1, STORE, SUPER, FILE))
 
     def test_exact_v4_binding_selects_complete_snapshot(self):
         selected = formats.select_cold(self.marker, self.root)
@@ -47,6 +48,9 @@ class FormatSelectionTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "root and inode"):
             formats.select_cold(self.preparing,
                                 replace(self.root, birth_id=b"n" * 16))
+        with self.assertRaisesRegex(ValueError, "root and inode"):
+            formats.select_cold(self.preparing,
+                                replace(self.root, super_id=b"n" * 16))
 
     def test_missing_or_damaged_root_refuses(self):
         with self.assertRaisesRegex(ValueError, "root and inode"):
@@ -74,8 +78,23 @@ class FormatSelectionTest(unittest.TestCase):
             formats.select_cold(reborn,
                                 replace(self.root, birth_id=new_birth))
 
+    def test_superblock_and_inode_must_match_selected_manifest(self):
+        for changed in (replace(self.root, super_id=b"x" * 16),
+                        replace(self.root, inode_no=INO + 1)):
+            with self.subTest(changed=changed):
+                with self.assertRaisesRegex(ValueError, "root and inode"):
+                    formats.select_cold(self.marker, changed)
+        wrong_manifest = generations.Manifest(STORE, b"x" * 16, FILE,
+                                               INO, 3, 0, ())
+        wrong_slot = publication.encode_snapshot(
+            generations.encode_manifest(wrong_manifest), ())
+        root = replace(self.root, slot0=None, slot1=wrong_slot,
+                       objects={})
+        with self.assertRaisesRegex(ValueError, "snapshot and inode"):
+            formats.select_cold(self.marker, root)
+
     def test_zero_truncate_retains_birth_and_selects_empty_snapshot(self):
-        empty = generations.Manifest(STORE, FILE, 3, 0, ())
+        empty = generations.Manifest(STORE, SUPER, FILE, INO, 3, 0, ())
         slot = publication.encode_snapshot(
             generations.encode_manifest(empty), ())
         # Retain the prior selected slot and its referenced generation.
@@ -94,17 +113,19 @@ class FormatSelectionTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "overlaps legacy"):
                     formats.select_cold(self.marker, self.root,
                                         **{field: True})
-        for marker in (formats.InodeMarker(17, 5),
-                       formats.InodeMarker(17, 4, STORE, bytes(16),
+        for marker in (formats.InodeMarker(INO, 5),
+                       formats.InodeMarker(INO, 4, STORE, SUPER, bytes(16),
                                            "enabled"),
-                       formats.InodeMarker(17, 4, STORE, FILE, "unknown"),
-                       formats.InodeMarker(0, 4, STORE, FILE, "enabled")):
+                       formats.InodeMarker(INO, 4, STORE, SUPER, FILE,
+                                           "unknown"),
+                       formats.InodeMarker(0, 4, STORE, SUPER, FILE,
+                                           "enabled")):
             with self.subTest(marker=marker):
                 with self.assertRaises(ValueError):
                     formats.select_cold(marker, self.root)
 
     def test_format_transition_cuts_never_enable_v4_early(self):
-        old = formats.InodeMarker(17, 1)
+        old = formats.InodeMarker(INO, 1)
         expected = {
             "after_prepare_rename": ("legacy", "preparing"),
             "after_prepare_sync": ("preparing",),
@@ -126,7 +147,7 @@ class FormatSelectionTest(unittest.TestCase):
                                  tuple(phase == "enabled" for phase in phases))
 
     def test_transition_refuses_invalid_root_before_marker_choice(self):
-        old = formats.InodeMarker(17, 1)
+        old = formats.InodeMarker(INO, 1)
         for root in (None, replace(self.root, birth_id=b"n" * 16)):
             with self.subTest(root=root):
                 with self.assertRaises(ValueError):

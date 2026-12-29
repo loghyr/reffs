@@ -20,6 +20,7 @@ class InodeMarker:
     inode_no: int
     version: int
     store_id: bytes = b""
+    super_id: bytes = b""
     birth_id: bytes = b""
     phase: str = "legacy"
 
@@ -28,6 +29,7 @@ class InodeMarker:
 class V4Root:
     inode_no: int
     store_id: bytes
+    super_id: bytes
     birth_id: bytes
     slot0: bytes | None
     slot1: bytes | None
@@ -53,12 +55,14 @@ def select_cold(marker, root=None, *, v3_sidecar=False,
        not generations._u64(marker.inode_no) or not marker.inode_no:
         raise ValueError("invalid inode marker")
     if marker.version == 1:
-        if marker.store_id or marker.birth_id or marker.phase != "legacy":
+        if marker.store_id or marker.super_id or marker.birth_id or \
+           marker.phase != "legacy":
             raise ValueError("V1 marker carries V4 identity")
         return Selection(1, "legacy", None)
     if marker.version != 4 or \
        marker.phase not in ("preparing", "enabled") or \
        not generations._id_ok(marker.store_id) or \
+       not generations._id_ok(marker.super_id) or \
        not generations._id_ok(marker.birth_id):
         raise ValueError("unknown or incomplete inode format")
     if v3_sidecar or legacy_payload:
@@ -67,6 +71,7 @@ def select_cold(marker, root=None, *, v3_sidecar=False,
         return Selection(4, "preparing", None)
     if not isinstance(root, V4Root) or root.inode_no != marker.inode_no or \
        root.store_id != marker.store_id or \
+       root.super_id != marker.super_id or \
        root.birth_id != marker.birth_id:
         raise ValueError("V4 root and inode identity differ")
     if marker.phase == "preparing":
@@ -74,6 +79,8 @@ def select_cold(marker, root=None, *, v3_sidecar=False,
     snapshot = publication.select_snapshot(root.slot0, root.slot1,
                                            root.objects)
     if snapshot.manifest.store_id != marker.store_id or \
+       snapshot.manifest.super_id != marker.super_id or \
+       snapshot.manifest.inode_no != marker.inode_no or \
        snapshot.manifest.file_id != marker.birth_id:
         raise ValueError("V4 snapshot and inode identity differ")
     return Selection(4, "enabled", snapshot)
@@ -95,8 +102,10 @@ def transition_images(v1_marker, preparing, enabled, root, cut):
        not isinstance(enabled, InodeMarker) or \
        v1_marker.version != 1 or preparing.phase != "preparing" or \
        enabled.phase != "enabled" or \
-       (preparing.inode_no, preparing.store_id, preparing.birth_id) != \
-       (enabled.inode_no, enabled.store_id, enabled.birth_id) or \
+       (preparing.inode_no, preparing.store_id, preparing.super_id,
+        preparing.birth_id) != \
+       (enabled.inode_no, enabled.store_id, enabled.super_id,
+        enabled.birth_id) or \
        v1_marker.inode_no != enabled.inode_no:
         raise ValueError("format transition changes identity or phase")
     select_cold(preparing)
