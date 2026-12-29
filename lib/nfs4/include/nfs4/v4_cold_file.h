@@ -20,6 +20,19 @@ struct reffs_v4_cold_file_context {
 int reffs_v4_cold_file_read_slot_at(int dirfd, const char *name,
 				    const uint8_t **bytes, size_t *length);
 
+/* Compose the experimental cold readers under one caller-owned, serialized
+ * directory. The two slot names and inode name must be distinct. Only a
+ * missing slot (-ENOENT) denotes absence; all other read errors refuse the
+ * root. The caller owns *result on success. All outputs stay unchanged on
+ * refusal. This is not a production root admission interface. */
+int reffs_v4_cold_file_join_at(int dirfd, const char *inode_name,
+			       const char *slot_name0, const char *slot_name1,
+			       const uint8_t store_id[16],
+			       const uint8_t super_id[16], uint64_t inode_no,
+			       struct reffs_v4_inode_record *inode_result,
+			       struct reffs_v4_manifest **result,
+			       unsigned int *selected_slot);
+
 int reffs_v4_cold_file_fetch(void *context, uint64_t index,
 			     uint64_t generation_id, const uint8_t digest[32],
 			     const uint8_t **bytes, size_t *length);

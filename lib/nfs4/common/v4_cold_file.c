@@ -16,6 +16,7 @@
 
 #include "nfs4/v4_cold_file.h"
 #include "nfs4/v4_generation_codec.h"
+#include "reffs/v4_inode_io.h"
 
 static void object_name(const uint8_t digest[32], char name[69])
 {
@@ -126,6 +127,57 @@ int reffs_v4_cold_file_read_slot_at(int dirfd, const char *name,
 	return read_regular_at(dirfd, name,
 		REFFS_V4_MANIFEST_HEADER_LEN + REFFS_V4_MANIFEST_SEAL_LEN,
 		REFFS_V4_MANIFEST_MAX_LEN, bytes, length);
+}
+
+int reffs_v4_cold_file_join_at(int dirfd, const char *inode_name,
+			       const char *slot_name0, const char *slot_name1,
+			       const uint8_t store_id[16],
+			       const uint8_t super_id[16], uint64_t inode_no,
+			       struct reffs_v4_inode_record *inode_result,
+			       struct reffs_v4_manifest **result,
+			       unsigned int *selected_slot)
+{
+	const char *names[2] = { slot_name0, slot_name1 };
+	struct reffs_v4_cold_slot slots[2] = { 0 };
+	struct reffs_v4_cold_file_context context = { .dirfd = dirfd };
+	struct reffs_v4_inode_record inode;
+	struct reffs_v4_manifest *selected = NULL;
+	unsigned int winner;
+	int ret;
+
+	if (dirfd < 0 || !inode_name || !slot_name0 || !slot_name1 ||
+	    !strcmp(inode_name, slot_name0) ||
+	    !strcmp(inode_name, slot_name1) ||
+	    !strcmp(slot_name0, slot_name1) || !store_id || !super_id ||
+	    !inode_no || !inode_result || !result || !selected_slot)
+		return -EINVAL;
+	ret = reffs_v4_inode_read_at(dirfd, inode_name, store_id, super_id,
+				     inode_no, &inode);
+	if (ret)
+		return ret;
+	if (inode.phase != REFFS_V4_INODE_ENABLED)
+		return -EACCES;
+	for (unsigned int i = 0; i < 2; i++) {
+		ret = reffs_v4_cold_file_read_slot_at(
+			dirfd, names[i], &slots[i].bytes, &slots[i].length);
+		if (ret == -ENOENT)
+			continue;
+		if (ret)
+			goto out;
+	}
+	ret = reffs_v4_cold_inode_join_stream(
+		&inode, slots, &context, reffs_v4_cold_file_fetch,
+		reffs_v4_cold_file_release, &selected, &winner);
+	if (!ret) {
+		*inode_result = inode;
+		*result = selected;
+		*selected_slot = winner;
+	}
+out:
+	for (unsigned int i = 0; i < 2; i++)
+		reffs_v4_cold_file_release(&context, slots[i].bytes,
+					   slots[i].length);
+	return ret;
 }
 
 void reffs_v4_cold_file_release(void *context, const uint8_t *bytes,

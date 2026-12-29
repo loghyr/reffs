@@ -46,7 +46,8 @@ int reffs_v4_inode_read_at(int dirfd, const char *name,
 	if (dirfd < 0 || !basename_valid(name) || !store_id || !super_id ||
 	    !inode_no || !record)
 		return -EINVAL;
-	int fd = openat(dirfd, name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+	int fd = openat(dirfd, name,
+			O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
 	if (fd < 0)
 		return -errno;
 	struct stat before;
@@ -75,7 +76,10 @@ int reffs_v4_inode_read_at(int dirfd, const char *name,
 		goto out;
 	}
 	uint8_t extra;
-	ssize_t n = read(fd, &extra, 1);
+	ssize_t n;
+	do {
+		n = read(fd, &extra, 1);
+	} while (n < 0 && errno == EINTR);
 	if (n != 0) {
 		ret = n < 0 ? -errno : -EBADMSG;
 		goto out;
