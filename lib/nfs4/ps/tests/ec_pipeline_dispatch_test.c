@@ -350,6 +350,26 @@ int mds_compound_send_with_auth(struct mds_compound *mc,
 				length = &reply[2].nfs_resop4_u.opchunk_commit
 					.CHUNK_COMMIT4res_u.ccr_resok4
 					.ccr_status.ccr_status_len;
+			} else if (g_chunk_receipt_op == OP_CHUNK_ROLLBACK) {
+				CHUNK_ROLLBACK4args *args = &mc->mc_args
+					.argarray.argarray_val[2].nfs_argop4_u
+					.opchunk_rollback;
+
+				ck_assert_uint_eq(args->cra_offset, 7);
+				ck_assert_uint_eq(args->cra_count, 3);
+				ck_assert_uint_eq(args->cra_chunks.cra_chunks_len, 2);
+				ck_assert_uint_eq(args->cra_chunks.cra_chunks_val[0]
+					.co_cohort_id, 21);
+				ck_assert_uint_eq(args->cra_chunks.cra_chunks_val[0]
+					.co_client_id, 17);
+				ck_assert_uint_eq(args->cra_chunks.cra_chunks_val[0]
+					.co_id, 100);
+				ck_assert_uint_eq(args->cra_chunks.cra_chunks_val[1]
+					.co_id, 102);
+				count = args->cra_chunks.cra_chunks_len;
+				length = &reply[2].nfs_resop4_u.opchunk_rollback
+					.CHUNK_ROLLBACK4res_u.crr_resok4
+					.crr_chunk_status.crr_chunk_status_len;
 			} else {
 				count = 0;
 				length = NULL;
@@ -368,10 +388,15 @@ int mds_compound_send_with_auth(struct mds_compound *mc,
 					reply[2].nfs_resop4_u.opchunk_finalize
 						.CHUNK_FINALIZE4res_u.cfr_resok4
 						.cfr_status.cfr_status_val = statuses;
-				else
+				else if (g_chunk_receipt_op == OP_CHUNK_COMMIT)
 					reply[2].nfs_resop4_u.opchunk_commit
 						.CHUNK_COMMIT4res_u.ccr_resok4
 						.ccr_status.ccr_status_val = statuses;
+				else
+					reply[2].nfs_resop4_u.opchunk_rollback
+						.CHUNK_ROLLBACK4res_u.crr_resok4
+						.crr_chunk_status
+						.crr_chunk_status_val = statuses;
 				if (g_chunk_receipt_op == OP_CHUNK_COMMIT)
 					memset(reply[2].nfs_resop4_u.opchunk_commit
 						.CHUNK_COMMIT4res_u.ccr_resok4
@@ -405,6 +430,10 @@ int mds_compound_send_with_auth(struct mds_compound *mc,
 				break;
 			case OP_CHUNK_COMMIT:
 				reply[2].nfs_resop4_u.opchunk_commit.ccr_status =
+					NFS4ERR_IO;
+				break;
+			case OP_CHUNK_ROLLBACK:
+				reply[2].nfs_resop4_u.opchunk_rollback.crr_status =
 					NFS4ERR_IO;
 				break;
 			default:
@@ -2260,6 +2289,59 @@ START_TEST(test_chunk_lifecycle_requires_every_result_slot)
 }
 END_TEST
 
+START_TEST(test_chunk_rollback_accepted_subset_receipt)
+{
+	uint8_t fh = 0xaa;
+	stateid4 token = { 0 };
+	uint32_t accepted[] = { 0, 2 };
+	uint32_t duplicate[] = { 0, 0 };
+	uint32_t reversed[] = { 2, 0 };
+	uint32_t outside[] = { 0, 3 };
+	const enum chunk_receipt_case cases[] = {
+		CHUNK_RECEIPT_GOOD,
+		CHUNK_RECEIPT_LIFECYCLE_SHORT,
+		CHUNK_RECEIPT_LIFECYCLE_BLOCK_ERROR,
+		CHUNK_RECEIPT_LIFECYCLE_NULL_STATUS,
+		CHUNK_RECEIPT_TOP_ERROR,
+		CHUNK_RECEIPT_FINAL_ERROR,
+		CHUNK_RECEIPT_RPC_ERROR,
+	};
+
+	token.other[0] = 0x56;
+	g_chunk_receipt_op = OP_CHUNK_ROLLBACK;
+	for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+		g_chunk_receipt_case = cases[i];
+		ck_assert_int_eq(ds_chunk_rollback_accepted(g_ds_sess[0], &fh,
+				1, 7, 3, 21, 17, 100, accepted, 2,
+				&token, NULL), i == 0 ? 0 : -EIO);
+		ck_assert_uint_eq(g_rpc_send_calls, i + 1);
+	}
+	uint32_t prior_calls = g_rpc_send_calls;
+
+	ck_assert_int_eq(ds_chunk_rollback_accepted(g_ds_sess[0], &fh,
+			1, 7, 3, 21, 17, 100, NULL, 0, &token, NULL), 0);
+	ck_assert_int_eq(ds_chunk_rollback_accepted(g_ds_sess[0], &fh,
+			1, 7, 3, 21, 17, 100, duplicate, 2,
+			&token, NULL), -EINVAL);
+	ck_assert_int_eq(ds_chunk_rollback_accepted(g_ds_sess[0], &fh,
+			1, 7, 3, 21, 17, 100, reversed, 2,
+			&token, NULL), -EINVAL);
+	ck_assert_int_eq(ds_chunk_rollback_accepted(g_ds_sess[0], &fh,
+			1, 7, 3, 21, 17, 100, outside, 2,
+			&token, NULL), -EINVAL);
+	ck_assert_int_eq(ds_chunk_rollback_accepted(g_ds_sess[0], &fh,
+			1, 7, CHUNK_MAX_CHUNKS_PER_OP + 1, 21, 17, 100,
+			accepted, 2, &token, NULL), -E2BIG);
+	ck_assert_int_eq(ds_chunk_rollback_accepted(g_ds_sess[0], &fh,
+			1, 7, 3, 21, 17, UINT32_MAX, accepted, 2,
+			&token, NULL), -EOVERFLOW);
+	ck_assert_int_eq(ds_chunk_rollback_accepted(g_ds_sess[0], &fh,
+			1, UINT64_MAX, 3, 21, 17, 100, accepted, 2,
+			&token, NULL), -EOVERFLOW);
+	ck_assert_uint_eq(g_rpc_send_calls, prior_calls);
+}
+END_TEST
+
 START_TEST(test_chunk_carriers_forward_selected_rpc_credentials)
 {
 	static const nfs_opnum4 ops[] = {
@@ -3399,6 +3481,7 @@ static Suite *ec_pipeline_dispatch_suite(void)
 	tcase_add_test(tc, test_rpc_read_full_hole_short_projection);
 	tcase_add_test(tc, test_chunk_receipt_exact_three_op_shape);
 	tcase_add_test(tc, test_chunk_lifecycle_requires_every_result_slot);
+	tcase_add_test(tc, test_chunk_rollback_accepted_subset_receipt);
 	tcase_add_test(tc, test_chunk_carriers_forward_selected_rpc_credentials);
 	tcase_add_test(tc, test_chunk_lifecycle_refuses_missing_data_stateid);
 	tcase_add_test(tc, test_projection_final_chunk_requires_exact_bytes);

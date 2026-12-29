@@ -1235,3 +1235,108 @@ out:
 	mds_compound_fini(&mc);
 	return ret;
 }
+
+/* ------------------------------------------------------------------ */
+/* CHUNK_ROLLBACK for an explicitly accepted subset                   */
+/* ------------------------------------------------------------------ */
+
+int ds_chunk_rollback_accepted(struct mds_session *ds, const uint8_t *fh,
+			       uint32_t fh_len, uint64_t block_offset,
+			       uint32_t requested_count, uint64_t cohort_id,
+			       uint32_t layout_client_id, uint32_t first_owner_id,
+			       const uint32_t *accepted_indices,
+			       uint32_t accepted_count, const stateid4 *stateid,
+			       const struct authunix_parms *creds)
+{
+	struct mds_compound mc;
+	nfs_argop4 *slot;
+	int ret;
+
+	if (!ds || !fh || !fh_len || fh_len > NFS4_FHSIZE || !stateid ||
+	    !chunk_layout_client_id_valid(layout_client_id) ||
+	    accepted_count > requested_count ||
+	    (accepted_count && !accepted_indices))
+		return -EINVAL;
+	ret = chunk_lifecycle_request_plan(block_offset, requested_count,
+					   first_owner_id);
+	if (ret)
+		return ret;
+	for (uint32_t i = 0; i < accepted_count; i++) {
+		if (accepted_indices[i] >= requested_count ||
+		    (i && accepted_indices[i] <= accepted_indices[i - 1]))
+			return -EINVAL;
+	}
+	if (!accepted_count)
+		return 0;
+
+	ret = mds_compound_init(&mc, 3, "chunk_rollback");
+	if (ret)
+		return ret;
+	ret = mds_compound_add_sequence(&mc, ds);
+	if (ret)
+		goto out;
+	slot = mds_compound_add_op(&mc, OP_PUTFH);
+	if (!slot) {
+		ret = -ENOSPC;
+		goto out;
+	}
+	slot->nfs_argop4_u.opputfh.object.nfs_fh4_len = fh_len;
+	slot->nfs_argop4_u.opputfh.object.nfs_fh4_val = (char *)fh;
+	slot = mds_compound_add_op(&mc, OP_CHUNK_ROLLBACK);
+	if (!slot) {
+		ret = -ENOSPC;
+		goto out;
+	}
+	CHUNK_ROLLBACK4args *cra = &slot->nfs_argop4_u.opchunk_rollback;
+
+	cra->cra_stateid = *stateid;
+	cra->cra_offset = block_offset;
+	cra->cra_count = requested_count;
+	cra->cra_chunks.cra_chunks_len = accepted_count;
+	cra->cra_chunks.cra_chunks_val =
+		calloc(accepted_count, sizeof(chunk_owner4));
+	if (!cra->cra_chunks.cra_chunks_val) {
+		ret = -ENOMEM;
+		goto out;
+	}
+	for (uint32_t i = 0; i < accepted_count; i++) {
+		chunk_owner4 *owner = &cra->cra_chunks.cra_chunks_val[i];
+
+		owner->co_cohort_id = cohort_id;
+		owner->co_client_id = layout_client_id;
+		owner->co_id = first_owner_id + accepted_indices[i];
+	}
+	ret = mds_compound_send_with_auth(&mc, ds, creds);
+	if (ret)
+		goto out;
+	nfs_resop4 *res_slot = chunk_compound_result(&mc, OP_CHUNK_ROLLBACK);
+
+	if (!res_slot ||
+	    res_slot->nfs_resop4_u.opchunk_rollback.crr_status != NFS4_OK) {
+		ret = -EIO;
+	} else {
+		CHUNK_ROLLBACK4resok *ok = &res_slot->nfs_resop4_u
+			.opchunk_rollback.CHUNK_ROLLBACK4res_u.crr_resok4;
+
+		if (!chunk_lifecycle_statuses_ok(
+			    ok->crr_chunk_status.crr_chunk_status_val,
+			    ok->crr_chunk_status.crr_chunk_status_len,
+			    accepted_count))
+			ret = -EIO;
+	}
+out:
+	if (mc.mc_args.argarray.argarray_len > 2) {
+		nfs_argop4 *op = &mc.mc_args.argarray.argarray_val[2];
+
+		free(op->nfs_argop4_u.opchunk_rollback.cra_chunks
+			     .cra_chunks_val);
+		op->nfs_argop4_u.opchunk_rollback.cra_chunks.cra_chunks_val = NULL;
+	}
+	if (mc.mc_args.argarray.argarray_len > 1) {
+		nfs_argop4 *pfh = &mc.mc_args.argarray.argarray_val[1];
+
+		pfh->nfs_argop4_u.opputfh.object.nfs_fh4_val = NULL;
+	}
+	mds_compound_fini(&mc);
+	return ret;
+}
