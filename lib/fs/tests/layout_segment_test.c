@@ -230,6 +230,60 @@ START_TEST(test_persist_load)
 }
 END_TEST
 
+START_TEST(test_persist_load_maximum_valid_files_and_handles)
+{
+	struct inode *inode = inode_alloc(g_posix_sb, 502);
+	struct layout_segments *lss = layout_segments_alloc();
+	struct layout_data_file *files =
+		calloc(LAYOUT_SEG_MAX_FILES, sizeof(*files));
+
+	ck_assert_ptr_nonnull(inode);
+	ck_assert_ptr_nonnull(lss);
+	ck_assert_ptr_nonnull(files);
+	for (uint32_t i = 0; i < LAYOUT_SEG_MAX_FILES; i++) {
+		files[i] = make_data_file(100 + i, (uint8_t)i, 4096);
+		files[i].ldf_fh_len = LAYOUT_SEG_MAX_FH;
+		memset(files[i].ldf_fh, (uint8_t)i, LAYOUT_SEG_MAX_FH);
+	}
+	struct layout_segment seg = {
+		.ls_offset = 0,
+		.ls_length = 0,
+		.ls_stripe_unit = 4096,
+		.ls_k = LAYOUT_SEG_MAX_FILES,
+		.ls_m = 0,
+		.ls_nfiles = LAYOUT_SEG_MAX_FILES,
+		.ls_layout_type = LAYOUT4_FLEX_FILES_V2,
+		.ls_files = files,
+	};
+
+	ck_assert_int_eq(layout_segments_add(lss, &seg), 0);
+	inode->i_layout_segments = lss;
+	inode_sync_to_disk(inode);
+	layout_segments_free(inode->i_layout_segments);
+	inode->i_layout_segments = NULL;
+
+	ck_assert_int_eq(g_posix_sb->sb_ops->inode_alloc(inode), 0);
+	ck_assert_ptr_nonnull(inode->i_layout_segments);
+	ck_assert_uint_eq(inode->i_layout_segments->lss_count, 1);
+	const struct layout_segment *loaded =
+		&inode->i_layout_segments->lss_segs[0];
+
+	ck_assert_uint_eq(loaded->ls_nfiles, LAYOUT_SEG_MAX_FILES);
+	ck_assert_ptr_nonnull(loaded->ls_files);
+	for (uint32_t i = 0; i < LAYOUT_SEG_MAX_FILES; i++) {
+		uint8_t expected[LAYOUT_SEG_MAX_FH];
+
+		memset(expected, (uint8_t)i, sizeof(expected));
+		ck_assert_uint_eq(loaded->ls_files[i].ldf_dstore_id, 100 + i);
+		ck_assert_uint_eq(loaded->ls_files[i].ldf_fh_len,
+				  LAYOUT_SEG_MAX_FH);
+		ck_assert_int_eq(memcmp(loaded->ls_files[i].ldf_fh,
+					expected, sizeof(expected)), 0);
+	}
+	inode_active_put(inode);
+}
+END_TEST
+
 START_TEST(test_multiple_segments)
 {
 	struct inode *inode = inode_alloc(g_posix_sb, 501);
@@ -649,6 +703,8 @@ Suite *layout_segment_suite(void)
 
 	tcase_add_checked_fixture(tc_posix, setup_posix, teardown_posix);
 	tcase_add_test(tc_posix, test_persist_load);
+	tcase_add_test(tc_posix,
+		       test_persist_load_maximum_valid_files_and_handles);
 	tcase_add_test(tc_posix, test_multiple_segments);
 	tcase_add_test(tc_posix, test_lss_gen_persists_across_inode_sync);
 	tcase_add_test(tc_posix, test_persist_checksum_algorithm);
