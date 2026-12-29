@@ -55,6 +55,10 @@ int default_coding_resolve_segment(const struct reffs_coding_spec *coding,
 				   uint16_t *out_m,
 				   uint32_t *out_encoding_type);
 
+bool ffv2_new_layout_stripe_unit_valid(
+	uint32_t layout_type, uint32_t configured_unit,
+	const struct reffs_coding_spec *coding);
+
 nfsstat4 layoutget_build_v2(struct layout_segment *seg,
 			    uint32_t ffv2m_coding_type, uint32_t writer_id,
 			    const stateid4 *layout_stateid, char **out_body,
@@ -521,6 +525,49 @@ START_TEST(test_chunked_unit_range_refusal)
 }
 END_TEST
 
+START_TEST(test_new_layout_unit_preflight)
+{
+	struct reffs_coding_spec unset = { 0 };
+	struct reffs_coding_spec replicated = {
+		.cs_encoding_type = REFFS_ENCODING_REPLICATED,
+		.cs_k = 2,
+	};
+	struct reffs_coding_spec passthrough = {
+		.cs_encoding_type = REFFS_ENCODING_PASSTHROUGH,
+		.cs_k = 1,
+	};
+	struct reffs_coding_spec rs = {
+		.cs_encoding_type = REFFS_ENCODING_RS_VANDERMONDE,
+		.cs_k = 2,
+		.cs_m = 1,
+	};
+
+	ck_assert(ffv2_new_layout_stripe_unit_valid(
+		LAYOUT4_FLEX_FILES_V2, 0, &replicated));
+	ck_assert(ffv2_new_layout_stripe_unit_valid(
+		LAYOUT4_FLEX_FILES_V2, 64, &replicated));
+	ck_assert(ffv2_new_layout_stripe_unit_valid(
+		LAYOUT4_FLEX_FILES_V2, CHUNK_MAX_PAYLOAD_BYTES,
+		&replicated));
+	ck_assert(!ffv2_new_layout_stripe_unit_valid(
+		LAYOUT4_FLEX_FILES_V2, 63, &replicated));
+	ck_assert(!ffv2_new_layout_stripe_unit_valid(
+		LAYOUT4_FLEX_FILES_V2, CHUNK_MAX_PAYLOAD_BYTES + 1,
+		&replicated));
+	ck_assert(!ffv2_new_layout_stripe_unit_valid(
+		LAYOUT4_FLEX_FILES_V2, CHUNK_MAX_PAYLOAD_BYTES + 1,
+		&rs));
+	ck_assert(ffv2_new_layout_stripe_unit_valid(
+		LAYOUT4_FLEX_FILES_V2, CHUNK_MAX_PAYLOAD_BYTES + 1,
+		&passthrough));
+	ck_assert(ffv2_new_layout_stripe_unit_valid(
+		LAYOUT4_FLEX_FILES_V2, CHUNK_MAX_PAYLOAD_BYTES + 1,
+		&unset));
+	ck_assert(ffv2_new_layout_stripe_unit_valid(
+		LAYOUT4_FLEX_FILES, 63, &replicated));
+}
+END_TEST
+
 /* ------------------------------------------------------------------ */
 
 static Suite *default_coding_dispatch_suite(void)
@@ -554,6 +601,7 @@ static Suite *default_coding_dispatch_suite(void)
 	tcase_add_test(tc_seg, test_chunked_zero_unit_legacy_fallback);
 	tcase_add_test(tc_seg, test_chunked_max_unit_wire_shape);
 	tcase_add_test(tc_seg, test_chunked_unit_range_refusal);
+	tcase_add_test(tc_seg, test_new_layout_unit_preflight);
 	suite_add_tcase(s, tc_seg);
 
 	return s;

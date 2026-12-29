@@ -1905,6 +1905,21 @@ int default_coding_resolve_segment(const struct reffs_coding_spec *coding,
 	return 0;
 }
 
+bool ffv2_new_layout_stripe_unit_valid(
+	uint32_t layout_type, uint32_t configured_unit,
+	const struct reffs_coding_spec *coding)
+{
+	uint32_t unit = configured_unit ? configured_unit : 4096;
+
+	if (layout_type != LAYOUT4_FLEX_FILES_V2)
+		return true;
+	if (unit < 64)
+		return false;
+	return reffs_coding_spec_is_unset(coding) ||
+		coding->cs_encoding_type == REFFS_ENCODING_PASSTHROUGH ||
+		unit <= CHUNK_MAX_PAYLOAD_BYTES;
+}
+
 nfsstat4 layoutget_build_v2(struct layout_segment *seg,
 			    uint32_t ffv2m_coding_type, uint32_t writer_id,
 			    const stateid4 *layout_stateid, char **out_body,
@@ -2620,6 +2635,15 @@ uint32_t nfs4_op_layoutget(struct compound *compound)
 		struct dstore *dstores[LAYOUT_SEG_MAX_FILES];
 		uint32_t nds;
 		struct super_block *isb = compound->c_inode->i_sb;
+
+		/* Refuse unsupported new geometry before consuming runway FHs. */
+		if (!ffv2_new_layout_stripe_unit_valid(
+			    layout_type, isb->sb_stripe_unit,
+			    &isb->sb_default_coding)) {
+			pthread_mutex_unlock(&compound->c_inode->i_attr_mutex);
+			*status = NFS4ERR_LAYOUTUNAVAILABLE;
+			return 0;
+		}
 
 		/*
 		 * Per-export dstore binding: use the export's
