@@ -17,3 +17,9 @@ Read-only source audit for Bead `ds-3teyt`. This compares Chunks draft
 
 The Chunks draft's relevant text is at `draft-haynes-nfsv4-flexfiles-v2-chunks.md:4435-4510,5960-5985,6091-6099,7101-7130`.
 No source or draft was modified by this audit. Neither Reffs V4 admission nor Linux wire LOCK/UNLOCK or live runtime is qualified by it.
+
+The next bounded implementation boundary is Reffs' per-block WRITE failure
+shape: establish whether a batch can report individual failures without
+leaving an operation-wide failure after earlier mutation, then add focused
+offline controls for full array cardinality, `cwr_count`, and the published
+store state. Do not infer that the current all-success path covers those cases.
