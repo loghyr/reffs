@@ -34,6 +34,16 @@ int reffs_v4_cold_file_join_at(int dirfd, const char *inode_name,
 			       struct reffs_v4_manifest **result,
 			       unsigned int *selected_slot);
 
+/* Read-only validation of a PREPARING inode and all present root slots.
+ * This is not an admission decision or an ENABLED publication. The caller
+ * owns and serializes the directory; outputs stay unchanged on refusal. */
+int reffs_v4_cold_file_validate_preparing_at(
+	int dirfd, const char *inode_name, const char *slot_name0,
+	const char *slot_name1, const uint8_t store_id[16],
+	const uint8_t super_id[16], uint64_t inode_no,
+	struct reffs_v4_inode_record *inode_result,
+	struct reffs_v4_manifest **result, unsigned int *selected_slot);
+
 int reffs_v4_cold_file_fetch(void *context, uint64_t index,
 			     uint64_t generation_id, const uint8_t digest[32],
 			     const uint8_t **bytes, size_t *length);

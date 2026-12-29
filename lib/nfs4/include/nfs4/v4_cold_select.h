@@ -71,4 +71,13 @@ int reffs_v4_cold_inode_join_stream(
 		reffs_v4_cold_fetch_fn fetch, reffs_v4_cold_release_fn release,
 		struct reffs_v4_manifest **result, unsigned int *selected_slot);
 
+/* Validation-only counterpart for a PREPARING inode. It checks the same
+ * complete root and exact identities, but never admits I/O or changes the
+ * inode phase. On refusal, outputs remain unchanged. Offline only. */
+int reffs_v4_cold_preparing_validate_stream(
+		const struct reffs_v4_inode_record *inode,
+		const struct reffs_v4_cold_slot slots[2], void *context,
+		reffs_v4_cold_fetch_fn fetch, reffs_v4_cold_release_fn release,
+		struct reffs_v4_manifest **result, unsigned int *selected_slot);
+
 #endif

@@ -238,11 +238,12 @@ int reffs_v4_cold_inode_join(const struct reffs_v4_inode_record *inode,
 	return 0;
 }
 
-int reffs_v4_cold_inode_join_stream(
+static int cold_inode_join_stream_phase(
 		const struct reffs_v4_inode_record *inode,
 		const struct reffs_v4_cold_slot slots[2], void *context,
 		reffs_v4_cold_fetch_fn fetch, reffs_v4_cold_release_fn release,
-		struct reffs_v4_manifest **result, unsigned int *selected_slot)
+		struct reffs_v4_manifest **result, unsigned int *selected_slot,
+		uint16_t phase)
 {
 	struct reffs_v4_manifest *selected = NULL;
 	unsigned int slot;
@@ -250,7 +251,7 @@ int reffs_v4_cold_inode_join_stream(
 
 	if (!inode || !result || !selected_slot)
 		return -EINVAL;
-	if (inode->phase != REFFS_V4_INODE_ENABLED)
+	if (inode->phase != phase)
 		return -EACCES;
 	ret = reffs_v4_cold_select_stream(slots, context, fetch, release,
 					  &selected, &slot);
@@ -264,4 +265,26 @@ int reffs_v4_cold_inode_join_stream(
 	*result = selected;
 	*selected_slot = slot;
 	return 0;
+}
+
+int reffs_v4_cold_inode_join_stream(
+		const struct reffs_v4_inode_record *inode,
+		const struct reffs_v4_cold_slot slots[2], void *context,
+		reffs_v4_cold_fetch_fn fetch, reffs_v4_cold_release_fn release,
+		struct reffs_v4_manifest **result, unsigned int *selected_slot)
+{
+	return cold_inode_join_stream_phase(inode, slots, context, fetch,
+					    release, result, selected_slot,
+					    REFFS_V4_INODE_ENABLED);
+}
+
+int reffs_v4_cold_preparing_validate_stream(
+		const struct reffs_v4_inode_record *inode,
+		const struct reffs_v4_cold_slot slots[2], void *context,
+		reffs_v4_cold_fetch_fn fetch, reffs_v4_cold_release_fn release,
+		struct reffs_v4_manifest **result, unsigned int *selected_slot)
+{
+	return cold_inode_join_stream_phase(inode, slots, context, fetch,
+					    release, result, selected_slot,
+					    REFFS_V4_INODE_PREPARING);
 }
