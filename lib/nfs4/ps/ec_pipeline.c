@@ -1842,8 +1842,11 @@ int ec_write_encoding_with_file(struct mds_session *ms, struct mds_file *mf,
 	for (size_t s = 0; s < nstripes; s++) {
 		int outer_retry = 0;
 		int delay_retry = 0;
+		/* A retry cannot replay a cohort after another shard accepted it. */
+		unsigned int successful_shards;
 
 retry_stripe:
+		successful_shards = 0;
 		/*
 		 * Point data shards into the padded buffer.  Striping
 		 * encodings (RS / Mojette / STRIPE) give each shard a
@@ -1900,8 +1903,10 @@ retry_stripe:
 				break;
 			}
 			ec_log("ec_write: data[%d] ok\n", i);
+			successful_shards++;
 		}
-		if (ret == -ESTALE && outer_retry < EC_OUTER_RETRY_MAX) {
+		if (ret == -ESTALE && !successful_shards &&
+		    outer_retry < EC_OUTER_RETRY_MAX) {
 			outer_retry++;
 			ec_log("ec_write: stripe %zu data STALE, "
 			       "outer retry %d/%d (re-LAYOUTGET)\n",
@@ -1916,7 +1921,8 @@ retry_stripe:
 			ret = -ESTALE;
 			break;
 		}
-		if (ret == -EAGAIN && delay_retry < EC_DELAY_RETRY_MAX) {
+		if (ret == -EAGAIN && !successful_shards &&
+		    delay_retry < EC_DELAY_RETRY_MAX) {
 			/*
 			 * MDS chunk-collision gate signalled NFS4ERR_DELAY
 			 * on a concurrent-writer race.  Back off with
@@ -1941,6 +1947,9 @@ retry_stripe:
 #endif
 			goto retry_stripe;
 		}
+		if (successful_shards &&
+		    (ret == -ESTALE || ret == -EAGAIN))
+			ret = -EIO;
 		if (ret)
 			break;
 
@@ -1975,8 +1984,10 @@ retry_stripe:
 				break;
 			}
 			ec_log("ec_write: parity[%d] ok\n", i);
+			successful_shards++;
 		}
-		if (ret == -ESTALE && outer_retry < EC_OUTER_RETRY_MAX) {
+		if (ret == -ESTALE && !successful_shards &&
+		    outer_retry < EC_OUTER_RETRY_MAX) {
 			outer_retry++;
 			ec_log("ec_write: stripe %zu parity STALE, "
 			       "outer retry %d/%d (re-LAYOUTGET)\n",
@@ -1991,7 +2002,8 @@ retry_stripe:
 			ret = -ESTALE;
 			break;
 		}
-		if (ret == -EAGAIN && delay_retry < EC_DELAY_RETRY_MAX) {
+		if (ret == -EAGAIN && !successful_shards &&
+		    delay_retry < EC_DELAY_RETRY_MAX) {
 			long base_ms = 50L << delay_retry;
 			if (base_ms > 500)
 				base_ms = 500;
@@ -2009,6 +2021,9 @@ retry_stripe:
 #endif
 			goto retry_stripe;
 		}
+		if (successful_shards &&
+		    (ret == -ESTALE || ret == -EAGAIN))
+			ret = -EIO;
 		if (ret)
 			break;
 	}
@@ -2128,6 +2143,8 @@ int ec_write_stripe_with_file(struct mds_session *ms, struct mds_file *mf,
 	uint64_t base_block = 0;
 	size_t ds_stride;
 	int outer_retry = 0;
+	/* The caller cannot re-LAYOUTGET over an accepted shard. */
+	unsigned int successful_shards;
 	int ret;
 
 	if (shared_ctx)
@@ -2265,6 +2282,7 @@ int ec_write_stripe_with_file(struct mds_session *ms, struct mds_file *mf,
 	}
 
 retry_stripe:
+	successful_shards = 0;
 	/* Point data shards into stripe_bytes (the encode call only
 	 * reads from data_shards; the nonsys copy below provides a
 	 * separate mutable buffer for encodings that overwrite their input).
@@ -2324,8 +2342,10 @@ retry_stripe:
 			ec_report_ds_error(&ctx, i, OP_WRITE);
 			break;
 		}
+		successful_shards++;
 	}
-	if (ret == -ESTALE && outer_retry < EC_OUTER_RETRY_MAX) {
+	if (ret == -ESTALE && !successful_shards &&
+	    outer_retry < EC_OUTER_RETRY_MAX) {
 		outer_retry++;
 		ec_log("ec_write_stripe: stripe %llu data STALE, "
 		       "outer retry %d/%d (re-LAYOUTGET)\n",
@@ -2338,6 +2358,8 @@ retry_stripe:
 		ret = -ESTALE;
 		goto out_shards;
 	}
+	if (successful_shards && (ret == -ESTALE || ret == -EAGAIN))
+		ret = -EIO;
 	if (ret)
 		goto out_shards;
 
@@ -2374,8 +2396,10 @@ retry_stripe:
 			ec_report_ds_error(&ctx, k + i, OP_WRITE);
 			break;
 		}
+		successful_shards++;
 	}
-	if (ret == -ESTALE && outer_retry < EC_OUTER_RETRY_MAX) {
+	if (ret == -ESTALE && !successful_shards &&
+	    outer_retry < EC_OUTER_RETRY_MAX) {
 		outer_retry++;
 		ec_log("ec_write_stripe: stripe %llu parity STALE, "
 		       "outer retry %d/%d (re-LAYOUTGET)\n",
@@ -2388,6 +2412,8 @@ retry_stripe:
 		ret = -ESTALE;
 		goto out_shards;
 	}
+	if (successful_shards && (ret == -ESTALE || ret == -EAGAIN))
+		ret = -EIO;
 	if (ret)
 		goto out_shards;
 

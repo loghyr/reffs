@@ -72,6 +72,11 @@
 /* ------------------------------------------------------------------ */
 
 static int g_rpc_send_calls;
+static uint32_t g_stripe_write_calls;
+static uint32_t g_stripe_layoutget_calls;
+static bool g_stripe_stale_first;
+static bool g_stripe_stale_after_first;
+static bool g_stripe_delay_after_first;
 static bool g_rpc_auth_present;
 static bool g_rpc_auth_ffv2;
 static uid_t g_rpc_auth_uid;
@@ -241,6 +246,20 @@ int mds_compound_send_with_auth(struct mds_compound *mc,
 				const struct authunix_parms *creds)
 {
 	g_rpc_send_calls++;
+	for (uint32_t i = 0; i < mc->mc_args.argarray.argarray_len; i++)
+		if (mc->mc_args.argarray.argarray_val[i].argop == OP_LAYOUTGET)
+			g_stripe_layoutget_calls++;
+	if (mc->mc_args.argarray.argarray_len == 3 &&
+	    mc->mc_args.argarray.argarray_val[2].argop == OP_CHUNK_WRITE &&
+	    (g_stripe_stale_first || g_stripe_stale_after_first ||
+	     g_stripe_delay_after_first)) {
+		g_stripe_write_calls++;
+		if (g_stripe_stale_first || g_stripe_write_calls > 1) {
+			mc->mc_res.status = g_stripe_delay_after_first ?
+				NFS4ERR_DELAY : NFS4ERR_BAD_STATEID;
+			return -EREMOTEIO;
+		}
+	}
 	g_rpc_auth_present = creds != NULL;
 	if (creds) {
 		g_rpc_auth_ffv2 = creds->aup_machname &&
@@ -1149,6 +1168,11 @@ static void dispatch_setup(void)
 	g_mirrors[1].em_tight_coupled = false;
 
 	g_rpc_send_calls = 0;
+	g_stripe_write_calls = 0;
+	g_stripe_layoutget_calls = 0;
+	g_stripe_stale_first = false;
+	g_stripe_stale_after_first = false;
+	g_stripe_delay_after_first = false;
 	g_rpc_auth_present = false;
 	g_rpc_auth_ffv2 = false;
 	g_rpc_auth_uid = 0;
@@ -2342,6 +2366,53 @@ START_TEST(test_chunk_rollback_accepted_subset_receipt)
 }
 END_TEST
 
+START_TEST(test_stripe_refuses_refresh_after_prior_shard_write)
+{
+	struct ec_context ctx = build_ctx(false, false);
+	struct mds_file mf = { 0 };
+	uint8_t fh = 0xa9;
+	uint8_t stripe[32] = { 0 };
+
+	mf.mf_fh.nfs_fh4_val = (char *)&fh;
+	mf.mf_fh.nfs_fh4_len = 1;
+	ctx.ctx_file = mf;
+	ctx.ctx_ms = g_ds_sess[0];
+	ctx.ctx_k = 2;
+	ctx.ctx_layout.el_chunk_size = 16;
+	ctx.ctx_encoding = ec_stripe_create(2);
+	ck_assert_ptr_nonnull(ctx.ctx_encoding);
+	g_write_reply_case = WRITE_REPLY_FULL;
+	g_stripe_stale_after_first = true;
+	ck_assert_int_eq(ec_write_stripe_with_file(g_ds_sess[0], &mf, 0,
+			stripe, sizeof(stripe), 2, 0, EC_ENCODING_STRIPE,
+			LAYOUT4_FLEX_FILES_V2, 16, NULL, NULL, NULL, NULL,
+			&ctx), -EIO);
+	ck_assert_uint_eq(g_stripe_write_calls, 4);
+	ck_assert_uint_eq(g_stripe_layoutget_calls, 0);
+	g_stripe_stale_after_first = false;
+	g_stripe_delay_after_first = true;
+	g_stripe_write_calls = 0;
+	ck_assert_int_eq(ec_write_stripe_with_file(g_ds_sess[0], &mf, 0,
+			stripe, sizeof(stripe), 2, 0, EC_ENCODING_STRIPE,
+			LAYOUT4_FLEX_FILES_V2, 16, NULL, NULL, NULL, NULL,
+			&ctx), -EIO);
+	ck_assert_uint_eq(g_stripe_write_calls, 2);
+	ck_assert_uint_eq(g_stripe_layoutget_calls, 0);
+
+	g_stripe_delay_after_first = false;
+	g_stripe_stale_first = true;
+	g_stripe_write_calls = 0;
+	g_stripe_layoutget_calls = 0;
+	ck_assert_int_eq(ec_write_stripe_with_file(g_ds_sess[0], &mf, 0,
+			stripe, sizeof(stripe), 2, 0, EC_ENCODING_STRIPE,
+			LAYOUT4_FLEX_FILES_V2, 16, NULL, NULL, NULL, NULL,
+			&ctx), -ESTALE);
+	ck_assert_uint_eq(g_stripe_write_calls, 3);
+	ck_assert_uint_eq(g_stripe_layoutget_calls, 1);
+	ec_encoding_destroy(ctx.ctx_encoding);
+}
+END_TEST
+
 START_TEST(test_chunk_carriers_forward_selected_rpc_credentials)
 {
 	static const nfs_opnum4 ops[] = {
@@ -3482,6 +3553,7 @@ static Suite *ec_pipeline_dispatch_suite(void)
 	tcase_add_test(tc, test_chunk_receipt_exact_three_op_shape);
 	tcase_add_test(tc, test_chunk_lifecycle_requires_every_result_slot);
 	tcase_add_test(tc, test_chunk_rollback_accepted_subset_receipt);
+	tcase_add_test(tc, test_stripe_refuses_refresh_after_prior_shard_write);
 	tcase_add_test(tc, test_chunk_carriers_forward_selected_rpc_credentials);
 	tcase_add_test(tc, test_chunk_lifecycle_refuses_missing_data_stateid);
 	tcase_add_test(tc, test_projection_final_chunk_requires_exact_bytes);
