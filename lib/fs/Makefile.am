@@ -31,6 +31,7 @@ libreffs_fs_la_SOURCES = \
 	sb_registry.c \
 	stateid.c \
 	super_block.c \
+	v4_inode_codec.c \
 	vfs.c
 
 # fuse.c wraps libfuse callbacks for a userspace mount utility and
