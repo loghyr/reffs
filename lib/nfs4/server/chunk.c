@@ -470,7 +470,8 @@ static nfsstat4 chunk_check_trusted_stateid(const struct compound *compound,
 		trust_stateid_count_validation(TRUST_VALIDATE_PENDING);
 		return NFS4ERR_DELAY;
 	}
-	if (exp != 0 && now > exp) {
+	/* The conservative deadline stops admission at equality as well. */
+	if (exp != 0 && now >= exp) {
 		trust_entry_put(te);
 		trust_stateid_count_validation(TRUST_VALIDATE_EXPIRED);
 		return NFS4ERR_BAD_STATEID;
