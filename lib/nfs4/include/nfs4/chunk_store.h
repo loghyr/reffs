@@ -304,8 +304,9 @@ int chunk_store_transition(struct chunk_store *cs, uint64_t offset,
  *                          not implemented in this slice)
  *   EMPTY     -> skip    (no-op; sparse-rollback semantics)
  *
- * Returns 0 after removing the matching owner block, -EINVAL if no matching
- * block exists, or -ENOTSUP if a matching block is COMMITTED.
+ * Returns 0 after removing the matching owner block.  A matching owner outside
+ * the range returns -ERANGE, an absent association returns -ENOENT, and a
+ * matching COMMITTED generation returns -ENOTSUP.
  */
 int chunk_store_rollback(struct chunk_store *cs, uint64_t offset,
 			 uint32_t count, uint64_t cohort_id, uint32_t client_id,

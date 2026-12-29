@@ -185,7 +185,7 @@ static void cm_set_op(struct cm_ctx *cm, unsigned int idx, nfs_opnum4 opnum)
 			cm->chunk_stateid;
 		break;
 	case OP_CHUNK_ROLLBACK:
-		arg->nfs_argop4_u.opchunk_rollback.crb_stateid =
+		arg->nfs_argop4_u.opchunk_rollback.cra_stateid =
 			cm->chunk_stateid;
 		break;
 	default:
@@ -377,6 +377,18 @@ static void free_commit_res(struct cm_ctx *cm)
 
 	free(res->CHUNK_COMMIT4res_u.ccr_resok4.ccr_status.ccr_status_val);
 	res->CHUNK_COMMIT4res_u.ccr_resok4.ccr_status.ccr_status_val = NULL;
+}
+
+static void free_rollback_res(struct cm_ctx *cm)
+{
+	CHUNK_ROLLBACK4resok *ok =
+		&cm->compound->c_res->resarray.resarray_val[0]
+			 .nfs_resop4_u.opchunk_rollback
+			 .CHUNK_ROLLBACK4res_u.crr_resok4;
+
+	free(ok->crr_chunk_status.crr_chunk_status_val);
+	ok->crr_chunk_status.crr_chunk_status_val = NULL;
+	ok->crr_chunk_status.crr_chunk_status_len = 0;
 }
 
 /* Free the chunk data buffers from a CHUNK_READ result. */
@@ -574,10 +586,10 @@ static void set_single_lifecycle_args(struct cm_ctx *cm, nfs_opnum4 op,
 		a->cca_chunks.cca_chunks_val = owner;
 	} else {
 		CHUNK_ROLLBACK4args *a = &arg->nfs_argop4_u.opchunk_rollback;
-		a->crb_offset = offset;
-		a->crb_count = 1;
-		a->crb_chunks.crb_chunks_len = 1;
-		a->crb_chunks.crb_chunks_val = owner;
+		a->cra_offset = offset;
+		a->cra_count = 1;
+		a->cra_chunks.cra_chunks_len = 1;
+		a->cra_chunks.cra_chunks_val = owner;
 	}
 }
 
@@ -679,16 +691,20 @@ START_TEST(test_chunk_lifecycle_preflights_encoded_response)
 	free_commit_res(cm);
 	cm->compound->c_session = NULL;
 
-	/* ROLLBACK's success arm has only a fixed-width verifier. */
+	/* ROLLBACK carries one status for each requested owner. */
 	cm_reset_slot(cm, 0);
 	owner.co_id = 103;
 	set_single_lifecycle_args(cm, OP_CHUNK_ROLLBACK, 4, &owner);
 	nfs4_op_chunk_rollback(cm->compound);
 	ck_assert_int_eq(cm->compound->c_res->resarray.resarray_val[0]
 			.nfs_resop4_u.opchunk_rollback.crr_status, NFS4_OK);
+	ck_assert_uint_eq(cm->compound->c_res->resarray.resarray_val[0]
+			.nfs_resop4_u.opchunk_rollback.CHUNK_ROLLBACK4res_u
+			.crr_resok4.crr_chunk_status.crr_chunk_status_len, 1);
 	encoded_size = xdr_sizeof((xdrproc_t)xdr_COMPOUND4res,
 				  cm->compound->c_res);
 	ck_assert_uint_gt(encoded_size, 1);
+	free_rollback_res(cm);
 	cm_reset_slot(cm, 0);
 	owner.co_id = 104;
 	set_single_lifecycle_args(cm, OP_CHUNK_ROLLBACK, 5, &owner);
@@ -710,8 +726,119 @@ START_TEST(test_chunk_lifecycle_preflights_encoded_response)
 	ck_assert_uint_eq(xdr_sizeof((xdrproc_t)xdr_COMPOUND4res,
 					   cm->compound->c_res), encoded_size);
 	ck_assert_ptr_null(chunk_store_lookup(g_inode->i_chunk_store, 5));
+	free_rollback_res(cm);
 	cm->compound->c_session = NULL;
 	cm_free(cm);
+}
+END_TEST
+
+START_TEST(test_chunk_rollback_reports_each_owner_on_wire)
+{
+	static char payload[3 * CHUNK_SZ];
+	chunk_owner4 owners[4] = {
+		{ .co_client_id = 0xBEEF, .co_id = 99 },
+		{ .co_client_id = 0xBEEF, .co_id = 777 },
+		{ .co_client_id = 0xBEEF, .co_id = 101 },
+		{ .co_client_id = 0xBEEF, .co_id = 100 },
+	};
+	struct cm_ctx *cm = cm_alloc(1);
+	CHUNK_ROLLBACK4args *args;
+	CHUNK_ROLLBACK4res *res, decoded = { 0 };
+	CHUNK_ROLLBACK4resok *ok;
+	struct chunk_store *old, *reloaded = NULL;
+	XDR xdr;
+	char encoded[128];
+	u_long size;
+
+	cm_set_inode(cm, g_inode);
+	set_write_args(cm, payload, sizeof(payload), CHUNK_SZ, 0, NULL, 0);
+	nfs4_op_chunk_write(cm->compound);
+	ck_assert_int_eq(cm->compound->c_res->resarray.resarray_val[0]
+			.nfs_resop4_u.opchunk_write.cwr_status, NFS4_OK);
+	free_write_res(cm);
+	free_write_args(cm);
+	cm_reset_slot(cm, 0);
+	cm_set_op(cm, 0, OP_CHUNK_ROLLBACK);
+	args = &cm->compound->c_args->argarray.argarray_val[0]
+			.nfs_argop4_u.opchunk_rollback;
+	args->cra_offset = 0;
+	args->cra_count = 2;
+	args->cra_chunks.cra_chunks_len = 4;
+	args->cra_chunks.cra_chunks_val = owners;
+	nfs4_op_chunk_rollback(cm->compound);
+	res = &cm->compound->c_res->resarray.resarray_val[0]
+			.nfs_resop4_u.opchunk_rollback;
+	ck_assert_int_eq(res->crr_status, NFS4_OK);
+	ok = &res->CHUNK_ROLLBACK4res_u.crr_resok4;
+	ck_assert_uint_eq(ok->crr_chunk_status.crr_chunk_status_len, 4);
+	ck_assert_int_eq(ok->crr_chunk_status.crr_chunk_status_val[0], NFS4_OK);
+	ck_assert_int_eq(ok->crr_chunk_status.crr_chunk_status_val[1],
+			 NFS4ERR_NO_PREDECESSOR);
+	ck_assert_int_eq(ok->crr_chunk_status.crr_chunk_status_val[2],
+			 NFS4ERR_INVAL);
+	ck_assert_int_eq(ok->crr_chunk_status.crr_chunk_status_val[3], NFS4_OK);
+	ck_assert_ptr_null(chunk_store_lookup(g_inode->i_chunk_store, 0));
+	ck_assert_ptr_null(chunk_store_lookup(g_inode->i_chunk_store, 1));
+	ck_assert_int_eq(chunk_store_lookup(g_inode->i_chunk_store, 2)->cb_state,
+			 CHUNK_STATE_PENDING);
+	size = xdr_sizeof((xdrproc_t)xdr_CHUNK_ROLLBACK4res, res);
+	ck_assert_uint_le(size, sizeof(encoded));
+	xdrmem_create(&xdr, encoded, size, XDR_ENCODE);
+	ck_assert(xdr_CHUNK_ROLLBACK4res(&xdr, res));
+	ck_assert_uint_eq(xdr_getpos(&xdr), size);
+	xdr_destroy(&xdr);
+	xdrmem_create(&xdr, encoded, size, XDR_DECODE);
+	ck_assert(xdr_CHUNK_ROLLBACK4res(&xdr, &decoded));
+	ck_assert_uint_eq(decoded.CHUNK_ROLLBACK4res_u.crr_resok4
+			.crr_chunk_status.crr_chunk_status_len, 4);
+	ck_assert_int_eq(decoded.CHUNK_ROLLBACK4res_u.crr_resok4
+			.crr_chunk_status.crr_chunk_status_val[1],
+			 NFS4ERR_NO_PREDECESSOR);
+	xdr_destroy(&xdr);
+	xdr_free((xdrproc_t)xdr_CHUNK_ROLLBACK4res, (char *)&decoded);
+	free_rollback_res(cm);
+
+	old = g_inode->i_chunk_store;
+	g_inode->i_chunk_store = NULL;
+	chunk_store_destroy(old);
+	ck_assert_int_eq(chunk_store_load_checked(
+		cm->compound->c_server_state->ss_state_dir,
+		g_inode->i_ino, &reloaded), 0);
+	ck_assert_int_eq(chunk_store_lookup_any(reloaded, 0)->cb_state,
+			 CHUNK_STATE_EMPTY);
+	ck_assert_int_eq(chunk_store_lookup_any(reloaded, 1)->cb_state,
+			 CHUNK_STATE_EMPTY);
+	ck_assert_int_eq(chunk_store_lookup(reloaded, 2)->cb_state,
+			 CHUNK_STATE_PENDING);
+	g_inode->i_chunk_store = reloaded;
+	cm_free(cm);
+}
+END_TEST
+
+START_TEST(test_chunk_rollback_error_arm_has_no_array)
+{
+	nfsstat4 entry = NFS4_OK;
+	CHUNK_ROLLBACK4res res = { .crr_status = NFS4ERR_INVAL };
+	CHUNK_ROLLBACK4res decoded = { 0 };
+	char encoded[16];
+	XDR xdr;
+
+	res.CHUNK_ROLLBACK4res_u.crr_resok4.crr_chunk_status
+		.crr_chunk_status_len = 1;
+	res.CHUNK_ROLLBACK4res_u.crr_resok4.crr_chunk_status
+		.crr_chunk_status_val = &entry;
+	ck_assert_uint_eq(xdr_sizeof((xdrproc_t)xdr_CHUNK_ROLLBACK4res,
+					 &res), sizeof(nfsstat4));
+	xdrmem_create(&xdr, encoded, sizeof(encoded), XDR_ENCODE);
+	ck_assert(xdr_CHUNK_ROLLBACK4res(&xdr, &res));
+	ck_assert_uint_eq(xdr_getpos(&xdr), sizeof(nfsstat4));
+	xdr_destroy(&xdr);
+	xdrmem_create(&xdr, encoded, sizeof(nfsstat4), XDR_DECODE);
+	ck_assert(xdr_CHUNK_ROLLBACK4res(&xdr, &decoded));
+	ck_assert_int_eq(decoded.crr_status, NFS4ERR_INVAL);
+	ck_assert_uint_eq(decoded.CHUNK_ROLLBACK4res_u.crr_resok4
+			.crr_chunk_status.crr_chunk_status_len, 0);
+	xdr_destroy(&xdr);
 }
 END_TEST
 
@@ -4656,6 +4783,7 @@ START_TEST(test_chunk_rollback_loads_finalized_store)
 	ck_assert_int_eq(chunk_store_lookup_any(reloaded, 0)->cb_state,
 			 CHUNK_STATE_EMPTY);
 	g_inode->i_chunk_store = reloaded;
+	free_rollback_res(cm);
 	cm_free(cm);
 }
 END_TEST
@@ -6408,6 +6536,8 @@ static Suite *chunk_suite(void)
 	tcase_add_test(tc_a, test_chunk_write_preflights_encoded_response);
 	tcase_add_test(tc_a, test_chunk_write_preflight_counts_prior_result);
 	tcase_add_test(tc_a, test_chunk_lifecycle_preflights_encoded_response);
+	tcase_add_test(tc_a, test_chunk_rollback_reports_each_owner_on_wire);
+	tcase_add_test(tc_a, test_chunk_rollback_error_arm_has_no_array);
 	tcase_add_test(tc_a, test_chunk_store_reserve_does_not_publish);
 	tcase_add_test(tc_a, test_chunk_write_capacity_refusal_preserves_payload);
 	tcase_add_test(tc_a, test_chunk_write_initial_alloc_error_status);

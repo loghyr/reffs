@@ -3710,14 +3710,15 @@ struct CHUNK_REPAIRED4res {
 
 struct CHUNK_ROLLBACK4args {
     /* CURRENT_FH: file */
-    stateid4        crb_stateid;
-    offset4         crb_offset;
-    count4          crb_count;
-    chunk_owner4    crb_chunks<>;
+    stateid4        cra_stateid;
+    offset4         cra_offset;
+    count4          cra_count;
+    chunk_owner4    cra_chunks<>;
 };
 
 struct CHUNK_ROLLBACK4resok {
     verifier4       crr_writeverf;
+    nfsstat4        crr_chunk_status<>;
 };
 
 union CHUNK_ROLLBACK4res switch (nfsstat4 crr_status) {
