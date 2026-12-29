@@ -2771,7 +2771,7 @@ int ps_proxy_pipeline_write(struct mds_session *ms, const uint8_t *upstream_fh,
 	if (!ps_write_buffer_enter_quiesce_or_bail(pls))
 		return -EAGAIN; /* listener draining / stopped */
 
-	buf = ps_write_buffer_lookup_or_alloc(pls, stateid_other, upstream_fh,
+	buf = ps_write_buffer_pipeline_lookup_or_alloc(pls, stateid_other, upstream_fh,
 					      upstream_fh_len);
 	if (!buf) {
 		/*
