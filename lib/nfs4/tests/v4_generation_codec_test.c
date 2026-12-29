@@ -930,7 +930,7 @@ START_TEST(test_cold_slot_file_reopen_and_phase_gate)
 	ck_assert_int_eq(reffs_v4_cold_file_join_at(
 			dirfd, "inode", "slot0", "slot1", inode.store_id,
 			inode.super_id, inode.inode_no, &joined, &result,
-			&selected), -ENOENT);
+			&selected), -EBADMSG);
 	ck_assert_uint_eq(joined.inode_no, 99);
 	ck_assert_ptr_eq(result, (void *)0x1);
 	ck_assert_uint_eq(selected, 99);
@@ -939,7 +939,7 @@ START_TEST(test_cold_slot_file_reopen_and_phase_gate)
 	ck_assert_int_eq(reffs_v4_cold_file_join_at(
 			dirfd, "inode", "slot0", "slot1", inode.store_id,
 			inode.super_id, inode.inode_no, &joined, &result,
-			&selected), -ENOENT);
+			&selected), -EBADMSG);
 	ck_assert_uint_eq(joined.inode_no, 99);
 	ck_assert_ptr_eq(result, (void *)0x1);
 	ck_assert_uint_eq(selected, 99);
@@ -999,6 +999,13 @@ START_TEST(test_cold_slot_file_reopen_and_phase_gate)
 	ck_assert_uint_eq(selected, 99);
 	reffs_v4_cold_file_release(&context, slots[0].bytes, slots[0].length);
 	ck_assert_int_eq(unlinkat(dirfd, "inode", 0), 0);
+	ck_assert_int_eq(reffs_v4_cold_file_join_at(
+			dirfd, "inode", "slot0", "slot1", inode.store_id,
+			inode.super_id, inode.inode_no, &joined, &result,
+			&selected), -ENOENT);
+	ck_assert_uint_eq(joined.inode_no, 99);
+	ck_assert_ptr_eq(result, (void *)0x1);
+	ck_assert_uint_eq(selected, 99);
 	ck_assert_int_eq(unlinkat(dirfd, "slot0", 0), 0);
 	ck_assert_int_eq(unlinkat(dirfd, object_name, 0), 0);
 	ck_assert_int_eq(close(dirfd), 0);

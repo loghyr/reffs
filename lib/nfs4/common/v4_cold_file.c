@@ -168,6 +168,10 @@ int reffs_v4_cold_file_join_at(int dirfd, const char *inode_name,
 	ret = reffs_v4_cold_inode_join_stream(
 		&inode, slots, &context, reffs_v4_cold_file_fetch,
 		reffs_v4_cold_file_release, &selected, &winner);
+	/* An existing ENABLED inode promises a complete root. No slots or a
+	 * missing referenced object are damaged-root cases, not new files. */
+	if (ret == -ENOENT)
+		ret = -EBADMSG;
 	if (!ret) {
 		*inode_result = inode;
 		*result = selected;

@@ -22,8 +22,9 @@ int reffs_v4_cold_file_read_slot_at(int dirfd, const char *name,
 
 /* Compose the experimental cold readers under one caller-owned, serialized
  * directory. The two slot names and inode name must be distinct. Only a
- * missing slot (-ENOENT) denotes absence; all other read errors refuse the
- * root. The caller owns *result on success. All outputs stay unchanged on
+ * missing slot (-ENOENT) denotes absence; missing all slots or an object
+ * beneath an ENABLED inode returns -EBADMSG. A missing inode retains
+ * -ENOENT. The caller owns *result on success. All outputs stay unchanged on
  * refusal. This is not a production root admission interface. */
 int reffs_v4_cold_file_join_at(int dirfd, const char *inode_name,
 			       const char *slot_name0, const char *slot_name1,
