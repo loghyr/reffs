@@ -83,6 +83,9 @@ enum chunk_receipt_case {
 	CHUNK_RECEIPT_BAD_EMPTY_WRITE_COUNT,
 	CHUNK_RECEIPT_ZERO_READ,
 	CHUNK_RECEIPT_BAD_ZERO_READ,
+	CHUNK_RECEIPT_LIFECYCLE_SHORT,
+	CHUNK_RECEIPT_LIFECYCLE_BLOCK_ERROR,
+	CHUNK_RECEIPT_LIFECYCLE_NULL_STATUS,
 	CHUNK_RECEIPT_TOP_ERROR,
 	CHUNK_RECEIPT_TRUNCATED,
 	CHUNK_RECEIPT_NULL_ARRAY,
@@ -323,6 +326,59 @@ int mds_compound_send_with_auth(struct mds_compound *mc,
 				ok->crr_chunks.crr_chunks_val =
 					calloc(1, sizeof(read_chunk4));
 				ck_assert_ptr_nonnull(ok->crr_chunks.crr_chunks_val);
+			}
+		}
+		if (g_chunk_receipt_case == CHUNK_RECEIPT_GOOD ||
+		    g_chunk_receipt_case == CHUNK_RECEIPT_LIFECYCLE_SHORT ||
+		    g_chunk_receipt_case == CHUNK_RECEIPT_LIFECYCLE_BLOCK_ERROR ||
+		    g_chunk_receipt_case == CHUNK_RECEIPT_LIFECYCLE_NULL_STATUS) {
+			uint32_t count;
+			nfsstat4 *statuses;
+			uint32_t *length;
+
+			if (g_chunk_receipt_op == OP_CHUNK_FINALIZE) {
+				count = mc->mc_args.argarray.argarray_val[2]
+					.nfs_argop4_u.opchunk_finalize
+					.cfa_chunks.cfa_chunks_len;
+				length = &reply[2].nfs_resop4_u.opchunk_finalize
+					.CHUNK_FINALIZE4res_u.cfr_resok4
+					.cfr_status.cfr_status_len;
+			} else if (g_chunk_receipt_op == OP_CHUNK_COMMIT) {
+				count = mc->mc_args.argarray.argarray_val[2]
+					.nfs_argop4_u.opchunk_commit
+					.cca_chunks.cca_chunks_len;
+				length = &reply[2].nfs_resop4_u.opchunk_commit
+					.CHUNK_COMMIT4res_u.ccr_resok4
+					.ccr_status.ccr_status_len;
+			} else {
+				count = 0;
+				length = NULL;
+			}
+			if (length) {
+				*length = g_chunk_receipt_case ==
+					CHUNK_RECEIPT_LIFECYCLE_SHORT ?
+					count - 1 : count;
+				statuses = g_chunk_receipt_case ==
+					CHUNK_RECEIPT_LIFECYCLE_NULL_STATUS ?
+					NULL : calloc(count, sizeof(nfsstat4));
+				if (count && g_chunk_receipt_case !=
+				    CHUNK_RECEIPT_LIFECYCLE_NULL_STATUS)
+					ck_assert_ptr_nonnull(statuses);
+				if (g_chunk_receipt_op == OP_CHUNK_FINALIZE)
+					reply[2].nfs_resop4_u.opchunk_finalize
+						.CHUNK_FINALIZE4res_u.cfr_resok4
+						.cfr_status.cfr_status_val = statuses;
+				else
+					reply[2].nfs_resop4_u.opchunk_commit
+						.CHUNK_COMMIT4res_u.ccr_resok4
+						.ccr_status.ccr_status_val = statuses;
+				if (g_chunk_receipt_op == OP_CHUNK_COMMIT)
+					memset(reply[2].nfs_resop4_u.opchunk_commit
+						.CHUNK_COMMIT4res_u.ccr_resok4
+						.ccr_writeverf, 0x5a, 8);
+				if (statuses && g_chunk_receipt_case ==
+				    CHUNK_RECEIPT_LIFECYCLE_BLOCK_ERROR)
+					statuses[count - 1] = NFS4ERR_INVAL;
 			}
 		}
 		if (g_chunk_receipt_case == CHUNK_RECEIPT_SEQUENCE_ERROR)
@@ -2148,6 +2204,62 @@ START_TEST(test_chunk_receipt_exact_three_op_shape)
 }
 END_TEST
 
+START_TEST(test_chunk_lifecycle_requires_every_result_slot)
+{
+	const nfs_opnum4 ops[] = { OP_CHUNK_FINALIZE, OP_CHUNK_COMMIT };
+	const enum chunk_receipt_case cases[] = {
+		CHUNK_RECEIPT_GOOD,
+		CHUNK_RECEIPT_LIFECYCLE_SHORT,
+		CHUNK_RECEIPT_LIFECYCLE_BLOCK_ERROR,
+		CHUNK_RECEIPT_LIFECYCLE_NULL_STATUS,
+	};
+	uint8_t fh = 0xaa;
+	stateid4 token = { 0 };
+	uint8_t verifier[8];
+
+	token.other[0] = 0x56;
+	for (size_t op = 0; op < sizeof(ops) / sizeof(ops[0]); op++) {
+		g_chunk_receipt_op = ops[op];
+		for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+			int ret;
+
+			g_chunk_receipt_case = cases[i];
+			memset(verifier, 0xa5, sizeof(verifier));
+			if (ops[op] == OP_CHUNK_FINALIZE)
+				ret = ds_chunk_finalize(g_ds_sess[0], &fh, 1,
+					0, 2, 1, 1, 10, &token, NULL);
+			else
+				ret = ds_chunk_commit(g_ds_sess[0], &fh, 1,
+					0, 2, 1, 1, 10, &token, verifier, NULL);
+			ck_assert_int_eq(ret, i == 0 ? 0 : -EIO);
+			for (size_t j = 0; j < sizeof(verifier); j++)
+				ck_assert_uint_eq(verifier[j],
+					ops[op] == OP_CHUNK_COMMIT && i == 0 ?
+					0x5a : 0xa5);
+		}
+	}
+	/* The empty lifecycle request and reply remain well formed. */
+	g_chunk_receipt_op = OP_CHUNK_FINALIZE;
+	g_chunk_receipt_case = CHUNK_RECEIPT_GOOD;
+	ck_assert_int_eq(ds_chunk_finalize(g_ds_sess[0], &fh, 1,
+			0, 0, 1, 1, 10, &token, NULL), 0);
+	g_chunk_receipt_op = OP_CHUNK_COMMIT;
+	ck_assert_int_eq(ds_chunk_commit(g_ds_sess[0], &fh, 1,
+			0, 0, 1, 1, 10, &token, verifier, NULL), 0);
+
+	uint32_t prior_calls = g_rpc_send_calls;
+	ck_assert_int_eq(ds_chunk_finalize(g_ds_sess[0], &fh, 1,
+			0, CHUNK_MAX_CHUNKS_PER_OP + 1, 1, 1, 10,
+			&token, NULL), -E2BIG);
+	ck_assert_int_eq(ds_chunk_commit(g_ds_sess[0], &fh, 1,
+			0, 2, 1, 1, UINT32_MAX, &token, verifier, NULL),
+			-EOVERFLOW);
+	ck_assert_int_eq(ds_chunk_finalize(g_ds_sess[0], &fh, 1,
+			UINT64_MAX, 2, 1, 1, 10, &token, NULL), -EOVERFLOW);
+	ck_assert_uint_eq(g_rpc_send_calls, prior_calls);
+}
+END_TEST
+
 START_TEST(test_chunk_carriers_forward_selected_rpc_credentials)
 {
 	static const nfs_opnum4 ops[] = {
@@ -3286,6 +3398,7 @@ static Suite *ec_pipeline_dispatch_suite(void)
 	tcase_add_test(tc, test_rpc_read_publishes_only_validated_reply);
 	tcase_add_test(tc, test_rpc_read_full_hole_short_projection);
 	tcase_add_test(tc, test_chunk_receipt_exact_three_op_shape);
+	tcase_add_test(tc, test_chunk_lifecycle_requires_every_result_slot);
 	tcase_add_test(tc, test_chunk_carriers_forward_selected_rpc_credentials);
 	tcase_add_test(tc, test_chunk_lifecycle_refuses_missing_data_stateid);
 	tcase_add_test(tc, test_projection_final_chunk_requires_exact_bytes);

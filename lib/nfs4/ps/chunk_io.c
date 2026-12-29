@@ -996,6 +996,28 @@ out:
 /* CHUNK_FINALIZE                                                      */
 /* ------------------------------------------------------------------ */
 
+static int chunk_lifecycle_request_plan(uint64_t offset, uint32_t count,
+					uint32_t owner_id)
+{
+	if (count > CHUNK_MAX_CHUNKS_PER_OP)
+		return -E2BIG;
+	if (count && (offset > UINT64_MAX - (uint64_t)(count - 1) ||
+		      owner_id > UINT32_MAX - (count - 1)))
+		return -EOVERFLOW;
+	return 0;
+}
+
+static bool chunk_lifecycle_statuses_ok(const nfsstat4 *statuses,
+					uint32_t length, uint32_t count)
+{
+	if (length != count || (count && !statuses))
+		return false;
+	for (uint32_t i = 0; i < count; i++)
+		if (statuses[i] != NFS4_OK)
+			return false;
+	return true;
+}
+
 int ds_chunk_finalize(struct mds_session *ds, const uint8_t *fh,
 		      uint32_t fh_len, uint64_t block_offset, uint32_t count,
 		      uint64_t cohort_id, uint32_t layout_client_id,
@@ -1008,6 +1030,9 @@ int ds_chunk_finalize(struct mds_session *ds, const uint8_t *fh,
 
 	if (!stateid || !chunk_layout_client_id_valid(layout_client_id))
 		return -EINVAL;
+	ret = chunk_lifecycle_request_plan(block_offset, count, owner_id);
+	if (ret)
+		return ret;
 
 	ret = mds_compound_init(&mc, 3, "chunk_finalize");
 	if (ret)
@@ -1041,8 +1066,9 @@ int ds_chunk_finalize(struct mds_session *ds, const uint8_t *fh,
 	cfa->cfa_offset = block_offset;
 	cfa->cfa_count = count;
 	cfa->cfa_chunks.cfa_chunks_len = count;
-	cfa->cfa_chunks.cfa_chunks_val = calloc(count, sizeof(chunk_owner4));
-	if (!cfa->cfa_chunks.cfa_chunks_val) {
+	cfa->cfa_chunks.cfa_chunks_val = count ?
+		calloc(count, sizeof(chunk_owner4)) : NULL;
+	if (count && !cfa->cfa_chunks.cfa_chunks_val) {
 		ret = -ENOMEM;
 		goto out;
 	}
@@ -1068,6 +1094,15 @@ int ds_chunk_finalize(struct mds_session *ds, const uint8_t *fh,
 	if (!res_slot ||
 	    res_slot->nfs_resop4_u.opchunk_finalize.cfr_status != NFS4_OK)
 		ret = -EIO;
+	else {
+		CHUNK_FINALIZE4resok *ok = &res_slot->nfs_resop4_u
+			.opchunk_finalize.CHUNK_FINALIZE4res_u.cfr_resok4;
+
+		if (!chunk_lifecycle_statuses_ok(ok->cfr_status.cfr_status_val,
+						 ok->cfr_status.cfr_status_len,
+						 count))
+			ret = -EIO;
+	}
 
 out:
 	if (mc.mc_args.argarray.argarray_len > 2) {
@@ -1104,6 +1139,9 @@ int ds_chunk_commit(struct mds_session *ds, const uint8_t *fh, uint32_t fh_len,
 
 	if (!stateid || !chunk_layout_client_id_valid(layout_client_id))
 		return -EINVAL;
+	ret = chunk_lifecycle_request_plan(block_offset, count, owner_id);
+	if (ret)
+		return ret;
 
 	ret = mds_compound_init(&mc, 3, "chunk_commit");
 	if (ret)
@@ -1136,8 +1174,9 @@ int ds_chunk_commit(struct mds_session *ds, const uint8_t *fh, uint32_t fh_len,
 	cca->cca_offset = block_offset;
 	cca->cca_count = count;
 	cca->cca_chunks.cca_chunks_len = count;
-	cca->cca_chunks.cca_chunks_val = calloc(count, sizeof(chunk_owner4));
-	if (!cca->cca_chunks.cca_chunks_val) {
+	cca->cca_chunks.cca_chunks_val = count ?
+		calloc(count, sizeof(chunk_owner4)) : NULL;
+	if (count && !cca->cca_chunks.cca_chunks_val) {
 		ret = -ENOMEM;
 		goto out;
 	}
@@ -1163,17 +1202,21 @@ int ds_chunk_commit(struct mds_session *ds, const uint8_t *fh, uint32_t fh_len,
 	if (!res_slot ||
 	    res_slot->nfs_resop4_u.opchunk_commit.ccr_status != NFS4_OK) {
 		ret = -EIO;
-	} else if (writeverf_out) {
-		/*
-		 * Capture the per-DS writeverf.
-		 * Folded into the PS composed write verifier so a DS
-		 * reboot between WRITE and COMMIT surfaces to the client
-		 * as a verifier mismatch.
-		 */
-		memcpy(writeverf_out,
-		       res_slot->nfs_resop4_u.opchunk_commit.CHUNK_COMMIT4res_u
-			       .ccr_resok4.ccr_writeverf,
-		       8);
+	} else {
+		CHUNK_COMMIT4resok *ok = &res_slot->nfs_resop4_u
+			.opchunk_commit.CHUNK_COMMIT4res_u.ccr_resok4;
+
+		if (!chunk_lifecycle_statuses_ok(ok->ccr_status.ccr_status_val,
+						 ok->ccr_status.ccr_status_len,
+						 count))
+			ret = -EIO;
+		else if (writeverf_out) {
+			/*
+			 * Capture the per-DS writeverf. Folded into the PS
+			 * composed verifier so a DS reboot surfaces to the client.
+			 */
+			memcpy(writeverf_out, ok->ccr_writeverf, 8);
+		}
 	}
 
 out:
