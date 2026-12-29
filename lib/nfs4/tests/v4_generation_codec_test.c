@@ -505,6 +505,33 @@ START_TEST(test_cold_inode_enabled_exact_root)
 }
 END_TEST
 
+START_TEST(test_cold_inode_none_generation_uses_internal_integrity)
+{
+	uint8_t object[171], manifest[256];
+	struct reffs_v4_inode_record inode = decoded_inode();
+	struct reffs_v4_cold_object object_ref;
+	struct reffs_v4_cold_slot slots[2];
+	struct reffs_v4_manifest *result = NULL;
+	unsigned int slot = 99;
+
+	literal(object);
+	object[127] = 0; /* CHECKSUM_ALG_NONE */
+	object[131] = 0; /* zero protocol checksum bytes */
+	memmove(object + 132, object + 136, 3);
+	reseal(object, 167);
+	matching_manifest_bytes(object, 167, manifest);
+	object_ref = (struct reffs_v4_cold_object){ 0, 7, object, 167 };
+	slots[0] = (struct reffs_v4_cold_slot){ manifest, sizeof(manifest) };
+	slots[1] = (struct reffs_v4_cold_slot){ NULL, 0 };
+	ck_assert_int_eq(reffs_v4_cold_inode_join(&inode, slots, &object_ref,
+					  1, &result, &slot), 0);
+	ck_assert_uint_eq(slot, 0);
+	reffs_v4_manifest_free(result);
+	object[166] ^= 1; /* damaged object seal still refuses */
+	inode_join_refuse_unchanged(&inode, slots, &object_ref, 1);
+}
+END_TEST
+
 START_TEST(test_cold_inode_preparing_never_selects)
 {
 	uint8_t object[171], manifest[256];
@@ -1070,6 +1097,7 @@ int main(void)
 	tcase_add_test(tc, test_cold_select_requires_unique_object_keys);
 	tcase_add_test(tc, test_cold_select_checks_private_and_predecessor_refs);
 	tcase_add_test(tc, test_cold_inode_enabled_exact_root);
+	tcase_add_test(tc, test_cold_inode_none_generation_uses_internal_integrity);
 	tcase_add_test(tc, test_cold_inode_preparing_never_selects);
 	tcase_add_test(tc, test_cold_inode_all_identity_components_required);
 	tcase_add_test(tc, test_cold_inode_enabled_requires_complete_root);
