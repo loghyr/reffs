@@ -220,6 +220,8 @@ uint32_t nfs4_op_trust_stateid(struct compound *compound)
 		args->tsa_iomode, expire_mono_ns, principal);
 	if (ret == -EINVAL)
 		*status = NFS4ERR_INVAL;
+	else if (ret == -ESTALE)
+		*status = NFS4ERR_BAD_STATEID;
 	else if (ret != 0)
 		*status = NFS4ERR_SERVERFAULT;
 
