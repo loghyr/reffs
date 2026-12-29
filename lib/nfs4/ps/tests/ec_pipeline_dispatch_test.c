@@ -1848,6 +1848,44 @@ START_TEST(test_chunk_write_observation_preserves_valid_mixed_result)
 }
 END_TEST
 
+START_TEST(test_ps_shard_write_wrapper_preserves_receipt)
+{
+	struct ec_context ctx = build_ctx(false, false);
+	struct ps_chunk_write_observation receipt;
+	uint8_t payload[16] = { 0 };
+
+	g_mirrors[0].em_checksum_algorithm = CHECKSUM_ALG_CRC32;
+	g_write_reply_case = WRITE_REPLY_FULL;
+	memset(&receipt, 0xa5, sizeof(receipt));
+	ck_assert_int_eq(ec_chunk_write_observed(&ctx, 0, 0, 8, payload,
+				 sizeof(payload), 1, 10, NULL, &receipt), 0);
+	ck_assert(receipt.valid);
+	ck_assert_uint_eq(receipt.accepted_count, 2);
+
+	g_write_reply_case = WRITE_REPLY_MIXED;
+	ck_assert_int_eq(ec_chunk_write_observed(&ctx, 0, 0, 8, payload,
+				 sizeof(payload), 1, 10, NULL, &receipt), -EIO);
+	ck_assert(receipt.valid);
+	ck_assert_uint_eq(receipt.requested_count, 2);
+	ck_assert_uint_eq(receipt.accepted_count, 1);
+	ck_assert_uint_eq(receipt.accepted_indices[0], 0);
+
+	g_write_reply_case = WRITE_REPLY_ARRAY_SHORT;
+	ck_assert_int_eq(ec_chunk_write_observed(&ctx, 0, 0, 8, payload,
+				 sizeof(payload), 1, 10, NULL, &receipt), -EIO);
+	ck_assert(!receipt.valid);
+	ck_assert_uint_eq(receipt.accepted_count, 0);
+
+	g_write_reply_case = WRITE_REPLY_NONE;
+	g_chunk_receipt_op = OP_CHUNK_WRITE;
+	g_chunk_receipt_case = CHUNK_RECEIPT_RPC_ERROR;
+	ck_assert_int_eq(ec_chunk_write_observed(&ctx, 0, 0, 8, payload,
+				 sizeof(payload), 1, 10, NULL, &receipt), -EIO);
+	ck_assert(!receipt.valid);
+	ck_assert_uint_eq(receipt.accepted_count, 0);
+}
+END_TEST
+
 START_TEST(test_repair_reply_requires_all_chunks)
 {
 	uint8_t fh = 0xAA;
@@ -3528,6 +3566,7 @@ static Suite *ec_pipeline_dispatch_suite(void)
 	tcase_add_test(tc, test_chunk_mutations_refuse_unassigned_layout_client_id);
 	tcase_add_test(tc, test_chunk_write_reply_requires_all_chunks_and_owners);
 	tcase_add_test(tc, test_chunk_write_observation_preserves_valid_mixed_result);
+	tcase_add_test(tc, test_ps_shard_write_wrapper_preserves_receipt);
 	tcase_add_test(tc, test_repair_reply_requires_all_chunks);
 	tcase_add_test(tc, test_v2_file_info_stateid_matches_selected_coupling);
 	tcase_add_test(tc, test_v2_tight_io_refuses_missing_data_token);
