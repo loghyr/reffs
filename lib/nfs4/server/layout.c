@@ -2578,6 +2578,20 @@ uint32_t nfs4_op_layoutget(struct compound *compound)
 	}
 
 	/*
+	 * A native FFv2 grant must never advertise a reserved writer ID.
+	 * Check before fixed-inventory assignment or runway allocation, both
+	 * of which can persist work before the layout stateid is created.
+	 * Proxy layouts above carry the upstream MDS's identity instead.
+	 */
+	if (layout_type == LAYOUT4_FLEX_FILES_V2 &&
+	    (!compound->c_nfs4_client ||
+	     layout_writer == CHUNK_GUARD_CLIENT_ID_NONE ||
+	     layout_writer == CHUNK_GUARD_CLIENT_ID_MDS)) {
+		*status = NFS4ERR_BAD_STATEID;
+		return 0;
+	}
+
+	/*
 	 * Per-export layout policy: only grant layouts for exports
 	 * that have the requested layout type enabled.  The root
 	 * export (/) and per-flavor exports (/krb5, /sys, etc.)

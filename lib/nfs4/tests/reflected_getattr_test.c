@@ -3115,6 +3115,33 @@ START_TEST(test_fixed_layoutget_wrong_writer_mutates_nothing)
 }
 END_TEST
 
+START_TEST(test_fixed_layoutget_missing_writer_mutates_nothing)
+{
+	struct rg_ctx *ctx = fixed_layoutget_context(65536);
+	struct compound *c = ctx->compound;
+	struct nfs4_client invalid = { 0 };
+
+	/* Neither an absent client nor slot zero can own a CHUNK guard. */
+	if (_i == 0)
+		c->c_nfs4_client = NULL;
+	else {
+		invalid.nc_client.c_id = clientid_make(0, 0, 0);
+		c->c_nfs4_client = &invalid;
+	}
+	ck_assert_uint_eq(nfs4_op_layoutget(c), 0);
+	LAYOUTGET4res *res =
+		&c->c_res->resarray.resarray_val[0].nfs_resop4_u.oplayoutget;
+
+	ck_assert_int_eq(res->logr_status, NFS4ERR_BAD_STATEID);
+	ck_assert_int_eq(fixed_dm->dm_ds->ds_fixed_inventory->state,
+			 FFV2_INVENTORY_FREE);
+	ck_assert_ptr_null(inode_a->i_layout_segments);
+	ck_assert(!inode_a->i_layout_barrier.active);
+	ck_assert(!inode_has_write_layout(inode_a));
+	free_rg_ctx(ctx);
+}
+END_TEST
+
 START_TEST(test_fixed_layoutget_failures_publish_no_rw_state)
 {
 	struct rg_ctx *ctx = fixed_layoutget_context(1);
@@ -3674,6 +3701,8 @@ Suite *reflected_getattr_suite(void)
 		       test_fixed_layoutget_separates_clientid_namespaces);
 	tcase_add_test(tc_g_fixed,
 		       test_fixed_layoutget_wrong_writer_mutates_nothing);
+	tcase_add_loop_test(tc_g_fixed,
+			    test_fixed_layoutget_missing_writer_mutates_nothing, 0, 2);
 	tcase_add_test(tc_g_fixed,
 		       test_fixed_layoutget_failures_publish_no_rw_state);
 	tcase_add_test(tc_g_fixed,
