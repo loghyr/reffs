@@ -1411,7 +1411,7 @@ END_TEST
 START_TEST(test_proxy_progress_xdr_descriptor_limit)
 {
 	proxy_assignment4 src = {0}, dst = {0};
-	char descriptor[PROXY_MAX_DESCRIPTOR_BYTES] = {0};
+	char descriptor[PROXY_MAX_DESCRIPTOR_BYTES + 1] = {0};
 	char wire[8192];
 	XDR xdr;
 	u_int wire_len;
