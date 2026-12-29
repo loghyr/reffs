@@ -69,6 +69,7 @@
 #include "reffs/task.h"
 #include "reffs/time.h"
 #include "reffs/inode.h"
+#include "reffs/data_block.h"
 #include "reffs/backend.h"
 #include "reffs/super_block.h"
 #include "reffs/filehandle.h"
@@ -783,6 +784,75 @@ START_TEST(test_ffv2_refuses_copy_and_clone_in_both_roles)
 		arg->argop = OP_COPY;
 	}
 	free_rg_ctx(ctx);
+}
+END_TEST
+
+START_TEST(test_ffv2_refuses_exchange_range_in_both_roles)
+{
+	struct rg_ctx *ctx = make_rg_ctx(1);
+	struct compound *c = ctx->compound;
+	nfs_argop4 *op = &c->c_args->argarray.argarray_val[0];
+	EXCHANGE_RANGE4args *args = &op->nfs_argop4_u.opexchange_range;
+	EXCHANGE_RANGE4res *res =
+		&c->c_res->resarray.resarray_val[0]
+			.nfs_resop4_u.opexchange_range;
+	char src[4096], dst[4096], observed[4096];
+
+	memset(src, 'S', sizeof(src));
+	memset(dst, 'D', sizeof(dst));
+	inode_a->i_mode = S_IFREG | 0666;
+	inode_b->i_mode = S_IFREG | 0666;
+	inode_a->i_db = data_block_alloc(inode_a, dst, sizeof(dst), 0);
+	inode_b->i_db = data_block_alloc(inode_b, src, sizeof(src), 0);
+	ck_assert_ptr_nonnull(inode_a->i_db);
+	ck_assert_ptr_nonnull(inode_b->i_db);
+	inode_a->i_size = sizeof(dst);
+	inode_b->i_size = sizeof(src);
+	set_compound_current_inode(ctx, inode_a);
+	c->c_saved_sb = super_block_get(test_sb);
+	c->c_saved_nfh.nfh_sb = test_sb->sb_id;
+	c->c_saved_nfh.nfh_ino = inode_b->i_ino;
+	op->argop = OP_EXCHANGE_RANGE;
+	args->era_count = sizeof(src);
+
+	for (unsigned int role = 0; role < 2; role++) {
+		struct inode *selected = role ? inode_a : inode_b;
+
+		selected->i_layout_segments = make_inband_layout(1);
+		selected->i_layout_segments->lss_segs[0].ls_layout_type =
+			LAYOUT4_FLEX_FILES_V2;
+		res->err_status = NFS4_OK;
+		ck_assert_int_eq(nfs4_op_exchange_range(c), 0);
+		ck_assert_int_eq(res->err_status, NFS4ERR_IO);
+		ck_assert_int_eq(inode_a->i_size, sizeof(dst));
+		ck_assert_int_eq(inode_b->i_size, sizeof(src));
+		ck_assert_int_eq(data_block_read(inode_a->i_db, observed,
+						    sizeof(observed), 0),
+				 sizeof(observed));
+		ck_assert_int_eq(memcmp(observed, dst, sizeof(dst)), 0);
+		ck_assert_int_eq(data_block_read(inode_b->i_db, observed,
+						    sizeof(observed), 0),
+				 sizeof(observed));
+		ck_assert_int_eq(memcmp(observed, src, sizeof(src)), 0);
+		layout_segments_free(selected->i_layout_segments);
+		selected->i_layout_segments = NULL;
+	}
+
+	res->err_status = NFS4_OK;
+	ck_assert_int_eq(nfs4_op_exchange_range(c), 0);
+	ck_assert_int_eq(res->err_status, NFS4_OK);
+	ck_assert_int_eq(data_block_read(inode_a->i_db, observed,
+					    sizeof(observed), 0), sizeof(observed));
+	ck_assert_int_eq(memcmp(observed, src, sizeof(src)), 0);
+	ck_assert_int_eq(data_block_read(inode_b->i_db, observed,
+					    sizeof(observed), 0), sizeof(observed));
+	ck_assert_int_eq(memcmp(observed, dst, sizeof(dst)), 0);
+
+	free_rg_ctx(ctx);
+	data_block_put(inode_a->i_db);
+	inode_a->i_db = NULL;
+	data_block_put(inode_b->i_db);
+	inode_b->i_db = NULL;
 }
 END_TEST
 
@@ -4174,6 +4244,7 @@ Suite *reflected_getattr_suite(void)
 	tcase_add_test(tc_inband, test_inband_ffv2_single_file_refuses_mds_io);
 	tcase_add_test(tc_inband, test_ffv2_refuses_other_local_data_ops);
 	tcase_add_test(tc_inband, test_ffv2_refuses_copy_and_clone_in_both_roles);
+	tcase_add_test(tc_inband, test_ffv2_refuses_exchange_range_in_both_roles);
 	suite_add_tcase(s, tc_inband);
 
 	return s;

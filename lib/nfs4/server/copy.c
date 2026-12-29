@@ -752,6 +752,11 @@ uint32_t nfs4_op_exchange_range(struct compound *compound)
 		*status = errno_to_nfs4(ret, OP_EXCHANGE_RANGE);
 		goto out;
 	}
+	if (layout_segments_has_ffv2(src_inode->i_layout_segments) ||
+	    layout_segments_has_ffv2(compound->c_inode->i_layout_segments)) {
+		*status = NFS4ERR_IO;
+		goto out;
+	}
 
 	/* Overflow check on offsets. */
 	if (args->era_count != 0) {
