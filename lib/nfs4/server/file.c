@@ -2014,6 +2014,10 @@ uint32_t nfs4_op_read_plus(struct compound *compound)
 			goto out;
 		}
 	}
+	if (layout_segments_has_ffv2(compound->c_inode->i_layout_segments)) {
+		*status = NFS4ERR_IO;
+		goto out;
+	}
 
 	/* Clamp requested count */
 	uint32_t req_count = args->rpa_count;
@@ -2688,6 +2692,10 @@ uint32_t nfs4_op_seek(struct compound *compound)
 			goto out;
 		}
 	}
+	if (layout_segments_has_ffv2(compound->c_inode->i_layout_segments)) {
+		*status = NFS4ERR_IO;
+		goto out;
+	}
 
 	int64_t file_size = compound->c_inode->i_size;
 	offset4 offset = args->sa_offset;
@@ -2796,6 +2804,10 @@ uint32_t nfs4_op_allocate(struct compound *compound)
 	int ret = inode_access_check(compound->c_inode, &compound->c_ap, W_OK);
 	if (ret) {
 		*status = errno_to_nfs4(ret, OP_ALLOCATE);
+		goto out;
+	}
+	if (layout_segments_has_ffv2(compound->c_inode->i_layout_segments)) {
+		*status = NFS4ERR_IO;
 		goto out;
 	}
 
@@ -2909,6 +2921,10 @@ uint32_t nfs4_op_deallocate(struct compound *compound)
 	int ret = inode_access_check(compound->c_inode, &compound->c_ap, W_OK);
 	if (ret) {
 		*status = errno_to_nfs4(ret, OP_DEALLOCATE);
+		goto out;
+	}
+	if (layout_segments_has_ffv2(compound->c_inode->i_layout_segments)) {
+		*status = NFS4ERR_IO;
 		goto out;
 	}
 

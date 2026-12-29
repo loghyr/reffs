@@ -217,6 +217,7 @@ int layout_segments_add(struct layout_segments *lss,
  * invalid encoding inventory. V1 data is never relabeled by a save. */
 int layout_segments_disk_format(const struct layout_segments *lss);
 bool layout_segment_encoding_valid(const struct layout_segment *seg);
+bool layout_segments_has_ffv2(const struct layout_segments *lss);
 
 /* Caller holds inode->i_attr_mutex.  A native FFv2 grant requires a
  * validated V2 encoding tag and a successful checked checkpoint of the

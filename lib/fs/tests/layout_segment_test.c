@@ -126,6 +126,25 @@ static struct layout_data_file make_data_file(uint32_t dstore_id,
 /* In-memory lifecycle tests                                           */
 /* ------------------------------------------------------------------ */
 
+START_TEST(test_ffv2_layout_detection_scans_all_segments)
+{
+	struct layout_segments *lss = layout_segments_alloc();
+	struct layout_segment first = { .ls_layout_type = LAYOUT4_FLEX_FILES };
+	struct layout_segment second = {
+		.ls_layout_type = LAYOUT4_FLEX_FILES_V2,
+	};
+
+	ck_assert_ptr_nonnull(lss);
+	ck_assert(!layout_segments_has_ffv2(NULL));
+	ck_assert(!layout_segments_has_ffv2(lss));
+	ck_assert_int_eq(layout_segments_add(lss, &first), 0);
+	ck_assert(!layout_segments_has_ffv2(lss));
+	ck_assert_int_eq(layout_segments_add(lss, &second), 0);
+	ck_assert(layout_segments_has_ffv2(lss));
+	layout_segments_free(lss);
+}
+END_TEST
+
 START_TEST(test_ffv2_grant_requires_saved_encoding)
 {
 	const struct reffs_storage_ops ops = {
@@ -1019,6 +1038,7 @@ Suite *layout_segment_suite(void)
 
 	tcase_add_checked_fixture(tc_mem, setup_mem, teardown_mem);
 	tcase_add_test(tc_mem, test_alloc_free);
+	tcase_add_test(tc_mem, test_ffv2_layout_detection_scans_all_segments);
 	tcase_add_test(tc_mem, test_ffv2_grant_requires_saved_encoding);
 	tcase_add_test(tc_mem, test_ffv2_grant_refuses_unsupported_checkpoint);
 	tcase_add_test(tc_mem, test_add_segment);
