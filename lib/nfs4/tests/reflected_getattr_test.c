@@ -392,6 +392,7 @@ static void set_putfh_arg(struct rg_ctx *ctx, unsigned int idx,
 	struct network_file_handle *nfh = calloc(1, sizeof(*nfh));
 
 	ck_assert_ptr_nonnull(nfh);
+	nfh->nfh_vers = FILEHANDLE_VERSION_1;
 	nfh->nfh_sb = inode->i_sb->sb_id;
 	nfh->nfh_ino = inode->i_ino;
 
@@ -726,6 +727,66 @@ START_TEST(test_putfh_clears_flag_on_ino_switch)
 	ck_assert_int_eq(status, NFS4_OK);
 	ck_assert(!(c->c_flags & COMPOUND_DS_ATTRS_REFRESHED));
 
+	free_rg_ctx(ctx);
+}
+END_TEST
+
+START_TEST(test_putfh_rejects_non_v1_before_inode_switch)
+{
+	struct rg_ctx *ctx = make_rg_ctx(1);
+	struct compound *c = ctx->compound;
+	set_compound_current_inode(ctx, inode_a);
+	c->c_flags |= COMPOUND_DS_ATTRS_REFRESHED;
+	set_putfh_arg(ctx, 0, inode_b);
+	c->c_curr_op = 0;
+	PUTFH4args *arg = &c->c_args->argarray.argarray_val[0]
+		.nfs_argop4_u.opputfh;
+	PUTFH4res *res = &c->c_res->resarray.resarray_val[0]
+		.nfs_resop4_u.opputfh;
+	struct network_file_handle *fh =
+		(void *)arg->object.nfs_fh4_val;
+	struct network_file_handle before = c->c_curr_nfh;
+
+	fh->nfh_vers = 2;
+	ck_assert_int_eq(nfs4_op_putfh(c), 0);
+	ck_assert_int_eq(res->status, NFS4ERR_BADHANDLE);
+	ck_assert_ptr_eq(c->c_inode, inode_a);
+	ck_assert_int_eq(memcmp(&c->c_curr_nfh, &before, sizeof(before)), 0);
+	ck_assert(c->c_flags & COMPOUND_DS_ATTRS_REFRESHED);
+	fh->nfh_vers = FILEHANDLE_VERSION_1;
+	fh->nfh_reserved_2 = 1;
+	ck_assert_int_eq(nfs4_op_putfh(c), 0);
+	ck_assert_int_eq(res->status, NFS4ERR_BADHANDLE);
+	ck_assert_ptr_eq(c->c_inode, inode_a);
+	ck_assert_int_eq(memcmp(&c->c_curr_nfh, &before, sizeof(before)), 0);
+	ck_assert(c->c_flags & COMPOUND_DS_ATTRS_REFRESHED);
+	fh->nfh_reserved_2 = 0;
+	res->status = NFS4_OK;
+	ck_assert_int_eq(nfs4_op_putfh(c), 0);
+	ck_assert_int_eq(res->status, NFS4_OK);
+	ck_assert_ptr_eq(c->c_inode, inode_b);
+	ck_assert(!(c->c_flags & COMPOUND_DS_ATTRS_REFRESHED));
+	free_rg_ctx(ctx);
+}
+END_TEST
+
+START_TEST(test_putfh_rejects_null_v1_payload)
+{
+	struct rg_ctx *ctx = make_rg_ctx(1);
+	struct compound *c = ctx->compound;
+	set_compound_current_inode(ctx, inode_a);
+	set_putfh_arg(ctx, 0, inode_b);
+	c->c_curr_op = 0;
+	PUTFH4args *arg = &c->c_args->argarray.argarray_val[0]
+		.nfs_argop4_u.opputfh;
+	PUTFH4res *res = &c->c_res->resarray.resarray_val[0]
+		.nfs_resop4_u.opputfh;
+	free(arg->object.nfs_fh4_val);
+	arg->object.nfs_fh4_val = NULL;
+	ck_assert_int_eq(nfs4_op_putfh(c), 0);
+	ck_assert_int_eq(res->status, NFS4ERR_BADHANDLE);
+	ck_assert_ptr_eq(c->c_inode, inode_a);
+	ck_assert_uint_eq(c->c_curr_nfh.nfh_ino, inode_a->i_ino);
 	free_rg_ctx(ctx);
 }
 END_TEST
@@ -3690,6 +3751,8 @@ Suite *reflected_getattr_suite(void)
 
 	tcase_add_checked_fixture(tc_b, rg_setup, rg_teardown);
 	tcase_add_test(tc_b, test_putfh_clears_flag_on_ino_switch);
+	tcase_add_test(tc_b, test_putfh_rejects_non_v1_before_inode_switch);
+	tcase_add_test(tc_b, test_putfh_rejects_null_v1_payload);
 	tcase_add_test(tc_b, test_putfh_preserves_flag_same_ino);
 	tcase_add_test(tc_b, test_putfh_clears_flag_no_layout);
 	tcase_add_test(tc_b, test_putfh_clears_flag_on_each_switch);
