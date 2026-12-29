@@ -9,11 +9,18 @@ AM_CFLAGS = \
 	$(OPENSSL_CFLAGS) \
 	$(TIRPC_CFLAGS)
 
-noinst_LTLIBRARIES = libreffs_nfs4_common.la
+noinst_LTLIBRARIES = libreffs_nfs4_common.la libreffs_nfs4_cold.la
 
 libreffs_nfs4_common_la_SOURCES = checksum.c v4_generation_codec.c \
-	v4_generation_join.c v4_cold_select.c
+	v4_generation_join.c
 libreffs_nfs4_common_la_LIBADD = \
 	$(top_builddir)/third_party/blake3/libblake3.la \
 	$(OPENSSL_LIBS) \
 	$(ZLIB_LIBS)
+
+# Offline V4 cold selection calls the FS manifest decoder. Keep that
+# dependency out of common: PS clients deliberately link without FS.
+libreffs_nfs4_cold_la_SOURCES = v4_cold_select.c
+libreffs_nfs4_cold_la_LIBADD = \
+	$(top_builddir)/lib/nfs4/common/libreffs_nfs4_common.la \
+	$(top_builddir)/lib/fs/libreffs_fs.la

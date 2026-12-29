@@ -81,6 +81,7 @@ cb_pending_LDADD = \
 	$(HDR_HISTOGRAM_LIBS) $(JEMALLOC_LIBS)
 
 v4_generation_codec_test_LDADD = \
+	$(top_builddir)/lib/nfs4/common/libreffs_nfs4_cold.la \
 	$(top_builddir)/lib/nfs4/common/libreffs_nfs4_common.la $(LDADD)
 
 proxy_registration_test_LDADD = \
