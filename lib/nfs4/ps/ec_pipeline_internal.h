@@ -156,6 +156,13 @@ int ec_chunk_write(struct ec_context *ctx, int mirror_idx,
 		   uint32_t wsz, uint64_t cohort_id, uint32_t owner_id,
 		   const chunk_guard4 *guard);
 
+int ec_chunk_write_observed(struct ec_context *ctx, int mirror_idx,
+			    uint64_t block_offset, uint32_t chunk_sz,
+			    const uint8_t *src, uint32_t wsz,
+			    uint64_t cohort_id, uint32_t owner_id,
+			    const chunk_guard4 *guard,
+			    struct ps_chunk_write_observation *observation);
+
 /* Retry eligibility before any accepted shard in this write attempt. */
 bool ec_write_stripe_retry_safe(size_t earlier_stripes,
 				unsigned int successful_shards);

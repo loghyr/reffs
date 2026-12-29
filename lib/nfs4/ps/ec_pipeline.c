@@ -37,6 +37,7 @@
 #include "nfsv42_xdr.h"
 #include "ec_client.h"
 #include "ffv2_status.h"
+#include "chunk_result.h"
 #include "ps_local_addr.h"
 #include "ps_state.h"
 #include "reffs/ec.h"
@@ -584,15 +585,19 @@ static void ec_report_ds_error(struct ec_context *ctx, int mirror_idx,
  * without standing up a full LAYOUTGET stack.  See
  * ec_pipeline_internal.h for the test-only declaration.
  */
-int ec_chunk_write(struct ec_context *ctx, int mirror_idx,
-		   uint64_t block_offset, uint32_t chunk_sz, const uint8_t *src,
-		   uint32_t wsz, uint64_t cohort_id, uint32_t owner_id,
-		   const chunk_guard4 *guard)
+int ec_chunk_write_observed(struct ec_context *ctx, int mirror_idx,
+			    uint64_t block_offset, uint32_t chunk_sz,
+			    const uint8_t *src, uint32_t wsz,
+			    uint64_t cohort_id, uint32_t owner_id,
+			    const chunk_guard4 *guard,
+			    struct ps_chunk_write_observation *observation)
 {
 	struct ec_mirror *em = &ctx->ctx_layout.el_mirrors[mirror_idx];
 	uint32_t nchunks;
 	int ret;
 
+	if (observation)
+		memset(observation, 0, sizeof(*observation));
 	ret = ds_chunk_write_plan(block_offset, chunk_sz, wsz, owner_id,
 				  &nchunks);
 	if (ret)
@@ -653,10 +658,11 @@ int ec_chunk_write(struct ec_context *ctx, int mirror_idx,
 	for (int attempt = 0; attempt < 3; attempt++) {
 		int ret;
 
-		ret = ds_chunk_write(ctx->ctx_ds_sess[mirror_idx], em->em_fh,
-				     em->em_fh_len, block_offset, chunk_sz, src,
-				     wsz, cohort_id, owner_id, em->em_client_id,
-				     em->em_checksum_algorithm, stid, guard, creds);
+		ret = ds_chunk_write_observed(ctx->ctx_ds_sess[mirror_idx],
+				     em->em_fh, em->em_fh_len, block_offset,
+				     chunk_sz, src, wsz, cohort_id, owner_id,
+				     em->em_client_id, em->em_checksum_algorithm,
+				     stid, guard, creds, observation);
 		if (ret != -ESTALE)
 			return ret;
 
@@ -680,6 +686,15 @@ int ec_chunk_write(struct ec_context *ctx, int mirror_idx,
 	}
 
 	return -ESTALE;
+}
+
+int ec_chunk_write(struct ec_context *ctx, int mirror_idx,
+		   uint64_t block_offset, uint32_t chunk_sz, const uint8_t *src,
+		   uint32_t wsz, uint64_t cohort_id, uint32_t owner_id,
+		   const chunk_guard4 *guard)
+{
+	return ec_chunk_write_observed(ctx, mirror_idx, block_offset, chunk_sz,
+				       src, wsz, cohort_id, owner_id, guard, NULL);
 }
 
 /*
