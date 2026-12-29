@@ -267,6 +267,34 @@ START_TEST(test_write_larger_than_cap_returns_fbig)
 }
 END_TEST
 
+START_TEST(test_write_unrepresentable_range_keeps_buffer)
+{
+	uint8_t fh[] = { TEST_UPSTREAM_FH_BYTE };
+	uint8_t sid[PS_STATEID_OTHER_SIZE] = { 0x35 };
+	uint8_t first = 'q';
+	uint8_t later[] = { 'x', 'y' };
+	struct ps_proxy_write_reply reply = { 0 };
+	struct ps_write_buffer *buf;
+
+	ck_assert_int_eq(ps_proxy_pipeline_write(test_session(), fh, sizeof(fh),
+					    0, sid, 0, 0, &first, 1, NULL,
+					    &reply), 0);
+	buf = peek_buffer(sid, fh, sizeof(fh));
+	ck_assert_ptr_nonnull(buf);
+	ck_assert_uint_eq(buf->pwb_high_water, 1);
+	ck_assert_uint_eq(buf->pwb_data[0], first);
+
+	memset(&reply, 0, sizeof(reply));
+	ck_assert_int_eq(ps_proxy_pipeline_write(test_session(), fh, sizeof(fh),
+					    0, sid, UINT64_MAX, 0, later,
+					    sizeof(later), NULL, &reply),
+			 -EAGAIN);
+	ck_assert_uint_eq(reply.count, 0);
+	ck_assert_uint_eq(buf->pwb_high_water, 1);
+	ck_assert_uint_eq(buf->pwb_data[0], first);
+}
+END_TEST
+
 START_TEST(test_write_after_listener_stop_returns_eagain)
 {
 	uint8_t fh[] = { TEST_UPSTREAM_FH_BYTE };
@@ -583,6 +611,7 @@ static Suite *ps_proxy_pipeline_write_suite(void)
 	tcase_add_test(tc, test_write_buffer_sparse_holes_zero_filled);
 	tcase_add_test(tc, test_write_buffer_overwrite_replaces);
 	tcase_add_test(tc, test_write_larger_than_cap_returns_fbig);
+	tcase_add_test(tc, test_write_unrepresentable_range_keeps_buffer);
 	tcase_add_test(tc, test_write_after_listener_stop_returns_eagain);
 	tcase_add_test(tc, test_write_arg_validation);
 	tcase_add_test(tc, test_write_unstable_buffers_only);

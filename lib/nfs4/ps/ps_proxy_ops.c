@@ -2787,15 +2787,15 @@ int ps_proxy_pipeline_write(struct mds_session *ms, const uint8_t *upstream_fh,
 		return -ESTALE;
 	}
 
-	size_t need = (size_t)offset + (size_t)data_len;
-
-	if (need > REFFS_PS_WRITE_BUFFER_MAX) {
+	if (offset > REFFS_PS_WRITE_BUFFER_MAX ||
+	    data_len > REFFS_PS_WRITE_BUFFER_MAX - offset) {
 		atomic_fetch_add_explicit(&pls->pls_cap_rejections_total, 1,
 					  memory_order_relaxed);
 		pthread_mutex_unlock(&buf->pwb_mutex);
 		ps_write_buffer_release_find_ref(buf, pls);
 		return -EAGAIN; /* transient cap pressure */
 	}
+	size_t need = (size_t)offset + (size_t)data_len;
 
 	ret = pwb_ensure_capacity(buf, need);
 	if (ret != 0) {
