@@ -486,6 +486,9 @@ static void check_v2_wire_shape(uint32_t encoding, uint32_t nfiles,
 	else if (encoding == FFV2_ENCODING_RS_VANDERMONDE && nfiles == 3 &&
 		 k == 2 && m == 1 && stripe_unit == 65536)
 		export_name = "rs-two-plus-one.ffv2";
+	else if (encoding == FFV2_ENCODING_REPLICATED && nfiles == 2 &&
+		 k == 2 && m == 0 && stripe_unit == 65536)
+		export_name = "replicated-two.ffv2";
 	if (export_dir && export_name) {
 		char path[512];
 		int n = snprintf(path, sizeof(path), "%s/%s", export_dir,
