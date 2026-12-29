@@ -204,6 +204,7 @@ TESTS = \
 	default_coding_dispatch_test \
 	delegation_lifecycle \
 	errors \
+	ffv2_grant_id_test \
 	file_ops \
 	getdeviceinfo_notify_test \
 	layout_conflict_scan_test \
