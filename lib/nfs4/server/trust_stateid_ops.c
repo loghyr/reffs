@@ -174,6 +174,8 @@ uint32_t nfs4_op_trust_stateid(struct compound *compound)
 	 * indicates a misconfigured MDS -- reject it.
 	 */
 	const char *principal = "";
+	char principal_copy[TRUST_PRINCIPAL_MAX];
+
 	if (args->tsa_principal.utf8string_len > 0) {
 		if (!compound->c_gss_principal) {
 			TRACE("TRUST_STATEID: non-empty principal from "
@@ -182,11 +184,17 @@ uint32_t nfs4_op_trust_stateid(struct compound *compound)
 			return 0;
 		}
 		/* Validate UTF-8 length fits in our table. */
-		if (args->tsa_principal.utf8string_len >= TRUST_PRINCIPAL_MAX) {
+		if (args->tsa_principal.utf8string_len >= TRUST_PRINCIPAL_MAX ||
+		    !args->tsa_principal.utf8string_val ||
+		    memchr(args->tsa_principal.utf8string_val, '\0',
+			   args->tsa_principal.utf8string_len)) {
 			*status = NFS4ERR_INVAL;
 			return 0;
 		}
-		principal = args->tsa_principal.utf8string_val;
+		memcpy(principal_copy, args->tsa_principal.utf8string_val,
+		       args->tsa_principal.utf8string_len);
+		principal_copy[args->tsa_principal.utf8string_len] = '\0';
+		principal = principal_copy;
 	}
 
 	/* Convert wall-clock expiry to CLOCK_MONOTONIC. */
