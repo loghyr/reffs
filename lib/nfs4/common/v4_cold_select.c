@@ -143,3 +143,34 @@ out:
 	reffs_v4_manifest_free(manifest[1]);
 	return ret;
 }
+
+int reffs_v4_cold_inode_join(const struct reffs_v4_inode_record *inode,
+			     const struct reffs_v4_cold_slot slots[2],
+			     const struct reffs_v4_cold_object *objects,
+			     size_t object_count,
+			     struct reffs_v4_manifest **result,
+			     unsigned int *selected_slot)
+{
+	struct reffs_v4_manifest *selected = NULL;
+	unsigned int slot;
+	int ret;
+
+	if (!inode || !result || !selected_slot)
+		return -EINVAL;
+	if (inode->phase != REFFS_V4_INODE_ENABLED)
+		return -EACCES;
+	ret = reffs_v4_cold_select(slots, objects, object_count,
+				   &selected, &slot);
+	if (ret)
+		return ret;
+	if (memcmp(inode->store_id, selected->store_id, 16) ||
+	    memcmp(inode->super_id, selected->super_id, 16) ||
+	    memcmp(inode->file_id, selected->file_id, 16) ||
+	    inode->inode_no != selected->inode_no) {
+		reffs_v4_manifest_free(selected);
+		return -EBADMSG;
+	}
+	*result = selected;
+	*selected_slot = slot;
+	return 0;
+}
