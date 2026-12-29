@@ -49,6 +49,41 @@ class V4ModelTest(unittest.TestCase):
                       payload_id=0)
         self.assertEqual(model._canonical_checksum(gen, bytes(3)).hex(),
                          "d3fe5d12")
+        self.assertEqual(model.synthetic_hole_checksum(1, 3),
+                         (1, bytes.fromhex("d3fe5d12")))
+
+    def test_response_checksum_uses_current_guard_after_stored_check(self):
+        raw = model.encode_generation(generation(algorithm=4),
+                                      bytes.fromhex("aabbcc"))
+        algorithm, value = model.response_checksum(
+            raw, 0x10203040, 0x50607080)
+        self.assertEqual(algorithm, 4)
+        self.assertEqual(value.hex(),
+                         "de03a7c9ff5b7b214c877621f91e9cf2"
+                         "72aa42462f639f65f1fca137201f2fa0")
+        self.assertNotEqual(value, model.decode_generation(raw).checksum)
+        self.assertEqual(model.response_checksum(raw, 0x99aabbcc,
+                                                 0xddeeff00)[1],
+                         model.decode_generation(raw).checksum)
+
+    def test_response_refuses_damaged_or_unverifiable_stored_object(self):
+        raw = bytearray(model.encode_generation(generation(), b"payload"))
+        raw[-1] ^= 1
+        with self.assertRaisesRegex(ValueError, "generation digest"):
+            model.response_checksum(bytes(raw), 1, 2)
+        raw = model.encode_generation(generation(algorithm=0), b"payload")
+        with self.assertRaisesRegex(ValueError, "no verifiable"):
+            model.response_checksum(raw, 1, 2)
+        raw = model.encode_generation(generation(), b"payload")
+        with self.assertRaisesRegex(ValueError, "current response guard"):
+            model.response_checksum(raw, -1, 2)
+
+    def test_hole_checksum_refuses_invalid_geometry_and_none(self):
+        for algorithm, length in ((0, 3), (1, 0), (1, model.MAX_PAYLOAD + 1),
+                                  (99, 3)):
+            with self.subTest(algorithm=algorithm, length=length):
+                with self.assertRaises(ValueError):
+                    model.synthetic_hole_checksum(algorithm, length)
 
     def test_guard_owner_payload_and_length_are_bound(self):
         original = generation()
