@@ -2588,6 +2588,11 @@ START_TEST(test_stripe_refuses_refresh_after_prior_shard_write)
 {
 	struct ec_context ctx = build_ctx(false, false);
 	struct mds_file mf = { 0 };
+	struct authunix_parms caller = {
+		.aup_machname = "ec-layout-refresh-test",
+		.aup_uid = 4312,
+		.aup_gid = 4313,
+	};
 	uint8_t fh = 0xa9;
 	uint8_t stripe[32] = { 0 };
 
@@ -2621,12 +2626,16 @@ START_TEST(test_stripe_refuses_refresh_after_prior_shard_write)
 	g_stripe_stale_first = true;
 	g_stripe_write_calls = 0;
 	g_stripe_layoutget_calls = 0;
+	g_rpc_auth_present = false;
 	ck_assert_int_eq(ec_write_stripe_with_file(g_ds_sess[0], &mf, 0,
 			stripe, sizeof(stripe), 2, 0, EC_ENCODING_STRIPE,
-			LAYOUT4_FLEX_FILES_V2, 16, NULL, NULL, NULL, NULL,
+			LAYOUT4_FLEX_FILES_V2, 16, &caller, NULL, NULL, NULL,
 			&ctx), -ESTALE);
 	ck_assert_uint_eq(g_stripe_write_calls, 3);
 	ck_assert_uint_eq(g_stripe_layoutget_calls, 1);
+	ck_assert(g_rpc_auth_present);
+	ck_assert_uint_eq(g_rpc_auth_uid, caller.aup_uid);
+	ck_assert_uint_eq(g_rpc_auth_gid, caller.aup_gid);
 
 	/* A guarded RMW must not refresh the layout under an old guard. */
 	g_stripe_write_calls = 0;
