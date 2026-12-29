@@ -7,7 +7,7 @@
 
 This is a same-host-ABI preflight aid, not a migration or a consistency
 snapshot of a running server.  It never opens a file for writing and does
-not interpret individual block records or prove payload integrity.
+not prove payload integrity.
 """
 
 import argparse
@@ -24,12 +24,15 @@ import sys
 # lib/nfs4/include/nfs4/chunk_store.h.  Native alignment/endian are required
 # because the V3 writer persists these C structs directly.
 HEADER = struct.Struct("@IIQQIIII")
+BLOCK = struct.Struct("@8I64sIIQQQIIQII16s16s")
+ESCROW = struct.Struct("@QII16s")
 MAGIC = 0x434B5354
 VERSION = 3
-BLOCK_BYTES = 184
-ESCROW_BYTES = 32
+BLOCK_BYTES = BLOCK.size
+ESCROW_BYTES = ESCROW.size
 MAX_BLOCKS = 1024 * 1024
 MAX_ESCROWS = 4096
+MAX_PAYLOAD_BYTES = 4 * 1024 * 1024
 NAME = re.compile(r"(0|[1-9][0-9]*)\.meta\Z")
 READ_BYTES = 1024 * 1024
 
@@ -42,10 +45,10 @@ def _identity(st):
     return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
 
 
-def _read_header(fd):
+def _read_exact(fd, length):
     data = bytearray()
-    while len(data) < HEADER.size:
-        part = os.read(fd, HEADER.size - len(data))
+    while len(data) < length:
+        part = os.read(fd, length - len(data))
         if not part:
             break
         data.extend(part)
@@ -62,22 +65,9 @@ def _inspect(name, chunks_fd):
         before = os.fstat(fd)
         if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1:
             raise ValueError("entry is not a singly linked regular file")
-        header = _read_header(fd)
+        header = _read_exact(fd, HEADER.size)
         if len(header) != HEADER.size:
             raise ValueError("short V3 header")
-        digest = hashlib.sha256()
-        digest.update(header)
-        while True:
-            part = os.read(fd, READ_BYTES)
-            if not part:
-                break
-            digest.update(part)
-        after = os.fstat(fd)
-        named = os.stat(name, dir_fd=chunks_fd, follow_symlinks=False)
-        if _identity(before) != _identity(after) or \
-           (named.st_dev, named.st_ino) != (after.st_dev, after.st_ino):
-            raise ValueError("metadata changed during inventory")
-
         magic, version, nblocks, inode, chunk_size, algorithm, \
             escrows, escrow_size = HEADER.unpack(header)
         if magic != MAGIC or version != VERSION:
@@ -90,11 +80,51 @@ def _inspect(name, chunks_fd):
         expected = HEADER.size + nblocks * BLOCK_BYTES + escrows * ESCROW_BYTES
         if before.st_size != expected:
             raise ValueError("metadata byte length differs from V3 geometry")
+        digest = hashlib.sha256(header)
+        states = [0, 0, 0, 0]
+        block_batch = max(1, READ_BYTES // BLOCK_BYTES)
+        for start in range(0, nblocks, block_batch):
+            count = min(block_batch, nblocks - start)
+            part = _read_exact(fd, count * BLOCK_BYTES)
+            if len(part) != count * BLOCK_BYTES:
+                raise ValueError("short V3 block records")
+            digest.update(part)
+            for index in range(count):
+                fields = BLOCK.unpack_from(part, index * BLOCK_BYTES)
+                state, checksum_len, actual_len = fields[0], fields[7], fields[9]
+                if state > 3 or checksum_len > 64 or \
+                   actual_len > MAX_PAYLOAD_BYTES or \
+                   (state != 0 and (actual_len == 0 or chunk_size == 0 or
+                                    actual_len > chunk_size)):
+                    raise ValueError(f"invalid V3 block {start + index}")
+                states[state] += 1
+        escrow_batch = max(1, READ_BYTES // ESCROW_BYTES)
+        for start in range(0, escrows, escrow_batch):
+            count = min(escrow_batch, escrows - start)
+            part = _read_exact(fd, count * ESCROW_BYTES)
+            if len(part) != count * ESCROW_BYTES:
+                raise ValueError("short V3 escrow records")
+            digest.update(part)
+            for index in range(count):
+                offset, length, _padding, escrow_id = ESCROW.unpack_from(
+                    part, index * ESCROW_BYTES)
+                if not length or not any(escrow_id) or offset > nblocks or \
+                   length > nblocks - offset:
+                    raise ValueError(f"invalid V3 escrow {start + index}")
+        if os.read(fd, 1):
+            raise ValueError("trailing V3 bytes")
+        after = os.fstat(fd)
+        named = os.stat(name, dir_fd=chunks_fd, follow_symlinks=False)
+        if _identity(before) != _identity(after) or \
+           (named.st_dev, named.st_ino) != (after.st_dev, after.st_ino):
+            raise ValueError("metadata changed during inventory")
         return {
             "kind": "store", "name": name, "inode": inode,
             "version": version, "nblocks": nblocks,
             "chunk_size": chunk_size, "checksum_algorithm": algorithm,
             "escrow_count": escrows, "bytes": before.st_size,
+            "block_states": {"empty": states[0], "pending": states[1],
+                             "finalized": states[2], "committed": states[3]},
             "sha256": digest.hexdigest(),
         }
     finally:
@@ -103,7 +133,7 @@ def _inspect(name, chunks_fd):
 
 def inventory(state_dir, output=sys.stdout):
     """Emit deterministic JSON lines; return zero only for a clean scan."""
-    if HEADER.size != 40:
+    if HEADER.size != 40 or BLOCK_BYTES != 184 or ESCROW_BYTES != 32:
         _emit({"kind": "error", "name": "", "reason": "unsupported C ABI"},
               output)
         return 1
