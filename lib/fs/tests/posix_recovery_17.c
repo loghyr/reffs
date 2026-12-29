@@ -109,7 +109,8 @@ START_TEST(test_unsupported_layout_version_reaches_recovery)
 	struct test_context ctx;
 	ck_assert_int_eq(test_setup(&ctx), 0);
 	write_root_meta(&ctx);
-	write_layout(&ctx, 1, REFFS_DISK_VERSION_1 + 1, 0, false,
+	/* V2 is now supported; use a value outside both known formats. */
+	write_layout(&ctx, 1, UINT32_MAX, 0, false,
 		     false);
 	ck_assert_int_eq(reffs_fs_recover(ctx.sb), -EOPNOTSUPP);
 	test_teardown(&ctx);
