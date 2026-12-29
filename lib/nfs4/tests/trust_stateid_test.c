@@ -221,6 +221,45 @@ START_TEST(test_register_rejects_changed_grant)
 }
 END_TEST
 
+START_TEST(test_legacy_and_bound_shards_keep_separate_identity)
+{
+	stateid4 s = make_stateid(0x97);
+	uint64_t expiry = future_expire_ns();
+
+	ck_assert_int_eq(trust_stateid_register(&s, 41, 0x110, 0x14,
+		LAYOUTIOMODE4_READ, expiry, ""), 0);
+	/* The exact filehandle key creates a separate bound shard entry. */
+	ck_assert_int_eq(trust_stateid_register_fh(&s, 7, 41, 0x110, 0,
+		0x14, LAYOUTIOMODE4_READ, expiry + 1, ""), 0);
+	struct trust_entry *te = trust_stateid_find_fh(&s, 0, 41);
+	ck_assert_ptr_nonnull(te);
+	ck_assert_uint_eq(te->te_sb, 0);
+	ck_assert_uint_eq(atomic_load_explicit(&te->te_expire_ns,
+					memory_order_acquire), expiry);
+	trust_entry_put(te);
+	te = trust_stateid_find_fh(&s, 7, 41);
+	ck_assert_ptr_nonnull(te);
+	ck_assert_uint_eq(te->te_sb, 7);
+	ck_assert_uint_eq(atomic_load_explicit(&te->te_expire_ns,
+					memory_order_acquire), expiry + 1);
+	trust_entry_put(te);
+	/* An exact legacy renewal still advances its deadline. */
+	ck_assert_int_eq(trust_stateid_register(&s, 41, 0x110, 0x14,
+		LAYOUTIOMODE4_READ, expiry + 2, ""), 0);
+	te = trust_stateid_find_fh(&s, 0, 41);
+	ck_assert_ptr_nonnull(te);
+	ck_assert_uint_eq(te->te_sb, 0);
+	ck_assert_uint_eq(atomic_load_explicit(&te->te_expire_ns,
+					memory_order_acquire), expiry + 2);
+	trust_entry_put(te);
+	te = trust_stateid_find_fh(&s, 7, 41);
+	ck_assert_ptr_nonnull(te);
+	ck_assert_uint_eq(atomic_load_explicit(&te->te_expire_ns,
+					memory_order_acquire), expiry + 1);
+	trust_entry_put(te);
+}
+END_TEST
+
 START_TEST(test_register_keeps_later_deadline)
 {
 	stateid4 s = make_stateid(0x95);
@@ -2562,6 +2601,8 @@ static Suite *trust_stateid_suite(void)
 	tcase_add_test(tc_register, test_register_basic);
 	tcase_add_test(tc_register, test_register_idempotent);
 	tcase_add_test(tc_register, test_register_rejects_changed_grant);
+	tcase_add_test(tc_register,
+		       test_legacy_and_bound_shards_keep_separate_identity);
 	tcase_add_test(tc_register, test_register_keeps_later_deadline);
 	tcase_add_test(tc_register, test_register_refuses_expired_deadlines);
 	tcase_add_test(tc_register, test_register_with_principal);

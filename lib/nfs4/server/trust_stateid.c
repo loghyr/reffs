@@ -471,8 +471,7 @@ int trust_stateid_register_fh(const stateid4 *stateid, uint64_t sb,
 			caa_container_of(found, struct trust_entry, te_ht_node);
 
 		if (urcu_ref_get_unless_zero(&te->te_ref)) {
-			if (te->te_ino != ino ||
-			    (te->te_sb != 0 && te->te_sb != sb) ||
+			if (te->te_ino != ino || te->te_sb != sb ||
 			    te->te_issuer_clientid != issuer_clientid ||
 			    te->te_target_clientid != target_clientid ||
 			    te->te_client_id != client_id ||
@@ -509,8 +508,6 @@ int trust_stateid_register_fh(const stateid4 *stateid, uint64_t sb,
 					    memory_order_acquire))
 					break;
 			}
-			if (te->te_sb == 0 && sb != 0)
-				te->te_sb = sb;
 			atomic_store_explicit(&te->te_flags, TRUST_ACTIVE,
 					      memory_order_release);
 			rcu_read_unlock();
