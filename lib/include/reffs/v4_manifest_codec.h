@@ -9,6 +9,7 @@
 
 /* Experimental Python V4 model format, not production root admission. */
 #define REFFS_V4_MANIFEST_MAX_ENTRIES 1024U
+#define REFFS_V4_MANIFEST_MAX_CHUNKS 1048576U
 #define REFFS_V4_MANIFEST_HEADER_LEN 96U
 #define REFFS_V4_MANIFEST_ENTRY_LEN 128U
 #define REFFS_V4_MANIFEST_SEAL_LEN 32U
@@ -34,7 +35,7 @@ struct reffs_v4_manifest {
 	uint8_t file_id[16];
 	uint64_t inode_no;
 	uint64_t sequence;
-	uint64_t logical_size;
+	uint64_t high_water; /* chunk-index EOF, not logical byte size */
 	uint32_t count;
 	struct reffs_v4_manifest_entry entries[];
 };

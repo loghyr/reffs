@@ -24,6 +24,7 @@ VERSION = 4
 COVERAGE_CANONICAL = 1
 MAX_PAYLOAD = 4 * 1024 * 1024
 MAX_ENTRIES = 1024
+MAX_CHUNKS = 1024 * 1024
 HASH_BYTES = 32
 ZERO_HASH = bytes(HASH_BYTES)
 OBJECT_HEADER = struct.Struct("!8sIII16s16s16sQQQIIQIIIIII")
@@ -80,7 +81,7 @@ class Manifest:
     file_id: bytes
     inode_no: int
     sequence: int
-    logical_size: int
+    high_water: int
     entries: tuple[Entry, ...]
 
 
@@ -225,13 +226,15 @@ def encode_manifest(manifest):
        not _id_ok(manifest.file_id) or \
        not _u64(manifest.inode_no) or not manifest.inode_no or \
        not _u64(manifest.sequence) or not manifest.sequence or \
-       not _u64(manifest.logical_size) or \
+       not _u64(manifest.high_water) or \
+       manifest.high_water > MAX_CHUNKS or \
        len(manifest.entries) > MAX_ENTRIES:
         raise ValueError("invalid manifest identity or count")
     previous = -1
     records = []
     for entry in manifest.entries:
         if not _u64(entry.index) or entry.index <= previous or \
+           entry.index >= manifest.high_water or \
            not all(_reference_ok(ref) for ref in
             (entry.committed, entry.private, entry.predecessor)) or \
            (entry.committed == EMPTY and entry.private == EMPTY):
@@ -246,7 +249,7 @@ def encode_manifest(manifest):
         MANIFEST_MAGIC, VERSION, COVERAGE_CANONICAL, MANIFEST_HEADER.size,
         manifest.store_id, manifest.super_id, manifest.file_id,
         manifest.inode_no, manifest.sequence,
-        manifest.logical_size, len(records))
+        manifest.high_water, len(records))
     body = header + b"".join(records)
     return body + hashlib.sha256(body).digest()
 
@@ -255,12 +258,13 @@ def decode_manifest(raw):
     if len(raw) < MANIFEST_HEADER.size + HASH_BYTES:
         raise ValueError("short manifest")
     magic, version, coverage, header_len, store_id, super_id, file_id, \
-        inode_no, sequence, logical_size, count = MANIFEST_HEADER.unpack_from(raw)
+        inode_no, sequence, high_water, count = MANIFEST_HEADER.unpack_from(raw)
     if magic != MANIFEST_MAGIC or version != VERSION or \
        coverage != COVERAGE_CANONICAL or \
        header_len != MANIFEST_HEADER.size or not _id_ok(store_id) or \
        not _id_ok(super_id) or not _id_ok(file_id) or \
-       not inode_no or not sequence or count > MAX_ENTRIES:
+       not inode_no or not sequence or high_water > MAX_CHUNKS or \
+       count > MAX_ENTRIES:
         raise ValueError("invalid manifest header")
     expected_len = header_len + count * MANIFEST_ENTRY.size + HASH_BYTES
     if len(raw) != expected_len:
@@ -277,14 +281,15 @@ def decode_manifest(raw):
         entry = Entry(index, Reference(committed, committed_hash),
                       Reference(private, private_hash),
                       Reference(predecessor, predecessor_hash))
-        if index <= previous or not all(_reference_ok(ref) for ref in
+        if index <= previous or index >= high_water or \
+           not all(_reference_ok(ref) for ref in
             (entry.committed, entry.private, entry.predecessor)) or \
            (entry.committed == EMPTY and entry.private == EMPTY):
             raise ValueError("invalid manifest entry")
         entries.append(entry)
         previous = index
     return Manifest(store_id, super_id, file_id, inode_no, sequence,
-                    logical_size, tuple(entries))
+                    high_water, tuple(entries))
 
 
 def select_cold(slot_a, slot_b, objects):

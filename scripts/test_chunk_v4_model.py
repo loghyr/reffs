@@ -234,7 +234,7 @@ class V4ModelTest(unittest.TestCase):
                     model.select_cold(first, model.encode_manifest(changed),
                                       {(0, 1): raw})
         different = model.encode_manifest(replace(manifest(1, [entry]),
-                                                  logical_size=65))
+                                                  high_water=65))
         with self.assertRaisesRegex(ValueError, "ambiguous equal-sequence"):
             model.select_cold(first, different, {(0, 1): raw})
         self.assertEqual(model.select_cold(first, first, {(0, 1): raw}).sequence,
@@ -257,6 +257,29 @@ class V4ModelTest(unittest.TestCase):
             model.decode_manifest(bytes(slot))
         with self.assertRaisesRegex(ValueError, "no manifest slot"):
             model.select_cold(None, None, {})
+
+    def test_high_water_is_chunk_count_and_bounds_rows(self):
+        raw = model.encode_generation(generation(), b"payload")
+        entry = model.Entry(0, model.reference(raw))
+        one = replace(manifest(1, [entry]), high_water=1)
+        self.assertEqual(model.decode_manifest(model.encode_manifest(one)), one)
+        with self.assertRaisesRegex(ValueError, "invalid manifest entry"):
+            model.encode_manifest(replace(one, high_water=0))
+        with self.assertRaisesRegex(ValueError, "invalid manifest identity"):
+            model.encode_manifest(replace(one,
+                                          high_water=model.MAX_CHUNKS + 1))
+        empty = replace(manifest(1, []), high_water=0)
+        self.assertEqual(model.decode_manifest(model.encode_manifest(empty)),
+                         empty)
+        slot = bytearray(model.encode_manifest(one))
+        struct.pack_into("!Q", slot, 84, 0)
+        slot[-model.HASH_BYTES:] = hashlib.sha256(
+            slot[:-model.HASH_BYTES]).digest()
+        with self.assertRaisesRegex(ValueError, "invalid manifest entry"):
+            model.decode_manifest(bytes(slot))
+        struct.pack_into("!Q", slot, 84, model.MAX_CHUNKS + 1)
+        with self.assertRaisesRegex(ValueError, "invalid manifest header"):
+            model.decode_manifest(bytes(slot))
 
     def test_coverage_tag_is_separate_from_checksum_algorithm(self):
         raw = bytearray(model.encode_generation(generation(), b"payload"))

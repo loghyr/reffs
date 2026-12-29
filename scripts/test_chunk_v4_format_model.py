@@ -101,7 +101,7 @@ class FormatSelectionTest(unittest.TestCase):
         old_only = {(0, 1): self.root.objects[(0, 1)]}
         truncated = replace(self.root, slot1=slot, objects=old_only)
         selected = formats.select_cold(self.marker, truncated)
-        self.assertEqual(selected.snapshot.manifest.logical_size, 0)
+        self.assertEqual(selected.snapshot.manifest.high_water, 0)
         self.assertEqual(selected.snapshot.manifest.entries, ())
         with self.assertRaisesRegex(ValueError, "root and inode"):
             formats.select_cold(replace(self.marker, birth_id=b"n" * 16),

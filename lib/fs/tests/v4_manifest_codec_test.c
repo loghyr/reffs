@@ -62,7 +62,7 @@ START_TEST(test_literal_success)
 	ck_assert_ptr_nonnull(out);
 	ck_assert_uint_eq(out->inode_no, 17);
 	ck_assert_uint_eq(out->sequence, 2);
-	ck_assert_uint_eq(out->logical_size, 4096);
+	ck_assert_uint_eq(out->high_water, 4096);
 	ck_assert_uint_eq(out->count, 1);
 	ck_assert_uint_eq(out->entries[0].index, 0);
 	ck_assert_uint_eq(out->entries[0].committed.generation_id, 7);
@@ -144,6 +144,27 @@ START_TEST(test_empty_and_two_entry_success)
 }
 END_TEST
 
+START_TEST(test_chunk_high_water_bounds_rows)
+{
+	uint8_t bytes[256];
+	struct reffs_v4_manifest *out = NULL;
+	literal(bytes);
+	memset(bytes + 84, 0, 8);
+	bytes[91] = 1; /* one chunk: index zero is valid */
+	reseal(bytes, sizeof(bytes));
+	ck_assert_int_eq(reffs_v4_manifest_decode(bytes, sizeof(bytes), &out), 0);
+	ck_assert_uint_eq(out->high_water, 1);
+	reffs_v4_manifest_free(out);
+	memset(bytes + 84, 0, 8); /* same row is now beyond EOF */
+	reseal(bytes, sizeof(bytes));
+	refuse_unchanged(bytes, sizeof(bytes));
+	bytes[89] = 0x10;
+	bytes[91] = 1; /* MAX_CHUNKS + 1 */
+	reseal(bytes, sizeof(bytes));
+	refuse_unchanged(bytes, sizeof(bytes));
+}
+END_TEST
+
 int main(void)
 {
 	Suite *suite = suite_create("v4_manifest_codec");
@@ -152,6 +173,7 @@ int main(void)
 	tcase_add_test(tc, test_length_header_and_seal_refusals);
 	tcase_add_test(tc, test_reference_and_order_refusals);
 	tcase_add_test(tc, test_empty_and_two_entry_success);
+	tcase_add_test(tc, test_chunk_high_water_bounds_rows);
 	suite_add_tcase(suite, tc);
 	SRunner *runner = srunner_create(suite);
 	srunner_run_all(runner, CK_NORMAL);
