@@ -23,6 +23,7 @@
 #include "nfs4/v4_cold_select.h"
 #include "nfs4/v4_cold_file.h"
 #include "reffs/v4_manifest_codec.h"
+#include "reffs/v4_inode_io.h"
 
 /* Independently encoded by the Python V4 model: CRC32C, payload aabbcc. */
 static const char literal_hex[] =
@@ -856,6 +857,136 @@ START_TEST(test_cold_file_provider_missing_short_and_symlink)
 }
 END_TEST
 
+START_TEST(test_cold_slot_file_reopen_and_phase_gate)
+{
+	char path[] = "/tmp/reffs-v4-cold-XXXXXX", object_name[69];
+	uint8_t object[171], raw_manifest[256];
+	uint8_t raw_inode[REFFS_V4_INODE_MAX_LEN];
+	struct reffs_v4_inode_record inode = decoded_inode(), loaded = { 0 };
+	struct reffs_v4_cold_slot slots[2] = { 0 };
+	struct reffs_v4_cold_file_context context;
+	struct reffs_v4_manifest *result = NULL;
+	unsigned int selected = 99;
+	size_t inode_length = 0, slot_length = 0;
+	const uint8_t *slot_bytes = NULL;
+	int dirfd;
+
+	ck_assert_ptr_nonnull(mkdtemp(path));
+	dirfd = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+	ck_assert_int_ge(dirfd, 0);
+	literal(object);
+	fixture_object_name(object, sizeof(object), object_name);
+	matching_manifest_bytes(object, sizeof(object), raw_manifest);
+	ck_assert_int_eq(reffs_v4_inode_encode(&inode, raw_inode,
+					 sizeof(raw_inode), &inode_length), 0);
+	put_object_file(dirfd, "inode", raw_inode, inode_length);
+	put_object_file(dirfd, "slot0", raw_manifest, sizeof(raw_manifest));
+	put_object_file(dirfd, object_name, object, sizeof(object));
+	ck_assert_int_eq(close(dirfd), 0);
+	dirfd = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+	ck_assert_int_ge(dirfd, 0);
+	context.dirfd = dirfd;
+	ck_assert_int_eq(reffs_v4_inode_read_at(dirfd, "inode",
+				  inode.store_id, inode.super_id,
+				  inode.inode_no, &loaded), 0);
+	ck_assert_int_eq(reffs_v4_cold_file_read_slot_at(
+				  dirfd, "slot0", &slot_bytes, &slot_length), 0);
+	slots[0] = (struct reffs_v4_cold_slot){ slot_bytes, slot_length };
+	ck_assert_int_eq(reffs_v4_cold_file_read_slot_at(
+				  dirfd, "slot1", &slot_bytes, &slot_length),
+			-ENOENT);
+	ck_assert_int_eq(reffs_v4_cold_inode_join_stream(
+			&loaded, slots, &context, reffs_v4_cold_file_fetch,
+			reffs_v4_cold_file_release, &result, &selected), 0);
+	ck_assert_uint_eq(selected, 0);
+	reffs_v4_manifest_free(result);
+	reffs_v4_cold_file_release(&context, slots[0].bytes, slots[0].length);
+	ck_assert_int_eq(unlinkat(dirfd, "slot0", 0), 0);
+	raw_manifest[255] ^= 1; /* named slot is present but seal is damaged */
+	put_object_file(dirfd, "slot0", raw_manifest, sizeof(raw_manifest));
+	ck_assert_int_eq(reffs_v4_cold_file_read_slot_at(
+				  dirfd, "slot0", &slot_bytes, &slot_length), 0);
+	slots[0] = (struct reffs_v4_cold_slot){ slot_bytes, slot_length };
+	result = (void *)0x1;
+	selected = 99;
+	ck_assert_int_eq(reffs_v4_cold_inode_join_stream(
+			&loaded, slots, &context, reffs_v4_cold_file_fetch,
+			reffs_v4_cold_file_release, &result, &selected),
+			-EBADMSG);
+	ck_assert_ptr_eq(result, (void *)0x1);
+	ck_assert_uint_eq(selected, 99);
+	reffs_v4_cold_file_release(&context, slots[0].bytes, slots[0].length);
+	ck_assert_int_eq(unlinkat(dirfd, "slot0", 0), 0);
+	raw_manifest[255] ^= 1;
+	put_object_file(dirfd, "slot0", raw_manifest, sizeof(raw_manifest));
+	ck_assert_int_eq(unlinkat(dirfd, "inode", 0), 0);
+	inode.phase = REFFS_V4_INODE_PREPARING;
+	ck_assert_int_eq(reffs_v4_inode_encode(&inode, raw_inode,
+					 sizeof(raw_inode), &inode_length), 0);
+	put_object_file(dirfd, "inode", raw_inode, inode_length);
+	ck_assert_int_eq(close(dirfd), 0);
+	dirfd = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+	ck_assert_int_ge(dirfd, 0);
+	context.dirfd = dirfd;
+	ck_assert_int_eq(reffs_v4_inode_read_at(dirfd, "inode",
+				  inode.store_id, inode.super_id,
+				  inode.inode_no, &loaded), 0);
+	ck_assert_int_eq(reffs_v4_cold_file_read_slot_at(
+				  dirfd, "slot0", &slot_bytes, &slot_length), 0);
+	slots[0] = (struct reffs_v4_cold_slot){ slot_bytes, slot_length };
+	result = (void *)0x1;
+	selected = 99;
+	ck_assert_int_eq(reffs_v4_cold_inode_join_stream(
+			&loaded, slots, &context, reffs_v4_cold_file_fetch,
+			reffs_v4_cold_file_release, &result, &selected),
+			-EACCES);
+	ck_assert_ptr_eq(result, (void *)0x1);
+	ck_assert_uint_eq(selected, 99);
+	reffs_v4_cold_file_release(&context, slots[0].bytes, slots[0].length);
+	ck_assert_int_eq(unlinkat(dirfd, "inode", 0), 0);
+	ck_assert_int_eq(unlinkat(dirfd, "slot0", 0), 0);
+	ck_assert_int_eq(unlinkat(dirfd, object_name, 0), 0);
+	ck_assert_int_eq(close(dirfd), 0);
+	ck_assert_int_eq(rmdir(path), 0);
+}
+END_TEST
+
+START_TEST(test_cold_slot_file_missing_short_and_symlink)
+{
+	char path[] = "/tmp/reffs-v4-cold-XXXXXX";
+	const uint8_t *bytes = (void *)0x1;
+	size_t length = 99;
+	int dirfd;
+
+	ck_assert_ptr_nonnull(mkdtemp(path));
+	dirfd = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+	ck_assert_int_ge(dirfd, 0);
+	ck_assert_int_eq(reffs_v4_cold_file_read_slot_at(
+				  dirfd, "../slot0", &bytes, &length),
+			-EINVAL);
+	ck_assert_int_eq(reffs_v4_cold_file_read_slot_at(
+				  dirfd, "slot0/child", &bytes, &length),
+			-EINVAL);
+	ck_assert_int_eq(reffs_v4_cold_file_read_slot_at(
+				  dirfd, "slot0", &bytes, &length),
+			-ENOENT);
+	put_object_file(dirfd, "slot0", (const uint8_t *)"short", 5);
+	ck_assert_int_eq(reffs_v4_cold_file_read_slot_at(
+				  dirfd, "slot0", &bytes, &length),
+			-EBADMSG);
+	ck_assert_int_eq(unlinkat(dirfd, "slot0", 0), 0);
+	ck_assert_int_eq(symlinkat("missing-target", dirfd, "slot0"), 0);
+	ck_assert_int_eq(reffs_v4_cold_file_read_slot_at(
+				  dirfd, "slot0", &bytes, &length),
+			-ELOOP);
+	ck_assert_ptr_eq(bytes, (void *)0x1);
+	ck_assert_uint_eq(length, 99);
+	ck_assert_int_eq(unlinkat(dirfd, "slot0", 0), 0);
+	ck_assert_int_eq(close(dirfd), 0);
+	ck_assert_int_eq(rmdir(path), 0);
+}
+END_TEST
+
 int main(void)
 {
 	Suite *suite = suite_create("v4_generation_codec");
@@ -885,6 +1016,8 @@ int main(void)
 	tcase_add_test(tc, test_cold_inode_stream_phase_and_identity);
 	tcase_add_test(tc, test_cold_file_provider_exact_and_changed_object);
 	tcase_add_test(tc, test_cold_file_provider_missing_short_and_symlink);
+	tcase_add_test(tc, test_cold_slot_file_reopen_and_phase_gate);
+	tcase_add_test(tc, test_cold_slot_file_missing_short_and_symlink);
 	suite_add_tcase(suite, tc);
 	runner = srunner_create(suite);
 	srunner_run_all(runner, CK_NORMAL);

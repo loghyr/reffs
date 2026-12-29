@@ -13,6 +13,13 @@ struct reffs_v4_cold_file_context {
 	int dirfd;
 };
 
+/* Read one raw experimental manifest slot under a caller-owned directory.
+ * A missing name returns -ENOENT; the caller decides whether that means an
+ * absent slot. On success, release bytes with reffs_v4_cold_file_release().
+ * Failure leaves *bytes and *length unchanged. */
+int reffs_v4_cold_file_read_slot_at(int dirfd, const char *name,
+				    const uint8_t **bytes, size_t *length);
+
 int reffs_v4_cold_file_fetch(void *context, uint64_t index,
 			     uint64_t generation_id, const uint8_t digest[32],
 			     const uint8_t **bytes, size_t *length);
