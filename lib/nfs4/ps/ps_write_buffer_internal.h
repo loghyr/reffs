@@ -114,6 +114,10 @@ struct ps_write_buffer {
 	 * an explicit reconciliation policy exists. Protected by pwb_mutex. */
 	bool pwb_unresolved;
 	uint32_t pwb_unresolved_stripe;
+	/* Set under pwb_mutex after a clean flush or stale-generation refusal,
+	 * before dropping the table reference. A caller that already found this
+	 * buffer must not re-dirty it or drop the table reference twice. */
+	bool pwb_closing;
 
 	/*
 	 * Composed-verifier state.  pwb_mds_verf
