@@ -3182,9 +3182,11 @@ uint32_t chunk_rollback_for_client(uint64_t writer_clientid,
 		if (!ctx.overflow)
 			break;
 
-		/* Drop the active refs collected in this aborted pass. */
-		for (uint32_t i = 0; i < ctx.n; i++)
+		/* Complete RCU activation outside the read-side section. */
+		for (uint32_t i = 0; i < ctx.n; i++) {
+			inode_active_lru_pull(ctx.inodes[i]);
 			inode_active_put(ctx.inodes[i]);
+		}
 
 		if (retry >= CHUNK_ROLLBACK_MAX_GROW_RETRIES) {
 			TRACE("chunk_rollback_for_client: giving up after %u "
@@ -3216,6 +3218,7 @@ uint32_t chunk_rollback_for_client(uint64_t writer_clientid,
 	for (uint32_t i = 0; i < ctx.n; i++) {
 		struct inode *inode = ctx.inodes[i];
 
+		inode_active_lru_pull(inode);
 		pthread_mutex_lock(&inode->i_attr_mutex);
 		if (inode->i_chunk_store) {
 			uint32_t n = chunk_store_rollback_for_client(
