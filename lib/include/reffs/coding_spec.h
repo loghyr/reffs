@@ -153,6 +153,8 @@ static inline bool reffs_coding_spec_shape_ok(enum reffs_encoding_type t,
 	 */
 	if (t == REFFS_ENCODING_LINUX_MD_RAID && (m != 2 || k < 2))
 		return false;
+	if (t == REFFS_ENCODING_XOR_PARITY && m != 1)
+		return false;
 
 	return true;
 }
