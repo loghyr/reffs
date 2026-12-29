@@ -52,6 +52,11 @@
 #include "ps_state.h"
 #include "nfs4/stateid.h"
 
+int default_coding_resolve_segment(const struct reffs_coding_spec *coding,
+				   uint32_t nfiles, uint16_t *out_k,
+				   uint16_t *out_m,
+				   uint32_t *out_encoding_type);
+
 static struct dstore *fixed_dstore_for_inode(const struct inode *inode,
 					     bool *configured)
 {
@@ -114,7 +119,8 @@ static bool fixed_segment_equal(const struct layout_segment *segment,
 	    segment->ls_m != expected->ls_m ||
 	    segment->ls_nfiles != expected->ls_nfiles ||
 	    segment->ls_layout_type != expected->ls_layout_type ||
-	    segment->ls_checksum_algorithm != expected->ls_checksum_algorithm)
+	    segment->ls_checksum_algorithm != expected->ls_checksum_algorithm ||
+	    segment->ls_encoding_type != expected->ls_encoding_type)
 		return false;
 	for (uint32_t i = 0; i < expected->ls_nfiles; i++) {
 		const struct layout_data_file *left = &segment->ls_files[i];
@@ -137,7 +143,8 @@ fixed_record_segment_equal(const struct ffv2_fixed_inventory_record *record,
 	       record->segment_stripe_unit == segment->ls_stripe_unit &&
 	       record->segment_layout_type == segment->ls_layout_type &&
 	       record->segment_checksum_algorithm ==
-		       segment->ls_checksum_algorithm;
+		       segment->ls_checksum_algorithm &&
+	       record->segment_encoding_type == segment->ls_encoding_type;
 }
 
 static int fixed_inventory_fence(struct dstore *ds, struct inode *inode)
@@ -167,7 +174,6 @@ int ffv2_fixed_layout_assign(struct inode *inode, uint32_t layout_type,
 	struct dstore *ds;
 	struct layout_segment expected = { 0 };
 	bool fixed_configured;
-	bool inode_changed = false;
 	bool layout_locked = false;
 	uint32_t checksum;
 	int selected, ret = -ESTALE;
@@ -235,6 +241,34 @@ int ffv2_fixed_layout_assign(struct inode *inode, uint32_t layout_type,
 		ret = -ENOSPC;
 		goto out_inventory;
 	}
+	if (record->disk_version == 1) {
+		ret = -ESTALE;
+		goto out_inventory;
+	}
+	if (record->state == FFV2_INVENTORY_FREE) {
+		uint16_t coding_k = 0, coding_m = 0;
+		uint32_t coding_type = LAYOUT_ENCODING_UNKNOWN;
+		const struct reffs_coding_spec *coding =
+			&inode->i_sb->sb_default_coding;
+
+		/* Fixed inventory has no implied coding: the export must
+		 * explicitly choose the same geometry as the prototype. */
+		if (reffs_coding_spec_is_unset(coding) ||
+		    default_coding_resolve_segment(coding, expected.ls_nfiles,
+					   &coding_k, &coding_m,
+					   &coding_type) ||
+		    coding_k != expected.ls_k || coding_m != expected.ls_m) {
+			ret = -ESTALE;
+			goto out_inventory;
+		}
+		expected.ls_encoding_type = coding_type;
+	} else {
+		expected.ls_encoding_type = record->segment_encoding_type;
+	}
+	if (!layout_segment_encoding_valid(&expected)) {
+		ret = -ESTALE;
+		goto out_inventory;
+	}
 	pthread_mutex_lock(&inode->i_layout_sync_mutex);
 	layout_locked = true;
 	if (!atomic_load_explicit(&inode->i_nlink, memory_order_acquire)) {
@@ -263,6 +297,8 @@ int ffv2_fixed_layout_assign(struct inode *inode, uint32_t layout_type,
 		record->segment_layout_type = expected.ls_layout_type;
 		record->segment_checksum_algorithm =
 			expected.ls_checksum_algorithm;
+		record->segment_encoding_type = expected.ls_encoding_type;
+		record->disk_version = FFV2_FIXED_INVENTORY_VERSION;
 		ret = ffv2_fixed_inventory_save(ds->ds_state_dir, record);
 		if (ret)
 			goto out_inventory;
@@ -279,23 +315,21 @@ int ffv2_fixed_layout_assign(struct inode *inode, uint32_t layout_type,
 			ret = -ENOMEM;
 			goto out_inode;
 		}
-		inode_changed = true;
 	}
 	if (!inode->i_layout_segments->lss_count) {
 		ret = layout_segments_add(inode->i_layout_segments, &expected);
 		if (ret)
 			goto out_inode;
 		files = NULL;
-		inode_changed = true;
 	} else if (inode->i_layout_segments->lss_count != 1 ||
 		   !fixed_segment_equal(&inode->i_layout_segments->lss_segs[0],
 					&expected)) {
 		ret = -ESTALE;
 		goto out_inode;
 	}
-	if (inode_changed)
-		inode_sync_to_disk(inode);
-	ret = 0;
+	/* A previous checkpoint may have failed after leaving the in-memory
+	 * segment present.  Retry the checked save before ASSIGNED as well. */
+	ret = inode_sync_to_disk_checked(inode, NULL);
 out_inode:
 	pthread_mutex_unlock(&inode->i_attr_mutex);
 	if (ret) {
@@ -2614,13 +2648,15 @@ uint32_t nfs4_op_layoutget(struct compound *compound)
 			return 0;
 		}
 	}
-
 	struct layout_segments *lss;
+	uint32_t ffv2_encoding_type = LAYOUT_ENCODING_UNKNOWN;
 	int fixed_assignment = ffv2_fixed_layout_assign(
 		compound->c_inode, layout_type, layout_writer);
 
 	if (fixed_assignment < 0) {
-		*status = NFS4ERR_LAYOUTUNAVAILABLE;
+		*status = fixed_assignment == -EIO ? NFS4ERR_IO :
+			  fixed_assignment == -ENOMEM ? NFS4ERR_DELAY :
+			  NFS4ERR_LAYOUTUNAVAILABLE;
 		return 0;
 	}
 	if (fixed_assignment == 1) {
@@ -2919,6 +2955,8 @@ uint32_t nfs4_op_layoutget(struct compound *compound)
 			.ls_nfiles = nfiles,
 			.ls_layout_type = layout_type,
 			.ls_checksum_algorithm = seg_alg,
+			.ls_encoding_type = layout_type == LAYOUT4_FLEX_FILES_V2 ?
+				seg_encoding : LAYOUT_ENCODING_UNKNOWN,
 			.ls_files = files,
 		};
 
@@ -2941,7 +2979,8 @@ uint32_t nfs4_op_layoutget(struct compound *compound)
 			return 0;
 		}
 
-		inode_sync_to_disk(compound->c_inode);
+		if (layout_type != LAYOUT4_FLEX_FILES_V2)
+			inode_sync_to_disk(compound->c_inode);
 
 		TRACE("LAYOUTGET: created layout for ino=%" PRIu64
 		      " with %u mirrors",
@@ -2951,7 +2990,19 @@ uint32_t nfs4_op_layoutget(struct compound *compound)
 
 		if (atomic_exchange(&first_layout, false)) {
 			TRACE("NFSv4.2 Flex File v2 Layout Driver: "
-			      "first layout issued");
+			      "first layout segment prepared");
+		}
+	}
+	if (layout_type == LAYOUT4_FLEX_FILES_V2) {
+		int ready = layout_segments_ffv2_grant_ready(
+			compound->c_inode, &ffv2_encoding_type);
+
+		if (ready) {
+			pthread_mutex_unlock(&compound->c_inode->i_attr_mutex);
+			*status = ready == -EIO ? NFS4ERR_IO :
+				  ready == -ENOMEM ? NFS4ERR_DELAY :
+				  NFS4ERR_LAYOUTUNAVAILABLE;
+			return 0;
 		}
 	}
 	pthread_mutex_unlock(&compound->c_inode->i_attr_mutex);
@@ -3096,25 +3147,9 @@ uint32_t nfs4_op_layoutget(struct compound *compound)
 	if (build_seg->ls_layout_type == LAYOUT4_NFSV4_1_FILES) {
 		*status = layoutget_build_file(build_seg, &body, &xdr_size);
 	} else if (build_seg->ls_layout_type == LAYOUT4_FLEX_FILES_V2) {
-		/*
-		 * Drive ffm_coding_type from the sb's
-		 * sb_default_coding when set, else fall back to the
-		 * legacy ls_m==0 -> PASSTHROUGH heuristic.
-		 * No persistence touch on layout_segment.
-		 */
-		uint32_t coding_type;
-		struct super_block *build_sb = compound->c_inode->i_sb;
-
-		if (build_sb &&
-		    !reffs_coding_spec_is_unset(&build_sb->sb_default_coding)) {
-			coding_type = (uint32_t)build_sb->sb_default_coding
-					      .cs_encoding_type;
-		} else if (build_seg->ls_m == 0) {
-			coding_type = (uint32_t)FFV2_ENCODING_PASSTHROUGH;
-		} else {
-			coding_type = (uint32_t)FFV2_ENCODING_RS_VANDERMONDE;
-		}
-		*status = layoutget_build_v2(build_seg, coding_type,
+		/* The checked checkpoint above binds this tag and the file
+		 * handles before any FFv2 grant reaches the wire. */
+		*status = layoutget_build_v2(build_seg, ffv2_encoding_type,
 					     layout_writer, &layout_stid, &body,
 					     &xdr_size);
 	} else {

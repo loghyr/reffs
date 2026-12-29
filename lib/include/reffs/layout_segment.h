@@ -218,4 +218,11 @@ int layout_segments_add(struct layout_segments *lss,
 int layout_segments_disk_format(const struct layout_segments *lss);
 bool layout_segment_encoding_valid(const struct layout_segment *seg);
 
+/* Caller holds inode->i_attr_mutex.  A native FFv2 grant requires a
+ * validated V2 encoding tag and a successful checked checkpoint of the
+ * segment and its file bindings.  On failure, no grant may be published. */
+struct inode;
+int layout_segments_ffv2_grant_ready(struct inode *inode,
+				     uint32_t *encoding_type);
+
 #endif /* _REFFS_LAYOUT_SEGMENT_H */

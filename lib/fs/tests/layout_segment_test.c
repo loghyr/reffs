@@ -40,6 +40,20 @@
 /* Persistence tests need a POSIX-backed superblock. */
 static struct super_block *g_posix_sb;
 static char g_tmpdir[PATH_MAX];
+static int grant_sync_calls;
+static int grant_sync_result;
+static bool grant_sync_mark_v2;
+
+static int grant_inode_sync_checked(struct inode *inode, bool *renamed)
+{
+	grant_sync_calls++;
+	if (renamed)
+		*renamed = false;
+	if (!grant_sync_result && grant_sync_mark_v2)
+		atomic_store(&inode->i_layout_segments->lss_disk_version,
+			     REFFS_DISK_VERSION_2);
+	return grant_sync_result;
+}
 
 static void setup_mem(void)
 {
@@ -111,6 +125,108 @@ static struct layout_data_file make_data_file(uint32_t dstore_id,
 /* ------------------------------------------------------------------ */
 /* In-memory lifecycle tests                                           */
 /* ------------------------------------------------------------------ */
+
+START_TEST(test_ffv2_grant_requires_saved_encoding)
+{
+	const struct reffs_storage_ops ops = {
+		.inode_sync_checked = grant_inode_sync_checked,
+	};
+	struct super_block sb = { .sb_ops = &ops };
+	struct layout_data_file file = { 0 };
+	struct layout_segment seg = {
+		.ls_k = 1,
+		.ls_nfiles = 1,
+		.ls_layout_type = LAYOUT4_FLEX_FILES_V2,
+		.ls_encoding_type = REFFS_ENCODING_PASSTHROUGH,
+		.ls_files = &file,
+	};
+	struct layout_segments lss = {
+		.lss_count = 1,
+		.lss_segs = &seg,
+	};
+	struct inode inode = {
+		.i_sb = &sb,
+		.i_layout_segments = &lss,
+	};
+	uint32_t encoding = 0xdeadbeef;
+
+	grant_sync_calls = 0;
+	grant_sync_result = -EIO;
+	grant_sync_mark_v2 = true;
+	ck_assert_int_eq(layout_segments_ffv2_grant_ready(&inode, &encoding),
+			 -EIO);
+	ck_assert_uint_eq(encoding, 0xdeadbeef);
+	ck_assert_uint_eq(lss.lss_disk_version, 0);
+	ck_assert_int_eq(grant_sync_calls, 1);
+
+	grant_sync_result = 0;
+	grant_sync_mark_v2 = false;
+	ck_assert_int_eq(layout_segments_ffv2_grant_ready(&inode, &encoding),
+			 -EIO);
+	ck_assert_uint_eq(encoding, 0xdeadbeef);
+	ck_assert_int_eq(grant_sync_calls, 2);
+
+	grant_sync_mark_v2 = true;
+	ck_assert_int_eq(layout_segments_ffv2_grant_ready(&inode, &encoding),
+			 0);
+	ck_assert_uint_eq(encoding, REFFS_ENCODING_PASSTHROUGH);
+	ck_assert_uint_eq(lss.lss_disk_version, REFFS_DISK_VERSION_2);
+	ck_assert_int_eq(grant_sync_calls, 3);
+
+	/* A changed export default cannot change the recorded grant tag. */
+	sb.sb_default_coding.cs_encoding_type = REFFS_ENCODING_RS_VANDERMONDE;
+	ck_assert_int_eq(layout_segments_ffv2_grant_ready(&inode, &encoding),
+			 0);
+	ck_assert_uint_eq(encoding, REFFS_ENCODING_PASSTHROUGH);
+	ck_assert_int_eq(grant_sync_calls, 4);
+
+	/* An old V1 FFv2 segment has no proven coding identity. */
+	seg.ls_encoding_type = LAYOUT_ENCODING_UNKNOWN;
+	encoding = 0xdeadbeef;
+	ck_assert_int_eq(layout_segments_ffv2_grant_ready(&inode, &encoding),
+			 -ESTALE);
+	ck_assert_uint_eq(encoding, 0xdeadbeef);
+	ck_assert_int_eq(grant_sync_calls, 4);
+	seg.ls_encoding_type = REFFS_ENCODING_PASSTHROUGH;
+
+	/* A V1 format cannot be relabeled to V2 by ordinary checkpoint. */
+	atomic_store(&lss.lss_disk_version, REFFS_DISK_VERSION_1);
+	ck_assert_int_eq(layout_segments_ffv2_grant_ready(&inode, &encoding),
+			 -ESTALE);
+	ck_assert_int_eq(grant_sync_calls, 4);
+}
+END_TEST
+
+START_TEST(test_ffv2_grant_refuses_unsupported_checkpoint)
+{
+	const struct reffs_storage_ops ops = { 0 };
+	struct super_block sb = { .sb_ops = &ops };
+	struct layout_data_file file = { 0 };
+	struct layout_segment seg = {
+		.ls_k = 1,
+		.ls_nfiles = 1,
+		.ls_layout_type = LAYOUT4_FLEX_FILES_V2,
+		.ls_encoding_type = REFFS_ENCODING_PASSTHROUGH,
+		.ls_files = &file,
+	};
+	struct layout_segments lss = {
+		.lss_count = 1,
+		.lss_segs = &seg,
+	};
+	struct inode inode = {
+		.i_sb = &sb,
+		.i_layout_segments = &lss,
+	};
+	uint32_t encoding = 0xdeadbeef;
+
+	ck_assert_int_eq(layout_segments_ffv2_grant_ready(&inode, &encoding),
+			 -EOPNOTSUPP);
+	ck_assert_uint_eq(encoding, 0xdeadbeef);
+	seg.ls_k = 2;
+	ck_assert_int_eq(layout_segments_ffv2_grant_ready(&inode, &encoding),
+			 -ESTALE);
+}
+END_TEST
 
 START_TEST(test_alloc_free)
 {
@@ -767,6 +883,11 @@ START_TEST(test_versioned_encoding_roundtrip)
 		ck_assert_int_eq(inode_sync_to_disk_checked(inode, &renamed), 0);
 		ck_assert(renamed);
 		ck_assert_uint_eq(lss->lss_disk_version, REFFS_DISK_VERSION_2);
+		uint32_t grant_encoding = LAYOUT_ENCODING_UNKNOWN;
+
+		ck_assert_int_eq(layout_segments_ffv2_grant_ready(
+					  inode, &grant_encoding), 0);
+		ck_assert_uint_eq(grant_encoding, cases[i].encoding);
 
 		snprintf(path, sizeof(path), "%s/sb_1/ino_%lu.layouts",
 			 g_tmpdir, (unsigned long)inode->i_ino);
@@ -812,6 +933,18 @@ START_TEST(test_versioned_encoding_roundtrip)
 		ck_assert_uint_eq(lss->lss_disk_version, REFFS_DISK_VERSION_2);
 		ck_assert_uint_eq(lss->lss_segs[0].ls_encoding_type,
 				  cases[i].encoding);
+		if (i == 0) {
+			struct reffs_coding_spec saved =
+				g_posix_sb->sb_default_coding;
+
+			g_posix_sb->sb_default_coding.cs_encoding_type =
+				REFFS_ENCODING_RS_VANDERMONDE;
+			grant_encoding = LAYOUT_ENCODING_UNKNOWN;
+			ck_assert_int_eq(layout_segments_ffv2_grant_ready(
+						  inode, &grant_encoding), 0);
+			ck_assert_uint_eq(grant_encoding, cases[i].encoding);
+			g_posix_sb->sb_default_coding = saved;
+		}
 		lss->lss_segs[0].ls_encoding_type = LAYOUT_ENCODING_UNKNOWN;
 		ck_assert_int_eq(inode_sync_to_disk_checked(inode, &renamed),
 				 -EINVAL);
@@ -886,6 +1019,8 @@ Suite *layout_segment_suite(void)
 
 	tcase_add_checked_fixture(tc_mem, setup_mem, teardown_mem);
 	tcase_add_test(tc_mem, test_alloc_free);
+	tcase_add_test(tc_mem, test_ffv2_grant_requires_saved_encoding);
+	tcase_add_test(tc_mem, test_ffv2_grant_refuses_unsupported_checkpoint);
 	tcase_add_test(tc_mem, test_add_segment);
 	tcase_add_test(tc_mem, test_lss_gen_starts_at_zero);
 	tcase_add_test(tc_mem, test_lss_gen_bumps_on_add);

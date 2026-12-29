@@ -69,6 +69,7 @@
 #include "reffs/task.h"
 #include "reffs/time.h"
 #include "reffs/inode.h"
+#include "reffs/backend.h"
 #include "reffs/super_block.h"
 #include "reffs/filehandle.h"
 #include "reffs/stateid.h"
@@ -1368,6 +1369,23 @@ static void rg_client_dstore_teardown(void)
 
 static struct dstore_mock *fixed_dm;
 static char fixed_directory[] = "/tmp/reffs-layoutget-fixed-XXXXXX";
+static const struct reffs_storage_ops *fixed_original_ops;
+static struct reffs_storage_ops fixed_test_ops;
+static int fixed_test_checkpoint_error;
+
+static int fixed_test_inode_sync_checked(struct inode *inode,
+					 bool *renamed)
+{
+	/* The memory fixture models a successful durable checkpoint.  The
+	 * actual POSIX and RocksDB checkpoints are tested separately. */
+	if (fixed_test_checkpoint_error)
+		return fixed_test_checkpoint_error;
+	atomic_store(&inode->i_layout_segments->lss_disk_version,
+		     REFFS_DISK_VERSION_2);
+	if (renamed)
+		*renamed = false;
+	return 0;
+}
 
 static void
 fixed_snapshot_source(const struct reffs_prototype_registration_config *config,
@@ -1469,6 +1487,15 @@ static void rg_fixed_layout_setup(void)
 	test_sb->sb_ndstores = 1;
 	test_sb->sb_stripe_unit = 4096;
 	test_sb->sb_checksum_algorithm = LAYOUT_CHECKSUM_ALG_CRC32;
+	test_sb->sb_default_coding.cs_encoding_type =
+		REFFS_ENCODING_RS_VANDERMONDE;
+	test_sb->sb_default_coding.cs_k = 1;
+	test_sb->sb_default_coding.cs_m = 1;
+	fixed_original_ops = test_sb->sb_ops;
+	fixed_test_checkpoint_error = 0;
+	fixed_test_ops = *fixed_original_ops;
+	fixed_test_ops.inode_sync_checked = fixed_test_inode_sync_checked;
+	test_sb->sb_ops = &fixed_test_ops;
 	test_sb->sb_layout_types |= SB_LAYOUT_FLEX_FILES_V2;
 }
 
@@ -1476,6 +1503,8 @@ static void rg_fixed_layout_teardown(void)
 {
 	char path[PATH_MAX];
 
+	fixed_test_checkpoint_error = 0;
+	test_sb->sb_ops = fixed_original_ops;
 	rg_client_teardown();
 	ffv2_prototype_snapshot_clear(fixed_dm->dm_ds);
 	fixed_dm->dm_ds->ds_prototype_config.enabled = false;
@@ -2036,6 +2065,33 @@ static void fixed_layoutget_response_free(LAYOUTGET4res *res)
 	ok->logr_layout.logr_layout_val = NULL;
 	ok->logr_layout.logr_layout_len = 0;
 }
+
+START_TEST(test_fixed_layoutget_checkpoint_failure_retries_before_grant)
+{
+	struct rg_ctx *ctx = fixed_layoutget_context(65536);
+	LAYOUTGET4res *res =
+		&ctx->compound->c_res->resarray.resarray_val[0]
+			 .nfs_resop4_u.oplayoutget;
+
+	fixed_test_checkpoint_error = -EIO;
+	ck_assert_uint_eq(nfs4_op_layoutget(ctx->compound), 0);
+	ck_assert_int_eq(res->logr_status, NFS4ERR_IO);
+	ck_assert_int_eq(fixed_dm->dm_ds->ds_fixed_inventory->state,
+			 FFV2_INVENTORY_CLAIMED);
+	ck_assert(!inode_has_write_layout(inode_a));
+	ck_assert_ptr_nonnull(inode_a->i_layout_segments);
+	ck_assert_uint_eq(inode_a->i_layout_segments->lss_disk_version, 0);
+
+	fixed_test_checkpoint_error = 0;
+	ck_assert_uint_eq(nfs4_op_layoutget(ctx->compound), 0);
+	ck_assert_int_eq(res->logr_status, NFS4_OK);
+	ck_assert_int_eq(fixed_dm->dm_ds->ds_fixed_inventory->state,
+			 FFV2_INVENTORY_ASSIGNED);
+	ck_assert(inode_has_write_layout(inode_a));
+	fixed_layoutget_response_free(res);
+	free_rg_ctx(ctx);
+}
+END_TEST
 
 struct recall_thread_arg {
 	struct inode *inode;
@@ -3699,6 +3755,8 @@ Suite *reflected_getattr_suite(void)
 				  rg_fixed_layout_teardown);
 	tcase_add_test(tc_g_fixed,
 		       test_fixed_layoutget_separates_clientid_namespaces);
+	tcase_add_test(tc_g_fixed,
+		       test_fixed_layoutget_checkpoint_failure_retries_before_grant);
 	tcase_add_test(tc_g_fixed,
 		       test_fixed_layoutget_wrong_writer_mutates_nothing);
 	tcase_add_loop_test(tc_g_fixed,
