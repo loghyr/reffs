@@ -900,6 +900,12 @@ int mds_layout_error(struct mds_session *ms, struct mds_file *mf,
 				 .oplayouterror.ler_status != NFS4_OK)
 			ret = -EREMOTEIO;
 	}
+	/* mds_compound_fini frees the reply and top-level request array, but
+	 * does not walk nested request operands (some are caller-borrowed).
+	 * This LAYOUTERROR device-error array is owned by this call. */
+	free(le_args->lea_errors.lea_errors_val);
+	le_args->lea_errors.lea_errors_val = NULL;
+	le_args->lea_errors.lea_errors_len = 0;
 	mds_compound_fini(&mc);
 	return ret;
 }
