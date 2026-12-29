@@ -15,6 +15,8 @@ import hashlib
 import os
 import stat
 
+import chunk_v4_format_model as formats
+import chunk_v4_inode_model as inodes
 import chunk_v4_model as generations
 import chunk_v4_publication_model as publication
 
@@ -29,6 +31,12 @@ MAX_SNAPSHOT = (publication.HEADER.size + publication.MAX_MANIFEST +
 class PublishStop(Exception):
     stage: str
     slot_renamed: bool
+
+
+@dataclass(frozen=True)
+class InodePublishStop(Exception):
+    stage: str
+    inode_renamed: bool
 
 
 def _read_at(directory, name, limit):
@@ -99,6 +107,98 @@ def cold_open(root):
         os.close(directory)
 
 
+def cold_open_bound(root):
+    """Select V4 bytes only through a complete encoded inode binding."""
+    directory = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        record = inodes.decode(_read_at(directory, "inode", inodes.MAX_RECORD))
+        marker = formats.InodeMarker(
+            record.inode_no, 4, record.store_id, record.super_id,
+            record.file_id, "enabled" if record.phase == inodes.ENABLED
+            else "preparing")
+        if record.phase == inodes.PREPARING:
+            return formats.select_cold(marker)
+        slots = _slots_at(directory)
+        root = formats.V4Root(
+            record.inode_no, record.store_id, record.super_id,
+            record.file_id, slots[0], slots[1],
+            _objects_at(directory, slots))
+        return formats.select_cold(marker, root)
+    finally:
+        os.close(directory)
+
+
+def _verify_root_binding(directory, record):
+    slots = _slots_at(directory)
+    selected = publication.select_snapshot(*slots,
+                                           _objects_at(directory, slots))
+    manifest = selected.manifest
+    if (manifest.store_id, manifest.super_id, manifest.file_id,
+        manifest.inode_no) != (record.store_id, record.super_id,
+                              record.file_id, record.inode_no):
+        raise ValueError("enabled inode and root identity differ")
+
+
+def publish_inode(root, raw, fault=None):
+    """Model checked PREPARING/ENABLED inode publication in a private root.
+
+    The named inode and root are serialized by this fixture's sole caller.
+    A stopped temp file is left as evidence; this does not predict crash
+    persistence and does not write the production inode format.
+    """
+    record = inodes.decode(raw)
+    directory = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    renamed = False
+    stage = "start"
+    try:
+        try:
+            existing = _read_at(directory, "inode", inodes.MAX_RECORD)
+        except FileNotFoundError:
+            existing = None
+        if existing == raw:
+            if record.phase == inodes.ENABLED:
+                _verify_root_binding(directory, record)
+            fd = os.open("inode", os.O_RDONLY | os.O_NOFOLLOW,
+                         dir_fd=directory)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+            os.fsync(directory)
+            return record
+        if existing is None:
+            if record.phase != inodes.PREPARING or \
+               any(slot is not None for slot in _slots_at(directory)):
+                raise ValueError("new inode must prepare an empty root")
+        else:
+            prior = inodes.decode(existing)
+            if inodes.enable_candidate(prior, record.revision) != record:
+                raise ValueError("inode transition changes binding or metadata")
+            _verify_root_binding(directory, record)
+        stage = "inode_file_sync"
+        try:
+            _write_temp(directory, "inode.tmp", raw, stage, fault)
+        except PublishStop as stopped:
+            raise InodePublishStop(stopped.stage, False) from stopped
+        stage = "inode_rename"
+        if fault == stage:
+            raise InodePublishStop(stage, False)
+        os.replace("inode.tmp", "inode", src_dir_fd=directory,
+                   dst_dir_fd=directory)
+        renamed = True
+        stage = "inode_dir_sync"
+        if fault == stage:
+            raise InodePublishStop(stage, True)
+        os.fsync(directory)
+        return record
+    except InodePublishStop:
+        raise
+    except (OSError, ValueError) as error:
+        raise InodePublishStop(stage, renamed) from error
+    finally:
+        os.close(directory)
+
+
 def _write_temp(directory, name, payload, sync_stage, fault):
     fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL |
                  os.O_NOFOLLOW, 0o600, dir_fd=directory)
@@ -130,7 +230,9 @@ def publish(root, object_raw, snapshot_raw, slot_index, fault=None):
     snapshot = publication.decode_snapshot(snapshot_raw)
     digest = hashlib.sha256(object_raw).digest()
     if generation.identity.store_id != snapshot.manifest.store_id or \
+       generation.identity.super_id != snapshot.manifest.super_id or \
        generation.identity.file_id != snapshot.manifest.file_id or \
+       generation.identity.inode_no != snapshot.manifest.inode_no or \
        not any(entry.index == generation.identity.index and
                any(ref.generation_id == generation.identity.generation_id and
                    ref.digest == digest for ref in
@@ -148,7 +250,9 @@ def publish(root, object_raw, snapshot_raw, slot_index, fault=None):
             previous = publication.select_snapshot(
                 *slots, _objects_at(directory, slots))
             if previous.manifest.store_id != snapshot.manifest.store_id or \
+               previous.manifest.super_id != snapshot.manifest.super_id or \
                previous.manifest.file_id != snapshot.manifest.file_id or \
+               previous.manifest.inode_no != snapshot.manifest.inode_no or \
                previous.manifest.sequence >= snapshot.manifest.sequence:
                 raise ValueError("snapshot identity or sequence is stale")
 

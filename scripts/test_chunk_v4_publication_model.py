@@ -15,12 +15,14 @@ import chunk_v4_publication_model as publication
 
 
 STORE = b"s" * 16
+SUPER = b"u" * 16
 FILE = b"f" * 16
+INO = 17
 REQUEST = b"canonical-request-entry-fixture"
 
 
 def fixture():
-    identity = generations.Generation(STORE, FILE, 0, 1, 7, 9,
+    identity = generations.Generation(STORE, SUPER, FILE, INO, 0, 1, 7, 9,
                                       11, 13, 17, 19, 4)
     before = generations.encode_generation(identity, b"before")
     after = generations.encode_generation(replace(identity, generation_id=2,
@@ -29,9 +31,9 @@ def fixture():
     new_entry = generations.Entry(0, generations.reference(before),
                                   private=generations.reference(after))
     old_manifest = generations.encode_manifest(generations.Manifest(
-        STORE, FILE, 1, 64, (old_entry,)))
+        STORE, SUPER, FILE, INO, 1, 64, (old_entry,)))
     new_manifest = generations.encode_manifest(generations.Manifest(
-        STORE, FILE, 2, 64, (new_entry,)))
+        STORE, SUPER, FILE, INO, 2, 64, (new_entry,)))
     receipt = publication.Receipt(
         STORE, FILE, 0, 11, 13, 17, publication.request_digest(REQUEST),
         2, 8, 9, 0, 2, False, b"verifier")

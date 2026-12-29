@@ -26,8 +26,8 @@ MAX_PAYLOAD = 4 * 1024 * 1024
 MAX_ENTRIES = 1024
 HASH_BYTES = 32
 ZERO_HASH = bytes(HASH_BYTES)
-OBJECT_HEADER = struct.Struct("!8sIII16s16sQQIIQIIIIII")
-MANIFEST_HEADER = struct.Struct("!8sIII16s16sQQI")
+OBJECT_HEADER = struct.Struct("!8sIII16s16s16sQQQIIQIIIIII")
+MANIFEST_HEADER = struct.Struct("!8sIII16s16s16sQQQI")
 MANIFEST_ENTRY = struct.Struct("!QQ32sQ32sQ32s")
 CANONICAL_HEADER = struct.Struct("!IIQIIIIII")
 
@@ -35,7 +35,9 @@ CANONICAL_HEADER = struct.Struct("!IIQIIIIII")
 @dataclass(frozen=True)
 class Generation:
     store_id: bytes
+    super_id: bytes
     file_id: bytes
+    inode_no: int
     index: int
     generation_id: int
     guard_gen: int
@@ -75,7 +77,9 @@ class Entry:
 @dataclass(frozen=True)
 class Manifest:
     store_id: bytes
+    super_id: bytes
     file_id: bytes
+    inode_no: int
     sequence: int
     logical_size: int
     entries: tuple[Entry, ...]
@@ -106,7 +110,10 @@ def _canonical_checksum(generation, payload):
 def encode_generation(generation, payload):
     if not isinstance(payload, bytes) or not 0 < len(payload) <= MAX_PAYLOAD:
         raise ValueError("invalid generation payload length")
-    if not _id_ok(generation.store_id) or not _id_ok(generation.file_id) or \
+    if not _id_ok(generation.store_id) or \
+       not _id_ok(generation.super_id) or \
+       not _id_ok(generation.file_id) or \
+       not _u64(generation.inode_no) or not generation.inode_no or \
        not _u64(generation.index) or \
        not _u64(generation.generation_id) or not generation.generation_id or \
        not _u32(generation.guard_gen) or \
@@ -125,8 +132,8 @@ def encode_generation(generation, payload):
         checksum = b""
     header = OBJECT_HEADER.pack(
         OBJECT_MAGIC, VERSION, COVERAGE_CANONICAL, OBJECT_HEADER.size,
-        generation.store_id, generation.file_id,
-        generation.index, generation.generation_id,
+        generation.store_id, generation.super_id, generation.file_id,
+        generation.inode_no, generation.index, generation.generation_id,
         generation.guard_gen, generation.guard_client,
         generation.owner_cohort, generation.owner_client,
         generation.owner_id, generation.payload_id, len(payload),
@@ -139,13 +146,15 @@ def decode_generation(raw):
     if len(raw) < OBJECT_HEADER.size + HASH_BYTES:
         raise ValueError("short generation object")
     fields = OBJECT_HEADER.unpack_from(raw)
-    magic, version, coverage, header_len, store_id, file_id, index, gen_id, \
-        guard_gen, guard_client, cohort, owner_client, owner_id, \
+    magic, version, coverage, header_len, store_id, super_id, file_id, \
+        inode_no, index, gen_id, guard_gen, guard_client, cohort, \
+        owner_client, owner_id, \
         payload_id, payload_len, algorithm, checksum_len = fields
     if magic != OBJECT_MAGIC or version != VERSION or \
        coverage != COVERAGE_CANONICAL or \
        header_len != OBJECT_HEADER.size or not _id_ok(store_id) or \
-       not _id_ok(file_id) or not gen_id or \
+       not _id_ok(super_id) or not _id_ok(file_id) or \
+       not inode_no or not gen_id or \
        algorithm >= len(ALGORITHM_LENGTHS) or \
        checksum_len != ALGORITHM_LENGTHS[algorithm] or \
        not 0 < payload_len <= MAX_PAYLOAD:
@@ -157,9 +166,9 @@ def decode_generation(raw):
         raise ValueError("generation digest mismatch")
     checksum = raw[header_len:header_len + checksum_len]
     payload = raw[header_len + checksum_len:-HASH_BYTES]
-    identity = Generation(store_id, file_id, index, gen_id, guard_gen,
-                          guard_client, cohort, owner_client, owner_id,
-                          payload_id, algorithm)
+    identity = Generation(store_id, super_id, file_id, inode_no, index,
+                          gen_id, guard_gen, guard_client, cohort,
+                          owner_client, owner_id, payload_id, algorithm)
     computed = _canonical_checksum(identity, payload)
     if computed is not None and checksum != computed:
         raise ValueError("stored-generation checksum mismatch")
@@ -194,8 +203,8 @@ def synthetic_hole_checksum(algorithm, nominal_size):
        algorithm == 0 or not isinstance(nominal_size, int) or \
        not 0 < nominal_size <= MAX_PAYLOAD:
         raise ValueError("invalid synthetic response geometry or algorithm")
-    empty = Generation(bytes(16), bytes(16), 0, 0, 0, 0, 0, 0, 0, 0,
-                       algorithm)
+    empty = Generation(bytes(16), bytes(16), bytes(16), 0, 0, 0, 0, 0,
+                       0, 0, 0, 0, algorithm)
     value = _canonical_checksum(empty, bytes(nominal_size))
     if value is None:
         raise ValueError("checksum algorithm is not implemented by model")
@@ -210,7 +219,10 @@ def _reference_ok(ref):
 
 
 def encode_manifest(manifest):
-    if not _id_ok(manifest.store_id) or not _id_ok(manifest.file_id) or \
+    if not _id_ok(manifest.store_id) or \
+       not _id_ok(manifest.super_id) or \
+       not _id_ok(manifest.file_id) or \
+       not _u64(manifest.inode_no) or not manifest.inode_no or \
        not _u64(manifest.sequence) or not manifest.sequence or \
        not _u64(manifest.logical_size) or \
        len(manifest.entries) > MAX_ENTRIES:
@@ -231,7 +243,8 @@ def encode_manifest(manifest):
             entry.predecessor.digest))
     header = MANIFEST_HEADER.pack(
         MANIFEST_MAGIC, VERSION, COVERAGE_CANONICAL, MANIFEST_HEADER.size,
-        manifest.store_id, manifest.file_id, manifest.sequence,
+        manifest.store_id, manifest.super_id, manifest.file_id,
+        manifest.inode_no, manifest.sequence,
         manifest.logical_size, len(records))
     body = header + b"".join(records)
     return body + hashlib.sha256(body).digest()
@@ -240,12 +253,13 @@ def encode_manifest(manifest):
 def decode_manifest(raw):
     if len(raw) < MANIFEST_HEADER.size + HASH_BYTES:
         raise ValueError("short manifest")
-    magic, version, coverage, header_len, store_id, file_id, sequence, \
-        logical_size, count = MANIFEST_HEADER.unpack_from(raw)
+    magic, version, coverage, header_len, store_id, super_id, file_id, \
+        inode_no, sequence, logical_size, count = MANIFEST_HEADER.unpack_from(raw)
     if magic != MANIFEST_MAGIC or version != VERSION or \
        coverage != COVERAGE_CANONICAL or \
        header_len != MANIFEST_HEADER.size or not _id_ok(store_id) or \
-       not _id_ok(file_id) or not sequence or count > MAX_ENTRIES:
+       not _id_ok(super_id) or not _id_ok(file_id) or \
+       not inode_no or not sequence or count > MAX_ENTRIES:
         raise ValueError("invalid manifest header")
     expected_len = header_len + count * MANIFEST_ENTRY.size + HASH_BYTES
     if len(raw) != expected_len:
@@ -268,7 +282,8 @@ def decode_manifest(raw):
             raise ValueError("invalid manifest entry")
         entries.append(entry)
         previous = index
-    return Manifest(store_id, file_id, sequence, logical_size, tuple(entries))
+    return Manifest(store_id, super_id, file_id, inode_no, sequence,
+                    logical_size, tuple(entries))
 
 
 def select_cold(slot_a, slot_b, objects):
@@ -285,8 +300,11 @@ def select_cold(slot_a, slot_b, objects):
         selected.append((manifest.sequence, raw, manifest))
     if not selected:
         raise ValueError("no manifest slot")
-    if len(selected) == 2 and (selected[0][2].store_id != selected[1][2].store_id or
-                               selected[0][2].file_id != selected[1][2].file_id):
+    if len(selected) == 2 and (
+        selected[0][2].store_id != selected[1][2].store_id or
+        selected[0][2].super_id != selected[1][2].super_id or
+        selected[0][2].file_id != selected[1][2].file_id or
+        selected[0][2].inode_no != selected[1][2].inode_no):
         raise ValueError("manifest slots belong to different files")
     for _sequence, _raw, manifest in selected:
         for entry in manifest.entries:
@@ -299,7 +317,9 @@ def select_cold(slot_a, slot_b, objects):
                 generation = decode_generation(object_raw)
                 if not generation.verified or \
                    generation.identity.store_id != manifest.store_id or \
+                   generation.identity.super_id != manifest.super_id or \
                    generation.identity.file_id != manifest.file_id or \
+                   generation.identity.inode_no != manifest.inode_no or \
                    generation.identity.index != entry.index or \
                    generation.identity.generation_id != ref.generation_id:
                     raise ValueError("unverifiable generation identity")

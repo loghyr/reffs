@@ -11,7 +11,7 @@ import unittest
 import chunk_v4_model as generations
 import chunk_v4_publication_model as publication
 import chunk_v4_result_model as results
-from test_chunk_v4_publication_model import FILE, STORE, fixture
+from test_chunk_v4_publication_model import FILE, INO, STORE, SUPER, fixture
 
 
 class WriteResultTest(unittest.TestCase):
@@ -21,7 +21,7 @@ class WriteResultTest(unittest.TestCase):
                                  index=2, owner_id=19)
         third = generations.encode_generation(third_identity, b"third")
         manifest = generations.Manifest(
-            STORE, FILE, 3, 192,
+            STORE, SUPER, FILE, INO, 3, 192,
             (generations.Entry(0, generations.reference(before),
                                private=generations.reference(after)),
              generations.Entry(2, generations.reference(third))))

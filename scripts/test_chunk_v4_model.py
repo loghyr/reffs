@@ -14,17 +14,21 @@ import chunk_v4_model as model
 
 
 STORE = b"s" * 16
+SUPER = b"u" * 16
 FILE = b"f" * 16
+INO = 17
 
 
 def generation(gen_id=1, index=0, algorithm=1):
-    return model.Generation(STORE, FILE, index, gen_id,
+    return model.Generation(STORE, SUPER, FILE, INO, index, gen_id,
                             0x99aabbcc, 0xddeeff00,
                             0x0102030405060708, 9, 10, 11, algorithm)
 
 
-def manifest(sequence, entries, store=STORE, file=FILE):
-    return model.Manifest(store, file, sequence, 64, tuple(entries))
+def manifest(sequence, entries, store=STORE, super_id=SUPER, file=FILE,
+             inode_no=INO):
+    return model.Manifest(store, super_id, file, inode_no, sequence, 64,
+                          tuple(entries))
 
 
 class V4ModelTest(unittest.TestCase):
@@ -186,6 +190,17 @@ class V4ModelTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "generation identity"):
             model.select_cold(other_slot, None, {(0, 1): other})
 
+    def test_wrong_superblock_or_inode_reference_refuses(self):
+        raw = model.encode_generation(generation(), b"payload")
+        ref = model.reference(raw)
+        for changed in (manifest(1, [model.Entry(0, ref)],
+                                 super_id=b"x" * 16),
+                        manifest(1, [model.Entry(0, ref)], inode_no=18)):
+            with self.subTest(changed=changed):
+                slot = model.encode_manifest(changed)
+                with self.assertRaisesRegex(ValueError, "generation identity"):
+                    model.select_cold(slot, None, {(0, 1): raw})
+
     def test_present_invalid_slot_does_not_silently_choose_old(self):
         raw = model.encode_generation(generation(), b"payload")
         slot = model.encode_manifest(manifest(
@@ -201,6 +216,12 @@ class V4ModelTest(unittest.TestCase):
         different = model.encode_manifest(manifest(1, [entry], file=b"x" * 16))
         with self.assertRaisesRegex(ValueError, "different files"):
             model.select_cold(first, different, {(0, 1): raw})
+        for changed in (manifest(1, [entry], super_id=b"x" * 16),
+                        manifest(1, [entry], inode_no=18)):
+            with self.subTest(changed=changed):
+                with self.assertRaisesRegex(ValueError, "different files"):
+                    model.select_cold(first, model.encode_manifest(changed),
+                                      {(0, 1): raw})
         different = model.encode_manifest(replace(manifest(1, [entry]),
                                                   logical_size=65))
         with self.assertRaisesRegex(ValueError, "ambiguous equal-sequence"):

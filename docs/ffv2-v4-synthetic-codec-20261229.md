@@ -6,11 +6,12 @@ publication algorithm, a migration utility, or a claim that CHUNK_WRITE is
 durable. It performs no file I/O and does not change `CHUNK_STORE_VERSION=3`.
 
 The model pins big-endian fields to expose byte-layout and cold-selection
-questions before production storage work. The object has a 108-byte fixed
+questions before production storage work. The object has a 132-byte fixed
 header: eight-byte magic, 32-bit format version, 32-bit checksum-coverage
-version, 32-bit header length, 16-byte store and file identities, 64-bit
-chunk index and generation ID, assigned guard, full owner triple, payload
-ID, effective length, checksum algorithm, and checksum length. The checksum
+version, 32-bit header length, 16-byte store, superblock and file-birth
+identities, 64-bit inode number, chunk index and generation ID, assigned
+guard, full owner triple, payload ID, effective length, checksum algorithm,
+and checksum length. The checksum
 bytes and exact payload follow; a 32-byte SHA-256 digest covers all preceding
 object bytes. The model's coverage version 1 means the split draft's
 stored-generation canonical input, not legacy payload-only bytes.
@@ -23,9 +24,10 @@ can be parsed but cannot qualify a referenced object as verified. BLAKE3
 is not implemented by this Python model, so an object using it is not
 selectable here. The production C checksum helper has its own BLAKE3 support.
 
-A manifest has a 72-byte fixed header with magic, version, coverage version,
-store/file identities, sequence, logical size and entry count. Each 128-byte
-sorted entry names one index and up to three generation IDs with exact
+A manifest has a 96-byte fixed header with magic, version, coverage version,
+store/superblock/file-birth identities, inode number, sequence, logical size
+and entry count. Each 128-byte sorted entry names one index and up to three
+generation IDs with exact
 object SHA-256 digests: committed, private successor, and predecessor.
 The manifest ends with its own SHA-256 digest. The model caps entries at
 1,024 and payload at 4 MiB; the entry cap is only for small synthetic
@@ -54,9 +56,12 @@ against its active layout and session reply budget.
 
 The synthetic tests use independent Reffs C-corpus CRC32 and SHA256 answers,
 verify guard/owner/payload binding, and cover malformed, missing, changed,
-ambiguous and cross-file references. The model does **not** prove directory
+ambiguous and cross-file references. The cold selector checks the complete
+store, superblock, inode and file-birth identity across both present slots
+and every referenced object. The model does **not** prove directory
 sync ordering, stable reply semantics, old-process exclusion, file-birth
-identity persistence, raw `i_db` route gating, V3 import, mixed-peer
+identity persistence in production, raw `i_db` route gating, V3 import,
+mixed-peer
 coverage agreement, or physical DS custody. Those remain prerequisites
 before any new-format writer is connected.
 
