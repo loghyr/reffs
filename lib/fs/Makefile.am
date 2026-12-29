@@ -22,6 +22,7 @@ libreffs_fs_la_SOURCES = \
 	dirent.c \
 	evictor.c \
 	filehandle.c \
+	filehandle_v2.c \
 	fs.c \
 	inode.c \
 	layout_segment.c \
