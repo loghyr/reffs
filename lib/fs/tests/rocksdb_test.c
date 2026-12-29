@@ -354,6 +354,70 @@ START_TEST(test_rocksdb_ldf_flags_roundtrip)
 }
 END_TEST
 
+START_TEST(test_rocksdb_maximum_valid_layout_roundtrip)
+{
+	struct super_block *sb = super_block_alloc(
+		306, "/rdb_layout_max", REFFS_STORAGE_ROCKSDB, state_dir);
+	ck_assert_ptr_nonnull(sb);
+	ck_assert_int_eq(super_block_dirent_create(
+		sb, NULL, reffs_life_action_birth), 0);
+
+	struct inode *inode = inode_alloc(sb, 0);
+	ck_assert_ptr_nonnull(inode);
+	inode->i_mode = S_IFREG | 0644;
+	inode->i_nlink = 1;
+	uint64_t ino = inode->i_ino;
+	struct layout_segments *lss = layout_segments_alloc();
+	ck_assert_ptr_nonnull(lss);
+	struct layout_data_file *files =
+		calloc(LAYOUT_SEG_MAX_FILES, sizeof(*files));
+	ck_assert_ptr_nonnull(files);
+	for (uint32_t i = 0; i < LAYOUT_SEG_MAX_FILES; i++) {
+		files[i].ldf_dstore_id = 100 + i;
+		files[i].ldf_fh_len = LAYOUT_SEG_MAX_FH;
+		memset(files[i].ldf_fh, (uint8_t)i, LAYOUT_SEG_MAX_FH);
+	}
+	struct layout_segment seg = {
+		.ls_offset = 0,
+		.ls_length = 0,
+		.ls_stripe_unit = 4096,
+		.ls_k = LAYOUT_SEG_MAX_FILES,
+		.ls_m = 0,
+		.ls_nfiles = LAYOUT_SEG_MAX_FILES,
+		.ls_layout_type = LAYOUT4_FLEX_FILES_V2,
+		.ls_checksum_algorithm = LAYOUT_CHECKSUM_ALG_CRC32,
+		.ls_files = files,
+	};
+	ck_assert_int_eq(layout_segments_add(lss, &seg), 0);
+	inode->i_layout_segments = lss;
+	inode_sync_to_disk(inode);
+	inode_active_put(inode);
+
+	struct inode *loaded = inode_alloc(sb, ino);
+	ck_assert_ptr_nonnull(loaded);
+	ck_assert_ptr_nonnull(loaded->i_layout_segments);
+	ck_assert_uint_eq(loaded->i_layout_segments->lss_count, 1);
+	const struct layout_segment *ls =
+		&loaded->i_layout_segments->lss_segs[0];
+	ck_assert_uint_eq(ls->ls_layout_type, LAYOUT4_FLEX_FILES_V2);
+	ck_assert_uint_eq(ls->ls_nfiles, LAYOUT_SEG_MAX_FILES);
+	ck_assert_ptr_nonnull(ls->ls_files);
+	for (uint32_t i = 0; i < LAYOUT_SEG_MAX_FILES; i++) {
+		uint8_t expected[LAYOUT_SEG_MAX_FH];
+
+		memset(expected, (uint8_t)i, sizeof(expected));
+		ck_assert_uint_eq(ls->ls_files[i].ldf_dstore_id, 100 + i);
+		ck_assert_uint_eq(ls->ls_files[i].ldf_fh_len,
+				  LAYOUT_SEG_MAX_FH);
+		ck_assert_int_eq(memcmp(ls->ls_files[i].ldf_fh,
+					 expected, sizeof(expected)), 0);
+	}
+	inode_active_put(loaded);
+	super_block_release_dirents(sb);
+	super_block_put(sb);
+}
+END_TEST
+
 START_TEST(test_rocksdb_key_ordering)
 {
 	/* Verify BE64 keys sort correctly in RocksDB */
@@ -556,6 +620,7 @@ static Suite *rocksdb_suite(void)
 	tcase_add_test(tc, test_rocksdb_dir_roundtrip);
 	tcase_add_test(tc, test_rocksdb_inode_delete_cleanup);
 	tcase_add_test(tc, test_rocksdb_ldf_flags_roundtrip);
+	tcase_add_test(tc, test_rocksdb_maximum_valid_layout_roundtrip);
 	tcase_add_test(tc, test_rocksdb_key_ordering);
 	suite_add_tcase(s, tc);
 
