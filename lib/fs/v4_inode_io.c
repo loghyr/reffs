@@ -24,6 +24,17 @@ static bool basename_valid(const char *name)
 	return len <= NAME_MAX && !strchr(name, '/');
 }
 
+/* Seams for offline publication-cut controls; normal calls sync the fd. */
+__attribute__((weak)) int reffs_v4_inode_sync_file(int fd)
+{
+	return fsync(fd);
+}
+
+__attribute__((weak)) int reffs_v4_inode_sync_directory(int dirfd)
+{
+	return fsync(dirfd);
+}
+
 int reffs_v4_inode_read_at(int dirfd, const char *name,
 			   const uint8_t store_id[16],
 			   const uint8_t super_id[16], uint64_t inode_no,
@@ -94,4 +105,58 @@ out:
 	if (close(fd) < 0 && !ret)
 		ret = -errno;
 	return ret;
+}
+
+int reffs_v4_inode_publish_preparing_at(
+	int dirfd, const char *temp_name, const char *final_name,
+	const struct reffs_v4_inode_record *record, bool *linked)
+{
+	if (dirfd < 0 || !basename_valid(temp_name) ||
+	    !basename_valid(final_name) || !strcmp(temp_name, final_name) ||
+	    !record || !linked)
+		return -EINVAL;
+	*linked = false;
+	if (record->phase != REFFS_V4_INODE_PREPARING)
+		return -EINVAL;
+	uint8_t bytes[REFFS_V4_INODE_MAX_LEN];
+	size_t length = 0;
+	int ret = reffs_v4_inode_encode(record, bytes, sizeof(bytes), &length);
+	if (ret)
+		return ret;
+	struct stat existing;
+	if (fstatat(dirfd, final_name, &existing, AT_SYMLINK_NOFOLLOW) == 0)
+		return -EEXIST;
+	if (errno != ENOENT)
+		return -errno;
+	int fd = openat(dirfd, temp_name,
+			O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW,
+			0600);
+	if (fd < 0)
+		return -errno;
+	size_t done = 0;
+	while (done < length) {
+		ssize_t n = write(fd, bytes + done, length - done);
+		if (n > 0) {
+			done += (size_t)n;
+			continue;
+		}
+		if (n < 0 && errno == EINTR)
+			continue;
+		ret = n < 0 ? -errno : -EIO;
+		break;
+	}
+	if (!ret && reffs_v4_inode_sync_file(fd) < 0)
+		ret = -errno;
+	if (close(fd) < 0 && !ret)
+		ret = -errno;
+	if (ret)
+		return ret; /* retain the temp file for explicit disposition */
+	if (linkat(dirfd, temp_name, dirfd, final_name, 0) < 0)
+		return -errno;
+	*linked = true;
+	if (unlinkat(dirfd, temp_name, 0) < 0)
+		return -errno;
+	if (reffs_v4_inode_sync_directory(dirfd) < 0)
+		return -errno;
+	return 0;
 }
