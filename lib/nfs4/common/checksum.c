@@ -508,3 +508,104 @@ int chunk_checksum_generation_verify(const checksum4 *checksum,
 	return chunk_checksum_canonical_verify(checksum, NULL, guard, owner,
 					       payload_id, payload, effective_len);
 }
+
+static int chunk_checksum_request_entry_verify(
+	const write_chunk_guard4 *guard, uint64_t cohort_id, uint32_t client_id,
+	const uint32_t *co_ids, uint32_t nco_ids, uint32_t payload_id,
+	uint32_t chunk_size, const checksum4 *checksums, uint32_t nchecksums,
+	const char *chunks, uint32_t chunks_len, uint32_t index)
+{
+	chunk_owner4 owner;
+	uint32_t nchunks, effective_len;
+	size_t offset;
+
+	if (!guard || !co_ids || !checksums || !chunks || !chunk_size ||
+	    chunk_size > CHUNK_MAX_PAYLOAD_BYTES || !chunks_len ||
+	    chunks_len > CHUNK_MAX_PAYLOAD_BYTES)
+		return -EINVAL;
+	nchunks = chunks_len / chunk_size + (chunks_len % chunk_size != 0);
+	if (nchunks > CHUNK_MAX_CHUNKS_PER_OP || nco_ids != nchunks ||
+	    nchecksums != nchunks || index >= nchunks)
+		return -EINVAL;
+	for (uint32_t i = 0; i < nco_ids; i++)
+		for (uint32_t j = i + 1; j < nco_ids; j++)
+			if (co_ids[i] == co_ids[j])
+				return -EINVAL;
+	offset = (size_t)index * chunk_size;
+	effective_len = chunks_len - offset;
+	if (effective_len > chunk_size)
+		effective_len = chunk_size;
+	owner = (chunk_owner4) {
+		.co_cohort_id = cohort_id,
+		.co_client_id = client_id,
+		.co_id = co_ids[index],
+	};
+	return chunk_checksum_request_verify(&checksums[index], guard, &owner,
+		payload_id, (const uint8_t *)chunks + offset, effective_len);
+}
+
+int chunk_checksum_write_entry_verify(const CHUNK_WRITE4args *args,
+				      uint32_t index)
+{
+	if (!args)
+		return -EINVAL;
+	return chunk_checksum_request_entry_verify(
+		&args->cwa_guard, args->cwa_cohort_id, args->cwa_client_id,
+		args->cwa_co_ids.cwa_co_ids_val,
+		args->cwa_co_ids.cwa_co_ids_len, args->cwa_payload_id,
+		args->cwa_chunk_size, args->cwa_checksums.cwa_checksums_val,
+		args->cwa_checksums.cwa_checksums_len,
+		args->cwa_chunks.cwa_chunks_val,
+		args->cwa_chunks.cwa_chunks_len, index);
+}
+
+int chunk_checksum_repair_entry_verify(const CHUNK_WRITE_REPAIR4args *args,
+				       uint32_t index)
+{
+	write_chunk_guard4 unchecked = { .cwg_check = FALSE };
+
+	if (!args)
+		return -EINVAL;
+	return chunk_checksum_request_entry_verify(
+		&unchecked, args->cwra_cohort_id, args->cwra_client_id,
+		args->cwra_co_ids.cwra_co_ids_val,
+		args->cwra_co_ids.cwra_co_ids_len, args->cwra_payload_id,
+		args->cwra_chunk_size,
+		args->cwra_checksums.cwra_checksums_val,
+		args->cwra_checksums.cwra_checksums_len,
+		args->cwra_chunks.cwra_chunks_val,
+		args->cwra_chunks.cwra_chunks_len, index);
+}
+
+int chunk_checksum_read_entry_verify(const read_chunk4 *entry,
+				     uint32_t nominal_len)
+{
+	int ret;
+
+	if (!entry || (entry->cr_status != NFS4_OK &&
+		       entry->cr_status != NFS4ERR_NOENT) ||
+	    !nominal_len || nominal_len > CHUNK_MAX_PAYLOAD_BYTES ||
+	    entry->cr_chunk.cr_chunk_len != entry->cr_effective_len ||
+	    entry->cr_effective_len > nominal_len ||
+	    (entry->cr_effective_len && !entry->cr_chunk.cr_chunk_val))
+		return -EINVAL;
+	ret = chunk_checksum_generation_verify(
+		&entry->cr_checksum, &entry->cr_guard, &entry->cr_owner,
+		entry->cr_payload_id,
+		(const uint8_t *)entry->cr_chunk.cr_chunk_val,
+		entry->cr_effective_len);
+	if (ret)
+		return ret;
+	if (entry->cr_status == NFS4ERR_NOENT) {
+		if (entry->cr_effective_len != nominal_len ||
+		    entry->cr_owner.co_cohort_id ||
+		    entry->cr_owner.co_client_id || entry->cr_owner.co_id ||
+		    entry->cr_guard.cg_gen_id ||
+		    entry->cr_guard.cg_client_id || entry->cr_payload_id)
+			return -EINVAL;
+		for (uint32_t i = 0; i < nominal_len; i++)
+			if (entry->cr_chunk.cr_chunk_val[i])
+				return -EINVAL;
+	}
+	return 0;
+}

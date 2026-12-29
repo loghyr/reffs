@@ -156,6 +156,15 @@ int chunk_checksum_generation_verify(const checksum4 *checksum,
 				     const chunk_owner4 *owner, uint32_t payload_id,
 				     const uint8_t *payload, uint32_t effective_len);
 
+/* Bind canonical comparisons to decoded CHUNK entry fields.  These pure
+ * helpers do not select canonical coverage for current V3 callers. */
+int chunk_checksum_write_entry_verify(const CHUNK_WRITE4args *args,
+				      uint32_t index);
+int chunk_checksum_repair_entry_verify(const CHUNK_WRITE_REPAIR4args *args,
+				       uint32_t index);
+int chunk_checksum_read_entry_verify(const read_chunk4 *entry,
+				     uint32_t nominal_len);
+
 /*
  * Encode an arbitrary algorithm + raw value bytes into a checksum4.
  * Allocates a fresh cs_value buffer of `len` bytes.  Caller-owned on

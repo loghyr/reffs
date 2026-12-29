@@ -506,6 +506,116 @@ START_TEST(test_canonical_verify_uses_covered_fields)
 }
 END_TEST
 
+START_TEST(test_canonical_decoded_entry_binding)
+{
+	/* Independent XDR/zlib vectors for a full and partial request entry. */
+	static const uint8_t first_crc[] = { 0xa9, 0xe4, 0xf7, 0xbc };
+	static const uint8_t second_crc[] = { 0x75, 0xbb, 0xae, 0x3a };
+	static const uint8_t response_crc[] = { 0xa1, 0x6e, 0xa7, 0x31 };
+	static const uint8_t hole_crc[] = { 0xae, 0xc6, 0xa7, 0x13 };
+	uint8_t payload[] = { 0xaa, 0xbb, 0xcc, 0xaa, 0xbb };
+	uint8_t zeros[8] = { 0 }, changed_crc[4];
+	uint32_t ids[] = { 10, 11 }, changed_len;
+	checksum4 checksums[] = {
+		{ .cs_algorithm = CHECKSUM_ALG_CRC32,
+		  .cs_value = { .cs_value_len = sizeof(first_crc),
+				.cs_value_val = (char *)first_crc } },
+		{ .cs_algorithm = CHECKSUM_ALG_CRC32,
+		  .cs_value = { .cs_value_len = sizeof(second_crc),
+				.cs_value_val = (char *)second_crc } },
+	};
+	CHUNK_WRITE4args write = {
+		.cwa_cohort_id = UINT64_C(0x0102030405060708),
+		.cwa_client_id = 9,
+		.cwa_co_ids = { .cwa_co_ids_len = 2, .cwa_co_ids_val = ids },
+		.cwa_payload_id = 11,
+		.cwa_guard = { .cwg_check = FALSE },
+		.cwa_chunk_size = 3,
+		.cwa_checksums = { .cwa_checksums_len = 2,
+				   .cwa_checksums_val = checksums },
+		.cwa_chunks = { .cwa_chunks_len = sizeof(payload),
+				.cwa_chunks_val = (char *)payload },
+	};
+	CHUNK_WRITE_REPAIR4args repair = {
+		.cwra_cohort_id = UINT64_C(0x0102030405060708),
+		.cwra_client_id = 9,
+		.cwra_co_ids = { .cwra_co_ids_len = 2, .cwra_co_ids_val = ids },
+		.cwra_payload_id = 11,
+		.cwra_chunk_size = 3,
+		.cwra_checksums = { .cwra_checksums_len = 2,
+				     .cwra_checksums_val = checksums },
+		.cwra_chunks = { .cwra_chunks_len = sizeof(payload),
+				  .cwra_chunks_val = (char *)payload },
+	};
+	read_chunk4 read = {
+		.cr_checksum = { .cs_algorithm = CHECKSUM_ALG_CRC32,
+			.cs_value = { .cs_value_len = sizeof(response_crc),
+				      .cs_value_val = (char *)response_crc } },
+		.cr_effective_len = 3,
+		.cr_owner = { .co_cohort_id = UINT64_C(0x0102030405060708),
+			      .co_client_id = 9, .co_id = 10 },
+		.cr_guard = { .cg_gen_id = 0x99aabbcd,
+			      .cg_client_id = 0xddeeff00 },
+		.cr_payload_id = 11,
+		.cr_status = NFS4_OK,
+		.cr_chunk = { .cr_chunk_len = 3, .cr_chunk_val = (char *)payload },
+	};
+
+	ck_assert_int_eq(chunk_checksum_write_entry_verify(&write, 0), 0);
+	ck_assert_int_eq(chunk_checksum_write_entry_verify(&write, 1), 0);
+	ck_assert_int_eq(chunk_checksum_repair_entry_verify(&repair, 1), 0);
+	ck_assert_int_eq(chunk_checksum_write_entry_verify(&write, 2), -EINVAL);
+	ids[1]++;
+	ck_assert_int_eq(chunk_checksum_write_entry_verify(&write, 1), -EBADMSG);
+	ids[1] = ids[0];
+	ck_assert_int_eq(chunk_checksum_write_entry_verify(&write, 1), -EINVAL);
+	ids[1] = 11;
+	write.cwa_guard.cwg_check = TRUE;
+	ck_assert_int_eq(chunk_checksum_write_entry_verify(&write, 0), -EBADMSG);
+	write.cwa_guard.cwg_check = FALSE;
+	payload[3]++;
+	ck_assert_int_eq(chunk_checksum_write_entry_verify(&write, 1), -EBADMSG);
+	payload[3]--;
+	write.cwa_checksums.cwa_checksums_len = 1;
+	ck_assert_int_eq(chunk_checksum_write_entry_verify(&write, 0), -EINVAL);
+	write.cwa_checksums.cwa_checksums_len = 2;
+	repair.cwra_payload_id++;
+	ck_assert_int_eq(chunk_checksum_repair_entry_verify(&repair, 1), -EBADMSG);
+
+	ck_assert_int_eq(chunk_checksum_read_entry_verify(&read, 3), 0);
+	read.cr_guard.cg_gen_id++;
+	ck_assert_int_eq(chunk_checksum_read_entry_verify(&read, 3), -EBADMSG);
+	read.cr_guard.cg_gen_id--;
+	read.cr_chunk.cr_chunk_len++;
+	ck_assert_int_eq(chunk_checksum_read_entry_verify(&read, 4), -EINVAL);
+	read.cr_chunk.cr_chunk_len--;
+	read.cr_status = NFS4ERR_IO;
+	ck_assert_int_eq(chunk_checksum_read_entry_verify(&read, 3), -EINVAL);
+
+	read = (read_chunk4) {
+		.cr_checksum = { .cs_algorithm = CHECKSUM_ALG_CRC32,
+			.cs_value = { .cs_value_len = sizeof(hole_crc),
+				      .cs_value_val = (char *)hole_crc } },
+		.cr_status = NFS4ERR_NOENT,
+		.cr_effective_len = sizeof(zeros),
+		.cr_chunk = { .cr_chunk_len = sizeof(zeros),
+			      .cr_chunk_val = (char *)zeros },
+	};
+	ck_assert_int_eq(chunk_checksum_read_entry_verify(&read, sizeof(zeros)), 0);
+	zeros[0] = 1;
+	ck_assert_int_eq(chunk_checksum_read_entry_verify(&read, sizeof(zeros)),
+			 -EBADMSG);
+	ck_assert_int_eq(chunk_checksum_generation_digest(
+		CHECKSUM_ALG_CRC32, &read.cr_guard, &read.cr_owner,
+		read.cr_payload_id, zeros, sizeof(zeros), changed_crc,
+		&changed_len), 0);
+	read.cr_checksum.cs_value.cs_value_val = (char *)changed_crc;
+	ck_assert_int_eq(chunk_checksum_read_entry_verify(&read, sizeof(zeros)),
+			 -EINVAL);
+	ck_assert_uint_eq(payload[0], 0xaa);
+}
+END_TEST
+
 START_TEST(test_canonical_streaming_equivalence_and_refusal)
 {
 	static const uint32_t algorithms[] = {
@@ -667,6 +777,7 @@ static Suite *chunk_checksum_suite(void)
 	tcase_add_test(test_case, test_canonical_input_refusal_keeps_output);
 	tcase_add_test(test_case, test_canonical_digest_known_answers);
 	tcase_add_test(test_case, test_canonical_verify_uses_covered_fields);
+	tcase_add_test(test_case, test_canonical_decoded_entry_binding);
 	tcase_add_test(test_case, test_canonical_streaming_equivalence_and_refusal);
 	tcase_add_test(test_case, test_canonical_stored_and_noent_corpus_vectors);
 	suite_add_tcase(suite, test_case);
