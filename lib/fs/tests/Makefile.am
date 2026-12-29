@@ -134,6 +134,7 @@ TESTS = \
 	posix_recovery_16 \
 	posix_recovery_17 \
 	posix_force_load \
+	filehandle_v2_test \
 	root_identity_test \
 	v4_inode_codec_test \
 	v4_inode_io_test \
