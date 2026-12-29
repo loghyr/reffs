@@ -2326,9 +2326,9 @@ int ec_write_stripe_with_file(struct mds_session *ms, struct mds_file *mf,
 	size_t logical_stripe = is_mirror ? shard_size : (size_t)k * shard_size;
 	if (stripe_len != logical_stripe) {
 		/*
-		 * The dirty-bitmap walker only invokes this for entries
-		 * with pds_partial_mask == NULL, which means every data
-		 * shard is present.  A mismatch is a programmer error
+		 * The PS direct-write walker invokes this only for entries
+		 * with every byte accepted into its buffer. A mismatch is a
+		 * programmer error
 		 * upstream -- the buffer's geometry diverged from what
 		 * the caller passed.  REPLICATED carries one logical
 		 * shard_size block; striped profiles carry k blocks.
@@ -2503,8 +2503,11 @@ retry_stripe:
 		}
 		successful_shards++;
 	}
+	/* A guarded RMW cannot reuse its read-time guard after a layout
+	 * refresh; the caller must start a new read/merge transaction. */
 	if (ret == -ESTALE &&
 	    ec_write_stripe_retry_safe(0, successful_shards) &&
+	    !(shared_ctx && ctx.ctx_read_owners_valid) &&
 	    outer_retry < EC_OUTER_RETRY_MAX) {
 		outer_retry++;
 		ec_log("ec_write_stripe: stripe %llu data STALE, "
@@ -3674,6 +3677,194 @@ out_free:
 	free(scratch);
 out_close:
 	mds_file_close(ms, &mf);
+	return ret;
+}
+
+/* Context-owning wrapper below and the synthetic EC fixture share this
+ * transaction core. The caller owns the prepared context and scratch. */
+int ec_rmw_stripe_with_context(struct ec_context *ctx,
+			       struct mds_session *ms, struct mds_file *mf,
+			       uint64_t stripe_no, uint8_t *scratch,
+			       size_t stripe_len, int k, int m,
+			       enum ec_encoding_type encoding_type,
+			       layouttype4 layout_type, size_t shard_size,
+			       const struct authunix_parms *creds,
+			       struct ps_listener_state *pls,
+			       ec_stripe_overlay_fn overlay, void *overlay_arg,
+			       uint8_t mds_verf_out[8], bool *mds_verf_set_out,
+			       unsigned int *read_attempts,
+			       unsigned int *read_failures, bool *write_attempted)
+{
+	int ret;
+
+	if (mds_verf_set_out)
+		*mds_verf_set_out = false;
+	if (read_attempts)
+		*read_attempts = 0;
+	if (read_failures)
+		*read_failures = 0;
+	if (write_attempted)
+		*write_attempted = false;
+	if (!ctx || !ctx->ctx_ds_sess || !ms || !mf || !scratch || !overlay)
+		return -EINVAL;
+
+	for (int attempt = 0; attempt <= EC_RMW_RETRY_MAX; attempt++) {
+		uint8_t attempt_verf[8];
+		bool attempt_verf_set = false;
+
+		ctx->ctx_read_owners_valid = false;
+		if (read_attempts)
+			(*read_attempts)++;
+		ret = ec_read_stripe_with_file(ms, mf, stripe_no, scratch,
+					       stripe_len, k, m, encoding_type,
+					       layout_type, shard_size, creds,
+					       pls, ctx);
+		if (ret) {
+			if (read_failures)
+				(*read_failures)++;
+			break;
+		}
+		if (!ctx->ctx_read_owners_valid) {
+			ret = -EIO;
+			break;
+		}
+		ret = overlay(scratch, stripe_len, overlay_arg);
+		if (ret) {
+			ctx->ctx_read_owners_valid = false;
+			break;
+		}
+		if (write_attempted)
+			*write_attempted = true;
+		ret = ec_write_stripe_with_file(ms, mf, stripe_no, scratch,
+						stripe_len, k, m, encoding_type,
+						layout_type, shard_size, creds,
+						attempt_verf, &attempt_verf_set,
+						pls, ctx);
+		ctx->ctx_read_owners_valid = false;
+		if (!ret) {
+			if (attempt_verf_set && mds_verf_out &&
+			    mds_verf_set_out) {
+				memcpy(mds_verf_out, attempt_verf, 8);
+				*mds_verf_set_out = true;
+			}
+			break;
+		}
+		if (ret != -EAGAIN || attempt == EC_RMW_RETRY_MAX)
+			break;
+		/* -EAGAIN reaches here only before any accepted shard. A fresh
+		 * read obtains new guards and an overlay against the new bytes. */
+		struct timespec delay = { 0, 50000000L };
+
+		nanosleep(&delay, NULL);
+	}
+	return ret;
+}
+
+int ec_rmw_stripe_with_file(struct mds_session *ms, struct mds_file *mf,
+			    uint64_t stripe_no, size_t stripe_len, int k, int m,
+			    enum ec_encoding_type encoding_type,
+			    layouttype4 layout_type, size_t shard_size,
+			    const struct authunix_parms *creds,
+			    struct ps_listener_state *pls,
+			    ec_stripe_overlay_fn overlay, void *overlay_arg,
+			    uint8_t mds_verf_out[8], bool *mds_verf_set_out,
+			    unsigned int *read_attempts,
+			    unsigned int *read_failures, bool *write_attempted)
+{
+	struct ec_context ctx = { 0 };
+	uint8_t *scratch;
+	bool ctx_built = false;
+	int ret;
+
+	if (mds_verf_set_out)
+		*mds_verf_set_out = false;
+	if (read_attempts)
+		*read_attempts = 0;
+	if (read_failures)
+		*read_failures = 0;
+	if (write_attempted)
+		*write_attempted = false;
+	if (!ms || !mf || !overlay ||
+	    layout_type != LAYOUT4_FLEX_FILES_V2 ||
+	    k <= 0 || m < 0 || !shard_size ||
+	    shard_size % sizeof(uint64_t) || shard_size > EC_SHARD_SIZE_MAX ||
+	    (size_t)k > SIZE_MAX / shard_size ||
+	    stripe_len != (size_t)k * shard_size)
+		return -EINVAL;
+
+	scratch = malloc(stripe_len);
+	if (!scratch)
+		return -ENOMEM;
+	ctx.ctx_ms = ms;
+	ctx.ctx_file = *mf;
+	ctx.ctx_k = k;
+	ctx.ctx_m = m;
+	ctx.ctx_pls = pls;
+	ctx.ctx_cohort_id = ec_alloc_cohort_id();
+	ctx.ctx_encoding = ec_create_encoding(k, m, encoding_type);
+	if (!ctx.ctx_encoding) {
+		ret = -ENOMEM;
+		goto out_scratch;
+	}
+	if (!ec_codec_geometry_matches(ctx.ctx_encoding, k, m)) {
+		ret = -EINVAL;
+		goto out_encoding;
+	}
+	ret = mds_layout_get(ms, &ctx.ctx_file, LAYOUTIOMODE4_RW,
+			     layout_type, creds, &ctx.ctx_layout);
+	if (ret)
+		goto out_encoding;
+	ret = ec_layout_validate_request(&ctx.ctx_layout, k, m,
+					 encoding_type);
+	if (ret)
+		goto out_layout;
+	ret = ec_resolve_mirrors(&ctx);
+	if (ret)
+		goto out_layout;
+	ctx_built = true;
+	if (!ctx.ctx_ds_sess) {
+		ret = -EIO;
+		goto out_disconnect;
+	}
+
+	{
+		size_t ds_stride = shard_size;
+		uint32_t chunk_sz = ctx.ctx_layout.el_chunk_size;
+		uint32_t blocks_per_stripe, owner_id;
+		uint64_t base_block;
+
+		if (!chunk_sz)
+			chunk_sz = (uint32_t)shard_size;
+		for (int i = 0; i < k + m; i++) {
+			size_t sz = shard_write_size(ctx.ctx_encoding, i,
+						     shard_size);
+			if (sz > ds_stride)
+				ds_stride = sz;
+		}
+		ret = ec_checked_block_base(stripe_no, ds_stride, chunk_sz,
+					    &blocks_per_stripe, &base_block,
+					    &owner_id);
+		if (ret)
+			goto out_disconnect;
+	}
+
+	ret = ec_rmw_stripe_with_context(&ctx, ms, mf, stripe_no, scratch,
+					 stripe_len, k, m, encoding_type,
+					 layout_type, shard_size, creds, pls,
+					 overlay, overlay_arg, mds_verf_out,
+					 mds_verf_set_out, read_attempts,
+					 read_failures, write_attempted);
+
+out_disconnect:
+	if (ctx_built)
+		ec_disconnect_all(&ctx);
+out_layout:
+	mds_layout_return(ms, &ctx.ctx_file, creds, &ctx.ctx_layout);
+	ec_layout_free(&ctx.ctx_layout);
+out_encoding:
+	ec_encoding_destroy(ctx.ctx_encoding);
+out_scratch:
+	free(scratch);
 	return ret;
 }
 

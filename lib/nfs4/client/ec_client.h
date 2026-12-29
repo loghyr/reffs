@@ -1140,6 +1140,23 @@ int ec_write_stripe_with_file(struct mds_session *ms, struct mds_file *mf,
 			      uint8_t mds_verf_out[8], bool *mds_verf_set_out,
 			      struct ps_listener_state *pls, void *ctx_in_out);
 
+/* One guarded partial-stripe transaction. The overlay callback applies
+ * caller-owned accepted bytes to a freshly read stripe; it must not retain
+ * the stripe pointer. A complete FFv2 read-time guard set is required before
+ * any write. The caller owns the file tuple and callback argument. */
+typedef int (*ec_stripe_overlay_fn)(uint8_t *stripe, size_t stripe_len,
+				     void *arg);
+int ec_rmw_stripe_with_file(struct mds_session *ms, struct mds_file *mf,
+			    uint64_t stripe_no, size_t stripe_len, int k, int m,
+			    enum ec_encoding_type encoding_type,
+			    layouttype4 layout_type, size_t shard_size,
+			    const struct authunix_parms *creds,
+			    struct ps_listener_state *pls,
+			    ec_stripe_overlay_fn overlay, void *overlay_arg,
+			    uint8_t mds_verf_out[8], bool *mds_verf_set_out,
+			    unsigned int *read_attempts,
+			    unsigned int *read_failures, bool *write_attempted);
+
 /*
  * Per-stripe read primitive.  Mirror of
  * ec_write_stripe_with_file but for the RMW prefix: acquires a
@@ -1147,10 +1164,9 @@ int ec_write_stripe_with_file(struct mds_session *ms, struct mds_file *mf,
  * exactly this stripe's blocks, decodes via the encoding's
  * `ec_decode` (k-of-(k+m) quorum), and copies the k reconstructed
  * data shards into `stripe_bytes`.  `stripe_bytes` MUST be exactly
- * `k * shard_size` bytes -- the caller (the partial-stripe RMW
- * walk in ps_proxy_pipeline_commit) then overwrites the dirty
- * shard ranges from its in-memory buffer before invoking
- * ec_write_stripe_with_file to flush the merged stripe.
+ * `k * shard_size` bytes. The PS partial-stripe caller uses
+ * ec_rmw_stripe_with_file to overlay only accepted dirty bytes
+ * and keep the read-time guards through the matching write.
  *
  * The CHUNK_READ pass tolerates up to `m` unreachable shards; if
  * more than `m` shards are missing the decode fails with -EIO and

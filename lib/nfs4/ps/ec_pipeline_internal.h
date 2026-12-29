@@ -94,6 +94,21 @@ struct ec_context {
 	bool ctx_read_owners_valid;
 };
 
+/* Prepared-context transaction core for the PS guarded RMW wrapper and
+ * focused synthetic controls. It does not own or close ctx or scratch. */
+int ec_rmw_stripe_with_context(struct ec_context *ctx,
+			       struct mds_session *ms, struct mds_file *mf,
+			       uint64_t stripe_no, uint8_t *scratch,
+			       size_t stripe_len, int k, int m,
+			       enum ec_encoding_type encoding_type,
+			       layouttype4 layout_type, size_t shard_size,
+			       const struct authunix_parms *creds,
+			       struct ps_listener_state *pls,
+			       ec_stripe_overlay_fn overlay, void *overlay_arg,
+			       uint8_t mds_verf_out[8], bool *mds_verf_set_out,
+			       unsigned int *read_attempts,
+			       unsigned int *read_failures, bool *write_attempted);
+
 /* One FFv2 PASSTHROUGH stable-write pass over every selected mirror.
  * Tests supply resolved sessions without opening network connections. */
 int ec_v2_plain_write_mirrors(struct ec_context *ctx, const uint8_t *data,

@@ -2444,11 +2444,9 @@ static int pwb_ensure_capacity(struct ps_write_buffer *buf,
  *   - fully-dirty (pds_partial_mask == NULL): direct
  *     ec_write_stripe_with_file from buf->pwb_data + base
  *     (the 4b.2 full-stripe path).
- *   - partial-mask: RMW.  Alloc a stripe-sized scratch buffer,
- *     ec_read_stripe_with_file the existing stripe from the DS,
- *     overwrite only bytes accepted by buffered WRITE with bytes
- *     from buf->pwb_data, then ec_write_stripe_with_file the merged
- *     stripe (the 4b.3 RMW path).
+ *   - partial-mask: one guarded EC RMW operation reads the old stripe,
+ *     overlays only bytes accepted by buffered WRITE, and writes with
+ *     the read-time guards in the same context.
  *
  * Successful per-stripe flushes remove the dirty entry from
  * `pwb_dirty_ht`.  Any captured MDS verifier (from the per-stripe
@@ -2483,6 +2481,22 @@ static int pwb_ensure_capacity(struct ps_write_buffer *buf,
  *   -ENOMEM  scratch / stripe_nos allocation failed; same retention
  *            semantics as -EIO.
  */
+struct pwb_rmw_overlay_arg {
+	const struct ps_dirty_stripe *ds;
+	const struct ps_write_buffer *buf;
+	size_t base;
+};
+
+static int pwb_rmw_overlay_bytes(uint8_t *stripe, size_t stripe_size,
+				 void *opaque)
+{
+	const struct pwb_rmw_overlay_arg *arg = opaque;
+
+	return ps_dirty_stripe_overlay(arg->ds, stripe, stripe_size,
+				       arg->buf->pwb_data,
+				       arg->buf->pwb_capacity, arg->base);
+}
+
 static int pwb_flush_range_locked(struct ps_write_buffer *buf,
 				  struct ps_listener_state *pls,
 				  struct mds_session *ms,
@@ -2586,60 +2600,31 @@ static int pwb_flush_range_locked(struct ps_write_buffer *buf,
 		is_partial = (ds->pds_partial_mask != NULL);
 
 		if (is_partial) {
-			uint8_t *scratch;
+			struct pwb_rmw_overlay_arg overlay = {
+				.ds = ds, .buf = buf, .base = base,
+			};
+			unsigned int read_attempts = 0, read_failures = 0;
+			bool write_attempted = false;
 
-			scratch = malloc(stripe_size);
-			if (!scratch) {
-				ret = -ENOMEM;
-				break;
-			}
-
-			/*
-			 * Observability: count the RMW prefix
-			 * read attempt before we make the call, and the
-			 * failure on a non-zero return.  Both relaxed --
-			 * the probe reports a self-consistent snapshot, not
-			 * a transactional one.  pls is non-NULL by
-			 * helper-doc contract; both callers reach this
-			 * helper only after a successful ps_state_find.
-			 */
-			atomic_fetch_add_explicit(&pls->pls_rmw_reads_total, 1,
-						  memory_order_relaxed);
-			ret = ec_read_stripe_with_file(
-				ms, &mf, (uint64_t)s, scratch, stripe_size,
+			ret = ec_rmw_stripe_with_file(
+				ms, &mf, (uint64_t)s, stripe_size,
 				(int)buf->pwb_geom.pwbg_k,
 				(int)buf->pwb_geom.pwbg_m, EC_ENCODING_RS,
 				LAYOUT4_FLEX_FILES_V2,
 				buf->pwb_geom.pwbg_shard_size, creds, pls,
-				NULL);
+				pwb_rmw_overlay_bytes, &overlay,
+				stripe_mds_verf, &stripe_mds_verf_set,
+				&read_attempts, &read_failures,
+				&write_attempted);
+			atomic_fetch_add_explicit(&pls->pls_rmw_reads_total,
+						  read_attempts, memory_order_relaxed);
+			atomic_fetch_add_explicit(&pls->pls_rmw_read_failures_total,
+						  read_failures, memory_order_relaxed);
 			if (ret) {
-				atomic_fetch_add_explicit(
-					&pls->pls_rmw_read_failures_total, 1,
-					memory_order_relaxed);
-				free(scratch);
-				break;
-			}
-
-			ret = ps_dirty_stripe_overlay(ds, scratch, stripe_size,
-						      buf->pwb_data,
-						      buf->pwb_capacity, base);
-			if (ret) {
-				free(scratch);
-				break;
-			}
-
-			ret = ec_write_stripe_with_file(
-				ms, &mf, (uint64_t)s, scratch, stripe_size,
-				(int)buf->pwb_geom.pwbg_k,
-				(int)buf->pwb_geom.pwbg_m, EC_ENCODING_RS,
-				LAYOUT4_FLEX_FILES_V2,
-				buf->pwb_geom.pwbg_shard_size, creds,
-				stripe_mds_verf, &stripe_mds_verf_set, pls,
-				NULL);
-			free(scratch);
-			if (ret) {
-				buf->pwb_unresolved = true;
-				buf->pwb_unresolved_stripe = s;
+				if (write_attempted) {
+					buf->pwb_unresolved = true;
+					buf->pwb_unresolved_stripe = s;
+				}
 				break;
 			}
 		} else {
