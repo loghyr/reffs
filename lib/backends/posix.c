@@ -216,14 +216,165 @@ out_unlink:
 	return ret;
 }
 
-static int posix_inode_sync_checked(struct inode *inode, bool *renamed)
+static int posix_layout_write_full(int fd, const void *data, size_t length)
 {
+	const char *bytes = data;
+	size_t done = 0;
+
+	while (done < length) {
+		ssize_t n = write(fd, bytes + done, length - done);
+
+		if (n > 0) {
+			done += (size_t)n;
+			continue;
+		}
+		if (n < 0 && errno == EINTR)
+			continue;
+		return n == 0 ? -EIO : -errno;
+	}
+	return 0;
+}
+
+static int posix_layout_sync_checked(struct inode *inode, bool *renamed)
+{
+	struct layout_segments *lss = inode->i_layout_segments;
+	struct posix_sb_private *sb_priv = inode->i_sb->sb_storage_private;
+	char path[PATH_MAX], tmp_path[PATH_MAX];
+	uint64_t gen_snapshot;
+	struct reffs_disk_header hdr = {
+		.rdh_magic = REFFS_DISK_MAGIC_LAY,
+		.rdh_version = REFFS_DISK_VERSION_1,
+	};
+	int fd, ret, n;
+
 	if (renamed)
 		*renamed = false;
-	if (!inode || !inode->i_sb || !S_ISREG(inode->i_mode) ||
-	    (inode->i_layout_segments && inode->i_layout_segments->lss_count))
+	if (!lss || !lss->lss_count)
+		return 0;
+	if (!lss->lss_segs)
+		return -EINVAL;
+	if (!sb_priv)
+		return -EINVAL;
+	n = snprintf(path, sizeof(path), "%s/ino_%" PRIu64 ".layouts",
+		     sb_priv->sb_dir, inode->i_ino);
+	if (n < 0 || (size_t)n >= sizeof(path))
+		return -ENAMETOOLONG;
+	n = snprintf(tmp_path, sizeof(tmp_path), "%s.tmp.%lu", path,
+		     (unsigned long)pthread_self());
+	if (n < 0 || (size_t)n >= sizeof(tmp_path))
+		return -ENAMETOOLONG;
+	fd = open(tmp_path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+	if (fd < 0)
+		return -errno;
+
+	ret = posix_layout_write_full(fd, &hdr, sizeof(hdr));
+	if (ret)
+		goto out_file;
+	ret = posix_layout_write_full(fd, &lss->lss_count,
+				      sizeof(lss->lss_count));
+	if (ret)
+		goto out_file;
+	gen_snapshot = atomic_load_explicit(&lss->lss_gen,
+					    memory_order_relaxed);
+	ret = posix_layout_write_full(fd, &gen_snapshot,
+				      sizeof(gen_snapshot));
+	if (ret)
+		goto out_file;
+
+	for (uint32_t s = 0; s < lss->lss_count; s++) {
+		struct layout_segment *seg = &lss->lss_segs[s];
+		struct layout_segment_disk lsd = {
+			.ls_offset = seg->ls_offset,
+			.ls_length = seg->ls_length,
+			.ls_stripe_unit = seg->ls_stripe_unit,
+			.ls_k = seg->ls_k,
+			.ls_m = seg->ls_m,
+			.ls_nfiles = seg->ls_nfiles,
+			.ls_layout_type = seg->ls_layout_type,
+			.ls_checksum_algorithm = seg->ls_checksum_algorithm,
+		};
+
+		if (seg->ls_nfiles > LAYOUT_SEG_MAX_FILES ||
+		    (seg->ls_nfiles && !seg->ls_files)) {
+			ret = -EINVAL;
+			goto out_file;
+		}
+		ret = posix_layout_write_full(fd, &lsd, sizeof(lsd));
+		if (ret)
+			goto out_file;
+		for (uint32_t f = 0; f < seg->ls_nfiles; f++) {
+			struct layout_data_file *ldf = &seg->ls_files[f];
+			struct layout_data_file_disk ldfd = {
+				.ldf_dstore_id = ldf->ldf_dstore_id,
+				.ldf_fh_len = ldf->ldf_fh_len,
+				.ldf_size = ldf->ldf_size,
+				.ldf_atime = ldf->ldf_atime,
+				.ldf_mtime = ldf->ldf_mtime,
+				.ldf_ctime = ldf->ldf_ctime,
+				.ldf_uid = ldf->ldf_uid,
+				.ldf_gid = ldf->ldf_gid,
+				.ldf_mode = ldf->ldf_mode,
+				.ldf_flags = ldf->ldf_flags,
+			};
+
+			if (ldf->ldf_fh_len > LAYOUT_SEG_MAX_FH) {
+				ret = -EINVAL;
+				goto out_file;
+			}
+			memcpy(ldfd.ldf_fh, ldf->ldf_fh, ldf->ldf_fh_len);
+			ret = posix_layout_write_full(fd, &ldfd, sizeof(ldfd));
+			if (ret)
+				goto out_file;
+		}
+	}
+	do {
+		ret = reffs_fdatasync(fd);
+	} while (ret < 0 && errno == EINTR);
+	if (ret < 0) {
+		ret = -errno;
+		goto out_file;
+	}
+	if (close(fd) < 0) {
+		ret = -errno;
+		goto out_unlink;
+	}
+	if (rename(tmp_path, path) < 0) {
+		ret = -errno;
+		goto out_unlink;
+	}
+	if (renamed)
+		*renamed = true;
+	fd = open(sb_priv->sb_dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	if (fd < 0)
+		return -errno;
+	ret = fsync(fd) == 0 ? 0 : -errno;
+	if (close(fd) < 0 && !ret)
+		ret = -errno;
+	return ret;
+
+out_file:
+	if (close(fd) < 0 && !ret)
+		ret = -errno;
+out_unlink:
+	unlink(tmp_path);
+	return ret;
+}
+
+static int posix_inode_sync_checked(struct inode *inode, bool *renamed)
+{
+	bool meta_renamed = false, layout_renamed = false;
+	int ret;
+
+	if (renamed)
+		*renamed = false;
+	if (!inode || !inode->i_sb || !S_ISREG(inode->i_mode))
 		return -EOPNOTSUPP;
-	return posix_inode_meta_sync(inode, renamed);
+	ret = posix_inode_meta_sync(inode, &meta_renamed);
+	if (!ret)
+		ret = posix_layout_sync_checked(inode, &layout_renamed);
+	if (renamed)
+		*renamed = meta_renamed || layout_renamed;
+	return ret;
 }
 
 static void posix_inode_sync(struct inode *inode)
@@ -271,101 +422,9 @@ static void posix_inode_sync(struct inode *inode)
 		}
 	}
 
-	/* Sync layout segments if present (MDS mode). */
-	if (inode->i_layout_segments &&
-	    inode->i_layout_segments->lss_count > 0) {
-		struct layout_segments *lss = inode->i_layout_segments;
-
-		snprintf(path, sizeof(path), "%s/ino_%" PRIu64 ".layouts",
-			 sb_priv->sb_dir, inode->i_ino);
-		snprintf(tmp_path, sizeof(tmp_path), "%s.tmp.%lu", path,
-			 (unsigned long)pthread_self());
-		fd = open(tmp_path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-		if (fd >= 0) {
-			struct reffs_disk_header hdr = {
-				.rdh_magic = REFFS_DISK_MAGIC_LAY,
-				.rdh_version = REFFS_DISK_VERSION_1,
-			};
-			bool ok = true;
-
-			ok = ok && write(fd, &hdr, sizeof(hdr)) == sizeof(hdr);
-			ok = ok && write(fd, &lss->lss_count,
-					 sizeof(lss->lss_count)) ==
-					   sizeof(lss->lss_count);
-			/*
-			 * lss_gen -- snapshot once with relaxed
-			 * load; we hold the inode's i_attr_mutex via the
-			 * call chain into inode_sync_to_disk so no concurrent
-			 * mutator is bumping it underneath us.
-			 */
-			uint64_t gen_snapshot = atomic_load_explicit(
-				&lss->lss_gen, memory_order_relaxed);
-			ok = ok &&
-			     write(fd, &gen_snapshot, sizeof(gen_snapshot)) ==
-				     sizeof(gen_snapshot);
-
-			for (uint32_t s = 0; ok && s < lss->lss_count; s++) {
-				struct layout_segment *seg = &lss->lss_segs[s];
-				struct layout_segment_disk lsd = {
-					.ls_offset = seg->ls_offset,
-					.ls_length = seg->ls_length,
-					.ls_stripe_unit = seg->ls_stripe_unit,
-					.ls_k = seg->ls_k,
-					.ls_m = seg->ls_m,
-					.ls_nfiles = seg->ls_nfiles,
-					.ls_layout_type = seg->ls_layout_type,
-					.ls_checksum_algorithm =
-						seg->ls_checksum_algorithm,
-				};
-
-				ok = ok && write(fd, &lsd, sizeof(lsd)) ==
-						   sizeof(lsd);
-
-				for (uint32_t f = 0; ok && f < seg->ls_nfiles;
-				     f++) {
-					struct layout_data_file *ldf =
-						&seg->ls_files[f];
-					struct layout_data_file_disk ldfd = {
-						.ldf_dstore_id =
-							ldf->ldf_dstore_id,
-						.ldf_fh_len = ldf->ldf_fh_len,
-						.ldf_size = ldf->ldf_size,
-						.ldf_atime = ldf->ldf_atime,
-						.ldf_mtime = ldf->ldf_mtime,
-						.ldf_ctime = ldf->ldf_ctime,
-						.ldf_uid = ldf->ldf_uid,
-						.ldf_gid = ldf->ldf_gid,
-						.ldf_mode = ldf->ldf_mode,
-						.ldf_flags = ldf->ldf_flags,
-					};
-
-					memcpy(ldfd.ldf_fh, ldf->ldf_fh,
-					       ldf->ldf_fh_len);
-					ok = ok &&
-					     write(fd, &ldfd, sizeof(ldfd)) ==
-						     sizeof(ldfd);
-				}
-			}
-
-			if (ok && reffs_fdatasync(fd) < 0) {
-				int err = errno;
-				LOG("fdatasync %s failed: %s", tmp_path,
-				    strerror(err));
-				ok = false;
-			}
-			close(fd);
-			if (ok) {
-				if (rename(tmp_path, path) < 0) {
-					LOG("rename %s failed: %s", tmp_path,
-					    strerror(errno));
-					unlink(tmp_path);
-				}
-			} else {
-				LOG("Failed to write layouts to %s", tmp_path);
-				unlink(tmp_path);
-			}
-		}
-	}
+	ret = posix_layout_sync_checked(inode, NULL);
+	if (ret)
+		LOG("layout sync failed: %s", strerror(-ret));
 }
 
 static void posix_dir_sync(struct inode *inode)

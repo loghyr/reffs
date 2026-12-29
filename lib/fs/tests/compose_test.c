@@ -14,6 +14,7 @@
 #endif
 
 #include <errno.h>
+#include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -28,8 +29,10 @@
 #include "reffs/dirent.h"
 #include "reffs/fs.h"
 #include "reffs/inode.h"
+#include "reffs/layout_segment.h"
 #include "reffs/super_block.h"
 #include "fs_test_harness.h"
+#include "nfsv42_xdr.h"
 
 static char state_dir[] = "/tmp/reffs-compose-XXXXXX";
 
@@ -155,6 +158,95 @@ START_TEST(test_compose_posix_inode_roundtrip)
 		 (unsigned long)root->i_ino);
 	ck_assert_int_eq(access(path, F_OK), 0);
 
+	super_block_release_dirents(sb);
+	super_block_put(sb);
+}
+END_TEST
+
+START_TEST(test_compose_posix_checked_layout_sync)
+{
+	struct super_block *sb = super_block_alloc(
+		204, "/compose_layout", REFFS_STORAGE_POSIX, state_dir);
+	struct layout_segments *lss;
+	struct layout_segment seg = {
+		.ls_stripe_unit = 4096,
+		.ls_k = 1,
+		.ls_nfiles = 1,
+		.ls_layout_type = LAYOUT4_FLEX_FILES_V2,
+		.ls_checksum_algorithm = LAYOUT_CHECKSUM_ALG_CRC32,
+	};
+	struct inode *inode;
+	struct reffs_disk_header hdr;
+	struct layout_segment_disk saved;
+	char path[512];
+	uint32_t count;
+	uint64_t gen;
+	bool renamed;
+	FILE *file;
+
+	ck_assert_ptr_nonnull(sb);
+	ck_assert_int_eq(super_block_dirent_create(
+		sb, NULL, reffs_life_action_birth), 0);
+	inode = inode_alloc(sb, 0);
+	ck_assert_ptr_nonnull(inode);
+	inode->i_mode = S_IFREG | 0644;
+	lss = layout_segments_alloc();
+	ck_assert_ptr_nonnull(lss);
+	seg.ls_files = calloc(1, sizeof(*seg.ls_files));
+	ck_assert_ptr_nonnull(seg.ls_files);
+	seg.ls_files[0].ldf_dstore_id = 7;
+	seg.ls_files[0].ldf_fh_len = 4;
+	memcpy(seg.ls_files[0].ldf_fh, "fh07", 4);
+	ck_assert_int_eq(layout_segments_add(lss, &seg), 0);
+	inode->i_layout_segments = lss;
+
+	renamed = false;
+	ck_assert_int_eq(inode_sync_to_disk_checked(inode, &renamed), 0);
+	ck_assert(renamed);
+	snprintf(path, sizeof(path), "%s/sb_204/ino_%lu.layouts",
+		 state_dir, (unsigned long)inode->i_ino);
+	file = fopen(path, "rb");
+	ck_assert_ptr_nonnull(file);
+	ck_assert_int_eq(fread(&hdr, 1, sizeof(hdr), file), sizeof(hdr));
+	ck_assert_int_eq(fread(&count, 1, sizeof(count), file), sizeof(count));
+	ck_assert_int_eq(fread(&gen, 1, sizeof(gen), file), sizeof(gen));
+	ck_assert_int_eq(fread(&saved, 1, sizeof(saved), file), sizeof(saved));
+	ck_assert_int_eq(fclose(file), 0);
+	ck_assert_uint_eq(hdr.rdh_magic, REFFS_DISK_MAGIC_LAY);
+	ck_assert_uint_eq(hdr.rdh_version, REFFS_DISK_VERSION_1);
+	ck_assert_uint_eq(count, 1);
+	ck_assert_uint_eq(saved.ls_stripe_unit, 4096);
+	ck_assert_uint_eq(saved.ls_nfiles, 1);
+
+	/* A layout-open failure must be returned even after metadata saved. */
+	char tmp_path[600];
+
+	ck_assert_int_lt(snprintf(tmp_path, sizeof(tmp_path), "%s.tmp.%lu",
+				  path, (unsigned long)pthread_self()),
+			 sizeof(tmp_path));
+	ck_assert_int_eq(mkdir(tmp_path, 0700), 0);
+	renamed = false;
+	ck_assert_int_eq(inode_sync_to_disk_checked(inode, &renamed), -EISDIR);
+	ck_assert(renamed);
+	ck_assert_int_eq(rmdir(tmp_path), 0);
+
+	seg.ls_files[0].ldf_fh_len = LAYOUT_SEG_MAX_FH + 1;
+	renamed = false;
+	ck_assert_int_eq(inode_sync_to_disk_checked(inode, &renamed), -EINVAL);
+	ck_assert(renamed); /* metadata rename preceded layout refusal */
+	file = fopen(path, "rb");
+	ck_assert_ptr_nonnull(file);
+	ck_assert_int_eq(fseek(file, sizeof(hdr) + sizeof(count) +
+					 sizeof(gen) + sizeof(saved), SEEK_SET), 0);
+	struct layout_data_file_disk saved_file;
+
+	ck_assert_int_eq(fread(&saved_file, 1, sizeof(saved_file), file),
+			 sizeof(saved_file));
+	ck_assert_int_eq(fclose(file), 0);
+	ck_assert_uint_eq(saved_file.ldf_fh_len, 4);
+	ck_assert_int_eq(memcmp(saved_file.ldf_fh, "fh07", 4), 0);
+	seg.ls_files[0].ldf_fh_len = 4;
+	inode_active_put(inode);
 	super_block_release_dirents(sb);
 	super_block_put(sb);
 }
@@ -394,6 +486,7 @@ static Suite *compose_suite(void)
 	tc = tcase_create("functional");
 	tcase_add_checked_fixture(tc, compose_setup, compose_teardown);
 	tcase_add_test(tc, test_compose_posix_inode_roundtrip);
+	tcase_add_test(tc, test_compose_posix_checked_layout_sync);
 	tcase_add_test(tc, test_compose_posix_data_roundtrip);
 	tcase_add_test(tc, test_compose_inode_free_cleans_both);
 	tcase_add_test(tc, test_posix_data_no_stale_on_reuse);

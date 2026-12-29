@@ -253,18 +253,28 @@ static void rocksdb_sb_free(struct super_block *sb)
 /* inode_sync -- persist inode metadata to RocksDB                      */
 /* ------------------------------------------------------------------ */
 
-static void rocksdb_inode_sync(struct inode *inode)
+static int rocksdb_inode_sync_common(struct inode *inode, bool *renamed)
 {
-	struct super_block *sb = inode->i_sb;
-	struct rocksdb_sb_private *priv = get_priv(sb);
+	struct super_block *sb;
+	struct rocksdb_sb_private *priv;
+	int result = 0;
+
+	if (renamed)
+		*renamed = false;
+	if (!inode || !inode->i_sb)
+		return -EINVAL;
+	sb = inode->i_sb;
+	priv = get_priv(sb);
 	if (!priv)
-		return;
+		return -EINVAL;
 
 	trace_fs_inode(inode, __func__, __LINE__);
 
 	char *err = NULL;
 	int ret __attribute__((unused));
 	rocksdb_writebatch_t *batch = rocksdb_writebatch_create();
+	if (!batch)
+		return -ENOMEM;
 
 	/* Inode metadata */
 	struct inode_disk id = {
@@ -316,6 +326,10 @@ static void rocksdb_inode_sync(struct inode *inode)
 	if (inode->i_layout_segments &&
 	    inode->i_layout_segments->lss_count > 0) {
 		struct layout_segments *lss = inode->i_layout_segments;
+		if (!lss->lss_segs) {
+			result = -EINVAL;
+			goto out_batch;
+		}
 
 		/*
 		 * Serialize layout segments in the same binary format as
@@ -324,13 +338,35 @@ static void rocksdb_inode_sync(struct inode *inode)
 		size_t buf_sz = sizeof(uint32_t); /* count */
 		buf_sz += sizeof(uint64_t); /* lss_gen */
 		for (uint32_t s = 0; s < lss->lss_count; s++) {
+			struct layout_segment *seg = &lss->lss_segs[s];
+
+			if (seg->ls_nfiles > LAYOUT_SEG_MAX_FILES ||
+			    (seg->ls_nfiles && !seg->ls_files)) {
+				result = -EINVAL;
+				goto out_batch;
+			}
+			for (uint32_t f = 0; f < seg->ls_nfiles; f++)
+				if (seg->ls_files[f].ldf_fh_len >
+				    LAYOUT_SEG_MAX_FH) {
+					result = -EINVAL;
+					goto out_batch;
+				}
+			if (buf_sz > SIZE_MAX - sizeof(struct layout_segment_disk) -
+				seg->ls_nfiles * sizeof(struct layout_data_file_disk)) {
+				result = -EOVERFLOW;
+				goto out_batch;
+			}
 			buf_sz += sizeof(struct layout_segment_disk);
-			buf_sz += lss->lss_segs[s].ls_nfiles *
+			buf_sz += seg->ls_nfiles *
 				  sizeof(struct layout_data_file_disk);
 		}
 
 		char *buf = malloc(buf_sz);
-		if (buf) {
+		if (!buf) {
+			result = -ENOMEM;
+			goto out_batch;
+		}
+		{
 			char *p = buf;
 			memcpy(p, &lss->lss_count, sizeof(uint32_t));
 			p += sizeof(uint32_t);
@@ -404,9 +440,29 @@ static void rocksdb_inode_sync(struct inode *inode)
 		LOG("rocksdb inode_sync ino %" PRIu64 ": %s", inode->i_ino,
 		    err);
 		rocksdb_free(err);
+		result = -EIO;
 	}
 
+out_batch:
 	rocksdb_writebatch_destroy(batch);
+	return result;
+}
+
+static void rocksdb_inode_sync(struct inode *inode)
+{
+	int ret = rocksdb_inode_sync_common(inode, NULL);
+
+	if (ret)
+		LOG("rocksdb inode sync failed: %s", strerror(-ret));
+}
+
+static int rocksdb_inode_sync_checked(struct inode *inode, bool *renamed)
+{
+	if (renamed)
+		*renamed = false;
+	if (!inode || !inode->i_sb || !S_ISREG(inode->i_mode))
+		return -EOPNOTSUPP;
+	return rocksdb_inode_sync_common(inode, renamed);
 }
 
 /* ------------------------------------------------------------------ */
@@ -1194,6 +1250,7 @@ const struct reffs_storage_ops rocksdb_storage_ops = {
 	.inode_alloc = rocksdb_inode_alloc,
 	.inode_free = rocksdb_inode_free,
 	.inode_sync = rocksdb_inode_sync,
+	.inode_sync_checked = rocksdb_inode_sync_checked,
 	.dir_sync = rocksdb_dir_sync,
 	.dir_find_entry_by_ino = rocksdb_dir_find_entry_by_ino,
 	.dir_find_entry_by_name = rocksdb_dir_find_entry_by_name,

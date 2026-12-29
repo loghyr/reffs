@@ -411,7 +411,13 @@ START_TEST(test_rocksdb_ldf_flags_roundtrip)
 
 	inode->i_layout_segments = lss;
 
-	inode_sync_to_disk(inode);
+	bool renamed = true;
+	ck_assert_int_eq(inode_sync_to_disk_checked(inode, &renamed), 0);
+	ck_assert(!renamed);
+	seg.ls_files[0].ldf_fh_len = LAYOUT_SEG_MAX_FH + 1;
+	ck_assert_int_eq(inode_sync_to_disk_checked(inode, &renamed), -EINVAL);
+	ck_assert(!renamed);
+	seg.ls_files[0].ldf_fh_len = 4;
 	inode_active_put(inode);
 
 	struct inode *loaded = inode_alloc(sb, ino);
