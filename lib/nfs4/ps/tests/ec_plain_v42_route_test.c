@@ -28,6 +28,11 @@ enum route_mode {
 	ROUTE_RESOURCE_FAIL,
 	ROUTE_LAYOUTRETURN_ERROR,
 	ROUTE_WRONG_ENCODING,
+	ROUTE_SHORT_NON_EOF,
+	ROUTE_ZERO_NON_EOF,
+	ROUTE_EOF_NORMAL,
+	ROUTE_EOF_CONFLICT,
+	ROUTE_EOF_CHANGED,
 };
 
 static enum route_mode g_mode;
@@ -138,8 +143,8 @@ int __wrap_mds_file_get_change_size(struct mds_session *ms,
 {
 	ck_assert_ptr_eq(ms, &g_mds);
 	ck_assert_ptr_eq(mf->mf_fh.nfs_fh4_val, &g_mds_fh);
-	*change_out = 7;
-	*size_out = 4;
+	*change_out = g_mode == ROUTE_EOF_CHANGED && g_size ? 8 : 7;
+	*size_out = g_mode == ROUTE_EOF_NORMAL ? 2 : 4;
 	g_size++;
 	return 0;
 }
@@ -156,8 +161,10 @@ int __wrap_ds_v42_plain_read_once(struct mds_session *ds,
 
 	ck_assert_ptr_nonnull(ds);
 	ck_assert_uint_eq(fh_len, 1);
-	ck_assert_uint_eq(offset, 0);
-	ck_assert_uint_eq(len, 4);
+	ck_assert_uint_eq(offset,
+		g_mode == ROUTE_SHORT_NON_EOF && g_read == 1 ? 2 : 0);
+	ck_assert_uint_eq(len,
+		g_mode == ROUTE_SHORT_NON_EOF && g_read == 1 ? 2 : 4);
 	ck_assert_uint_eq(stateid->seqid, mirror ? 0 : 0x1234);
 	if (mirror) {
 		ck_assert_ptr_nonnull(creds);
@@ -166,9 +173,22 @@ int __wrap_ds_v42_plain_read_once(struct mds_session *ds,
 	} else {
 		ck_assert_ptr_null(creds);
 	}
-	memset(data, 0x41 + mirror, len);
-	*nread = len;
-	*eof = false;
+	if (!mirror && !g_read &&
+	    (g_mode == ROUTE_SHORT_NON_EOF ||
+	     g_mode == ROUTE_EOF_NORMAL ||
+	     g_mode == ROUTE_EOF_CONFLICT ||
+	     g_mode == ROUTE_EOF_CHANGED)) {
+		memset(data, 0x41, 2);
+		*nread = 2;
+		*eof = g_mode != ROUTE_SHORT_NON_EOF;
+	} else if (!mirror && !g_read && g_mode == ROUTE_ZERO_NON_EOF) {
+		*nread = 0;
+		*eof = false;
+	} else {
+		memset(data, 0x41 + mirror, len);
+		*nread = len;
+		*eof = false;
+	}
 	g_read_mirror = mirror;
 	g_read++;
 	return 0;
@@ -419,6 +439,98 @@ START_TEST(test_v2_plain_read_keeps_encoded_gate)
 }
 END_TEST
 
+START_TEST(test_v2_plain_read_continues_short_non_eof)
+{
+	uint8_t data[4] = { 0 };
+	size_t out_len = 99;
+
+	g_mode = ROUTE_SHORT_NON_EOF;
+	ck_assert_int_eq(plain_read(&g_mds, "fixture", data,
+				     sizeof(data), &out_len,
+				     LAYOUT4_FLEX_FILES_V2), 0);
+	ck_assert_uint_eq(out_len, 4);
+	for (size_t i = 0; i < sizeof(data); i++)
+		ck_assert_uint_eq(data[i], 0x41);
+	ck_assert_uint_eq(g_read, 2);
+	ck_assert_uint_eq(g_read_mirror, 0);
+	ck_assert_uint_eq(g_error, 0);
+	ck_assert_uint_eq(g_size, 1);
+}
+END_TEST
+
+START_TEST(test_v2_plain_read_continues_zero_non_eof)
+{
+	uint8_t data[4] = { 0 };
+	size_t out_len = 99;
+
+	g_mode = ROUTE_ZERO_NON_EOF;
+	ck_assert_int_eq(plain_read(&g_mds, "fixture", data,
+				     sizeof(data), &out_len,
+				     LAYOUT4_FLEX_FILES_V2), 0);
+	ck_assert_uint_eq(out_len, 4);
+	ck_assert_uint_eq(data[0], 0x41);
+	ck_assert_uint_eq(g_read, 2);
+	ck_assert_uint_eq(g_read_mirror, 0);
+	ck_assert_uint_eq(g_error, 0);
+}
+END_TEST
+
+START_TEST(test_v2_plain_read_accepts_consistent_eof)
+{
+	uint8_t data[4] = { 0 };
+	size_t out_len = 99;
+
+	g_mode = ROUTE_EOF_NORMAL;
+	ck_assert_int_eq(plain_read(&g_mds, "fixture", data,
+				     sizeof(data), &out_len,
+				     LAYOUT4_FLEX_FILES_V2), 0);
+	ck_assert_uint_eq(out_len, 2);
+	ck_assert_uint_eq(data[0], 0x41);
+	ck_assert_uint_eq(data[1], 0x41);
+	ck_assert_uint_eq(g_read, 1);
+	ck_assert_uint_eq(g_size, 2);
+	ck_assert_uint_eq(g_error, 0);
+}
+END_TEST
+
+START_TEST(test_v2_plain_read_retries_conflicting_eof)
+{
+	uint8_t data[4] = { 0 };
+	size_t out_len = 99;
+
+	g_mode = ROUTE_EOF_CONFLICT;
+	ck_assert_int_eq(plain_read(&g_mds, "fixture", data,
+				     sizeof(data), &out_len,
+				     LAYOUT4_FLEX_FILES_V2), 0);
+	ck_assert_uint_eq(out_len, 4);
+	for (size_t i = 0; i < sizeof(data); i++)
+		ck_assert_uint_eq(data[i], 0x42);
+	ck_assert_uint_eq(g_read, 2);
+	ck_assert_uint_eq(g_read_mirror, 1);
+	ck_assert_uint_eq(g_size, 2);
+	ck_assert_uint_eq(g_error, 1);
+	ck_assert_uint_eq(g_error_mirror, 0);
+}
+END_TEST
+
+START_TEST(test_v2_plain_read_refreshes_changed_eof_view)
+{
+	uint8_t data[4] = { 0 };
+	size_t out_len = 99;
+
+	g_mode = ROUTE_EOF_CHANGED;
+	ck_assert_int_eq(plain_read(&g_mds, "fixture", data,
+				     sizeof(data), &out_len,
+				     LAYOUT4_FLEX_FILES_V2), 0);
+	ck_assert_uint_eq(out_len, 4);
+	ck_assert_uint_eq(data[0], 0x42);
+	ck_assert_uint_eq(g_read, 2);
+	ck_assert_uint_eq(g_read_mirror, 1);
+	ck_assert_uint_eq(g_size, 2);
+	ck_assert_uint_eq(g_error, 0);
+}
+END_TEST
+
 static Suite *route_suite(void)
 {
 	Suite *suite = suite_create("ffv2_passthrough_read_route");
@@ -435,6 +547,11 @@ static Suite *route_suite(void)
 	tcase_add_test(tc, test_v2_plain_read_stops_on_resource_failure);
 	tcase_add_test(tc, test_v2_plain_read_cleanup_failure_hides_output);
 	tcase_add_test(tc, test_v2_plain_read_keeps_encoded_gate);
+	tcase_add_test(tc, test_v2_plain_read_continues_short_non_eof);
+	tcase_add_test(tc, test_v2_plain_read_continues_zero_non_eof);
+	tcase_add_test(tc, test_v2_plain_read_accepts_consistent_eof);
+	tcase_add_test(tc, test_v2_plain_read_retries_conflicting_eof);
+	tcase_add_test(tc, test_v2_plain_read_refreshes_changed_eof_view);
 	suite_add_tcase(suite, tc);
 	return suite;
 }
