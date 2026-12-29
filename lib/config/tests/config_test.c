@@ -742,9 +742,8 @@ START_TEST(test_config_default_coding_mirrored)
 END_TEST
 
 /*
- * Replication has no parity shards and needs at least two copies,
- * so "mirrored:3+1" and "mirrored:1+0" are both rejected and the
- * spec stays unset.
+ * Replication has no parity shards and needs a positive copy count.
+ * Invalid shapes leave the spec unset.
  */
 START_TEST(test_config_default_coding_mirrored_invalid)
 {
@@ -762,14 +761,34 @@ START_TEST(test_config_default_coding_mirrored_invalid)
 	unlink(path);
 	free(path);
 
-	/* One copy is passthrough, not replication. */
+	/* Zero copies cannot represent a REPLICATED value. */
 	reffs_config_defaults(&cfg);
 	path = write_toml("[[export]]\n"
 			  "path = \"/mi2\"\n"
-			  "default_coding = \"mirrored:1+0\"\n");
+			  "default_coding = \"mirrored:0+0\"\n");
 	ck_assert_ptr_nonnull(path);
 	ck_assert_int_eq(reffs_config_load(&cfg, path), 0);
 	ck_assert(reffs_coding_spec_is_unset(&cfg.exports[0].default_coding));
+	unlink(path);
+	free(path);
+}
+END_TEST
+
+START_TEST(test_config_default_coding_single_copy_replicated)
+{
+	struct reffs_config cfg;
+	char *path;
+
+	reffs_config_defaults(&cfg);
+	path = write_toml("[[export]]\n"
+			  "path = \"/mi_single\"\n"
+			  "default_coding = \"mirrored:1+0\"\n");
+	ck_assert_ptr_nonnull(path);
+	ck_assert_int_eq(reffs_config_load(&cfg, path), 0);
+	ck_assert_uint_eq(cfg.exports[0].default_coding.cs_encoding_type,
+			  REFFS_ENCODING_REPLICATED);
+	ck_assert_uint_eq(cfg.exports[0].default_coding.cs_k, 1);
+	ck_assert_uint_eq(cfg.exports[0].default_coding.cs_m, 0);
 	unlink(path);
 	free(path);
 }
@@ -1687,6 +1706,7 @@ Suite *config_suite(void)
 	tcase_add_test(tc_load, test_config_default_coding_absent);
 	tcase_add_test(tc_load, test_config_default_coding_passthrough);
 	tcase_add_test(tc_load, test_config_default_coding_mirrored);
+	tcase_add_test(tc_load, test_config_default_coding_single_copy_replicated);
 	tcase_add_test(tc_load, test_config_default_coding_mirrored_invalid);
 	tcase_add_test(tc_load, test_config_default_coding_rs_4_2);
 	tcase_add_test(tc_load, test_config_default_coding_mojette_sys_8_2);

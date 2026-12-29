@@ -133,9 +133,8 @@ static inline bool reffs_coding_spec_shape_ok(enum reffs_encoding_type t,
 		return false;
 	}
 
-	/* One copy of the data and no parity is passthrough, not
-	 * replication. */
-	if (t == REFFS_ENCODING_REPLICATED && k < 2)
+	/* REPLICATED is defined for any positive copy count, including one. */
+	if (t == REFFS_ENCODING_REPLICATED && k == 0)
 		return false;
 
 	/*
