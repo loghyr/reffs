@@ -199,6 +199,7 @@ static int g_mock_read_status = -1;
 static bool g_mock_read_hole_payload_id;
 static int g_mock_read_bad_checksum_index = -1;
 static int g_mock_read_op_status = -1;
+static int g_mock_read_fail_call = -1;
 static int g_mock_compound_status = -1;
 static bool g_mock_read_nonzero_hole;
 static bool g_mock_replica_payload;
@@ -1014,6 +1015,11 @@ int mds_compound_send_with_auth(struct mds_compound *mc,
 		ops[0].resop = OP_SEQUENCE;
 		ops[1].resop = OP_PUTFH;
 		ops[2].resop = OP_CHUNK_READ;
+		if ((int)call == g_mock_read_fail_call) {
+			ops[2].nfs_resop4_u.opchunk_read.crr_status =
+				NFS4ERR_IO;
+			return 0;
+		}
 		if (g_mock_read_op_status >= 0) {
 			ops[2].nfs_resop4_u.opchunk_read.crr_status =
 				(nfsstat4)g_mock_read_op_status;
@@ -1272,6 +1278,7 @@ static void dispatch_setup(void)
 	g_mock_read_hole_payload_id = false;
 	g_mock_read_bad_checksum_index = -1;
 	g_mock_read_op_status = -1;
+	g_mock_read_fail_call = -1;
 	g_mock_compound_status = -1;
 	g_mock_read_nonzero_hole = false;
 	g_mock_replica_payload = false;
@@ -3398,6 +3405,52 @@ START_TEST(test_v2_replicated_valid_checksums_cannot_elect_copy)
 }
 END_TEST
 
+START_TEST(test_rs_rmw_guard_requires_complete_single_block_reads)
+{
+	struct ec_context ctx = build_ctx(false, false);
+	struct mds_file mf = { 0 };
+	char fh = 0x5b;
+	uint8_t output[32];
+
+	mf.mf_fh.nfs_fh4_val = &fh;
+	mf.mf_fh.nfs_fh4_len = 1;
+	ctx.ctx_ms = g_ds_sess[0];
+	ctx.ctx_file = mf;
+	ctx.ctx_k = 1;
+	ctx.ctx_m = 1;
+	ctx.ctx_layout.el_chunk_size = 16;
+	ctx.ctx_encoding = ec_rs_create(1, 1);
+	ck_assert_ptr_nonnull(ctx.ctx_encoding);
+	g_mirrors[0].em_checksum_algorithm = CHECKSUM_ALG_CRC32;
+	g_mirrors[1].em_checksum_algorithm = CHECKSUM_ALG_CRC32;
+	g_mock_read_status = NFS4_OK;
+
+	/* The matched, single-block data-shard read carries a guard. */
+	ck_assert_int_eq(ec_read_stripe_with_file(g_ds_sess[0], &mf, 0,
+		output, 16, 1, 1, EC_ENCODING_RS,
+		LAYOUT4_FLEX_FILES_V2, 16, NULL, NULL, &ctx), 0);
+	ck_assert(ctx.ctx_read_owners_valid);
+
+	/* A larger shard has two blocks but this context has one guard. */
+	g_mock_read_chunk_count = 2;
+	g_read_calls = 0;
+	ck_assert_int_eq(ec_read_stripe_with_file(g_ds_sess[0], &mf, 0,
+		output, 32, 1, 1, EC_ENCODING_RS,
+		LAYOUT4_FLEX_FILES_V2, 32, NULL, NULL, &ctx), 0);
+	ck_assert(!ctx.ctx_read_owners_valid);
+
+	/* Parity may recover the data, but cannot supply its read guard. */
+	g_mock_read_chunk_count = 1;
+	g_mock_read_fail_call = 0;
+	g_read_calls = 0;
+	ck_assert_int_eq(ec_read_stripe_with_file(g_ds_sess[0], &mf, 0,
+		output, 16, 1, 1, EC_ENCODING_RS,
+		LAYOUT4_FLEX_FILES_V2, 16, NULL, NULL, &ctx), 0);
+	ck_assert(!ctx.ctx_read_owners_valid);
+	ec_encoding_destroy(ctx.ctx_encoding);
+}
+END_TEST
+
 START_TEST(test_dispatch_remote_mirror_skips_stub)
 {
 	struct ec_context ctx = build_ctx(true, true);
@@ -3822,6 +3875,7 @@ static Suite *ec_pipeline_dispatch_suite(void)
 	tcase_add_test(tc, test_mds_layouterror_receipt);
 	tcase_add_test(tc, test_v2_replicated_mirror_geometry);
 	tcase_add_test(tc, test_v2_replicated_valid_checksums_cannot_elect_copy);
+	tcase_add_test(tc, test_rs_rmw_guard_requires_complete_single_block_reads);
 	tcase_add_test(tc, test_dispatch_two_mirrors_partial_shortcircuit);
 	tcase_add_test(tc, test_dispatch_null_pls_skips_stub);
 	tcase_add_test(tc, test_dispatch_null_sc_fn_skips_stub);
