@@ -10,7 +10,7 @@ publication algorithm, migration tool, or production reader. No file I/O.
 The fixture cap is deliberately small and is not an operational limit.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import hashlib
 import struct
 
@@ -170,6 +170,36 @@ def decode_generation(raw):
 def reference(raw):
     decoded = decode_generation(raw)
     return Reference(decoded.identity.generation_id, hashlib.sha256(raw).digest())
+
+
+def response_checksum(raw_generation, current_guard_gen, current_guard_client):
+    """Validate stored bytes, then checksum the fields returned on a read.
+
+    This fixture returns (algorithm, value). It never replaces the stored
+    validation with a checksum over unverified response bytes.
+    """
+    decoded = decode_generation(raw_generation)
+    if not decoded.verified:
+        raise ValueError("stored generation has no verifiable checksum")
+    if not _u32(current_guard_gen) or not _u32(current_guard_client):
+        raise ValueError("invalid current response guard")
+    response = replace(decoded.identity, guard_gen=current_guard_gen,
+                       guard_client=current_guard_client)
+    return response.algorithm, _canonical_checksum(response, decoded.payload)
+
+
+def synthetic_hole_checksum(algorithm, nominal_size):
+    """Checksum a NOENT zero response; no stored generation exists."""
+    if not _u32(algorithm) or algorithm >= len(ALGORITHM_LENGTHS) or \
+       algorithm == 0 or not isinstance(nominal_size, int) or \
+       not 0 < nominal_size <= MAX_PAYLOAD:
+        raise ValueError("invalid synthetic response geometry or algorithm")
+    empty = Generation(bytes(16), bytes(16), 0, 0, 0, 0, 0, 0, 0, 0,
+                       algorithm)
+    value = _canonical_checksum(empty, bytes(nominal_size))
+    if value is None:
+        raise ValueError("checksum algorithm is not implemented by model")
+    return algorithm, value
 
 
 def _reference_ok(ref):

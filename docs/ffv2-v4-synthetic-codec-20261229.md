@@ -40,6 +40,18 @@ refuses selection. This deliberately strict refusal avoids silently
 discarding a possibly acknowledged generation; it does not settle the
 publication or replay rule for a real crash.
 
+For an offline CHUNK_READ projection, `response_checksum()` decodes and
+verifies the complete stored object first, then substitutes the chunk's
+current returned guard while retaining the validated generation's owner,
+payload ID, effective length, algorithm and payload. Thus a later CAS guard
+may produce a different response checksum without rewriting the retained
+generation's stored checksum. `synthetic_hole_checksum()` covers the draft's
+zero guard, zero owner, zero payload ID and full zero-filled nominal payload;
+it has no stored generation to verify. Both helpers refuse unsupported
+algorithms; this model also refuses NONE when a positive checksum claim is
+requested. A real CHUNK_READ must still validate returned state and geometry
+against its active layout and session reply budget.
+
 The synthetic tests use independent Reffs C-corpus CRC32 and SHA256 answers,
 verify guard/owner/payload binding, and cover malformed, missing, changed,
 ambiguous and cross-file references. The model does **not** prove directory
