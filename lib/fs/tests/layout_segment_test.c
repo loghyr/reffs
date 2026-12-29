@@ -17,13 +17,18 @@
  */
 
 #include <stdatomic.h>
+#include <errno.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <limits.h>
+#include <unistd.h>
 
 #include <check.h>
 
+#include "reffs/backend.h"
+#include "reffs/coding_spec.h"
 #include "reffs/inode.h"
 #include "reffs/layout_segment.h"
 #include "reffs/super_block.h"
@@ -152,6 +157,24 @@ START_TEST(test_add_segment)
 			  LAYOUT4_FLEX_FILES_V2);
 	ck_assert_uint_eq(lss->lss_segs[0].ls_files[0].ldf_dstore_id, 10);
 	ck_assert_uint_eq(lss->lss_segs[0].ls_files[1].ldf_dstore_id, 20);
+	ck_assert_int_eq(layout_segments_disk_format(lss),
+			 REFFS_DISK_VERSION_1);
+	lss->lss_segs[0].ls_encoding_type = REFFS_ENCODING_RS_VANDERMONDE;
+	ck_assert_int_eq(layout_segments_disk_format(lss), -EINVAL);
+	lss->lss_segs[0].ls_k = 1;
+	ck_assert_int_eq(layout_segments_disk_format(lss),
+			 REFFS_DISK_VERSION_2);
+	lss->lss_disk_version = REFFS_DISK_VERSION_1;
+	ck_assert_int_eq(layout_segments_disk_format(lss), -EINVAL);
+	lss->lss_disk_version = 0;
+	struct layout_segment old = {
+		.ls_k = 1,
+		.ls_nfiles = 1,
+		.ls_files = calloc(1, sizeof(struct layout_data_file)),
+	};
+	ck_assert_ptr_nonnull(old.ls_files);
+	ck_assert_int_eq(layout_segments_add(lss, &old), 0);
+	ck_assert_int_eq(layout_segments_disk_format(lss), -EINVAL);
 
 	layout_segments_free(lss);
 }
@@ -208,6 +231,13 @@ START_TEST(test_persist_load)
 	ck_assert_uint_eq(ls->ls_m, 1);
 	ck_assert_uint_eq(ls->ls_nfiles, 3);
 	ck_assert_uint_eq(ls->ls_layout_type, LAYOUT4_FLEX_FILES_V2);
+	ck_assert_uint_eq(ls->ls_encoding_type, LAYOUT_ENCODING_UNKNOWN);
+	ck_assert_uint_eq(inode->i_layout_segments->lss_disk_version,
+			  REFFS_DISK_VERSION_1);
+	inode->i_mode = S_IFREG | 0644;
+	ls->ls_encoding_type = REFFS_ENCODING_RS_VANDERMONDE;
+	ck_assert_int_eq(inode_sync_to_disk_checked(inode, NULL), -EINVAL);
+	ls->ls_encoding_type = LAYOUT_ENCODING_UNKNOWN;
 
 	/* Verify dstore IDs survived the round-trip. */
 	ck_assert_uint_eq(ls->ls_files[0].ldf_dstore_id, 100);
@@ -685,6 +715,169 @@ END_TEST
 
 /* ------------------------------------------------------------------ */
 
+START_TEST(test_versioned_encoding_roundtrip)
+{
+	const struct {
+		uint32_t encoding;
+		uint16_t k, m;
+		uint32_t nfiles;
+	} cases[] = {
+		{ REFFS_ENCODING_PASSTHROUGH, 2, 0, 2 },
+		{ REFFS_ENCODING_REPLICATED, 2, 0, 2 },
+		{ REFFS_ENCODING_RS_VANDERMONDE, 1, 1, 2 },
+		{ REFFS_ENCODING_MOJETTE_SYSTEMATIC, 1, 1, 2 },
+		{ REFFS_ENCODING_MOJETTE_NON_SYSTEMATIC, 1, 1, 2 },
+		{ REFFS_ENCODING_XOR_PARITY, 1, 1, 2 },
+		{ REFFS_ENCODING_LINUX_MD_RAID, 2, 2, 4 },
+	};
+
+	for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+		struct inode *inode = inode_alloc(g_posix_sb, 700 + i);
+		struct layout_segments *lss = layout_segments_alloc();
+		struct layout_data_file *files =
+			calloc(cases[i].nfiles, sizeof(*files));
+		struct layout_segment seg = {
+			.ls_stripe_unit = 4096,
+			.ls_k = cases[i].k,
+			.ls_m = cases[i].m,
+			.ls_nfiles = cases[i].nfiles,
+			.ls_layout_type = LAYOUT4_FLEX_FILES_V2,
+			.ls_checksum_algorithm = LAYOUT_CHECKSUM_ALG_CRC32,
+			.ls_encoding_type = cases[i].encoding,
+			.ls_files = files,
+		};
+		char path[PATH_MAX];
+		struct reffs_disk_header hdr;
+		struct layout_segment_disk lsd;
+		uint32_t count, tag;
+		uint64_t gen;
+		bool renamed = false;
+		FILE *file;
+
+		ck_assert_ptr_nonnull(inode);
+		ck_assert_ptr_nonnull(lss);
+		ck_assert_ptr_nonnull(files);
+		inode->i_mode = S_IFREG | 0644;
+		for (uint32_t f = 0; f < cases[i].nfiles; f++)
+			files[f] = make_data_file(10 + f, 0x11 + f, 4096);
+		ck_assert_int_eq(layout_segments_add(lss, &seg), 0);
+		inode->i_layout_segments = lss;
+		ck_assert_int_eq(layout_segments_disk_format(lss),
+				 REFFS_DISK_VERSION_2);
+		ck_assert_int_eq(inode_sync_to_disk_checked(inode, &renamed), 0);
+		ck_assert(renamed);
+		ck_assert_uint_eq(lss->lss_disk_version, REFFS_DISK_VERSION_2);
+
+		snprintf(path, sizeof(path), "%s/sb_1/ino_%lu.layouts",
+			 g_tmpdir, (unsigned long)inode->i_ino);
+		file = fopen(path, "rb");
+		ck_assert_ptr_nonnull(file);
+		ck_assert_int_eq(fread(&hdr, 1, sizeof(hdr), file), sizeof(hdr));
+		ck_assert_int_eq(fread(&count, 1, sizeof(count), file), sizeof(count));
+		ck_assert_int_eq(fread(&gen, 1, sizeof(gen), file), sizeof(gen));
+		ck_assert_int_eq(fread(&lsd, 1, sizeof(lsd), file), sizeof(lsd));
+		ck_assert_int_eq(fread(&tag, 1, sizeof(tag), file), sizeof(tag));
+		ck_assert_uint_eq(hdr.rdh_magic, REFFS_DISK_MAGIC_LAY);
+		ck_assert_uint_eq(hdr.rdh_version, REFFS_DISK_VERSION_2);
+		ck_assert_uint_eq(count, 1);
+		ck_assert_uint_eq(lsd.ls_nfiles, cases[i].nfiles);
+		ck_assert_uint_eq(tag, cases[i].encoding);
+		ck_assert_int_eq(fseek(file, 0, SEEK_END), 0);
+		ck_assert_int_eq(ftell(file), sizeof(hdr) + sizeof(count) +
+				 sizeof(gen) + sizeof(lsd) + sizeof(tag) +
+				 cases[i].nfiles *
+				 sizeof(struct layout_data_file_disk));
+		ck_assert_int_eq(fclose(file), 0);
+		if (i == 0 && getenv("REFFS_V2_POSIX_CAPTURE")) {
+			FILE *in = fopen(path, "rb");
+			FILE *out = fopen(getenv("REFFS_V2_POSIX_CAPTURE"),
+					  "wbx");
+			char bytes[4096];
+			size_t n;
+
+			ck_assert_ptr_nonnull(in);
+			ck_assert_ptr_nonnull(out);
+			while ((n = fread(bytes, 1, sizeof(bytes), in)) != 0)
+				ck_assert_int_eq(fwrite(bytes, 1, n, out), n);
+			ck_assert(feof(in));
+			ck_assert_int_eq(fclose(in), 0);
+			ck_assert_int_eq(fclose(out), 0);
+		}
+
+		layout_segments_free(inode->i_layout_segments);
+		inode->i_layout_segments = NULL;
+		ck_assert_int_eq(g_posix_sb->sb_ops->inode_alloc(inode), 0);
+		ck_assert_ptr_nonnull(inode->i_layout_segments);
+		lss = inode->i_layout_segments;
+		ck_assert_uint_eq(lss->lss_disk_version, REFFS_DISK_VERSION_2);
+		ck_assert_uint_eq(lss->lss_segs[0].ls_encoding_type,
+				  cases[i].encoding);
+		lss->lss_segs[0].ls_encoding_type = LAYOUT_ENCODING_UNKNOWN;
+		ck_assert_int_eq(inode_sync_to_disk_checked(inode, &renamed),
+				 -EINVAL);
+		lss->lss_segs[0].ls_encoding_type = cases[i].encoding;
+		if (i == sizeof(cases) / sizeof(cases[0]) - 1) {
+			long tag_offset = sizeof(hdr) + sizeof(count) +
+					sizeof(gen) + sizeof(lsd);
+			uint32_t bad = 0;
+
+			file = fopen(path, "r+b");
+			ck_assert_ptr_nonnull(file);
+			ck_assert_int_eq(fseek(file, tag_offset, SEEK_SET), 0);
+			ck_assert_int_eq(fwrite(&bad, 1, sizeof(bad), file),
+					 sizeof(bad));
+			ck_assert_int_eq(fclose(file), 0);
+			layout_segments_free(inode->i_layout_segments);
+			inode->i_layout_segments = NULL;
+			ck_assert_int_eq(g_posix_sb->sb_ops->inode_alloc(inode),
+					 -EINVAL);
+			file = fopen(path, "r+b");
+			ck_assert_ptr_nonnull(file);
+			ck_assert_int_eq(fseek(file, tag_offset, SEEK_SET), 0);
+			bad = 0xdeadbeef;
+			ck_assert_int_eq(fwrite(&bad, 1, sizeof(bad), file),
+					 sizeof(bad));
+			ck_assert_int_eq(fclose(file), 0);
+			ck_assert_int_eq(g_posix_sb->sb_ops->inode_alloc(inode),
+					 -EINVAL);
+
+			file = fopen(path, "r+b");
+			ck_assert_ptr_nonnull(file);
+			ck_assert_int_eq(fseek(file, tag_offset, SEEK_SET), 0);
+			ck_assert_int_eq(fwrite(&tag, 1, sizeof(tag), file),
+					 sizeof(tag));
+			ck_assert_int_eq(fclose(file), 0);
+			ck_assert_int_eq(g_posix_sb->sb_ops->inode_alloc(inode), 0);
+			layout_segments_free(inode->i_layout_segments);
+			inode->i_layout_segments = NULL;
+
+			bad = 3;
+			file = fopen(path, "r+b");
+			ck_assert_ptr_nonnull(file);
+			ck_assert_int_eq(fseek(file, sizeof(uint32_t), SEEK_SET), 0);
+			ck_assert_int_eq(fwrite(&bad, 1, sizeof(bad), file),
+					 sizeof(bad));
+			ck_assert_int_eq(fclose(file), 0);
+			ck_assert_int_eq(g_posix_sb->sb_ops->inode_alloc(inode),
+					 -EOPNOTSUPP);
+			file = fopen(path, "r+b");
+			ck_assert_ptr_nonnull(file);
+			ck_assert_int_eq(fseek(file, sizeof(uint32_t), SEEK_SET), 0);
+			bad = REFFS_DISK_VERSION_2;
+			ck_assert_int_eq(fwrite(&bad, 1, sizeof(bad), file),
+					 sizeof(bad));
+			ck_assert_int_eq(fclose(file), 0);
+			ck_assert_int_eq(truncate(path, tag_offset + 2), 0);
+			ck_assert_int_eq(g_posix_sb->sb_ops->inode_alloc(inode),
+					 -EINVAL);
+		}
+		inode_active_put(inode);
+	}
+}
+END_TEST
+
+/* ------------------------------------------------------------------ */
+
 Suite *layout_segment_suite(void)
 {
 	Suite *s = suite_create("Layout Segment Persistence");
@@ -703,6 +896,7 @@ Suite *layout_segment_suite(void)
 
 	tcase_add_checked_fixture(tc_posix, setup_posix, teardown_posix);
 	tcase_add_test(tc_posix, test_persist_load);
+	tcase_add_test(tc_posix, test_versioned_encoding_roundtrip);
 	tcase_add_test(tc_posix,
 		       test_persist_load_maximum_valid_files_and_handles);
 	tcase_add_test(tc_posix, test_multiple_segments);
