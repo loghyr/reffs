@@ -609,12 +609,14 @@ uint32_t chunk_store_rollback_for_client(struct chunk_store *cs,
 /* Persistence                                                         */
 /* ------------------------------------------------------------------ */
 
-int chunk_store_persist(struct chunk_store *cs, const char *state_dir,
-			uint64_t inode_ino)
+int chunk_store_persist_outcome(struct chunk_store *cs, const char *state_dir,
+				uint64_t inode_ino, bool *renamed)
 {
 	char path[512], tmp[520];
 	int ret;
 
+	if (renamed)
+		*renamed = false;
 	if (!cs || !cs->cs_dirty)
 		return 0;
 
@@ -705,6 +707,8 @@ int chunk_store_persist(struct chunk_store *cs, const char *state_dir,
 		ret = -errno;
 		goto err_unlink;
 	}
+	if (renamed)
+		*renamed = true;
 	char dir[512];
 	int nlen = snprintf(dir, sizeof(dir), "%s/chunks", state_dir);
 
@@ -725,6 +729,12 @@ err_close:
 err_unlink:
 	unlink(tmp);
 	return ret;
+}
+
+int chunk_store_persist(struct chunk_store *cs, const char *state_dir,
+			uint64_t inode_ino)
+{
+	return chunk_store_persist_outcome(cs, state_dir, inode_ino, NULL);
 }
 
 int chunk_store_load_checked(const char *state_dir, uint64_t inode_ino,

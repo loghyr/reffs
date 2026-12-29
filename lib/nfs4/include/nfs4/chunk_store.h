@@ -345,6 +345,12 @@ uint32_t chunk_store_rollback_for_client(struct chunk_store *cs,
 int chunk_store_persist(struct chunk_store *cs, const char *state_dir,
 			uint64_t inode_ino);
 
+/* renamed is set once the replacement metadata file has been installed.
+ * A subsequent directory-sync error leaves its reboot durability unknown;
+ * callers must not restore only their in-memory state in that case. */
+int chunk_store_persist_outcome(struct chunk_store *cs, const char *state_dir,
+				uint64_t inode_ino, bool *renamed);
+
 /*
  * chunk_store_load -- load metadata from disk into a new chunk_store.
  *
