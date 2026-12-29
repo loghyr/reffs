@@ -380,6 +380,13 @@ START_TEST(test_canonical_digest_known_answers)
 		ck_assert_uint_eq(actual_len, vectors[i].expected_len);
 		ck_assert_int_eq(memcmp(actual, vectors[i].expected,
 					vectors[i].expected_len), 0);
+		memset(actual, 0, sizeof(actual));
+		ck_assert_int_eq(chunk_checksum_request_digest(
+			vectors[i].algorithm, &request, &owner, 11,
+			vector_payload, vector_len, actual, &actual_len), 0);
+		ck_assert_uint_eq(actual_len, vectors[i].expected_len);
+		ck_assert_int_eq(memcmp(actual, vectors[i].expected,
+					vectors[i].expected_len), 0);
 	}
 	ck_assert_int_eq(chunk_checksum_request_input(
 		CHECKSUM_ALG_FLETCHER4, &request, &owner, 11, payload,
@@ -390,6 +397,9 @@ START_TEST(test_canonical_digest_known_answers)
 		&actual_len), -EINVAL);
 	ck_assert_int_eq(chunk_checksum_compute(CHECKSUM_ALG_FLETCHER4,
 		input, input_len, actual, &actual_len), -EINVAL);
+	ck_assert_int_eq(chunk_checksum_request_digest(
+		CHECKSUM_ALG_FLETCHER4, &request, &owner, 11, payload,
+		sizeof(payload), actual, &actual_len), -EINVAL);
 
 	ck_assert_int_eq(chunk_checksum_generation_input(
 		CHECKSUM_ALG_CRC32, &response, &owner, 11, payload,
@@ -398,6 +408,11 @@ START_TEST(test_canonical_digest_known_answers)
 	ck_assert_int_eq(chunk_checksum_compute_canonical(CHECKSUM_ALG_CRC32,
 		input, input_len, actual, &actual_len), 0);
 	ck_assert_uint_eq(actual_len, sizeof(crc32_response));
+	ck_assert_int_eq(memcmp(actual, crc32_response,
+				sizeof(crc32_response)), 0);
+	ck_assert_int_eq(chunk_checksum_generation_digest(
+		CHECKSUM_ALG_CRC32, &response, &owner, 11, payload,
+		sizeof(payload), actual, &actual_len), 0);
 	ck_assert_int_eq(memcmp(actual, crc32_response,
 				sizeof(crc32_response)), 0);
 
@@ -413,6 +428,11 @@ START_TEST(test_canonical_digest_known_answers)
 	ck_assert_uint_eq(actual_len, sizeof(sha512_checked));
 	ck_assert_int_eq(memcmp(actual, sha512_checked,
 				sizeof(sha512_checked)), 0);
+	ck_assert_int_eq(chunk_checksum_request_digest(
+		CHECKSUM_ALG_SHA512, &request, &owner, 11, payload,
+		sizeof(payload), actual, &actual_len), 0);
+	ck_assert_int_eq(memcmp(actual, sha512_checked,
+				sizeof(sha512_checked)), 0);
 
 	request.cwg_check = FALSE;
 	ck_assert_int_eq(chunk_checksum_request_input(
@@ -421,6 +441,84 @@ START_TEST(test_canonical_digest_known_answers)
 	ck_assert_int_eq(chunk_checksum_compute_canonical(CHECKSUM_ALG_NONE,
 		input, input_len, NULL, &actual_len), 0);
 	ck_assert_uint_eq(actual_len, 0);
+	ck_assert_int_eq(chunk_checksum_request_digest(CHECKSUM_ALG_NONE,
+		&request, &owner, 11, payload, sizeof(payload), NULL,
+		&actual_len), 0);
+	ck_assert_uint_eq(actual_len, 0);
+}
+END_TEST
+
+START_TEST(test_canonical_streaming_equivalence_and_refusal)
+{
+	static const uint32_t algorithms[] = {
+		CHECKSUM_ALG_NONE, CHECKSUM_ALG_CRC32,
+		CHECKSUM_ALG_CRC32C, CHECKSUM_ALG_FLETCHER4,
+		CHECKSUM_ALG_SHA256, CHECKSUM_ALG_SHA512,
+		CHECKSUM_ALG_BLAKE3,
+	};
+	chunk_owner4 owner = { .co_cohort_id = 19, .co_client_id = 23,
+			       .co_id = 29 };
+	write_chunk_guard4 request = { .cwg_check = TRUE };
+	chunk_guard4 generation = { .cg_gen_id = 31, .cg_client_id = 37 };
+	uint8_t payload[4096], input[sizeof(payload) + 128];
+	uint8_t expected[64], streamed[64];
+	size_t input_len;
+	uint32_t expected_len, streamed_len;
+
+	request.write_chunk_guard4_u.cwg_guard.cg_gen_id = 41;
+	request.write_chunk_guard4_u.cwg_guard.cg_client_id = 43;
+	for (size_t i = 0; i < sizeof(payload); i++)
+		payload[i] = (uint8_t)(i * 17 + 3);
+	for (size_t i = 0; i < sizeof(algorithms) / sizeof(algorithms[0]); i++) {
+		for (int form = 0; form < 2; form++) {
+			int rc = form ? chunk_checksum_generation_input(
+				algorithms[i], &generation, &owner, 47, payload,
+				sizeof(payload), input, sizeof(input), &input_len) :
+				chunk_checksum_request_input(algorithms[i], &request,
+				&owner, 47, payload, sizeof(payload), input,
+				sizeof(input), &input_len);
+
+			ck_assert_int_eq(rc, 0);
+			ck_assert_int_eq(chunk_checksum_compute_canonical(
+				algorithms[i], input, input_len, expected,
+				&expected_len), 0);
+			rc = form ? chunk_checksum_generation_digest(
+				algorithms[i], &generation, &owner, 47, payload,
+				sizeof(payload), streamed, &streamed_len) :
+				chunk_checksum_request_digest(algorithms[i], &request,
+				&owner, 47, payload, sizeof(payload), streamed,
+				&streamed_len);
+			ck_assert_int_eq(rc, 0);
+			ck_assert_uint_eq(streamed_len, expected_len);
+			ck_assert_int_eq(memcmp(streamed, expected, expected_len), 0);
+		}
+	}
+	ck_assert_int_eq(chunk_checksum_request_input(CHECKSUM_ALG_CRC32,
+		&request, &owner, 47, NULL, 0, input, sizeof(input),
+		&input_len), 0);
+	ck_assert_int_eq(chunk_checksum_compute_canonical(CHECKSUM_ALG_CRC32,
+		input, input_len, expected, &expected_len), 0);
+	ck_assert_int_eq(chunk_checksum_request_digest(CHECKSUM_ALG_CRC32,
+		&request, &owner, 47, NULL, 0, streamed,
+		&streamed_len), 0);
+	ck_assert_uint_eq(streamed_len, expected_len);
+	ck_assert_int_eq(memcmp(streamed, expected, expected_len), 0);
+	memset(streamed, 0x5a, sizeof(streamed));
+	streamed_len = 99;
+	ck_assert_int_eq(chunk_checksum_request_digest(CHECKSUM_ALG_CRC32,
+		&request, NULL, 47, payload, sizeof(payload), streamed,
+		&streamed_len), -EINVAL);
+	ck_assert_uint_eq(streamed_len, 99);
+	ck_assert_int_eq(chunk_checksum_generation_digest(CHECKSUM_ALG_SHA256,
+		&generation, &owner, 47, NULL, 1, streamed,
+		&streamed_len), -EINVAL);
+	ck_assert_uint_eq(streamed_len, 99);
+	ck_assert_int_eq(chunk_checksum_request_digest(CHECKSUM_ALG_CRC32,
+		&request, &owner, 47, payload, CHUNK_MAX_PAYLOAD_BYTES + 1,
+		streamed, &streamed_len), -EINVAL);
+	ck_assert_uint_eq(streamed_len, 99);
+	for (size_t i = 0; i < sizeof(streamed); i++)
+		ck_assert_uint_eq(streamed[i], 0x5a);
 }
 END_TEST
 
@@ -473,6 +571,12 @@ START_TEST(test_canonical_stored_and_noent_corpus_vectors)
 	check_hex_bytes(value, value_len,
 		"bc1548c53744cd537702d9f7925fb935"
 		"42b98619284f3b07164f38ca889da7f5");
+	ck_assert_int_eq(chunk_checksum_generation_digest(
+		CHECKSUM_ALG_SHA256, &stored, &owner, 11, payload,
+		sizeof(payload), value, &value_len), 0);
+	check_hex_bytes(value, value_len,
+		"bc1548c53744cd537702d9f7925fb935"
+		"42b98619284f3b07164f38ca889da7f5");
 
 	ck_assert_int_eq(chunk_checksum_generation_input(
 		CHECKSUM_ALG_CRC32, &zero_guard, &zero_owner, 0, zero_payload,
@@ -484,6 +588,10 @@ START_TEST(test_canonical_stored_and_noent_corpus_vectors)
 	ck_assert_int_eq(chunk_checksum_compute_canonical(
 		CHECKSUM_ALG_CRC32, input, input_len, value, &value_len), 0);
 	ck_assert_uint_eq(value_len, 4);
+	check_hex_bytes(value, value_len, "d3fe5d12");
+	ck_assert_int_eq(chunk_checksum_generation_digest(
+		CHECKSUM_ALG_CRC32, &zero_guard, &zero_owner, 0,
+		zero_payload, sizeof(zero_payload), value, &value_len), 0);
 	check_hex_bytes(value, value_len, "d3fe5d12");
 }
 END_TEST
@@ -500,6 +608,7 @@ static Suite *chunk_checksum_suite(void)
 	tcase_add_test(test_case, test_canonical_request_and_generation_bytes);
 	tcase_add_test(test_case, test_canonical_input_refusal_keeps_output);
 	tcase_add_test(test_case, test_canonical_digest_known_answers);
+	tcase_add_test(test_case, test_canonical_streaming_equivalence_and_refusal);
 	tcase_add_test(test_case, test_canonical_stored_and_noent_corpus_vectors);
 	suite_add_tcase(suite, test_case);
 	return suite;

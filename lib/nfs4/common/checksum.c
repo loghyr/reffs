@@ -14,6 +14,7 @@
 #include <string.h>
 
 #include <openssl/sha.h>
+#include <openssl/evp.h>
 #include <zlib.h>
 
 #include "blake3.h"
@@ -54,7 +55,8 @@ static uint32_t checksum_crc32(const uint8_t *data, size_t len)
 }
 
 /* Reflected Castagnoli polynomial, four bits per table step. */
-static uint32_t checksum_crc32c(const uint8_t *data, size_t len)
+static uint32_t checksum_crc32c_update(uint32_t crc, const uint8_t *data,
+				      size_t len)
 {
 	static const uint32_t table[16] = {
 		0x00000000, 0x105ec76f, 0x20bd8ede, 0x30e349b1,
@@ -62,14 +64,17 @@ static uint32_t checksum_crc32c(const uint8_t *data, size_t len)
 		0x82f63b78, 0x92a8fc17, 0xa24bb5a6, 0xb21572c9,
 		0xc38d26c4, 0xd3d3e1ab, 0xe330a81a, 0xf36e6f75,
 	};
-	uint32_t crc = UINT32_MAX;
-
 	for (size_t i = 0; i < len; i++) {
 		crc ^= data[i];
 		crc = table[crc & 0xf] ^ (crc >> 4);
 		crc = table[crc & 0xf] ^ (crc >> 4);
 	}
-	return crc ^ UINT32_MAX;
+	return crc;
+}
+
+static uint32_t checksum_crc32c(const uint8_t *data, size_t len)
+{
+	return checksum_crc32c_update(UINT32_MAX, data, len) ^ UINT32_MAX;
 }
 
 static void checksum_fletcher4(const uint8_t *data, size_t len, uint8_t *value)
@@ -217,12 +222,11 @@ int chunk_checksum_verify(const checksum4 *checksum, const uint8_t *data,
 		       -EBADMSG;
 }
 
-static int chunk_checksum_canonical_input(uint32_t algorithm,
+static int chunk_checksum_canonical_header(uint32_t algorithm,
 					  const write_chunk_guard4 *request_guard,
 					  const chunk_guard4 *generation_guard,
 					  const chunk_owner4 *owner,
 					  uint32_t payload_id,
-					  const uint8_t *payload,
 					  uint32_t effective_len,
 					  uint8_t *out, size_t capacity,
 					  size_t *out_len)
@@ -243,7 +247,6 @@ static int chunk_checksum_canonical_input(uint32_t algorithm,
 	*out_len = 0;
 	if (!owner || !out || (request_guard == NULL) ==
 				  (generation_guard == NULL) ||
-	    (effective_len && !payload) ||
 	    effective_len > CHUNK_MAX_PAYLOAD_BYTES || value_len < 0)
 		return -EINVAL;
 	if (request_guard && request_guard->cwg_check != FALSE &&
@@ -273,13 +276,44 @@ static int chunk_checksum_canonical_input(uint32_t algorithm,
 	xdr_destroy(&xdr);
 	if (!encoded)
 		return -EIO;
-	if (capacity < (size_t)header_len + effective_len)
+	if (capacity < header_len)
+		return -ENOSPC;
+	memcpy(out, header, header_len);
+	*out_len = header_len;
+	return 0;
+}
+
+static int chunk_checksum_canonical_input(uint32_t algorithm,
+					  const write_chunk_guard4 *request_guard,
+					  const chunk_guard4 *generation_guard,
+					  const chunk_owner4 *owner,
+					  uint32_t payload_id,
+					  const uint8_t *payload,
+					  uint32_t effective_len,
+					  uint8_t *out, size_t capacity,
+					  size_t *out_len)
+{
+	uint8_t header[128];
+	size_t header_len;
+	int ret;
+
+	if (!out_len)
+		return -EINVAL;
+	*out_len = 0;
+	if (!out || (effective_len && !payload))
+		return -EINVAL;
+	ret = chunk_checksum_canonical_header(algorithm, request_guard,
+			generation_guard, owner, payload_id, effective_len,
+			header, sizeof(header), &header_len);
+	if (ret)
+		return ret;
+	if (capacity < header_len || capacity - header_len < effective_len)
 		return -ENOSPC;
 	/* Move payload first so an overlapping caller buffer is safe. */
 	if (effective_len)
 		memmove(out + header_len, payload, effective_len);
 	memcpy(out, header, header_len);
-	*out_len = (size_t)header_len + effective_len;
+	*out_len = header_len + effective_len;
 	return 0;
 }
 
@@ -303,4 +337,128 @@ int chunk_checksum_generation_input(uint32_t algorithm,
 	return chunk_checksum_canonical_input(algorithm, NULL, guard, owner,
 					      payload_id, payload, effective_len,
 					      out, capacity, out_len);
+}
+
+static int chunk_checksum_canonical_digest(uint32_t algorithm,
+					   const write_chunk_guard4 *request_guard,
+					   const chunk_guard4 *generation_guard,
+					   const chunk_owner4 *owner,
+					   uint32_t payload_id,
+					   const uint8_t *payload,
+					   uint32_t effective_len,
+					   uint8_t *value, uint32_t *value_len)
+{
+	uint8_t header[128], computed[64] = { 0 };
+	size_t header_len;
+	int expected_len, ret;
+
+	if (!value_len || (effective_len && !payload))
+		return -EINVAL;
+	expected_len = chunk_checksum_expected_len(algorithm);
+	if (expected_len < 0)
+		return -EOPNOTSUPP;
+	if (expected_len && !value)
+		return -EINVAL;
+	ret = chunk_checksum_canonical_header(algorithm, request_guard,
+			generation_guard, owner, payload_id, effective_len,
+			header, sizeof(header), &header_len);
+	if (ret)
+		return ret;
+	switch (algorithm) {
+	case CHECKSUM_ALG_NONE:
+		break;
+	case CHECKSUM_ALG_CRC32: {
+		uLong crc = crc32(0L, Z_NULL, 0);
+
+		crc = crc32(crc, header, (uInt)header_len);
+		if (effective_len)
+			crc = crc32(crc, payload, effective_len);
+		put_be32(computed, (uint32_t)crc);
+		break;
+	}
+	case CHECKSUM_ALG_CRC32C: {
+		uint32_t crc = checksum_crc32c_update(UINT32_MAX, header,
+							    header_len);
+
+		crc = checksum_crc32c_update(crc, payload, effective_len);
+		put_be32(computed, crc ^ UINT32_MAX);
+		break;
+	}
+	case CHECKSUM_ALG_FLETCHER4: {
+		uint64_t a = 0, b = 0, c = 0, d = 0;
+
+		if ((header_len | effective_len) & 3)
+			return -EINVAL;
+		for (size_t i = 0; i < header_len; i += 4) {
+			a += get_le32(header + i);
+			b += a; c += b; d += c;
+		}
+		for (size_t i = 0; i < effective_len; i += 4) {
+			a += get_le32(payload + i);
+			b += a; c += b; d += c;
+		}
+		put_be64(computed, a);
+		put_be64(computed + 8, b);
+		put_be64(computed + 16, c);
+		put_be64(computed + 24, d);
+		break;
+	}
+	case CHECKSUM_ALG_SHA256:
+	case CHECKSUM_ALG_SHA512: {
+		const EVP_MD *md = algorithm == CHECKSUM_ALG_SHA256 ?
+			EVP_sha256() : EVP_sha512();
+		EVP_MD_CTX *ctx = EVP_MD_CTX_new();
+		unsigned int digest_len = 0;
+
+		if (!ctx)
+			return -ENOMEM;
+		ret = EVP_DigestInit_ex(ctx, md, NULL) &&
+		      EVP_DigestUpdate(ctx, header, header_len) &&
+		      (!effective_len || EVP_DigestUpdate(ctx, payload,
+							 effective_len)) &&
+		      EVP_DigestFinal_ex(ctx, computed, &digest_len);
+		EVP_MD_CTX_free(ctx);
+		if (!ret || digest_len != (unsigned int)expected_len)
+			return -EIO;
+		break;
+	}
+	case CHECKSUM_ALG_BLAKE3: {
+		blake3_hasher hasher;
+
+		blake3_hasher_init(&hasher);
+		blake3_hasher_update(&hasher, header, header_len);
+		if (effective_len)
+			blake3_hasher_update(&hasher, payload, effective_len);
+		blake3_hasher_finalize(&hasher, computed, BLAKE3_OUT_LEN);
+		break;
+	}
+	default:
+		return -EOPNOTSUPP;
+	}
+	if (expected_len)
+		memcpy(value, computed, (size_t)expected_len);
+	*value_len = (uint32_t)expected_len;
+	return 0;
+}
+
+int chunk_checksum_request_digest(uint32_t algorithm,
+				  const write_chunk_guard4 *guard,
+				  const chunk_owner4 *owner, uint32_t payload_id,
+				  const uint8_t *payload, uint32_t effective_len,
+				  uint8_t *value, uint32_t *value_len)
+{
+	return chunk_checksum_canonical_digest(algorithm, guard, NULL, owner,
+					       payload_id, payload, effective_len,
+					       value, value_len);
+}
+
+int chunk_checksum_generation_digest(uint32_t algorithm,
+				     const chunk_guard4 *guard,
+				     const chunk_owner4 *owner, uint32_t payload_id,
+				     const uint8_t *payload, uint32_t effective_len,
+				     uint8_t *value, uint32_t *value_len)
+{
+	return chunk_checksum_canonical_digest(algorithm, NULL, guard, owner,
+					       payload_id, payload, effective_len,
+					       value, value_len);
 }
