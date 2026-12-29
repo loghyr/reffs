@@ -68,7 +68,10 @@ START_TEST(test_present_layout_errors_reach_recovery)
 {
 	struct test_context ctx;
 	ck_assert_int_eq(test_setup(&ctx), 0);
-	write_root_meta(&ctx);
+	struct inode_disk root = { 0 };
+	root.id_mode = S_IFDIR | 0755;
+	root.id_nlink = 0; /* failed decoding must not turn into unlink */
+	ck_assert_int_eq(test_write_meta(&ctx, 1, &root), 0);
 	write_layout(&ctx, 1, REFFS_DISK_VERSION_1, 0, false, true);
 	ck_assert_int_lt(reffs_fs_recover(ctx.sb), 0);
 	test_teardown(&ctx);
@@ -89,6 +92,14 @@ START_TEST(test_root_create_error_clears_dirent)
 		fresh, NULL, reffs_life_action_birth), 0);
 	ck_assert_ptr_null(fresh->sb_dirent);
 	super_block_put(fresh);
+	rcu_barrier();
+	char path[PATH_MAX];
+	snprintf(path, sizeof(path), "%s/sb_1/ino_1.layouts",
+		 ctx.backend_path);
+	ck_assert_int_eq(access(path, F_OK), 0);
+	snprintf(path, sizeof(path), "%s/sb_1/ino_1.meta",
+		 ctx.backend_path);
+	ck_assert_int_eq(access(path, F_OK), 0);
 	test_teardown(&ctx);
 }
 END_TEST
