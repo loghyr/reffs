@@ -218,6 +218,14 @@ enum read_reply_case {
 };
 static enum read_reply_case g_read_reply_case;
 static uint32_t g_read_calls;
+static bool g_rmw_test_mode;
+static unsigned int g_rmw_write_calls;
+static bool g_rmw_guard_seen;
+static unsigned int g_rmw_overlay_calls;
+static bool g_rmw_first_write_delay;
+static bool g_rmw_write_error;
+static uint64_t g_rmw_guard_gens[2];
+static unsigned int g_rmw_data_write_calls;
 static struct {
 	uint64_t offset;
 	uint32_t count;
@@ -361,6 +369,44 @@ int mds_compound_send_with_auth(struct mds_compound *mc,
 				.opchunk_commit.cca_stateid;
 			g_chunk_commit_stateid_seen = true;
 		}
+	}
+	if (g_rmw_test_mode && mc->mc_args.argarray.argarray_len == 3 &&
+	    (mc->mc_args.argarray.argarray_val[2].argop == OP_CHUNK_FINALIZE ||
+	     mc->mc_args.argarray.argarray_val[2].argop == OP_CHUNK_COMMIT)) {
+		nfs_opnum4 op = mc->mc_args.argarray.argarray_val[2].argop;
+		nfs_resop4 *reply;
+		uint32_t count;
+
+		mc->mc_res.resarray.resarray_len = 3;
+		mc->mc_res.resarray.resarray_val = calloc(3, sizeof(nfs_resop4));
+		ck_assert_ptr_nonnull(mc->mc_res.resarray.resarray_val);
+		reply = mc->mc_res.resarray.resarray_val;
+		reply[0].resop = OP_SEQUENCE;
+		reply[1].resop = OP_PUTFH;
+		reply[2].resop = op;
+		if (op == OP_CHUNK_FINALIZE) {
+			count = mc->mc_args.argarray.argarray_val[2]
+				.nfs_argop4_u.opchunk_finalize.cfa_chunks.cfa_chunks_len;
+			reply[2].nfs_resop4_u.opchunk_finalize
+				.CHUNK_FINALIZE4res_u.cfr_resok4.cfr_status
+				.cfr_status_len = count;
+			reply[2].nfs_resop4_u.opchunk_finalize
+				.CHUNK_FINALIZE4res_u.cfr_resok4.cfr_status
+				.cfr_status_val = calloc(count, sizeof(nfsstat4));
+			ck_assert_ptr_nonnull(reply[2].nfs_resop4_u.opchunk_finalize
+				.CHUNK_FINALIZE4res_u.cfr_resok4.cfr_status.cfr_status_val);
+		} else {
+			CHUNK_COMMIT4resok *ok = &reply[2].nfs_resop4_u
+				.opchunk_commit.CHUNK_COMMIT4res_u.ccr_resok4;
+
+			count = mc->mc_args.argarray.argarray_val[2]
+				.nfs_argop4_u.opchunk_commit.cca_chunks.cca_chunks_len;
+			ok->ccr_status.ccr_status_len = count;
+			ok->ccr_status.ccr_status_val = calloc(count, sizeof(nfsstat4));
+			ck_assert_ptr_nonnull(ok->ccr_status.ccr_status_val);
+			memset(ok->ccr_writeverf, 0x5a, 8);
+		}
+		return 0;
 	}
 	if (g_chunk_receipt_case != CHUNK_RECEIPT_NONE &&
 	    mc->mc_args.argarray.argarray_len == 3 &&
@@ -865,7 +911,9 @@ int mds_compound_send_with_auth(struct mds_compound *mc,
 		return 0;
 	}
 	if (g_write_reply_case != WRITE_REPLY_NONE &&
-	    mc->mc_args.argarray.argarray_len == 3) {
+	    mc->mc_args.argarray.argarray_len == 3 &&
+	    (mc->mc_args.argarray.argarray_val[2].argop == OP_CHUNK_WRITE ||
+	     mc->mc_args.argarray.argarray_val[2].argop == OP_CHUNK_WRITE_REPAIR)) {
 		nfs_argop4 *request = &mc->mc_args.argarray.argarray_val[2];
 		bool repair = request->argop == OP_CHUNK_WRITE_REPAIR;
 		uint32_t count;
@@ -923,6 +971,33 @@ int mds_compound_send_with_auth(struct mds_compound *mc,
 				&request->nfs_argop4_u.opchunk_write;
 			CHUNK_WRITE4resok *ok = &reply->nfs_resop4_u
 				.opchunk_write.CHUNK_WRITE4res_u.cwr_resok4;
+			if (g_rmw_test_mode) {
+				g_rmw_write_calls++;
+				if (args->cwa_client_id == 0x1234) {
+					ck_assert(args->cwa_guard.cwg_check);
+					ck_assert(g_rmw_data_write_calls < 2);
+					g_rmw_guard_gens[g_rmw_data_write_calls++] =
+						args->cwa_guard.write_chunk_guard4_u
+						.cwg_guard.cg_gen_id;
+					ck_assert_uint_eq((uint8_t)args->cwa_chunks
+						.cwa_chunks_val[5], 0xab);
+					g_rmw_guard_seen = true;
+				} else {
+					ck_assert(!args->cwa_guard.cwg_check);
+				}
+			}
+			if (g_rmw_first_write_delay &&
+			    args->cwa_client_id == 0x1234 &&
+			    g_rmw_data_write_calls == 1) {
+				reply->nfs_resop4_u.opchunk_write.cwr_status =
+					NFS4ERR_DELAY;
+				return 0;
+			}
+			if (g_rmw_write_error && args->cwa_client_id == 0x1234) {
+				reply->nfs_resop4_u.opchunk_write.cwr_status =
+					NFS4ERR_IO;
+				return 0;
+			}
 
 			ok->cwr_count = g_write_reply_case == WRITE_REPLY_SHORT ||
 				g_write_reply_case == WRITE_REPLY_MIXED ?
@@ -1043,6 +1118,10 @@ int mds_compound_send_with_auth(struct mds_compound *mc,
 				reply_last_len : 16;
 
 			chunk->cr_status = (nfsstat4)g_mock_read_status;
+			if (g_rmw_test_mode) {
+				chunk->cr_guard.cg_gen_id = 0x1234 + call / 2;
+				chunk->cr_guard.cg_client_id = 0x1234;
+			}
 			if (chunk->cr_status == NFS4ERR_PAYLOAD_LOST)
 				continue;
 			if (chunk->cr_status == NFS4ERR_NOENT &&
@@ -1288,6 +1367,14 @@ static void dispatch_setup(void)
 	g_mock_read_chunk_count = 1;
 	g_read_reply_case = READ_REPLY_DEFAULT;
 	g_read_calls = 0;
+	g_rmw_test_mode = false;
+	g_rmw_write_calls = 0;
+	g_rmw_guard_seen = false;
+	g_rmw_overlay_calls = 0;
+	g_rmw_first_write_delay = false;
+	g_rmw_write_error = false;
+	memset(g_rmw_guard_gens, 0, sizeof(g_rmw_guard_gens));
+	g_rmw_data_write_calls = 0;
 	memset(g_read_requests, 0, sizeof(g_read_requests));
 	g_repair_stateid_seen = false;
 	memset(&g_repair_stateid, 0, sizeof(g_repair_stateid));
@@ -2540,6 +2627,17 @@ START_TEST(test_stripe_refuses_refresh_after_prior_shard_write)
 			&ctx), -ESTALE);
 	ck_assert_uint_eq(g_stripe_write_calls, 3);
 	ck_assert_uint_eq(g_stripe_layoutget_calls, 1);
+
+	/* A guarded RMW must not refresh the layout under an old guard. */
+	g_stripe_write_calls = 0;
+	g_stripe_layoutget_calls = 0;
+	ctx.ctx_read_owners_valid = true;
+	ck_assert_int_eq(ec_write_stripe_with_file(g_ds_sess[0], &mf, 0,
+			stripe, sizeof(stripe), 2, 0, EC_ENCODING_STRIPE,
+			LAYOUT4_FLEX_FILES_V2, 16, NULL, NULL, NULL, NULL,
+			&ctx), -ESTALE);
+	ck_assert_uint_eq(g_stripe_write_calls, 3);
+	ck_assert_uint_eq(g_stripe_layoutget_calls, 0);
 	ec_encoding_destroy(ctx.ctx_encoding);
 }
 END_TEST
@@ -3451,6 +3549,157 @@ START_TEST(test_rs_rmw_guard_requires_complete_single_block_reads)
 }
 END_TEST
 
+static int rmw_overlay_one_byte(uint8_t *stripe, size_t len, void *opaque)
+{
+	(void)opaque;
+	ck_assert_uint_eq(len, 16);
+	ck_assert_uint_eq(stripe[5], 0);
+	stripe[5] = 0xab;
+	g_rmw_overlay_calls++;
+	return 0;
+}
+
+static int rmw_overlay_refuse(uint8_t *stripe, size_t len, void *opaque)
+{
+	(void)stripe;
+	(void)len;
+	(void)opaque;
+	g_rmw_overlay_calls++;
+	return -EIO;
+}
+
+START_TEST(test_guarded_rmw_context_carries_guard_and_verifier)
+{
+	struct ec_context ctx = build_ctx(false, false);
+	struct mds_file mf = { 0 };
+	char fh = 0x5c;
+	uint8_t scratch[32];
+	uint8_t verifier[8] = { 0 };
+	bool verifier_set = false, write_attempted = false;
+	unsigned int attempts = 0, failures = 0;
+
+	mf.mf_fh.nfs_fh4_val = &fh;
+	mf.mf_fh.nfs_fh4_len = 1;
+	ctx.ctx_ms = g_ds_sess[0];
+	ctx.ctx_file = mf;
+	ctx.ctx_k = 1;
+	ctx.ctx_m = 1;
+	ctx.ctx_layout.el_chunk_size = 16;
+	ctx.ctx_encoding = ec_rs_create(1, 1);
+	ck_assert_ptr_nonnull(ctx.ctx_encoding);
+	g_mirrors[0].em_checksum_algorithm = CHECKSUM_ALG_CRC32;
+	g_mirrors[1].em_checksum_algorithm = CHECKSUM_ALG_CRC32;
+	g_mock_read_status = NFS4_OK;
+	g_write_reply_case = WRITE_REPLY_FULL;
+	g_rmw_test_mode = true;
+
+	ck_assert_int_eq(ec_rmw_stripe_with_context(&ctx, g_ds_sess[0], &mf,
+		0, scratch, 16, 1, 1, EC_ENCODING_RS,
+		LAYOUT4_FLEX_FILES_V2, 16, NULL, NULL,
+		rmw_overlay_one_byte, NULL, verifier, &verifier_set,
+		&attempts, &failures, &write_attempted), 0);
+	ck_assert_uint_eq(attempts, 1);
+	ck_assert_uint_eq(failures, 0);
+	ck_assert(write_attempted);
+	ck_assert(verifier_set);
+	ck_assert_uint_eq(verifier[0], 0x5a);
+	ck_assert_uint_eq(g_rmw_overlay_calls, 1);
+	ck_assert_uint_eq(g_rmw_write_calls, 2);
+	ck_assert(g_rmw_guard_seen);
+	ck_assert_uint_eq(g_rmw_guard_gens[0], 0x1234);
+	ck_assert(!ctx.ctx_read_owners_valid);
+
+	/* An unaccepted first write retries against a new read-time guard. */
+	g_rmw_first_write_delay = true;
+	g_read_calls = 0;
+	g_rmw_overlay_calls = 0;
+	g_rmw_write_calls = 0;
+	g_rmw_data_write_calls = 0;
+	verifier_set = false;
+	write_attempted = false;
+	ck_assert_int_eq(ec_rmw_stripe_with_context(&ctx, g_ds_sess[0], &mf,
+		0, scratch, 16, 1, 1, EC_ENCODING_RS,
+		LAYOUT4_FLEX_FILES_V2, 16, NULL, NULL,
+		rmw_overlay_one_byte, NULL, verifier, &verifier_set,
+		&attempts, &failures, &write_attempted), 0);
+	ck_assert_uint_eq(attempts, 2);
+	ck_assert_uint_eq(failures, 0);
+	ck_assert_uint_eq(g_rmw_overlay_calls, 2);
+	ck_assert_uint_eq(g_rmw_write_calls, 3);
+	ck_assert_uint_eq(g_rmw_data_write_calls, 2);
+	ck_assert_uint_eq(g_rmw_guard_gens[0], 0x1234);
+	ck_assert_uint_eq(g_rmw_guard_gens[1], 0x1235);
+	ck_assert(write_attempted);
+	ck_assert(verifier_set);
+	g_rmw_first_write_delay = false;
+	g_read_calls = 0;
+	g_rmw_overlay_calls = 0;
+	g_rmw_write_calls = 0;
+	write_attempted = true;
+	ck_assert_int_eq(ec_rmw_stripe_with_context(&ctx, g_ds_sess[0], &mf,
+		0, scratch, 16, 1, 1, EC_ENCODING_RS,
+		LAYOUT4_FLEX_FILES_V2, 16, NULL, NULL,
+		rmw_overlay_refuse, NULL, verifier, &verifier_set,
+		&attempts, &failures, &write_attempted), -EIO);
+	ck_assert_uint_eq(g_rmw_overlay_calls, 1);
+	ck_assert_uint_eq(g_rmw_write_calls, 0);
+	ck_assert(!write_attempted);
+	ck_assert(!ctx.ctx_read_owners_valid);
+
+	/* Once a write is attempted, a failure is returned as uncertain. */
+	g_rmw_write_error = true;
+	g_read_calls = 0;
+	g_rmw_overlay_calls = 0;
+	g_rmw_write_calls = 0;
+	g_rmw_data_write_calls = 0;
+	verifier_set = false;
+	ck_assert_int_eq(ec_rmw_stripe_with_context(&ctx, g_ds_sess[0], &mf,
+		0, scratch, 16, 1, 1, EC_ENCODING_RS,
+		LAYOUT4_FLEX_FILES_V2, 16, NULL, NULL,
+		rmw_overlay_one_byte, NULL, verifier, &verifier_set,
+		&attempts, &failures, &write_attempted), -EIO);
+	ck_assert_uint_eq(attempts, 1);
+	ck_assert_uint_eq(g_rmw_overlay_calls, 1);
+	ck_assert_uint_eq(g_rmw_write_calls, 1);
+	ck_assert(write_attempted);
+	ck_assert(!verifier_set);
+	g_rmw_write_error = false;
+
+	/* Neither a multi-block nor a reconstructed prefix is write-ready. */
+	g_mock_read_chunk_count = 2;
+	g_read_calls = 0;
+	g_rmw_overlay_calls = 0;
+	g_rmw_write_calls = 0;
+	g_rmw_guard_seen = false;
+	write_attempted = true;
+	verifier_set = true;
+	ck_assert_int_eq(ec_rmw_stripe_with_context(&ctx, g_ds_sess[0], &mf,
+		0, scratch, 32, 1, 1, EC_ENCODING_RS,
+		LAYOUT4_FLEX_FILES_V2, 32, NULL, NULL,
+		rmw_overlay_one_byte, NULL, verifier, &verifier_set,
+		&attempts, &failures, &write_attempted), -EIO);
+	ck_assert_uint_eq(attempts, 1);
+	ck_assert_uint_eq(g_rmw_overlay_calls, 0);
+	ck_assert_uint_eq(g_rmw_write_calls, 0);
+	ck_assert(!write_attempted);
+	ck_assert(!verifier_set);
+
+	g_mock_read_chunk_count = 1;
+	g_mock_read_fail_call = 0;
+	g_read_calls = 0;
+	ck_assert_int_eq(ec_rmw_stripe_with_context(&ctx, g_ds_sess[0], &mf,
+		0, scratch, 16, 1, 1, EC_ENCODING_RS,
+		LAYOUT4_FLEX_FILES_V2, 16, NULL, NULL,
+		rmw_overlay_one_byte, NULL, verifier, &verifier_set,
+		&attempts, &failures, &write_attempted), -EIO);
+	ck_assert_uint_eq(attempts, 1);
+	ck_assert_uint_eq(g_rmw_overlay_calls, 0);
+	ck_assert_uint_eq(g_rmw_write_calls, 0);
+	ck_assert(!write_attempted);
+	ec_encoding_destroy(ctx.ctx_encoding);
+}
+END_TEST
+
 START_TEST(test_dispatch_remote_mirror_skips_stub)
 {
 	struct ec_context ctx = build_ctx(true, true);
@@ -3876,6 +4125,7 @@ static Suite *ec_pipeline_dispatch_suite(void)
 	tcase_add_test(tc, test_v2_replicated_mirror_geometry);
 	tcase_add_test(tc, test_v2_replicated_valid_checksums_cannot_elect_copy);
 	tcase_add_test(tc, test_rs_rmw_guard_requires_complete_single_block_reads);
+	tcase_add_test(tc, test_guarded_rmw_context_carries_guard_and_verifier);
 	tcase_add_test(tc, test_dispatch_two_mirrors_partial_shortcircuit);
 	tcase_add_test(tc, test_dispatch_null_pls_skips_stub);
 	tcase_add_test(tc, test_dispatch_null_sc_fn_skips_stub);
