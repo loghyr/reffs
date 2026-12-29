@@ -606,6 +606,22 @@ static int inode_load_from_disk(struct inode *inode)
 		close(fd);
 		return -EOPNOTSUPP;
 	}
+	/* V1 has one fixed inode_disk record.  Do not let a newer envelope
+	 * masquerade as V1 by appending fields behind that record. */
+	struct stat st;
+	if (fstat(fd, &st) < 0) {
+		int ret = -errno;
+		close(fd);
+		return ret;
+	}
+	if (st.st_size < (off_t)(sizeof(hdr) + sizeof(id))) {
+		close(fd);
+		return -EIO;
+	}
+	if (st.st_size != (off_t)(sizeof(hdr) + sizeof(id))) {
+		close(fd);
+		return -EINVAL;
+	}
 
 	if (read(fd, &id, sizeof(id)) != sizeof(id)) {
 		close(fd);
