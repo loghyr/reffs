@@ -43,6 +43,40 @@ class V4ModelTest(unittest.TestCase):
                          "bc1548c53744cd537702d9f7925fb935"
                          "42b98619284f3b07164f38ca889da7f5")
 
+    def test_stored_and_response_known_answers_all_supported_algorithms(self):
+        # Derived separately from literal RFC 4506 words, bitwise CRC32C,
+        # little-endian Fletcher4 words, and standard hashlib/zlib. CRC32
+        # also matches the independent C checksum corpus's response vector.
+        answers = {
+            1: "a16ea731",
+            2: "fe1be980",
+            3: ("0000000120925d26000000134f5cb2f0"
+                "000000b51f914c18000004bff2428069"),
+            4: ("2415ee2480699d1604f389a7852f0715"
+                "25bc607537fa584f647bb549895ccc4a"),
+            5: ("6ebf564e2db9bb66ec9e7f2c7e2d15"
+                "db9caa7360a2870d3d6c3e033a0d0a"
+                "480dca9db621ed882fc3aa91d5565741"
+                "c0d2edd102ae8030865886edb63a48e21b33"),
+        }
+        for algorithm, expected in answers.items():
+            with self.subTest(algorithm=algorithm):
+                payload = bytes.fromhex("aabbcc")
+                if algorithm == 3:
+                    payload += b"\0"
+                accepted = replace(generation(algorithm=algorithm),
+                                   guard_gen=0x99aabbcd)
+                raw = model.encode_generation(accepted, payload)
+                self.assertEqual(model.decode_generation(raw).checksum.hex(),
+                                 expected)
+                older_guard = replace(accepted, guard_gen=0x99aabbcc)
+                old_raw = model.encode_generation(older_guard, payload)
+                self.assertEqual(model.response_checksum(
+                    old_raw, 0x99aabbcd, 0xddeeff00)[1].hex(), expected)
+        with self.assertRaisesRegex(ValueError, "word-aligned"):
+            model.encode_generation(generation(algorithm=3),
+                                    bytes.fromhex("aabbcc"))
+
     def test_synthetic_zero_header_crc32_matches_corpus(self):
         gen = replace(generation(), guard_gen=0, guard_client=0,
                       owner_cohort=0, owner_client=0, owner_id=0,
