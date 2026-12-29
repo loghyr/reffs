@@ -794,6 +794,36 @@ START_TEST(test_config_default_coding_single_copy_replicated)
 }
 END_TEST
 
+START_TEST(test_config_default_coding_xor_parity_shape)
+{
+	struct reffs_config cfg;
+	char *path;
+
+	reffs_config_defaults(&cfg);
+	path = write_toml("[[export]]\n"
+			  "path = \"/xor_valid\"\n"
+			  "default_coding = \"xor-parity:1+1\"\n");
+	ck_assert_ptr_nonnull(path);
+	ck_assert_int_eq(reffs_config_load(&cfg, path), 0);
+	ck_assert_uint_eq(cfg.exports[0].default_coding.cs_encoding_type,
+			  REFFS_ENCODING_XOR_PARITY);
+	ck_assert_uint_eq(cfg.exports[0].default_coding.cs_k, 1);
+	ck_assert_uint_eq(cfg.exports[0].default_coding.cs_m, 1);
+	unlink(path);
+	free(path);
+
+	reffs_config_defaults(&cfg);
+	path = write_toml("[[export]]\n"
+			  "path = \"/xor_invalid\"\n"
+			  "default_coding = \"xor-parity:3+2\"\n");
+	ck_assert_ptr_nonnull(path);
+	ck_assert_int_eq(reffs_config_load(&cfg, path), 0);
+	ck_assert(reffs_coding_spec_is_unset(&cfg.exports[0].default_coding));
+	unlink(path);
+	free(path);
+}
+END_TEST
+
 /*
  * k + m exceeds LAYOUT_SEG_MAX_FILES (32) -> spec stays zero.
  * The supported cap is 32; this test pins the right boundary.
@@ -1707,6 +1737,7 @@ Suite *config_suite(void)
 	tcase_add_test(tc_load, test_config_default_coding_passthrough);
 	tcase_add_test(tc_load, test_config_default_coding_mirrored);
 	tcase_add_test(tc_load, test_config_default_coding_single_copy_replicated);
+	tcase_add_test(tc_load, test_config_default_coding_xor_parity_shape);
 	tcase_add_test(tc_load, test_config_default_coding_mirrored_invalid);
 	tcase_add_test(tc_load, test_config_default_coding_rs_4_2);
 	tcase_add_test(tc_load, test_config_default_coding_mojette_sys_8_2);

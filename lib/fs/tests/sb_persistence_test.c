@@ -424,6 +424,37 @@ START_TEST(test_set_default_coding_single_copy_replicated)
 }
 END_TEST
 
+START_TEST(test_set_default_coding_xor_parity_shape)
+{
+	struct super_block *sb;
+	struct reffs_coding_spec valid = {
+		.cs_encoding_type = REFFS_ENCODING_XOR_PARITY,
+		.cs_k = 1,
+		.cs_m = 1,
+	};
+	struct reffs_coding_spec invalid = {
+		.cs_encoding_type = REFFS_ENCODING_XOR_PARITY,
+		.cs_k = 3,
+		.cs_m = 2,
+	};
+
+	ck_assert_int_eq(reffs_fs_mkdir("/coding_xor", 0755), 0);
+	sb = super_block_alloc(27, (char *)"/coding_xor",
+			       REFFS_STORAGE_RAM, NULL);
+	ck_assert_ptr_nonnull(sb);
+	uuid_generate(sb->sb_uuid);
+	ck_assert_int_eq(super_block_set_default_coding(sb, &valid), 0);
+	ck_assert_int_eq(super_block_set_default_coding(sb, &invalid), -EINVAL);
+	ck_assert_uint_eq(sb->sb_default_coding.cs_encoding_type,
+			  REFFS_ENCODING_XOR_PARITY);
+	ck_assert_uint_eq(sb->sb_default_coding.cs_k, 1);
+	ck_assert_uint_eq(sb->sb_default_coding.cs_m, 1);
+	super_block_destroy(sb);
+	super_block_release_dirents(sb);
+	super_block_put(sb);
+}
+END_TEST
+
 START_TEST(test_registry_default_coding_persisted)
 {
 	ck_assert_int_eq(reffs_fs_mkdir("/coding_a", 0755), 0);
@@ -770,6 +801,7 @@ static Suite *sb_persistence_suite(void)
 	tcase_add_test(tc, test_registry_default_coding_absent_legacy);
 	tcase_add_test(tc, test_set_default_coding_replicated_accepted);
 	tcase_add_test(tc, test_set_default_coding_single_copy_replicated);
+	tcase_add_test(tc, test_set_default_coding_xor_parity_shape);
 	tcase_add_test(tc,
 		       test_set_default_coding_replicated_rejects_bad_shapes);
 	suite_add_tcase(s, tc);
