@@ -30,6 +30,7 @@ struct reffs_v4_cold_object {
  * resources. The provider must bind the exact immutable object key. */
 typedef int (*reffs_v4_cold_fetch_fn)(void *context, uint64_t index,
 				      uint64_t generation_id,
+				      const uint8_t digest[32],
 				      const uint8_t **bytes, size_t *length);
 typedef void (*reffs_v4_cold_release_fn)(void *context,
 					 const uint8_t *bytes, size_t length);

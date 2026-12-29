@@ -60,7 +60,7 @@ static int check_references(const struct reffs_v4_manifest *manifest,
 			if (!refs[role]->generation_id)
 				continue;
 			ret = fetch(context, entry->index, refs[role]->generation_id,
-				    &bytes, &length);
+				    refs[role]->digest, &bytes, &length);
 			if (ret)
 				return ret < 0 ? ret : -EINVAL;
 			if (!bytes || length > REFFS_V4_GENERATION_MAX_LEN)
@@ -144,12 +144,14 @@ struct array_context {
 };
 
 static int array_fetch(void *context, uint64_t index, uint64_t generation_id,
+		       const uint8_t digest[32],
 		       const uint8_t **bytes, size_t *length)
 {
 	const struct array_context *array = context;
 	const struct reffs_v4_cold_object *object = find_object(
 		array->objects, array->count, index, generation_id);
 
+	(void)digest;
 	if (!object)
 		return -EBADMSG;
 	*bytes = object->bytes;
