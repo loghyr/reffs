@@ -174,6 +174,8 @@ struct ps_write_buffer {
 extern _Atomic(void (*)(void)) ps_test_hook_pre_state_load;
 extern _Atomic(void (*)(void)) ps_test_hook_in_encoding_flush;
 extern _Atomic(uint64_t (*)(void)) ps_test_hook_clock_now_ns;
+/* Zero disables; N fails the Nth new dirty-entry allocation attempt. */
+extern _Atomic unsigned int ps_test_dirty_alloc_fail_after;
 
 /*
  * ps_write_buffer_table_count was moved to the public header

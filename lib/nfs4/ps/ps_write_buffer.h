@@ -229,10 +229,9 @@ int ps_write_buffer_set_geom(struct ps_write_buffer *buf,
  * Caller MUST hold buf->pwb_mutex and the buffer's geometry MUST
  * be set (ps_write_buffer_set_geom returned 0).  Returns 0 on
  * success.  Returns -ENOMEM if the dirty hash table or a stripe
- * entry cannot be allocated; in this partial-failure case any
- * stripes that succeeded stay marked, and the caller treats the
- * failure as an NFS4ERR_DELAY (the client retries the WRITE).
- * Returns -EINVAL if geometry is not set or count == 0.
+ * entry cannot be allocated; a refusal leaves existing dirty masks
+ * unchanged and removes new entries created by this call. Returns
+ * -EINVAL if geometry is not set or the range is invalid.
  */
 int ps_write_buffer_mark_dirty(struct ps_write_buffer *buf, uint64_t offset,
 			       uint32_t count);
