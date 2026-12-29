@@ -10,12 +10,12 @@
 /*
  * Behaviour of ps_proxy_pipeline_commit.
  *
- * The shim drives ec_write_encoding_with_file -> mds_layout_get for
+ * The shim drives ec_write_stripe_with_file -> mds_layout_get for
  * the flush; mds_layout_get goes through mds_compound_send_with_auth
  * which we strong-override here to return -EIO.  This short-
  * circuits the encoding before it touches DS state, so the tests can
- * verify the commit-side contract -- "did the flush attempt fire,
- * did the buffer stay around on failure, did no-op COMMIT return
+ * verify the conservative failure contract -- "did the flush attempt fire,
+ * did the buffer stay held on failure, did no-op COMMIT return
  * the right verifier" -- without standing up a full mock MDS+DS.
  *
  * The happy-path success case (encoding returns 0, buffer is dropped)
@@ -192,6 +192,8 @@ START_TEST(test_commit_keeps_buffer_on_failure)
 	uint8_t *data = calloc(1, TG_STRIPE);
 	struct ps_proxy_write_reply w;
 	struct ps_proxy_commit_reply c;
+	struct ps_listener_state *pls;
+	struct ps_write_buffer *buf;
 
 	ck_assert_ptr_nonnull(data);
 	memset(&w, 0, sizeof(w));
@@ -207,10 +209,9 @@ START_TEST(test_commit_keeps_buffer_on_failure)
 
 	ck_assert_int_eq(ret, -EIO);
 	/*
-	 * Buffer must remain so the client can retry COMMIT.  In
-	 * the failure path also leaves the dirty entry
-	 * for stripe 0 set so the retry walks back to the same
-	 * ec_write_stripe_with_file call.
+	 * The writer returned an error. This mock stopped before DS dispatch,
+	 * but the caller has only an errno; conservatively hold the stripe
+	 * instead of treating every writer error as safe to replay.
 	 */
 	ck_assert_uint_eq(listener_table_count(), 1);
 	/* And the upstream LAYOUTGET was attempted exactly once
@@ -218,6 +219,26 @@ START_TEST(test_commit_keeps_buffer_on_failure)
 	 * -> one mds_layout_get attempt before the strong-override
 	 * returns -EIO). */
 	ck_assert_int_eq(g_send_call_count, 1);
+	pls = (struct ps_listener_state *)ps_state_find(TEST_LISTENER_ID);
+	ck_assert(ps_write_buffer_enter_quiesce_or_bail(pls));
+	buf = ps_write_buffer_find_by_fh(pls, fh, sizeof(fh));
+	ck_assert_ptr_nonnull(buf);
+	pthread_mutex_lock(&buf->pwb_mutex);
+	ck_assert(buf->pwb_unresolved);
+	ck_assert_uint_eq(buf->pwb_unresolved_stripe, 0);
+	ck_assert_ptr_nonnull(ps_write_buffer_dirty_lookup(buf, 0));
+	pthread_mutex_unlock(&buf->pwb_mutex);
+	ps_write_buffer_release_find_ref(buf, pls);
+
+	/* None of these paths may dispatch another writer or discard bytes. */
+	ck_assert_int_eq(ps_proxy_pipeline_commit(test_session(), fh,
+		sizeof(fh), 0, 0, NULL, &c), -EIO);
+	ck_assert_int_eq(ps_proxy_pipeline_write(test_session(), fh,
+		sizeof(fh), 1, sid, 0, 0, data, TG_STRIPE, NULL, &w), -EIO);
+	ck_assert_int_eq(ps_proxy_pipeline_close(test_session(), fh,
+		sizeof(fh), 1, sid, NULL), -EIO);
+	ck_assert_int_eq(g_send_call_count, 1);
+	ck_assert_uint_eq(listener_table_count(), 1);
 	free(data);
 }
 END_TEST
@@ -331,8 +352,8 @@ START_TEST(test_commit_partial_stripe_attempts_rmw_read)
 	 *   - g_send_call_count == 1 -- LAYOUTGET attempted.  This
 	 *     this differs from the full-stripe path, which short-circuited
 	 *     at 0 sends, 4b.3 fires at least 1.
-	 *   - buffer kept (listener_table_count == 1) so the client
-	 *     can retry COMMIT once the DSes are reachable.
+	 *   - buffer kept (listener_table_count == 1); this failure
+	 *     occurred before writer dispatch, so a retry remains possible.
 	 *
 	 * The success path (post-decode merge + CHUNK_WRITE +
 	 * FINALIZE + COMMIT) is exercised end-to-end by
@@ -346,6 +367,10 @@ START_TEST(test_commit_partial_stripe_attempts_rmw_read)
 	ck_assert_int_eq(ret, -EIO);
 	ck_assert_int_eq(g_send_call_count, 1);
 	ck_assert_uint_eq(listener_table_count(), 1);
+	/* No stripe writer ran; the next COMMIT may repeat the prefix read. */
+	ck_assert_int_eq(ps_proxy_pipeline_commit(test_session(), fh,
+		sizeof(fh), 0, 0, NULL, &c), -EIO);
+	ck_assert_int_eq(g_send_call_count, 2);
 }
 END_TEST
 
@@ -551,6 +576,28 @@ START_TEST(test_commit_multi_dirty_stops_on_first_failure)
 }
 END_TEST
 
+START_TEST(test_close_keeps_buffer_on_flush_failure)
+{
+	uint8_t fh[] = { TEST_FH_BYTE };
+	uint8_t sid[PS_STATEID_OTHER_SIZE] = { 0xC1 };
+	uint8_t *data = calloc(1, TG_STRIPE);
+	struct ps_proxy_write_reply w;
+
+	ck_assert_ptr_nonnull(data);
+	ck_assert_int_eq(ps_proxy_pipeline_write(test_session(), fh,
+		sizeof(fh), 1, sid, 0, 0, data, TG_STRIPE, NULL, &w), 0);
+	ck_assert_int_eq(ps_proxy_pipeline_close(test_session(), fh,
+		sizeof(fh), 1, sid, NULL), -EIO);
+	ck_assert_int_eq(g_send_call_count, 1);
+	ck_assert_uint_eq(listener_table_count(), 1);
+	ck_assert_int_eq(ps_proxy_pipeline_close(test_session(), fh,
+		sizeof(fh), 1, sid, NULL), -EIO);
+	ck_assert_int_eq(g_send_call_count, 1);
+	ck_assert_uint_eq(listener_table_count(), 1);
+	free(data);
+}
+END_TEST
+
 /* ------------------------------------------------------------------ */
 /* Suite                                                               */
 /* ------------------------------------------------------------------ */
@@ -572,6 +619,7 @@ static Suite *ps_proxy_pipeline_commit_suite(void)
 	tcase_add_test(tc, test_commit_range_intersects_dirty);
 	tcase_add_test(tc, test_commit_range_excludes_dirty_skips_flush);
 	tcase_add_test(tc, test_commit_range_zero_count_flushes_all);
+	tcase_add_test(tc, test_close_keeps_buffer_on_flush_failure);
 
 	suite_add_tcase(s, tc);
 	return s;
