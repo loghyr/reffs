@@ -930,7 +930,7 @@ uint32_t nfs4_op_chunk_write(struct compound *compound)
 	 * bound to this file and authenticated principal.
 	 */
 	nfsstat4 trust_err = chunk_check_trusted_stateid(
-		compound, &args->cwa_stateid, args->cwa_client_id, false);
+		compound, &args->cwa_stateid, args->cwa_client_id, true);
 
 	if (trust_err != NFS4_OK) {
 		*status = trust_err;
@@ -1866,7 +1866,7 @@ uint32_t nfs4_op_chunk_finalize(struct compound *compound)
 
 	nfsstat4 stid_err =
 		chunk_check_trusted_stateid(compound, &args->cfa_stateid,
-					    CHUNK_GUARD_CLIENT_ID_NONE, false);
+					    CHUNK_GUARD_CLIENT_ID_NONE, true);
 
 	if (stid_err != NFS4_OK) {
 		*status = stid_err;
@@ -2027,7 +2027,7 @@ uint32_t nfs4_op_chunk_commit(struct compound *compound)
 
 	nfsstat4 stid_err =
 		chunk_check_trusted_stateid(compound, &args->cca_stateid,
-					    CHUNK_GUARD_CLIENT_ID_NONE, false);
+					    CHUNK_GUARD_CLIENT_ID_NONE, true);
 
 	if (stid_err != NFS4_OK) {
 		*status = stid_err;
@@ -2856,7 +2856,7 @@ uint32_t nfs4_op_chunk_rollback(struct compound *compound)
 
 	nfsstat4 stid_err =
 		chunk_check_trusted_stateid(compound, &args->cra_stateid,
-					    CHUNK_GUARD_CLIENT_ID_NONE, false);
+					    CHUNK_GUARD_CLIENT_ID_NONE, true);
 
 	if (stid_err != NFS4_OK) {
 		*status = stid_err;

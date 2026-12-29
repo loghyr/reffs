@@ -162,6 +162,19 @@ static void cm_set_inode(struct cm_ctx *cm, struct inode *inode)
 	cm->chunk_stateid_registered = true;
 }
 
+static stateid4 cm_register_read_stateid(struct cm_ctx *cm)
+{
+	stateid4 read_stateid;
+	struct inode *inode = cm->compound->c_inode;
+	memset(&read_stateid, next_chunk_stateid++, sizeof(read_stateid));
+	read_stateid.seqid = 1;
+	ck_assert_int_eq(trust_stateid_register_fh(
+		&read_stateid, inode->i_sb->sb_id, inode->i_ino,
+		cm->nc->nc_client.c_id, cm->nc->nc_client.c_id,
+		0xBEEF, LAYOUTIOMODE4_READ, UINT64_MAX, ""), 0);
+	return read_stateid;
+}
+
 static void cm_set_op(struct cm_ctx *cm, unsigned int idx, nfs_opnum4 opnum)
 {
 	nfs_argop4 *arg;
@@ -592,6 +605,81 @@ static void set_single_lifecycle_args(struct cm_ctx *cm, nfs_opnum4 op,
 		a->cra_chunks.cra_chunks_val = owner;
 	}
 }
+
+START_TEST(test_read_grant_refuses_mutations_before_store_progress)
+{
+	static char payload[CHUNK_SZ] = { 1 };
+	chunk_owner4 owner = { .co_client_id = 0xBEEF, .co_id = 99 };
+	struct cm_ctx *cm = cm_alloc(1);
+	cm_set_inode(cm, g_inode);
+	stateid4 read_stateid = cm_register_read_stateid(cm);
+	set_write_args(cm, payload, sizeof(payload), CHUNK_SZ, 0, NULL, 0);
+	cm->compound->c_args->argarray.argarray_val[0]
+		.nfs_argop4_u.opchunk_write.cwa_stateid = read_stateid;
+	nfs4_op_chunk_write(cm->compound);
+	ck_assert_int_eq(cm->compound->c_res->resarray.resarray_val[0]
+		.nfs_resop4_u.opchunk_write.cwr_status, NFS4ERR_ACCESS);
+	ck_assert_ptr_null(g_inode->i_chunk_store);
+	ck_assert_ptr_null(g_inode->i_db);
+	free_write_args(cm);
+	cm_reset_slot(cm, 0);
+
+	/* The same request under its RW grant establishes a PENDING block. */
+	set_write_args(cm, payload, sizeof(payload), CHUNK_SZ, 0, NULL, 0);
+	nfs4_op_chunk_write(cm->compound);
+	ck_assert_int_eq(cm->compound->c_res->resarray.resarray_val[0]
+		.nfs_resop4_u.opchunk_write.cwr_status, NFS4_OK);
+	struct chunk_block *blk = chunk_store_lookup(g_inode->i_chunk_store, 0);
+	ck_assert_ptr_nonnull(blk);
+	ck_assert_int_eq(blk->cb_state, CHUNK_STATE_PENDING);
+	free_write_res(cm);
+	free_write_args(cm);
+	cm_reset_slot(cm, 0);
+
+	set_single_lifecycle_args(cm, OP_CHUNK_ROLLBACK, 0, &owner);
+	cm->compound->c_args->argarray.argarray_val[0]
+		.nfs_argop4_u.opchunk_rollback.cra_stateid = read_stateid;
+	nfs4_op_chunk_rollback(cm->compound);
+	ck_assert_int_eq(cm->compound->c_res->resarray.resarray_val[0]
+		.nfs_resop4_u.opchunk_rollback.crr_status, NFS4ERR_ACCESS);
+	ck_assert_int_eq(blk->cb_state, CHUNK_STATE_PENDING);
+	cm_reset_slot(cm, 0);
+
+	set_single_lifecycle_args(cm, OP_CHUNK_FINALIZE, 0, &owner);
+	cm->compound->c_args->argarray.argarray_val[0]
+		.nfs_argop4_u.opchunk_finalize.cfa_stateid = read_stateid;
+	nfs4_op_chunk_finalize(cm->compound);
+	ck_assert_int_eq(cm->compound->c_res->resarray.resarray_val[0]
+		.nfs_resop4_u.opchunk_finalize.cfr_status, NFS4ERR_ACCESS);
+	ck_assert_int_eq(blk->cb_state, CHUNK_STATE_PENDING);
+	cm_reset_slot(cm, 0);
+
+	set_single_lifecycle_args(cm, OP_CHUNK_FINALIZE, 0, &owner);
+	nfs4_op_chunk_finalize(cm->compound);
+	ck_assert_int_eq(cm->compound->c_res->resarray.resarray_val[0]
+		.nfs_resop4_u.opchunk_finalize.cfr_status, NFS4_OK);
+	ck_assert_int_eq(blk->cb_state, CHUNK_STATE_FINALIZED);
+	free_finalize_res(cm);
+	cm_reset_slot(cm, 0);
+
+	set_single_lifecycle_args(cm, OP_CHUNK_COMMIT, 0, &owner);
+	cm->compound->c_args->argarray.argarray_val[0]
+		.nfs_argop4_u.opchunk_commit.cca_stateid = read_stateid;
+	nfs4_op_chunk_commit(cm->compound);
+	ck_assert_int_eq(cm->compound->c_res->resarray.resarray_val[0]
+		.nfs_resop4_u.opchunk_commit.ccr_status, NFS4ERR_ACCESS);
+	ck_assert_int_eq(blk->cb_state, CHUNK_STATE_FINALIZED);
+	cm_reset_slot(cm, 0);
+
+	set_single_lifecycle_args(cm, OP_CHUNK_COMMIT, 0, &owner);
+	nfs4_op_chunk_commit(cm->compound);
+	ck_assert_int_eq(cm->compound->c_res->resarray.resarray_val[0]
+		.nfs_resop4_u.opchunk_commit.ccr_status, NFS4_OK);
+	ck_assert_int_eq(blk->cb_state, CHUNK_STATE_COMMITTED);
+	free_commit_res(cm);
+	cm_free(cm);
+}
+END_TEST
 
 START_TEST(test_chunk_lifecycle_preflights_encoded_response)
 {
@@ -7253,6 +7341,8 @@ static Suite *chunk_suite(void)
 	tcase_add_checked_fixture(tc_a, chunk_setup, chunk_teardown);
 	tcase_add_test(tc_a, test_chunk_write_no_fh);
 	tcase_add_test(tc_a, test_chunk_write_special_stateid_rejected);
+	tcase_add_test(tc_a,
+		       test_read_grant_refuses_mutations_before_store_progress);
 	tcase_add_test(tc_a, test_chunk_write_stateid_file_mismatch_rejected);
 	tcase_add_test(tc_a,
 		       test_chunk_write_stateid_principal_mismatch_rejected);
