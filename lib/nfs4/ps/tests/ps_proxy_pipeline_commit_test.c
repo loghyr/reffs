@@ -660,6 +660,68 @@ START_TEST(test_same_fh_concurrent_stateids_admit_one)
 }
 END_TEST
 
+START_TEST(test_closing_buffer_refuses_late_holders)
+{
+	uint8_t fh[] = { TEST_FH_BYTE };
+	uint8_t sid[PS_STATEID_OTHER_SIZE] = { 0xE1 };
+	uint8_t original = 0x51, replacement = 0xa5;
+	struct ps_proxy_write_reply w;
+	struct ps_proxy_commit_reply c;
+	struct ps_listener_state *pls;
+	struct ps_write_buffer *buf;
+	uint8_t saved;
+
+	ck_assert_int_eq(ps_proxy_pipeline_write(test_session(), fh,
+		sizeof(fh), 1, sid, 0, 0, &original, 1, NULL, &w), 0);
+	pls = (struct ps_listener_state *)ps_state_find(TEST_LISTENER_ID);
+	ck_assert(ps_write_buffer_enter_quiesce_or_bail(pls));
+	buf = ps_write_buffer_lookup(pls, sid, fh, sizeof(fh));
+	ck_assert_ptr_nonnull(buf);
+	pthread_mutex_lock(&buf->pwb_mutex);
+	buf->pwb_closing = true; /* stand in for the clean-flush/drop window */
+	pthread_mutex_unlock(&buf->pwb_mutex);
+	ck_assert_int_eq(ps_proxy_pipeline_write(test_session(), fh,
+		sizeof(fh), 2, sid, 0, 0, &replacement, 1, NULL, &w), -EAGAIN);
+	ck_assert_int_eq(ps_proxy_pipeline_commit(test_session(), fh,
+		sizeof(fh), 0, 0, NULL, &c), -EAGAIN);
+	ck_assert_int_eq(ps_proxy_pipeline_close(test_session(), fh,
+		sizeof(fh), 2, sid, NULL), -EAGAIN);
+	pthread_mutex_lock(&buf->pwb_mutex);
+	saved = buf->pwb_data[0];
+	pthread_mutex_unlock(&buf->pwb_mutex);
+	ck_assert_uint_eq(saved, original);
+	ck_assert_int_eq(g_send_call_count, 0);
+	ck_assert_uint_eq(listener_table_count(), 1);
+	ps_write_buffer_release_find_ref(buf, pls);
+}
+END_TEST
+
+START_TEST(test_clean_commit_marks_closing_before_drop)
+{
+	uint8_t fh[] = { TEST_FH_BYTE };
+	uint8_t sid[PS_STATEID_OTHER_SIZE] = { 0xE2 };
+	struct ps_proxy_commit_reply c;
+	struct ps_listener_state *pls =
+		(struct ps_listener_state *)ps_state_find(TEST_LISTENER_ID);
+	struct ps_write_buffer *buf;
+	bool closing;
+
+	ck_assert(ps_write_buffer_enter_quiesce_or_bail(pls));
+	buf = ps_write_buffer_lookup_or_alloc(pls, sid, fh, sizeof(fh));
+	ck_assert_ptr_nonnull(buf);
+	ck_assert_int_eq(ps_proxy_pipeline_commit(test_session(), fh,
+		sizeof(fh), 0, 0, NULL, &c), 0);
+	pthread_mutex_lock(&buf->pwb_mutex);
+	closing = buf->pwb_closing;
+	pthread_mutex_unlock(&buf->pwb_mutex);
+	ck_assert(closing);
+	/* The held ref keeps the node RCU-visible until its final put. */
+	ck_assert_uint_eq(listener_table_count(), 1);
+	ps_write_buffer_release_find_ref(buf, pls);
+	ck_assert_uint_eq(listener_table_count(), 0);
+}
+END_TEST
+
 /* ------------------------------------------------------------------ */
 /* Suite                                                               */
 /* ------------------------------------------------------------------ */
@@ -683,6 +745,8 @@ static Suite *ps_proxy_pipeline_commit_suite(void)
 	tcase_add_test(tc, test_commit_range_zero_count_flushes_all);
 	tcase_add_test(tc, test_close_keeps_buffer_on_flush_failure);
 	tcase_add_test(tc, test_same_fh_concurrent_stateids_admit_one);
+	tcase_add_test(tc, test_closing_buffer_refuses_late_holders);
+	tcase_add_test(tc, test_clean_commit_marks_closing_before_drop);
 
 	suite_add_tcase(s, tc);
 	return s;

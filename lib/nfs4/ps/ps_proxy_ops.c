@@ -2789,9 +2789,15 @@ int ps_proxy_pipeline_write(struct mds_session *ms, const uint8_t *upstream_fh,
 	 */
 	pthread_mutex_lock(&buf->pwb_mutex);
 
+	if (buf->pwb_closing) {
+		pthread_mutex_unlock(&buf->pwb_mutex);
+		ps_write_buffer_release_find_ref(buf, pls);
+		return -EAGAIN;
+	}
 	buf_gen = buf->pwb_listener_gen;
 	if (buf_gen !=
 	    atomic_load_explicit(&pls->pls_boot_gen, memory_order_acquire)) {
+		buf->pwb_closing = true;
 		pthread_mutex_unlock(&buf->pwb_mutex);
 		ps_write_buffer_drop(buf, pls);
 		return -ESTALE;
@@ -2985,9 +2991,15 @@ int ps_proxy_pipeline_commit(struct mds_session *ms, const uint8_t *upstream_fh,
 	}
 
 	pthread_mutex_lock(&buf->pwb_mutex);
+	if (buf->pwb_closing) {
+		pthread_mutex_unlock(&buf->pwb_mutex);
+		ps_write_buffer_release_find_ref(buf, pls);
+		return -EAGAIN;
+	}
 	buf_gen = buf->pwb_listener_gen;
 	if (buf_gen !=
 	    atomic_load_explicit(&pls->pls_boot_gen, memory_order_acquire)) {
+		buf->pwb_closing = true;
 		pthread_mutex_unlock(&buf->pwb_mutex);
 		ps_write_buffer_drop(buf, pls);
 		return -ESTALE;
@@ -3013,6 +3025,8 @@ int ps_proxy_pipeline_commit(struct mds_session *ms, const uint8_t *upstream_fh,
 	 * filter left some stripes behind" once the mutex is dropped.
 	 */
 	remaining_dirty = ps_write_buffer_dirty_count(buf);
+	if (!ret && !remaining_dirty)
+		buf->pwb_closing = true;
 	pthread_mutex_unlock(&buf->pwb_mutex);
 
 	if (ret == 0) {
@@ -3100,9 +3114,15 @@ int ps_proxy_pipeline_close(struct mds_session *ms, const uint8_t *upstream_fh,
 		return 0; /* no buffered bytes; quiesce already released */
 
 	pthread_mutex_lock(&buf->pwb_mutex);
+	if (buf->pwb_closing) {
+		pthread_mutex_unlock(&buf->pwb_mutex);
+		ps_write_buffer_release_find_ref(buf, pls);
+		return -EAGAIN;
+	}
 	buf_gen = buf->pwb_listener_gen;
 	if (buf_gen !=
 	    atomic_load_explicit(&pls->pls_boot_gen, memory_order_acquire)) {
+		buf->pwb_closing = true;
 		pthread_mutex_unlock(&buf->pwb_mutex);
 		ps_write_buffer_drop(buf, pls);
 		return -ESTALE;
@@ -3112,6 +3132,8 @@ int ps_proxy_pipeline_close(struct mds_session *ms, const uint8_t *upstream_fh,
 	 * buffer and its open stateid; the caller must not forward CLOSE.
 	 * A held stripe cannot be replayed until reconciliation exists. */
 	ret = pwb_flush_range_locked(buf, pls, ms, creds, 0, 0);
+	if (!ret)
+		buf->pwb_closing = true;
 	pthread_mutex_unlock(&buf->pwb_mutex);
 	if (ret) {
 		ps_write_buffer_release_find_ref(buf, pls);
