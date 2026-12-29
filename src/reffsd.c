@@ -627,7 +627,15 @@ int main(int argc, char *argv[])
 							     nr);
 			}
 
-			reffs_fs_recover(root_sb);
+			int recover_ret = reffs_fs_recover(root_sb);
+			if (recover_ret) {
+				LOG("Root namespace recovery failed: %d",
+				    recover_ret);
+				startup_abort = true;
+				exit_code = 1;
+				super_block_put(root_sb);
+				goto out;
+			}
 			trace_lifecycle_recovery(
 				__func__, __LINE__,
 				(unsigned long)root_sb->sb_id,
@@ -638,6 +646,7 @@ int main(int argc, char *argv[])
 		}
 	} else {
 		LOG("reffs_ns_init failed: %d", exit_code);
+		startup_abort = true;
 	}
 	if (exit_code)
 		goto out;
@@ -946,12 +955,26 @@ int main(int argc, char *argv[])
 				goto out;
 			}
 			uuid_generate(ds_sb->sb_uuid);
-			super_block_dirent_create(ds_sb, NULL,
-						  reffs_life_action_birth);
+			int root_ret = super_block_dirent_create(
+				ds_sb, NULL, reffs_life_action_birth);
+			if (root_ret) {
+				LOG("Failed to create DS root: %d", root_ret);
+				startup_abort = true;
+				exit_code = 1;
+				goto out;
+			}
 			ds_sb_new = true;
 		}
 
-		reffs_fs_recover(ds_sb);
+		int recover_ret = reffs_fs_recover(ds_sb);
+		if (recover_ret) {
+			LOG("DS namespace recovery failed: %d", recover_ret);
+			startup_abort = true;
+			exit_code = 1;
+			if (!ds_sb_new)
+				super_block_put(ds_sb);
+			goto out;
+		}
 
 		if (!ds_sb_new)
 			super_block_put(ds_sb); /* drop find ref */

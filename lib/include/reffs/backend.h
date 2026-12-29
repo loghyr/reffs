@@ -111,7 +111,7 @@ struct reffs_storage_ops {
 	 * The root inode's fields are loaded by calling inode_alloc on
 	 * sb->sb_root_inode before walking directories.
 	 */
-	void (*recover)(struct super_block *sb);
+	int (*recover)(struct super_block *sb);
 
 	/*
 	 * Persist chunk block metadata for an inode.  If NULL, chunk_store

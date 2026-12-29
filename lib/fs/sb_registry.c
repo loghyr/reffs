@@ -316,7 +316,8 @@ int sb_registry_load(const char *state_dir)
 		if (!sb) {
 			LOG("sb_registry_load: failed to alloc sb %lu",
 			    (unsigned long)e->sre_id);
-			continue;
+			ret = -ENOMEM;
+			break;
 		}
 
 		/* Restore persisted UUID, layout types, flavors, dstores. */
@@ -348,8 +349,10 @@ int sb_registry_load(const char *state_dir)
 		if (ret) {
 			LOG("sb_registry_load: dirent_create failed for sb %lu",
 			    (unsigned long)e->sre_id);
-			super_block_put(sb);
-			continue;
+			/* Keep the allocation reference until namespace teardown.
+			 * The sb is on the global list even when root creation fails;
+			 * dropping it here would make that walk release it twice. */
+			break;
 		}
 
 		/* Restore per-sb client rules (absent file = no rules). */
@@ -370,11 +373,13 @@ int sb_registry_load(const char *state_dir)
 			if (ret)
 				LOG("sb_registry_load: mount failed for sb %lu: %d",
 				    (unsigned long)e->sre_id, ret);
+			if (ret)
+				break;
 		}
 	}
 
 	free(entries);
-	return 0;
+	return ret;
 }
 
 /* ------------------------------------------------------------------ */

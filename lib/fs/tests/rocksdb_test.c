@@ -15,10 +15,12 @@
 #endif
 
 #include <errno.h>
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <rocksdb/c.h>
 
 #include <check.h>
 
@@ -51,12 +53,88 @@ const char *__asan_default_options(void)
 #include "reffs/super_block.h"
 #include "fs_test_harness.h"
 #include "nfsv42_xdr.h"
+#include "../../backends/rocksdb_keys.h"
 
-static char state_dir[] = "/tmp/reffs-rocksdb-XXXXXX";
+static char state_dir[PATH_MAX];
+
+static void put_corrupt_layout(uint64_t sb_id, uint64_t ino)
+{
+	const char *names[] = { "default", "inodes", "dirs", "symlinks",
+				"layouts", "chunks" };
+	rocksdb_column_family_handle_t *handles[6] = { 0 };
+	const rocksdb_options_t *cf_opts[6];
+	rocksdb_options_t *opts = rocksdb_options_create();
+	for (size_t i = 0; i < 6; i++)
+		cf_opts[i] = opts;
+	char path[512];
+	snprintf(path, sizeof(path), "%s/sb_%lu/md.rocksdb", state_dir,
+		 (unsigned long)sb_id);
+	char *err = NULL;
+	rocksdb_t *db = rocksdb_open_column_families(
+		opts, path, 6, names, cf_opts, handles, &err);
+	if (err)
+		fprintf(stderr, "RocksDB fixture open failed: %s\n", err);
+	ck_assert_ptr_null(err);
+	ck_assert_ptr_nonnull(db);
+	uint8_t key[ROCKSDB_KEY_LAY_SIZE];
+	size_t klen = rocksdb_key_lay(key, ino);
+	char bad = 0x42;
+	rocksdb_writeoptions_t *wopts = rocksdb_writeoptions_create();
+	rocksdb_writeoptions_set_sync(wopts, 1);
+	rocksdb_put_cf(db, wopts, handles[4], (const char *)key, klen,
+		       &bad, sizeof(bad), &err);
+	ck_assert_ptr_null(err);
+	rocksdb_writeoptions_destroy(wopts);
+	for (size_t i = 0; i < 6; i++)
+		rocksdb_column_family_handle_destroy(handles[i]);
+	rocksdb_close(db);
+	rocksdb_options_destroy(opts);
+}
+
+static void assert_corrupt_layout_preserved(uint64_t sb_id, uint64_t ino)
+{
+	const char *names[] = { "default", "inodes", "dirs", "symlinks",
+				"layouts", "chunks" };
+	rocksdb_column_family_handle_t *handles[6] = { 0 };
+	const rocksdb_options_t *cf_opts[6];
+	rocksdb_options_t *opts = rocksdb_options_create();
+	for (size_t i = 0; i < 6; i++)
+		cf_opts[i] = opts;
+	char path[512];
+	snprintf(path, sizeof(path), "%s/sb_%lu/md.rocksdb", state_dir,
+		 (unsigned long)sb_id);
+	char *err = NULL;
+	rocksdb_t *db = rocksdb_open_column_families(
+		opts, path, 6, names, cf_opts, handles, &err);
+	ck_assert_ptr_null(err);
+	ck_assert_ptr_nonnull(db);
+	uint8_t key[ROCKSDB_KEY_LAY_SIZE];
+	size_t klen = rocksdb_key_lay(key, ino);
+	size_t vlen = 0;
+	rocksdb_readoptions_t *ropts = rocksdb_readoptions_create();
+	char *val = rocksdb_get_cf(db, ropts, handles[4], (const char *)key,
+				   klen, &vlen, &err);
+	ck_assert_ptr_null(err);
+	ck_assert_ptr_nonnull(val);
+	ck_assert_uint_eq(vlen, 1);
+	ck_assert_int_eq(val[0], 0x42);
+	rocksdb_free(val);
+	rocksdb_readoptions_destroy(ropts);
+	for (size_t i = 0; i < 6; i++)
+		rocksdb_column_family_handle_destroy(handles[i]);
+	rocksdb_close(db);
+	rocksdb_options_destroy(opts);
+}
 
 static void rdb_setup(void)
 {
 	fs_test_setup();
+	const char *tmpdir = getenv("TMPDIR");
+	if (!tmpdir || !tmpdir[0])
+		tmpdir = "/tmp";
+	int n = snprintf(state_dir, sizeof(state_dir),
+			 "%s/reffs-rocksdb-XXXXXX", tmpdir);
+	ck_assert(n > 0 && (size_t)n < sizeof(state_dir));
 	ck_assert_ptr_nonnull(mkdtemp(state_dir));
 }
 
@@ -66,7 +144,7 @@ static void rdb_teardown(void)
 
 	snprintf(cmd, sizeof(cmd), "rm -rf %s", state_dir);
 	system(cmd);
-	strcpy(state_dir, "/tmp/reffs-rocksdb-XXXXXX");
+	state_dir[0] = '\0';
 
 	fs_test_teardown();
 }
@@ -418,6 +496,46 @@ START_TEST(test_rocksdb_maximum_valid_layout_roundtrip)
 }
 END_TEST
 
+START_TEST(test_rocksdb_corrupt_descendant_layout_stops_recovery)
+{
+	struct super_block *sb = super_block_alloc(
+		307, "/rdb_recovery", REFFS_STORAGE_ROCKSDB, state_dir);
+	ck_assert_ptr_nonnull(sb);
+	ck_assert_int_eq(super_block_dirent_create(
+		sb, NULL, reffs_life_action_birth), 0);
+	struct inode *root = sb->sb_dirent->rd_inode;
+	inode_sync_to_disk(root);
+	struct reffs_dirent *rd = dirent_alloc(
+		sb->sb_dirent, "child", reffs_life_action_birth, false);
+	ck_assert_ptr_nonnull(rd);
+	struct inode *child = inode_alloc(sb, 0);
+	ck_assert_ptr_nonnull(child);
+	child->i_mode = S_IFREG | 0644;
+	child->i_nlink = 1;
+	uint64_t child_ino = child->i_ino;
+	dirent_attach_inode(rd, child);
+	inode_sync_to_disk(child);
+	sb->sb_ops->dir_sync(root);
+	inode_active_put(child);
+	dirent_put(rd);
+	super_block_release_dirents(sb);
+	super_block_put(sb);
+	rcu_barrier();
+
+	put_corrupt_layout(307, child_ino);
+	sb = super_block_alloc(307, "/rdb_recovery", REFFS_STORAGE_ROCKSDB,
+			       state_dir);
+	ck_assert_ptr_nonnull(sb);
+	ck_assert_int_eq(super_block_dirent_create(
+		sb, NULL, reffs_life_action_birth), 0);
+	ck_assert_int_lt(reffs_fs_recover(sb), 0);
+	super_block_release_dirents(sb);
+	super_block_put(sb);
+	rcu_barrier();
+	assert_corrupt_layout_preserved(307, child_ino);
+}
+END_TEST
+
 START_TEST(test_rocksdb_key_ordering)
 {
 	/* Verify BE64 keys sort correctly in RocksDB */
@@ -621,6 +739,7 @@ static Suite *rocksdb_suite(void)
 	tcase_add_test(tc, test_rocksdb_inode_delete_cleanup);
 	tcase_add_test(tc, test_rocksdb_ldf_flags_roundtrip);
 	tcase_add_test(tc, test_rocksdb_maximum_valid_layout_roundtrip);
+	tcase_add_test(tc, test_rocksdb_corrupt_descendant_layout_stops_recovery);
 	tcase_add_test(tc, test_rocksdb_key_ordering);
 	suite_add_tcase(s, tc);
 
