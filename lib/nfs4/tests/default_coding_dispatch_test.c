@@ -365,12 +365,13 @@ START_TEST(test_segment_replicated_short_runway_eagain)
 END_TEST
 
 static void check_v2_wire_shape(uint32_t encoding, uint32_t nfiles,
-				uint16_t k, uint16_t m)
+				uint16_t k, uint16_t m, uint32_t stripe_unit)
 {
 	struct layout_data_file files[3] = { 0 };
 	struct layout_segment seg = {
 		.ls_k = k,
 		.ls_m = m,
+		.ls_stripe_unit = stripe_unit,
 		.ls_nfiles = nfiles,
 		.ls_files = files,
 		.ls_checksum_algorithm = CHECKSUM_ALG_CRC32,
@@ -418,6 +419,8 @@ static void check_v2_wire_shape(uint32_t encoding, uint32_t nfiles,
 		ck_assert_uint_eq(mirror->ffv2m_client_id, 77);
 		ck_assert_uint_eq(mirror->ffv2m_checksum_algorithm,
 				  CHECKSUM_ALG_CRC32);
+		ck_assert_uint_eq(mirror->ffv2m_striping_unit_size,
+				  stripe_unit ? stripe_unit : 4096);
 		ck_assert_uint_eq(protection->ffv2dp_data,
 				  passthrough ? 1 : k);
 		ck_assert_uint_eq(protection->ffv2dp_parity,
@@ -453,31 +456,68 @@ static void check_v2_wire_shape(uint32_t encoding, uint32_t nfiles,
 
 START_TEST(test_passthrough_one_copy_wire_shape)
 {
-	check_v2_wire_shape(FFV2_ENCODING_PASSTHROUGH, 1, 1, 0);
+	check_v2_wire_shape(FFV2_ENCODING_PASSTHROUGH, 1, 1, 0, 65536);
 }
 END_TEST
 
 START_TEST(test_passthrough_three_copy_wire_shape)
 {
-	check_v2_wire_shape(FFV2_ENCODING_PASSTHROUGH, 3, 3, 0);
+	check_v2_wire_shape(FFV2_ENCODING_PASSTHROUGH, 3, 3, 0, 65536);
 }
 END_TEST
 
 START_TEST(test_rs_wire_shape_preserved)
 {
-	check_v2_wire_shape(FFV2_ENCODING_RS_VANDERMONDE, 3, 2, 1);
+	check_v2_wire_shape(FFV2_ENCODING_RS_VANDERMONDE, 3, 2, 1, 65536);
 }
 END_TEST
 
 START_TEST(test_replicated_two_copy_wire_shape)
 {
-	check_v2_wire_shape(FFV2_ENCODING_REPLICATED, 2, 2, 0);
+	check_v2_wire_shape(FFV2_ENCODING_REPLICATED, 2, 2, 0, 65536);
 }
 END_TEST
 
 START_TEST(test_replicated_surplus_runway_excluded)
 {
-	check_v2_wire_shape(FFV2_ENCODING_REPLICATED, 3, 2, 0);
+	check_v2_wire_shape(FFV2_ENCODING_REPLICATED, 3, 2, 0, 65536);
+}
+END_TEST
+
+START_TEST(test_chunked_zero_unit_legacy_fallback)
+{
+	check_v2_wire_shape(FFV2_ENCODING_REPLICATED, 2, 2, 0, 0);
+}
+END_TEST
+
+START_TEST(test_chunked_max_unit_wire_shape)
+{
+	check_v2_wire_shape(FFV2_ENCODING_REPLICATED, 2, 2, 0,
+			    CHUNK_MAX_PAYLOAD_BYTES);
+}
+END_TEST
+
+START_TEST(test_chunked_unit_range_refusal)
+{
+	struct layout_data_file file = { .ldf_dstore_id = 100 };
+	struct layout_segment seg = {
+		.ls_k = 1,
+		.ls_nfiles = 1,
+		.ls_files = &file,
+	};
+	char *body = NULL;
+	u_long size = 0;
+
+	seg.ls_stripe_unit = 63;
+	ck_assert_int_eq(layoutget_build_v2(&seg, FFV2_ENCODING_REPLICATED,
+					    77, NULL, &body, &size),
+			 NFS4ERR_LAYOUTUNAVAILABLE);
+	seg.ls_stripe_unit = CHUNK_MAX_PAYLOAD_BYTES + 1;
+	ck_assert_int_eq(layoutget_build_v2(&seg, FFV2_ENCODING_REPLICATED,
+					    77, NULL, &body, &size),
+			 NFS4ERR_LAYOUTUNAVAILABLE);
+	ck_assert_ptr_null(body);
+	ck_assert_uint_eq(size, 0);
 }
 END_TEST
 
@@ -511,6 +551,9 @@ static Suite *default_coding_dispatch_suite(void)
 	tcase_add_test(tc_seg, test_replicated_two_copy_wire_shape);
 	tcase_add_test(tc_seg, test_replicated_surplus_runway_excluded);
 	tcase_add_test(tc_seg, test_rs_wire_shape_preserved);
+	tcase_add_test(tc_seg, test_chunked_zero_unit_legacy_fallback);
+	tcase_add_test(tc_seg, test_chunked_max_unit_wire_shape);
+	tcase_add_test(tc_seg, test_chunked_unit_range_refusal);
 	suite_add_tcase(s, tc_seg);
 
 	return s;

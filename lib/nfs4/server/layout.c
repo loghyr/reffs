@@ -1916,12 +1916,17 @@ nfsstat4 layoutget_build_v2(struct layout_segment *seg,
 	bool passthrough = ffv2m_coding_type == FFV2_ENCODING_PASSTHROUGH;
 	bool replicated = ffv2m_coding_type == FFV2_ENCODING_REPLICATED;
 	bool separate_copies = passthrough || replicated;
+	/* Legacy zero-unit segments already emitted a 4096-byte FFv2 unit. */
+	uint32_t stripe_unit = seg->ls_stripe_unit ? seg->ls_stripe_unit : 4096;
 	uint32_t mirror_count = passthrough ? seg->ls_nfiles :
 		replicated ? seg->ls_k : 1;
 	int prototype_selected;
 
 	if (!seg->ls_nfiles || (replicated &&
 	    (!seg->ls_k || seg->ls_m || seg->ls_nfiles < seg->ls_k)))
+		return NFS4ERR_LAYOUTUNAVAILABLE;
+	if (stripe_unit < 64 ||
+	    (!passthrough && stripe_unit > CHUNK_MAX_PAYLOAD_BYTES))
 		return NFS4ERR_LAYOUTUNAVAILABLE;
 
 	prototype_selected = ffv2_prototype_snapshot_select(
@@ -2021,7 +2026,7 @@ nfsstat4 layoutget_build_v2(struct layout_segment *seg,
 							   CHECKSUM_ALG_CRC32;
 
 		mirror->ffv2m_striping = FFV2_STRIPING_DENSE;
-		mirror->ffv2m_striping_unit_size = 4096;
+		mirror->ffv2m_striping_unit_size = stripe_unit;
 		/*
 		 * The writer identity this client presents on CHUNK operations.
 		 * Must equal the tsa_client_id registered with each data server
