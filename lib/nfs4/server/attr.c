@@ -4664,6 +4664,13 @@ uint32_t nfs4_op_setattr(struct compound *compound)
 		*status = nattr_from_fattr4(fattr, &nattr);
 		if (*status)
 			goto out;
+		struct layout_segments *lss =
+			compound->c_inode->i_layout_segments;
+		if (nattr.size != 0 && layout_segments_has_ffv2(lss)) {
+			nattr_release(&nattr);
+			*status = NFS4ERR_NOTSUPP;
+			goto out;
+		}
 		*status = nfs4_check_chunk_store_before_truncate(
 			compound, &nattr, &fattr->attrmask);
 		if (*status) {
@@ -4671,8 +4678,6 @@ uint32_t nfs4_op_setattr(struct compound *compound)
 			goto out;
 		}
 
-		struct layout_segments *lss =
-			compound->c_inode->i_layout_segments;
 		struct layout_segment *seg = &lss->lss_segs[0];
 
 		struct dstore_fanout *df = dstore_fanout_alloc(seg->ls_nfiles);
