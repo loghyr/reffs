@@ -9,6 +9,18 @@
 
 #include "nfsv42_xdr.h"
 
+/* Published only for a validated NFS4_OK CHUNK_WRITE reply.  A valid
+ * mixed result still requires a separate transaction discharge policy.
+ */
+struct ps_chunk_write_observation {
+	bool valid;
+	uint32_t requested_count;
+	uint32_t accepted_count;
+	uint32_t accepted_indices[CHUNK_MAX_CHUNKS_PER_OP];
+	stable_how4 committed;
+	uint8_t writeverf[8];
+};
+
 /*
  * Validate a CHUNK_WRITE NFS4_OK arm without changing storage or session
  * state.  On success, indices[0..*accepted_count) contains the requested
