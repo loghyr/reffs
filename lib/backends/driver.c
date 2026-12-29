@@ -141,6 +141,7 @@ struct reffs_storage_ops *reffs_backend_compose(enum reffs_md_type md,
 		co->co_ops.db_resize = posix_data_db_resize;
 		co->co_ops.db_get_size = posix_data_db_get_size;
 		co->co_ops.db_get_fd = posix_data_db_get_fd;
+		co->co_ops.db_sync = posix_data_db_sync;
 		co->co_data_inode_cleanup = posix_data_inode_cleanup;
 		break;
 	case REFFS_DATA_PROXY:

@@ -71,6 +71,8 @@ struct reffs_storage_ops {
 	ssize_t (*db_resize)(struct data_block *db, size_t size);
 	size_t (*db_get_size)(struct data_block *db);
 	int (*db_get_fd)(struct data_block *db); /* -1 if not fd-backed */
+	/* Fallible payload persistence; NULL means unsupported. */
+	int (*db_sync)(struct data_block *db);
 
 	/* Directory operations */
 	void (*dir_sync)(struct inode *inode);
@@ -205,6 +207,7 @@ ssize_t posix_data_db_write(struct data_block *db, const char *buffer,
 ssize_t posix_data_db_resize(struct data_block *db, size_t size);
 size_t posix_data_db_get_size(struct data_block *db);
 int posix_data_db_get_fd(struct data_block *db);
+int posix_data_db_sync(struct data_block *db);
 void posix_data_inode_cleanup(struct inode *inode);
 
 /* ------------------------------------------------------------------ */

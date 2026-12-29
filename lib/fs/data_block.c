@@ -152,3 +152,12 @@ int data_block_get_fd(struct data_block *db)
 		return db->db_ops->db_get_fd(db);
 	return -1;
 }
+
+int data_block_sync(struct data_block *db)
+{
+	if (!db)
+		return -EINVAL;
+	if (!db->db_ops || !db->db_ops->db_sync)
+		return -EOPNOTSUPP;
+	return db->db_ops->db_sync(db);
+}
