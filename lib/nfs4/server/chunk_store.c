@@ -962,6 +962,17 @@ int chunk_store_load_checked(const char *state_dir, uint64_t inode_ino,
 			return -EIO;
 		}
 	}
+	/* V3 has no trailer.  A future extension needs a new versioned reader. */
+	char trailing;
+
+	n = read(fd, &trailing, 1);
+	if (n != 0) {
+		TRACE("chunk_store_load: trailing bytes or read error for ino %" PRIu64,
+		      inode_ino);
+		chunk_store_destroy(cs);
+		close(fd);
+		return -EIO;
+	}
 
 	close(fd);
 	cs->cs_dirty = false;

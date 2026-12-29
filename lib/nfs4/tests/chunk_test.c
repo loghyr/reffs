@@ -3091,6 +3091,55 @@ START_TEST(test_chunk_cold_open_refuses_unknown_version)
 }
 END_TEST
 
+START_TEST(test_chunk_cold_open_refuses_trailing_metadata)
+{
+	struct cm_ctx *cm = cm_alloc(1);
+	const char *state_dir = cm->compound->c_server_state->ss_state_dir;
+	struct chunk_store *cs, *loaded = NULL;
+	struct stat before, after;
+	char path[512], last;
+	int fd, len;
+
+	cm_set_inode(cm, g_inode);
+	cs = chunk_store_get(g_inode, state_dir);
+	ck_assert_ptr_nonnull(cs);
+	cs->cs_dirty = true;
+	ck_assert_int_eq(chunk_store_persist(cs, state_dir, g_inode->i_ino), 0);
+	len = snprintf(path, sizeof(path), "%s/chunks/%" PRIu64 ".meta",
+		       state_dir, g_inode->i_ino);
+	ck_assert_int_ge(len, 0);
+	ck_assert_uint_lt((size_t)len, sizeof(path));
+	ck_assert_int_eq(chunk_store_load_checked(state_dir, g_inode->i_ino,
+					     &loaded), 0);
+	ck_assert_ptr_nonnull(loaded);
+	chunk_store_destroy(loaded);
+	loaded = NULL;
+	ck_assert_int_eq(stat(path, &before), 0);
+	ck_assert_int_eq(before.st_size, (off_t)sizeof(struct chunk_store_header));
+	fd = open(path, O_WRONLY | O_APPEND);
+	ck_assert_int_ge(fd, 0);
+	ck_assert_int_eq(write(fd, "x", 1), 1);
+	ck_assert_int_eq(fsync(fd), 0);
+	ck_assert_int_eq(close(fd), 0);
+	chunk_store_destroy(cs);
+	g_inode->i_chunk_store = NULL;
+
+	ck_assert_int_eq(chunk_store_load_checked(state_dir, g_inode->i_ino,
+					     &loaded), -EIO);
+	ck_assert_ptr_null(loaded);
+	ck_assert_ptr_null(chunk_store_get(g_inode, state_dir));
+	ck_assert_ptr_null(g_inode->i_chunk_store);
+	ck_assert_int_eq(stat(path, &after), 0);
+	ck_assert_int_eq(after.st_size, before.st_size + 1);
+	fd = open(path, O_RDONLY);
+	ck_assert_int_ge(fd, 0);
+	ck_assert_int_eq(pread(fd, &last, 1, before.st_size), 1);
+	ck_assert_int_eq(close(fd), 0);
+	ck_assert_int_eq(last, 'x');
+	cm_free(cm);
+}
+END_TEST
+
 START_TEST(test_chunk_cold_open_refuses_invalid_block_record)
 {
 	struct cm_ctx *cm = cm_alloc(1);
@@ -7265,6 +7314,7 @@ static Suite *chunk_suite(void)
 	tcase_add_test(tc_e, test_chunk_read_no_store);
 	tcase_add_test(tc_e, test_chunk_cold_open_refuses_corrupt_metadata);
 	tcase_add_test(tc_e, test_chunk_cold_open_refuses_unknown_version);
+	tcase_add_test(tc_e, test_chunk_cold_open_refuses_trailing_metadata);
 	tcase_add_test(tc_e, test_chunk_cold_open_refuses_invalid_block_record);
 	tcase_add_test(tc_e, test_chunk_read_request_count_maximum);
 	tcase_add_test(tc_e, test_chunk_read_beyond_high_water_is_empty_eof);
