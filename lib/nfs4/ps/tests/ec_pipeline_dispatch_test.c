@@ -50,6 +50,7 @@
 #include "ec_client.h"
 #include "ec_pipeline_internal.h"
 #include "ffv2_status.h"
+#include "chunk_result.h"
 #include "nfs4/chunk_checksum.h"
 #include "ps_state.h"
 #include "reffs/ec.h"
@@ -211,6 +212,8 @@ enum write_reply_case {
 	WRITE_REPLY_SHORT,
 	WRITE_REPLY_ARRAY_SHORT,
 	WRITE_REPLY_BLOCK_ERROR,
+	WRITE_REPLY_MIXED,
+	WRITE_REPLY_ALL_FAILED,
 	WRITE_REPLY_WRONG_OWNER,
 	WRITE_REPLY_ACTIVATED,
 	WRITE_REPLY_WEAK_STABLE,
@@ -743,11 +746,15 @@ int mds_compound_send_with_auth(struct mds_compound *mc,
 			CHUNK_WRITE4resok *ok = &reply->nfs_resop4_u
 				.opchunk_write.CHUNK_WRITE4res_u.cwr_resok4;
 
-			ok->cwr_count = g_write_reply_case == WRITE_REPLY_SHORT ?
-				count - 1 : count;
+			ok->cwr_count = g_write_reply_case == WRITE_REPLY_SHORT ||
+				g_write_reply_case == WRITE_REPLY_MIXED ?
+				count - 1 :
+				g_write_reply_case == WRITE_REPLY_ALL_FAILED ?
+				0 : count;
 			ok->cwr_committed =
 				g_write_reply_case == WRITE_REPLY_WEAK_STABLE ?
 				UNSTABLE4 : FILE_SYNC4;
+			memset(ok->cwr_writeverf, 0x5a, sizeof(ok->cwr_writeverf));
 			ok->cwr_block_status.cwr_block_status_len =
 				g_write_reply_case == WRITE_REPLY_ARRAY_SHORT ?
 				count - 1 : count;
@@ -772,6 +779,13 @@ int mds_compound_send_with_auth(struct mds_compound *mc,
 			if (g_write_reply_case == WRITE_REPLY_BLOCK_ERROR)
 				ok->cwr_block_status.cwr_block_status_val[count - 1] =
 					NFS4ERR_DELAY;
+			if (g_write_reply_case == WRITE_REPLY_MIXED)
+				ok->cwr_block_status.cwr_block_status_val[count - 1] =
+					NFS4ERR_DELAY;
+			if (g_write_reply_case == WRITE_REPLY_ALL_FAILED)
+				for (uint32_t i = 0; i < count; i++)
+					ok->cwr_block_status.cwr_block_status_val[i] =
+						NFS4ERR_DELAY;
 			if (g_write_reply_case == WRITE_REPLY_WRONG_OWNER)
 				ok->cwr_owners.cwr_owners_val[count - 1].co_id++;
 			if (g_write_reply_case == WRITE_REPLY_ACTIVATED)
@@ -1648,6 +1662,79 @@ START_TEST(test_chunk_write_reply_requires_all_chunks_and_owners)
 				payload, sizeof(payload), 1, 10, 1,
 				CHECKSUM_ALG_CRC32, NULL, NULL, NULL), expected);
 		ck_assert_uint_eq(g_rpc_send_calls, i + 1);
+	}
+}
+END_TEST
+
+START_TEST(test_chunk_write_observation_preserves_valid_mixed_result)
+{
+	uint8_t fh = 0xAA;
+	uint8_t payload[16] = { 0 };
+	struct ps_chunk_write_observation receipt;
+	const struct {
+		enum write_reply_case reply;
+		bool valid;
+		uint32_t accepted;
+		stable_how4 committed;
+		int result;
+	} cases[] = {
+		{ WRITE_REPLY_FULL, true, 2, FILE_SYNC4, 0 },
+		{ WRITE_REPLY_MIXED, true, 1, FILE_SYNC4, -EIO },
+		{ WRITE_REPLY_ALL_FAILED, true, 0, FILE_SYNC4, -EIO },
+		{ WRITE_REPLY_WEAK_STABLE, true, 2, UNSTABLE4, -EIO },
+		{ WRITE_REPLY_SHORT, false, 0, 0, -EIO },
+		{ WRITE_REPLY_ARRAY_SHORT, false, 0, 0, -EIO },
+		{ WRITE_REPLY_BLOCK_ERROR, false, 0, 0, -EIO },
+		{ WRITE_REPLY_WRONG_OWNER, false, 0, 0, -EIO },
+		{ WRITE_REPLY_ACTIVATED, false, 0, 0, -EIO },
+	};
+
+	for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+		memset(&receipt, 0xa5, sizeof(receipt));
+		g_write_reply_case = cases[i].reply;
+		ck_assert_int_eq(ds_chunk_write_observed(g_ds_sess[0], &fh, 1,
+				0, 8, payload, sizeof(payload), 1, 10, 1,
+				CHECKSUM_ALG_CRC32, NULL, NULL, NULL, &receipt),
+				cases[i].result);
+		ck_assert_int_eq(receipt.valid, cases[i].valid);
+		if (receipt.valid) {
+			ck_assert_uint_eq(receipt.requested_count, 2);
+			ck_assert_uint_eq(receipt.accepted_count,
+					  cases[i].accepted);
+			ck_assert_int_eq(receipt.committed, cases[i].committed);
+			for (uint32_t j = 0; j < receipt.accepted_count; j++)
+				ck_assert_uint_eq(receipt.accepted_indices[j], j);
+			for (size_t j = 0; j < sizeof(receipt.writeverf); j++)
+				ck_assert_uint_eq(receipt.writeverf[j], 0x5a);
+		} else {
+			ck_assert_uint_eq(receipt.requested_count, 0);
+			ck_assert_uint_eq(receipt.accepted_count, 0);
+		}
+		ck_assert_uint_eq(g_rpc_send_calls, i + 1);
+	}
+
+	memset(&receipt, 0xa5, sizeof(receipt));
+	g_write_reply_case = WRITE_REPLY_NONE;
+	ck_assert_int_eq(ds_chunk_write_observed(g_ds_sess[0], &fh, 1,
+			0, 8, payload, sizeof(payload), 1, 10, 1,
+			CHECKSUM_ALG_CRC32, NULL, NULL, NULL, &receipt), -EIO);
+	ck_assert(!receipt.valid);
+	ck_assert_uint_eq(receipt.accepted_count, 0);
+
+	g_chunk_receipt_op = OP_CHUNK_WRITE;
+	const enum chunk_receipt_case errors[] = {
+		CHUNK_RECEIPT_RPC_ERROR,
+		CHUNK_RECEIPT_TOP_ERROR,
+		CHUNK_RECEIPT_FINAL_ERROR,
+	};
+	for (size_t i = 0; i < sizeof(errors) / sizeof(errors[0]); i++) {
+		memset(&receipt, 0xa5, sizeof(receipt));
+		g_chunk_receipt_case = errors[i];
+		ck_assert_int_ne(ds_chunk_write_observed(g_ds_sess[0], &fh, 1,
+				0, 8, payload, sizeof(payload), 1, 10, 1,
+				CHECKSUM_ALG_CRC32, NULL, NULL, NULL, &receipt), 0);
+		ck_assert(!receipt.valid);
+		ck_assert_uint_eq(receipt.accepted_count, 0);
 	}
 }
 END_TEST
@@ -3166,6 +3253,7 @@ static Suite *ec_pipeline_dispatch_suite(void)
 	tcase_add_test(tc, test_repair_carrier_checks_chunk_plan_before_rpc);
 	tcase_add_test(tc, test_chunk_mutations_refuse_unassigned_layout_client_id);
 	tcase_add_test(tc, test_chunk_write_reply_requires_all_chunks_and_owners);
+	tcase_add_test(tc, test_chunk_write_observation_preserves_valid_mixed_result);
 	tcase_add_test(tc, test_repair_reply_requires_all_chunks);
 	tcase_add_test(tc, test_v2_file_info_stateid_matches_selected_coupling);
 	tcase_add_test(tc, test_v2_tight_io_refuses_missing_data_token);

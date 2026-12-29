@@ -787,6 +787,19 @@ int ds_chunk_write_plan(uint64_t block_offset, uint32_t chunk_size,
 			uint32_t data_len, uint32_t owner_id,
 			uint32_t *nchunks);
 
+struct ps_chunk_write_observation;
+
+int ds_chunk_write_observed(struct mds_session *ds, const uint8_t *fh,
+			    uint32_t fh_len,
+			    uint64_t block_offset, uint32_t chunk_size,
+			    const uint8_t *data, uint32_t data_len,
+			    uint64_t cohort_id, uint32_t owner_id,
+			    uint32_t layout_client_id,
+			    uint32_t checksum_algorithm, const stateid4 *stateid,
+			    const chunk_guard4 *guard,
+			    const struct authunix_parms *creds,
+			    struct ps_chunk_write_observation *observation);
+
 int ds_chunk_write(struct mds_session *ds, const uint8_t *fh, uint32_t fh_len,
 		   uint64_t block_offset, uint32_t chunk_size,
 		   const uint8_t *data, uint32_t data_len, uint64_t cohort_id,

@@ -23,6 +23,7 @@
 #include "nfsv42_xdr.h"
 #include "ec_client.h"
 #include "ffv2_status.h"
+#include "chunk_result.h"
 #include "nfs4/chunk_checksum.h"
 
 /* ------------------------------------------------------------------ */
@@ -271,18 +272,23 @@ int ds_chunk_write_plan(uint64_t block_offset, uint32_t chunk_size,
 	return 0;
 }
 
-int ds_chunk_write(struct mds_session *ds, const uint8_t *fh, uint32_t fh_len,
+int ds_chunk_write_observed(struct mds_session *ds, const uint8_t *fh,
+			    uint32_t fh_len,
 		   uint64_t block_offset, uint32_t chunk_size,
 		   const uint8_t *data, uint32_t data_len, uint64_t cohort_id,
 		   uint32_t owner_id, uint32_t layout_client_id,
 		   uint32_t checksum_algorithm, const stateid4 *stateid,
 		   const chunk_guard4 *guard,
-		   const struct authunix_parms *creds)
+		   const struct authunix_parms *creds,
+		   struct ps_chunk_write_observation *observation)
 {
 	struct mds_compound mc;
 	nfs_argop4 *slot;
 	int ret;
 	uint32_t nchunks;
+
+	if (observation)
+		memset(observation, 0, sizeof(*observation));
 
 	ret = ds_chunk_write_plan(block_offset, chunk_size, data_len,
 				  owner_id, &nchunks);
@@ -445,32 +451,28 @@ int ds_chunk_write(struct mds_session *ds, const uint8_t *fh, uint32_t fh_len,
 		} else {
 			CHUNK_WRITE4resok *ok = &res_slot->nfs_resop4_u
 				.opchunk_write.CHUNK_WRITE4res_u.cwr_resok4;
+			struct ps_chunk_write_observation parsed = {
+				.requested_count = nchunks,
+			};
 
-			if (ok->cwr_count != nchunks ||
-			    ok->cwr_committed != FILE_SYNC4 ||
-			    ok->cwr_block_status.cwr_block_status_len != nchunks ||
-			    (nchunks && !ok->cwr_block_status.cwr_block_status_val) ||
-			    ok->cwr_block_activated.cwr_block_activated_len != nchunks ||
-			    (nchunks && !ok->cwr_block_activated.cwr_block_activated_val) ||
-			    ok->cwr_owners.cwr_owners_len != nchunks ||
-			    (nchunks && !ok->cwr_owners.cwr_owners_val)) {
+			if (ok->cwr_committed > FILE_SYNC4 ||
+			    ps_chunk_write_result_plan(ok, nchunks, cohort_id,
+						   cwa->cwa_client_id,
+						   owner_id, false,
+						   parsed.accepted_indices,
+						   CHUNK_MAX_CHUNKS_PER_OP,
+						   &parsed.accepted_count)) {
 				ret = -EIO;
 			} else {
-				for (uint32_t i = 0; i < nchunks; i++) {
-					chunk_owner4 *owner =
-						&ok->cwr_owners.cwr_owners_val[i];
-
-					if (ok->cwr_block_status
-						    .cwr_block_status_val[i] != NFS4_OK ||
-					    ok->cwr_block_activated
-						    .cwr_block_activated_val[i] ||
-					    owner->co_cohort_id != cohort_id ||
-					    owner->co_client_id != cwa->cwa_client_id ||
-					    owner->co_id != owner_id + i) {
-						ret = -EIO;
-						break;
-					}
-				}
+				parsed.valid = true;
+				parsed.committed = ok->cwr_committed;
+				memcpy(parsed.writeverf, ok->cwr_writeverf,
+				       sizeof(parsed.writeverf));
+				if (observation)
+					*observation = parsed;
+				if (parsed.accepted_count != nchunks ||
+				    parsed.committed != FILE_SYNC4)
+					ret = -EIO;
 			}
 		}
 	}
@@ -507,6 +509,20 @@ out:
 
 	mds_compound_fini(&mc);
 	return ret;
+}
+
+int ds_chunk_write(struct mds_session *ds, const uint8_t *fh, uint32_t fh_len,
+		   uint64_t block_offset, uint32_t chunk_size,
+		   const uint8_t *data, uint32_t data_len, uint64_t cohort_id,
+		   uint32_t owner_id, uint32_t layout_client_id,
+		   uint32_t checksum_algorithm, const stateid4 *stateid,
+		   const chunk_guard4 *guard,
+		   const struct authunix_parms *creds)
+{
+	return ds_chunk_write_observed(ds, fh, fh_len, block_offset, chunk_size,
+				       data, data_len, cohort_id, owner_id,
+				       layout_client_id, checksum_algorithm,
+				       stateid, guard, creds, NULL);
 }
 
 /* ------------------------------------------------------------------ */
