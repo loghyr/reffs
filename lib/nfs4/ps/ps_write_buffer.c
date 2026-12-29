@@ -38,6 +38,7 @@
 _Atomic(void (*)(void)) ps_test_hook_pre_state_load = NULL;
 _Atomic(void (*)(void)) ps_test_hook_in_encoding_flush = NULL;
 _Atomic(uint64_t (*)(void)) ps_test_hook_clock_now_ns = NULL;
+_Atomic unsigned int ps_test_dirty_alloc_fail_after = 0;
 
 /* ------------------------------------------------------------------ */
 /* Hash + match                                                        */
@@ -748,6 +749,18 @@ static struct ps_dirty_stripe *pds_lookup_or_alloc(struct ps_write_buffer *buf,
 		return caa_container_of(node, struct ps_dirty_stripe,
 					pds_ht_node);
 
+	{
+		unsigned int remaining = atomic_load_explicit(
+			&ps_test_dirty_alloc_fail_after, memory_order_relaxed);
+
+		while (remaining && !atomic_compare_exchange_weak_explicit(
+			&ps_test_dirty_alloc_fail_after, &remaining,
+			remaining - 1, memory_order_relaxed,
+			memory_order_relaxed))
+			;
+		if (remaining == 1)
+			return NULL;
+	}
 	ds = calloc(1, sizeof(*ds));
 	if (!ds)
 		return NULL;
@@ -796,15 +809,18 @@ static struct ps_dirty_stripe *pds_lookup_or_alloc(struct ps_write_buffer *buf,
 int ps_write_buffer_mark_dirty(struct ps_write_buffer *buf, uint64_t offset,
 			       uint32_t count)
 {
+	struct mark_entry {
+		struct ps_dirty_stripe *stripe;
+		bool created;
+	};
+	struct mark_entry *entries;
 	uint32_t stripe_size;
 	uint32_t shard_size;
 	uint32_t k;
 	uint64_t end;
-	uint32_t first_stripe;
-	uint32_t last_stripe;
-	uint32_t stripe_no;
+	uint64_t first_stripe, last_stripe, span;
 
-	if (!buf || count == 0)
+	if (!buf || count == 0 || offset > UINT64_MAX - count)
 		return -EINVAL;
 	if (!buf->pwb_geom_set)
 		return -EINVAL;
@@ -814,11 +830,42 @@ int ps_write_buffer_mark_dirty(struct ps_write_buffer *buf, uint64_t offset,
 	stripe_size = k * shard_size;
 
 	end = offset + (uint64_t)count;
-	first_stripe = (uint32_t)(offset / stripe_size);
-	last_stripe = (uint32_t)((end - 1) / stripe_size);
+	first_stripe = offset / stripe_size;
+	last_stripe = (end - 1) / stripe_size;
+	if (last_stripe > UINT32_MAX)
+		return -EINVAL;
+	span = last_stripe - first_stripe + 1;
+	if (span > SIZE_MAX / sizeof(*entries))
+		return -EINVAL;
+	entries = calloc((size_t)span, sizeof(*entries));
+	if (!entries)
+		return -ENOMEM;
 
-	for (stripe_no = first_stripe; stripe_no <= last_stripe; stripe_no++) {
-		struct ps_dirty_stripe *ds;
+	/* Preflight every new entry without changing an existing dirty mask.
+	 * On refusal, remove only entries this call created. */
+	for (uint64_t i = 0; i < span; i++) {
+		uint32_t stripe_no = (uint32_t)(first_stripe + i);
+		struct ps_dirty_stripe *ds =
+			ps_write_buffer_dirty_lookup(buf, stripe_no);
+
+		if (!ds) {
+			ds = pds_lookup_or_alloc(buf, stripe_no);
+			if (!ds) {
+				for (uint64_t j = 0; j < i; j++)
+					if (entries[j].created)
+						ps_write_buffer_dirty_remove(buf,
+							(uint32_t)(first_stripe + j));
+				free(entries);
+				return -ENOMEM;
+			}
+			entries[i].created = true;
+		}
+		entries[i].stripe = ds;
+	}
+
+	for (uint64_t i = 0; i < span; i++) {
+		uint32_t stripe_no = (uint32_t)(first_stripe + i);
+		struct ps_dirty_stripe *ds = entries[i].stripe;
 		uint64_t stripe_base = (uint64_t)stripe_no * stripe_size;
 		uint64_t stripe_end = stripe_base + stripe_size;
 		uint64_t hit_lo = offset > stripe_base ? offset : stripe_base;
@@ -826,10 +873,6 @@ int ps_write_buffer_mark_dirty(struct ps_write_buffer *buf, uint64_t offset,
 		uint32_t first_shard;
 		uint32_t last_shard;
 		uint32_t shard;
-
-		ds = pds_lookup_or_alloc(buf, stripe_no);
-		if (!ds)
-			return -ENOMEM;
 
 		/*
 		 * Stripe already fully dirty (every shard previously
@@ -859,6 +902,7 @@ int ps_write_buffer_mark_dirty(struct ps_write_buffer *buf, uint64_t offset,
 			ds->pds_partial_mask = NULL;
 		}
 	}
+	free(entries);
 
 	return 0;
 }

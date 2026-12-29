@@ -2825,29 +2825,15 @@ int ps_proxy_pipeline_write(struct mds_session *ms, const uint8_t *upstream_fh,
 		return ret;
 	}
 
-	memcpy(buf->pwb_data + offset, data, data_len);
-	if (need > buf->pwb_high_water)
-		buf->pwb_high_water = need;
 	/*
-	 * Stash the latest stateid_seqid for pipeline_commit's
-	 * LAYOUTGET.  Last writer wins; if a concurrent WRITE on the
-	 * same buffer overwrote ours, pipeline_commit gets whichever
-	 * seqid landed under pwb_mutex last.  Phase 4a's
-	 * single-writer-per-(stateid, fh) model means there is only
-	 * one writer in the happy path.
-	 */
-	buf->pwb_stateid_seqid = stateid_seqid;
-
-	/*
-	 * Per-stripe dirty marking.  Snapshot
-	 * the buffer's EC geometry on first WRITE; subsequent WRITEs
+	 * Preflight and atomically mark every touched stripe before accepting
+	 * the bytes. Snapshot the buffer's EC geometry on first WRITE;
+	 * subsequent WRITEs
 	 * reuse the snapshot.  Today the geometry is the same
 	 * compile-time constant the COMMIT-side encode uses
 	 * (k=4, m=2, shard=4096); 4b.2 will plumb the real geometry
-	 * from the layout cache.  Mark failure is treated as a
-	 * transient pressure event (NFS4ERR_DELAY); the bytes are in
-	 * the buffer but the dirty bitmap is inconsistent -- the
-	 * client will retry the WRITE under the new bitmap state.
+	 * from the layout cache. A mark failure leaves both old bytes and
+	 * old dirty masks unchanged; the client may retry the WRITE.
 	 */
 	{
 		static const struct ps_write_buffer_geom phase4a_geom = {
@@ -2861,12 +2847,21 @@ int ps_proxy_pipeline_write(struct mds_session *ms, const uint8_t *upstream_fh,
 		 * set_geom may return -EINVAL on a true geometry
 		 * mismatch (geometry already set to different fields),
 		 * but the geometry is a constant so this
-		 * cannot fail in practice.  Pin the contract with an
-		 * assertion that catches a geometry regression.
+		 * cannot fail in practice. Refuse before copying if it does.
 		 */
-		if (gret == 0)
-			(void)ps_write_buffer_mark_dirty(buf, offset, data_len);
+		if (!gret)
+			gret = ps_write_buffer_mark_dirty(buf, offset, data_len);
+		if (gret) {
+			pthread_mutex_unlock(&buf->pwb_mutex);
+			ps_write_buffer_release_find_ref(buf, pls);
+			return gret;
+		}
 	}
+	memcpy(buf->pwb_data + offset, data, data_len);
+	if (need > buf->pwb_high_water)
+		buf->pwb_high_water = need;
+	/* The latest accepted stateid sequence drives COMMIT's LAYOUTGET. */
+	buf->pwb_stateid_seqid = stateid_seqid;
 
 	/*
 	 * Inline flush.  If the client asked for FILE_SYNC4
