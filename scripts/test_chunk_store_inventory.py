@@ -1,0 +1,118 @@
+#!/usr/bin/env python3
+
+# SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com>
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+"""Synthetic, offline controls for the read-only V3 inventory."""
+
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import struct
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import chunk_store_inventory as inventory
+
+
+HEADER = struct.Struct("@IIQQIIII")
+
+
+def make_store(chunks, inode, nblocks=0, version=3):
+    payload = HEADER.pack(0x434B5354, version, nblocks, inode,
+                          4096, 1, 0, 32) + bytes(184 * nblocks)
+    path = chunks / f"{inode}.meta"
+    path.write_bytes(payload)
+    return path, payload
+
+
+class InventoryTest(unittest.TestCase):
+    def test_sorted_identity_hash_and_no_mutation(self):
+        with tempfile.TemporaryDirectory() as root:
+            chunks = Path(root) / "chunks"
+            chunks.mkdir()
+            one, one_bytes = make_store(chunks, 9, 1)
+            two, two_bytes = make_store(chunks, 2)
+            output = io.StringIO()
+
+            self.assertEqual(inventory.inventory(root, output), 0)
+            rows = [json.loads(line) for line in output.getvalue().splitlines()]
+            self.assertEqual([row["name"] for row in rows[:-1]],
+                             ["2.meta", "9.meta"])
+            self.assertEqual(rows[0]["sha256"],
+                             hashlib.sha256(two_bytes).hexdigest())
+            self.assertEqual(rows[1]["sha256"],
+                             hashlib.sha256(one_bytes).hexdigest())
+            self.assertEqual(rows[0]["bytes"], HEADER.size)
+            self.assertEqual(rows[1]["bytes"], HEADER.size + 184)
+            self.assertEqual(rows[-1], {"kind": "summary", "stores": 2,
+                                        "errors": 0, "status": "PASS"})
+            self.assertEqual(one.read_bytes(), one_bytes)
+            self.assertEqual(two.read_bytes(), two_bytes)
+
+    def test_malformed_entries_fail_without_rewriting(self):
+        with tempfile.TemporaryDirectory() as root:
+            chunks = Path(root) / "chunks"
+            chunks.mkdir()
+            good, good_bytes = make_store(chunks, 1)
+            wrong_version, version_bytes = make_store(chunks, 2, version=4)
+            wrong_size, size_bytes = make_store(chunks, 3, nblocks=1)
+            wrong_size.write_bytes(size_bytes[:-1])
+            wrong_inode, inode_bytes = make_store(chunks, 4)
+            wrong_inode.write_bytes(HEADER.pack(0x434B5354, 3, 0, 7,
+                                                4096, 1, 0, 32))
+            (chunks / "5.meta").symlink_to(good)
+            (chunks / "6.meta.tmp").write_bytes(b"unfinished")
+            output = io.StringIO()
+
+            self.assertEqual(inventory.inventory(root, output), 1)
+            rows = [json.loads(line) for line in output.getvalue().splitlines()]
+            self.assertEqual([row["name"] for row in rows[:-1]],
+                             ["1.meta", "2.meta", "3.meta", "4.meta",
+                              "5.meta", "6.meta.tmp"])
+            self.assertEqual(rows[0]["kind"], "store")
+            self.assertTrue(all(row["kind"] == "error" for row in rows[1:-1]))
+            self.assertEqual(rows[-1]["status"], "FAIL")
+            self.assertEqual(rows[-1]["stores"], 1)
+            self.assertEqual(rows[-1]["errors"], 5)
+            self.assertEqual(good.read_bytes(), good_bytes)
+            self.assertEqual(wrong_version.read_bytes(), version_bytes)
+            self.assertEqual(wrong_size.read_bytes(), size_bytes[:-1])
+            self.assertEqual(wrong_inode.read_bytes(),
+                             HEADER.pack(0x434B5354, 3, 0, 7,
+                                         4096, 1, 0, 32))
+
+    def test_replaced_name_is_not_reported_as_a_stable_store(self):
+        with tempfile.TemporaryDirectory() as root:
+            chunks = Path(root) / "chunks"
+            chunks.mkdir()
+            victim, _ = make_store(chunks, 1)
+            replacement = Path(root) / "replacement"
+            replacement.write_bytes(victim.read_bytes())
+            original_stat = os.stat
+            replaced = False
+
+            def replace_before_name_check(path, *args, **kwargs):
+                nonlocal replaced
+                if path == "1.meta" and kwargs.get("dir_fd") is not None \
+                   and not replaced:
+                    os.replace(replacement, victim)
+                    replaced = True
+                return original_stat(path, *args, **kwargs)
+
+            output = io.StringIO()
+            with patch.object(inventory.os, "stat",
+                              side_effect=replace_before_name_check):
+                self.assertEqual(inventory.inventory(root, output), 1)
+            rows = [json.loads(line) for line in output.getvalue().splitlines()]
+            self.assertTrue(replaced)
+            self.assertEqual(rows[0]["kind"], "error")
+            self.assertIn("changed during inventory", rows[0]["reason"])
+            self.assertEqual(rows[-1]["status"], "FAIL")
+
+
+if __name__ == "__main__":
+    unittest.main()
