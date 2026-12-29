@@ -57,7 +57,8 @@ const char *__asan_default_options(void)
 
 static char state_dir[PATH_MAX];
 
-static void put_corrupt_layout(uint64_t sb_id, uint64_t ino)
+static void put_layout_value(uint64_t sb_id, uint64_t ino,
+			     const void *bytes, size_t len)
 {
 	const char *names[] = { "default", "inodes", "dirs", "symlinks",
 				"layouts", "chunks" };
@@ -78,11 +79,10 @@ static void put_corrupt_layout(uint64_t sb_id, uint64_t ino)
 	ck_assert_ptr_nonnull(db);
 	uint8_t key[ROCKSDB_KEY_LAY_SIZE];
 	size_t klen = rocksdb_key_lay(key, ino);
-	char bad = 0x42;
 	rocksdb_writeoptions_t *wopts = rocksdb_writeoptions_create();
 	rocksdb_writeoptions_set_sync(wopts, 1);
 	rocksdb_put_cf(db, wopts, handles[4], (const char *)key, klen,
-		       &bad, sizeof(bad), &err);
+		       bytes, len, &err);
 	ck_assert_ptr_null(err);
 	rocksdb_writeoptions_destroy(wopts);
 	for (size_t i = 0; i < 6; i++)
@@ -91,7 +91,8 @@ static void put_corrupt_layout(uint64_t sb_id, uint64_t ino)
 	rocksdb_options_destroy(opts);
 }
 
-static void assert_corrupt_layout_preserved(uint64_t sb_id, uint64_t ino)
+static void assert_layout_value_preserved(uint64_t sb_id, uint64_t ino,
+					  const void *bytes, size_t len)
 {
 	const char *names[] = { "default", "inodes", "dirs", "symlinks",
 				"layouts", "chunks" };
@@ -116,8 +117,8 @@ static void assert_corrupt_layout_preserved(uint64_t sb_id, uint64_t ino)
 				   klen, &vlen, &err);
 	ck_assert_ptr_null(err);
 	ck_assert_ptr_nonnull(val);
-	ck_assert_uint_eq(vlen, 1);
-	ck_assert_int_eq(val[0], 0x42);
+	ck_assert_uint_eq(vlen, len);
+	ck_assert_int_eq(memcmp(val, bytes, len), 0);
 	rocksdb_free(val);
 	rocksdb_readoptions_destroy(ropts);
 	for (size_t i = 0; i < 6; i++)
@@ -522,7 +523,8 @@ START_TEST(test_rocksdb_corrupt_descendant_layout_stops_recovery)
 	super_block_put(sb);
 	rcu_barrier();
 
-	put_corrupt_layout(307, child_ino);
+	const char bad = 0x42;
+	put_layout_value(307, child_ino, &bad, sizeof(bad));
 	sb = super_block_alloc(307, "/rdb_recovery", REFFS_STORAGE_ROCKSDB,
 			       state_dir);
 	ck_assert_ptr_nonnull(sb);
@@ -532,7 +534,74 @@ START_TEST(test_rocksdb_corrupt_descendant_layout_stops_recovery)
 	super_block_release_dirents(sb);
 	super_block_put(sb);
 	rcu_barrier();
-	assert_corrupt_layout_preserved(307, child_ino);
+	assert_layout_value_preserved(307, child_ino, &bad, sizeof(bad));
+}
+END_TEST
+
+START_TEST(test_rocksdb_old_reader_rejects_versioned_prefix)
+{
+	/* V1 accepts a count-zero value only when it ends after generation. */
+	static const uint8_t v1_empty[12] = { 0 };
+	/* Candidate V2 discriminator: count zero, marker, version, count. */
+	static const uint8_t v2_prefix[] = {
+		0, 0, 0, 0, 'F', 'F', 'V', '2', 'L', 'A', 'Y', '2',
+		2, 0, 0, 0, 0, 0, 0, 0,
+	};
+	struct super_block *sb = super_block_alloc(
+		308, "/rdb_version_probe", REFFS_STORAGE_ROCKSDB, state_dir);
+	struct inode *root, *child;
+	struct reffs_dirent *rd;
+	uint64_t child_ino;
+
+	ck_assert_ptr_nonnull(sb);
+	ck_assert_int_eq(super_block_dirent_create(
+		sb, NULL, reffs_life_action_birth), 0);
+	root = sb->sb_dirent->rd_inode;
+	inode_sync_to_disk(root);
+	rd = dirent_alloc(sb->sb_dirent, "child",
+			  reffs_life_action_birth, false);
+	ck_assert_ptr_nonnull(rd);
+	child_ino = ++sb->sb_next_ino;
+	child = inode_alloc(sb, child_ino);
+	ck_assert_ptr_nonnull(child);
+	child->i_mode = S_IFREG | 0644;
+	child->i_nlink = 1;
+	ck_assert_uint_eq(child->i_ino, child_ino);
+	dirent_attach_inode(rd, child);
+	rd->rd_ino = child_ino;
+	inode_sync_to_disk(child);
+	sb->sb_ops->dir_sync(root);
+	inode_active_put(child);
+	dirent_put(rd);
+	super_block_release_dirents(sb);
+	super_block_put(sb);
+	rcu_barrier();
+
+	put_layout_value(308, child_ino, v1_empty, sizeof(v1_empty));
+	sb = super_block_alloc(308, "/rdb_version_probe",
+			       REFFS_STORAGE_ROCKSDB, state_dir);
+	ck_assert_ptr_nonnull(sb);
+	ck_assert_int_eq(super_block_dirent_create(
+		sb, NULL, reffs_life_action_birth), 0);
+	ck_assert_int_eq(reffs_fs_recover(sb), 0);
+	super_block_release_dirents(sb);
+	super_block_put(sb);
+	rcu_barrier();
+
+	assert_layout_value_preserved(308, child_ino,
+				      v1_empty, sizeof(v1_empty));
+	put_layout_value(308, child_ino, v2_prefix, sizeof(v2_prefix));
+	sb = super_block_alloc(308, "/rdb_version_probe",
+			       REFFS_STORAGE_ROCKSDB, state_dir);
+	ck_assert_ptr_nonnull(sb);
+	ck_assert_int_eq(super_block_dirent_create(
+		sb, NULL, reffs_life_action_birth), 0);
+	ck_assert_int_lt(reffs_fs_recover(sb), 0);
+	super_block_release_dirents(sb);
+	super_block_put(sb);
+	rcu_barrier();
+	assert_layout_value_preserved(308, child_ino,
+				      v2_prefix, sizeof(v2_prefix));
 }
 END_TEST
 
@@ -740,6 +809,7 @@ static Suite *rocksdb_suite(void)
 	tcase_add_test(tc, test_rocksdb_ldf_flags_roundtrip);
 	tcase_add_test(tc, test_rocksdb_maximum_valid_layout_roundtrip);
 	tcase_add_test(tc, test_rocksdb_corrupt_descendant_layout_stops_recovery);
+	tcase_add_test(tc, test_rocksdb_old_reader_rejects_versioned_prefix);
 	tcase_add_test(tc, test_rocksdb_key_ordering);
 	suite_add_tcase(s, tc);
 
