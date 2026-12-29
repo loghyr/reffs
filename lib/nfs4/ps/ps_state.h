@@ -251,6 +251,8 @@ struct ps_listener_state {
 	_Atomic uint64_t pls_active_buffer_refs;
 	pthread_mutex_t pls_drain_mutex;
 	pthread_cond_t pls_drain_cv;
+	/* Serialize the PS pipeline's same-FH writer admission scan and insert. */
+	pthread_mutex_t pls_buffer_admission_mutex;
 	struct cds_lfht *pls_write_buffer_ht;
 
 	/*

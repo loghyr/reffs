@@ -248,6 +248,14 @@ int ps_write_buffer_table_init(struct ps_listener_state *pls)
 		pls->pls_write_buffer_ht = NULL;
 		return -err;
 	}
+	err = pthread_mutex_init(&pls->pls_buffer_admission_mutex, NULL);
+	if (err != 0) {
+		pthread_cond_destroy(&pls->pls_drain_cv);
+		pthread_mutex_destroy(&pls->pls_drain_mutex);
+		cds_lfht_destroy(pls->pls_write_buffer_ht, NULL);
+		pls->pls_write_buffer_ht = NULL;
+		return -err;
+	}
 
 	/*
 	 * Init-before-publish: relaxed stores are sufficient because
@@ -311,6 +319,7 @@ void ps_write_buffer_table_destroy(struct ps_listener_state *pls)
 
 	pthread_cond_destroy(&pls->pls_drain_cv);
 	pthread_mutex_destroy(&pls->pls_drain_mutex);
+	pthread_mutex_destroy(&pls->pls_buffer_admission_mutex);
 }
 
 /* ------------------------------------------------------------------ */
@@ -503,6 +512,53 @@ struct ps_write_buffer *ps_write_buffer_lookup_or_alloc(
 	}
 	rcu_read_unlock();
 
+	return buf;
+}
+
+struct ps_write_buffer *ps_write_buffer_pipeline_lookup_or_alloc(
+	struct ps_listener_state *pls,
+	const uint8_t stateid_other[PS_STATEID_OTHER_SIZE],
+	const uint8_t *upstream_fh, uint32_t upstream_fh_len)
+{
+	struct cds_lfht_iter iter;
+	struct cds_lfht_node *node;
+	struct ps_write_buffer *buf;
+	bool conflict = false;
+
+	/* Keep lookup_or_alloc's symmetric NULL/quiesce contract. */
+	if (!pls || !pls->pls_write_buffer_ht || !stateid_other ||
+	    !upstream_fh || !upstream_fh_len || upstream_fh_len > PS_MAX_FH_SIZE)
+		return ps_write_buffer_lookup_or_alloc(pls, stateid_other,
+						upstream_fh, upstream_fh_len);
+	if (pthread_mutex_lock(&pls->pls_buffer_admission_mutex)) {
+		ps_write_buffer_leave_quiesce(pls);
+		return NULL;
+	}
+	rcu_read_lock();
+	cds_lfht_first(pls->pls_write_buffer_ht, &iter);
+	while ((node = cds_lfht_iter_get_node(&iter)) != NULL) {
+		struct ps_write_buffer *other = caa_container_of(
+			node, struct ps_write_buffer, pwb_ht_node);
+
+		if (other->pwb_upstream_fh_len == upstream_fh_len &&
+		    !memcmp(other->pwb_upstream_fh, upstream_fh,
+			    upstream_fh_len) &&
+		    memcmp(other->pwb_stateid_other, stateid_other,
+			   PS_STATEID_OTHER_SIZE)) {
+			conflict = true;
+			break;
+		}
+		cds_lfht_next(pls->pls_write_buffer_ht, &iter);
+	}
+	rcu_read_unlock();
+	if (conflict) {
+		pthread_mutex_unlock(&pls->pls_buffer_admission_mutex);
+		ps_write_buffer_leave_quiesce(pls);
+		return NULL;
+	}
+	buf = ps_write_buffer_lookup_or_alloc(pls, stateid_other, upstream_fh,
+					      upstream_fh_len);
+	pthread_mutex_unlock(&pls->pls_buffer_admission_mutex);
 	return buf;
 }
 

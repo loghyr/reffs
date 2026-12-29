@@ -140,6 +140,14 @@ struct ps_write_buffer *ps_write_buffer_lookup_or_alloc(
 	const uint8_t stateid_other[12], /* PS_STATEID_OTHER_SIZE */
 	const uint8_t *upstream_fh, uint32_t upstream_fh_len);
 
+/* PS pipeline variant: atomically refuse a different stateid for an FH
+ * that already has a buffered writer. A NULL return releases the caller's
+ * enter_quiesce reservation, matching lookup_or_alloc. */
+struct ps_write_buffer *ps_write_buffer_pipeline_lookup_or_alloc(
+	struct ps_listener_state *pls,
+	const uint8_t stateid_other[12], /* PS_STATEID_OTHER_SIZE */
+	const uint8_t *upstream_fh, uint32_t upstream_fh_len);
+
 /*
  * Find an existing buffer for (stateid_other, upstream_fh) WITHOUT
  * allocating.  Returns NULL if no such buffer exists.  Used by the

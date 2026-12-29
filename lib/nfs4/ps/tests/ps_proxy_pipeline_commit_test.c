@@ -26,6 +26,7 @@
 
 #include <check.h>
 #include <errno.h>
+#include <pthread.h>
 #include <rpc/rpc.h>
 #include <rpc/auth_unix.h>
 #include <stdatomic.h>
@@ -189,6 +190,7 @@ START_TEST(test_commit_keeps_buffer_on_failure)
 {
 	uint8_t fh[] = { TEST_FH_BYTE };
 	uint8_t sid[PS_STATEID_OTHER_SIZE] = { 0xB2 };
+	uint8_t other_sid[PS_STATEID_OTHER_SIZE] = { 0xD2 };
 	uint8_t *data = calloc(1, TG_STRIPE);
 	struct ps_proxy_write_reply w;
 	struct ps_proxy_commit_reply c;
@@ -201,6 +203,13 @@ START_TEST(test_commit_keeps_buffer_on_failure)
 						 0, sid, 0, 0, data, TG_STRIPE,
 						 NULL, &w),
 			 0);
+	ck_assert_uint_eq(listener_table_count(), 1);
+	/* The existing stateid can append, but another stateid for this FH
+	 * cannot create a second buffer or make COMMIT's FH lookup ambiguous. */
+	ck_assert_int_eq(ps_proxy_pipeline_write(test_session(), fh,
+		sizeof(fh), 1, sid, 0, 0, data, TG_STRIPE, NULL, &w), 0);
+	ck_assert_int_eq(ps_proxy_pipeline_write(test_session(), fh,
+		sizeof(fh), 1, other_sid, 0, 0, data, TG_STRIPE, NULL, &w), -EAGAIN);
 	ck_assert_uint_eq(listener_table_count(), 1);
 
 	memset(&c, 0, sizeof(c));
@@ -235,6 +244,8 @@ START_TEST(test_commit_keeps_buffer_on_failure)
 		sizeof(fh), 0, 0, NULL, &c), -EIO);
 	ck_assert_int_eq(ps_proxy_pipeline_write(test_session(), fh,
 		sizeof(fh), 1, sid, 0, 0, data, TG_STRIPE, NULL, &w), -EIO);
+	ck_assert_int_eq(ps_proxy_pipeline_write(test_session(), fh,
+		sizeof(fh), 1, other_sid, 0, 0, data, TG_STRIPE, NULL, &w), -EAGAIN);
 	ck_assert_int_eq(ps_proxy_pipeline_close(test_session(), fh,
 		sizeof(fh), 1, sid, NULL), -EIO);
 	ck_assert_int_eq(g_send_call_count, 1);
@@ -598,6 +609,57 @@ START_TEST(test_close_keeps_buffer_on_flush_failure)
 }
 END_TEST
 
+struct concurrent_writer {
+	pthread_barrier_t *start;
+	const uint8_t *data;
+	uint8_t sid[PS_STATEID_OTHER_SIZE];
+	int result;
+};
+
+static void *concurrent_write(void *arg)
+{
+	struct concurrent_writer *writer = arg;
+	const uint8_t fh[] = { TEST_FH_BYTE };
+	struct ps_proxy_write_reply reply;
+
+	rcu_register_thread();
+	pthread_barrier_wait(writer->start);
+	writer->result = ps_proxy_pipeline_write(test_session(), fh,
+		sizeof(fh), 1, writer->sid, 0, 0, writer->data,
+		TG_STRIPE, NULL, &reply);
+	rcu_unregister_thread();
+	return NULL;
+}
+
+START_TEST(test_same_fh_concurrent_stateids_admit_one)
+{
+	uint8_t *data = calloc(1, TG_STRIPE);
+	pthread_barrier_t start;
+	pthread_t threads[2];
+	struct concurrent_writer writers[2] = {
+		{ .data = data, .sid = { 0xD1 } },
+		{ .data = data, .sid = { 0xD2 } },
+	};
+
+	ck_assert_ptr_nonnull(data);
+	ck_assert_int_eq(pthread_barrier_init(&start, NULL, 3), 0);
+	writers[0].start = &start;
+	writers[1].start = &start;
+	for (size_t i = 0; i < 2; i++)
+		ck_assert_int_eq(pthread_create(&threads[i], NULL,
+						concurrent_write, &writers[i]), 0);
+	pthread_barrier_wait(&start);
+	for (size_t i = 0; i < 2; i++)
+		ck_assert_int_eq(pthread_join(threads[i], NULL), 0);
+	ck_assert((writers[0].result == 0 && writers[1].result == -EAGAIN) ||
+		  (writers[1].result == 0 && writers[0].result == -EAGAIN));
+	ck_assert_uint_eq(listener_table_count(), 1);
+	ck_assert_int_eq(g_send_call_count, 0);
+	ck_assert_int_eq(pthread_barrier_destroy(&start), 0);
+	free(data);
+}
+END_TEST
+
 /* ------------------------------------------------------------------ */
 /* Suite                                                               */
 /* ------------------------------------------------------------------ */
@@ -620,6 +682,7 @@ static Suite *ps_proxy_pipeline_commit_suite(void)
 	tcase_add_test(tc, test_commit_range_excludes_dirty_skips_flush);
 	tcase_add_test(tc, test_commit_range_zero_count_flushes_all);
 	tcase_add_test(tc, test_close_keeps_buffer_on_flush_failure);
+	tcase_add_test(tc, test_same_fh_concurrent_stateids_admit_one);
 
 	suite_add_tcase(s, tc);
 	return s;
