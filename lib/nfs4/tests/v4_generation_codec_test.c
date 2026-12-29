@@ -12,6 +12,8 @@
 #include <openssl/sha.h>
 
 #include "nfs4/v4_generation_codec.h"
+#include "nfs4/v4_generation_join.h"
+#include "reffs/v4_manifest_codec.h"
 
 /* Independently encoded by the Python V4 model: CRC32C, payload aabbcc. */
 static const char literal_hex[] =
@@ -21,6 +23,18 @@ static const char literal_hex[] =
 	"ddeeff000102030405060708000000090000000a0000000b0000000300000002"
 	"00000004fe1be980aabbcca49620171f7faacf277aa8a8ada8a63497551af63b"
 	"de39cbfa22e7d367a8f164";
+
+/* Independently packed manifest fixture; the selected object digest is
+ * inserted and the manifest resealed before decoding. */
+static const char manifest_hex[] =
+	"464656324d4e46340000000400000001000000600102030405060708090a0b0c0d0e0f"
+	"101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f30"
+	"000000000000001100000000000000020000000000001000000000010000000000000000"
+	"00000000000000070102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20"
+	"00000000000000000000000000000000000000000000000000000000000000000000000000"
+	"00000000000000000000000000000000000000000000000000000000000000000000000000"
+	"000000000000"
+	"7319017a75a715e14656222051eb9d516f1851e99935726575b60bc3dd1e9e53";
 
 static uint8_t hex_nibble(char c)
 {
@@ -35,6 +49,25 @@ static void literal(uint8_t out[171])
 	for (size_t i = 0; i < 171; i++)
 		out[i] = (hex_nibble(literal_hex[2 * i]) << 4) |
 			hex_nibble(literal_hex[2 * i + 1]);
+}
+
+static void reseal(uint8_t *bytes, size_t length);
+
+static struct reffs_v4_manifest *matching_manifest(const uint8_t *object,
+						   size_t object_length)
+{
+	uint8_t bytes[256];
+	struct reffs_v4_manifest *manifest = NULL;
+
+	ck_assert_uint_eq(strlen(manifest_hex), 512);
+	for (size_t i = 0; i < sizeof(bytes); i++)
+		bytes[i] = (hex_nibble(manifest_hex[2 * i]) << 4) |
+			hex_nibble(manifest_hex[2 * i + 1]);
+	ck_assert_ptr_nonnull(SHA256(object, object_length, bytes + 112));
+	reseal(bytes, sizeof(bytes));
+	ck_assert_int_eq(reffs_v4_manifest_decode(bytes, sizeof(bytes),
+						 &manifest), 0);
+	return manifest;
 }
 
 static void reseal(uint8_t *bytes, size_t length)
@@ -138,6 +171,109 @@ START_TEST(test_none_retains_sealed_payload)
 }
 END_TEST
 
+static void join_refuse_unchanged(struct reffs_v4_manifest *manifest,
+				 uint64_t index,
+				 enum reffs_v4_generation_role role,
+				 const uint8_t *object, size_t length)
+{
+	struct reffs_v4_generation out = { .inode_no = 99,
+					   .payload = (const uint8_t *)0x1 };
+
+	ck_assert_int_ne(reffs_v4_generation_join(manifest, index, role,
+						  object, length, &out), 0);
+	ck_assert_uint_eq(out.inode_no, 99);
+	ck_assert_ptr_eq(out.payload, (const uint8_t *)0x1);
+}
+
+START_TEST(test_manifest_object_join)
+{
+	uint8_t object[171];
+	struct reffs_v4_manifest *manifest;
+	struct reffs_v4_generation out = { 0 };
+
+	literal(object);
+	manifest = matching_manifest(object, sizeof(object));
+	ck_assert_int_eq(reffs_v4_generation_join(manifest, 0,
+			REFFS_V4_COMMITTED, object, sizeof(object), &out), 0);
+	ck_assert_uint_eq(out.generation_id, 7);
+	ck_assert_ptr_eq(out.payload, object + 136);
+	reffs_v4_manifest_free(manifest);
+}
+END_TEST
+
+START_TEST(test_join_rejects_wrong_reference_and_missing_role)
+{
+	uint8_t object[171];
+	struct reffs_v4_manifest *manifest;
+
+	literal(object);
+	manifest = matching_manifest(object, sizeof(object));
+	join_refuse_unchanged(manifest, 1, REFFS_V4_COMMITTED,
+			      object, sizeof(object));
+	join_refuse_unchanged(manifest, 0, REFFS_V4_PRIVATE,
+			      object, sizeof(object));
+	manifest->entries[0].committed.generation_id++;
+	join_refuse_unchanged(manifest, 0, REFFS_V4_COMMITTED,
+			      object, sizeof(object));
+	manifest->entries[0].committed.generation_id--;
+	manifest->entries[0].index = 1;
+	join_refuse_unchanged(manifest, 1, REFFS_V4_COMMITTED,
+			      object, sizeof(object));
+	manifest->entries[0].index = 0;
+	manifest->entries[0].committed.digest[0] ^= 1;
+	join_refuse_unchanged(manifest, 0, REFFS_V4_COMMITTED,
+			      object, sizeof(object));
+	reffs_v4_manifest_free(manifest);
+}
+END_TEST
+
+START_TEST(test_join_rejects_all_parent_identity_mismatches)
+{
+	uint8_t object[171];
+	struct reffs_v4_manifest *manifest;
+
+	literal(object);
+	manifest = matching_manifest(object, sizeof(object));
+	manifest->store_id[0] ^= 1;
+	join_refuse_unchanged(manifest, 0, REFFS_V4_COMMITTED, object, 171);
+	manifest->store_id[0] ^= 1;
+	manifest->super_id[0] ^= 1;
+	join_refuse_unchanged(manifest, 0, REFFS_V4_COMMITTED, object, 171);
+	manifest->super_id[0] ^= 1;
+	manifest->file_id[0] ^= 1;
+	join_refuse_unchanged(manifest, 0, REFFS_V4_COMMITTED, object, 171);
+	manifest->file_id[0] ^= 1;
+	manifest->inode_no++;
+	join_refuse_unchanged(manifest, 0, REFFS_V4_COMMITTED, object, 171);
+	reffs_v4_manifest_free(manifest);
+}
+END_TEST
+
+START_TEST(test_join_requires_valid_full_object)
+{
+	uint8_t object[171];
+	struct reffs_v4_manifest *manifest;
+
+	literal(object);
+	manifest = matching_manifest(object, sizeof(object));
+	object[136] ^= 1;
+	join_refuse_unchanged(manifest, 0, REFFS_V4_COMMITTED, object, 171);
+	reseal(object, 171); /* valid seal, but wrong stored checksum/digest */
+	join_refuse_unchanged(manifest, 0, REFFS_V4_COMMITTED, object, 171);
+	reffs_v4_manifest_free(manifest);
+	literal(object);
+	object[127] = 0; /* NONE has no stored checksum */
+	object[131] = 0;
+	memmove(object + 132, object + 136, 3);
+	reseal(object, 167);
+	manifest = matching_manifest(object, 167);
+	object[132] ^= 1;
+	reseal(object, 167);
+	join_refuse_unchanged(manifest, 0, REFFS_V4_COMMITTED, object, 167);
+	reffs_v4_manifest_free(manifest);
+}
+END_TEST
+
 int main(void)
 {
 	Suite *suite = suite_create("v4_generation_codec");
@@ -149,6 +285,10 @@ int main(void)
 	tcase_add_test(tc, test_length_identity_and_seal_refusals);
 	tcase_add_test(tc, test_canonical_checksum_and_algorithm_refusals);
 	tcase_add_test(tc, test_none_retains_sealed_payload);
+	tcase_add_test(tc, test_manifest_object_join);
+	tcase_add_test(tc, test_join_rejects_wrong_reference_and_missing_role);
+	tcase_add_test(tc, test_join_rejects_all_parent_identity_mismatches);
+	tcase_add_test(tc, test_join_requires_valid_full_object);
 	suite_add_tcase(suite, tc);
 	runner = srunner_create(suite);
 	srunner_run_all(runner, CK_NORMAL);
