@@ -178,6 +178,36 @@ static nfsstat3 run_write(void)
 	return res.status;
 }
 
+static nfsstat3 run_setattr(bool set_size, uint64_t size,
+			   bool set_mode, uint32_t mode)
+{
+	struct network_file_handle nfh = {
+		.nfh_sb = test_sb->sb_id,
+		.nfh_ino = test_inode->i_ino,
+	};
+	SETATTR3args args = { 0 };
+	SETATTR3res res = { 0 };
+	struct protocol_handler ph = {
+		.ph_args = &args,
+		.ph_res = &res,
+	};
+	struct rpc_trans rt = {
+		.rt_context = &ph,
+	};
+
+	args.object.data.data_len = sizeof(nfh);
+	args.object.data.data_val = (char *)&nfh;
+	args.new_attributes.size.set_it = set_size;
+	args.new_attributes.size.set_size3_u.size = size;
+	args.new_attributes.mode.set_it = set_mode;
+	args.new_attributes.mode.set_mode3_u.mode = mode;
+	rt.rt_info.ri_cred.rc_flavor = AUTH_SYS;
+	rt.rt_info.ri_cred.rc_unix.aup_uid = 0;
+	rt.rt_info.ri_cred.rc_unix.aup_gid = 0;
+	nfs3_operations_handler[NFSPROC3_SETATTR].roh_action(&rt);
+	return res.status;
+}
+
 static void assert_refused(nfsstat3 status)
 {
 	int64_t old_size = test_inode->i_size;
@@ -267,6 +297,39 @@ START_TEST(test_ffv2_single_file_refuses_mds_io)
 }
 END_TEST
 
+START_TEST(test_layout_refuses_v3_size_but_allows_metadata)
+{
+	mode_t old_mode = test_inode->i_mode;
+
+	test_inode->i_layout_segments = make_layout(1);
+	test_inode->i_layout_segments->lss_segs[0].ls_layout_type =
+		LAYOUT4_FLEX_FILES_V2;
+	ck_assert_int_eq(run_setattr(true, 8, true, 0600), NFS3ERR_IO);
+	ck_assert_int_eq(test_inode->i_size, 0);
+	ck_assert_ptr_null(test_inode->i_db);
+	ck_assert_uint_eq(test_inode->i_mode, old_mode);
+
+	ck_assert_int_eq(run_setattr(false, 0, true, 0644), NFS3_OK);
+	ck_assert_uint_eq(test_inode->i_mode, S_IFREG | 0644);
+	ck_assert_ptr_null(test_inode->i_db);
+
+	layout_segments_free(test_inode->i_layout_segments);
+	test_inode->i_layout_segments = NULL;
+	ck_assert_int_eq(run_setattr(true, 8, false, 0), NFS3_OK);
+	ck_assert_int_eq(test_inode->i_size, 8);
+	ck_assert_ptr_nonnull(test_inode->i_db);
+}
+END_TEST
+
+START_TEST(test_legacy_layout_refuses_v3_size)
+{
+	test_inode->i_layout_segments = make_layout(1);
+	ck_assert_int_eq(run_setattr(true, 8, false, 0), NFS3ERR_IO);
+	ck_assert_int_eq(test_inode->i_size, 0);
+	ck_assert_ptr_null(test_inode->i_db);
+}
+END_TEST
+
 int main(void)
 {
 	Suite *suite = suite_create("NFSv3 in-band layout safety");
@@ -279,6 +342,8 @@ int main(void)
 	tcase_add_test(tc, test_refuses_dstore_without_io_ops);
 	tcase_add_test(tc, test_single_file_uses_remote_dstore);
 	tcase_add_test(tc, test_ffv2_single_file_refuses_mds_io);
+	tcase_add_test(tc, test_layout_refuses_v3_size_but_allows_metadata);
+	tcase_add_test(tc, test_legacy_layout_refuses_v3_size);
 	suite_add_tcase(suite, tc);
 	return fs_test_run(suite);
 }

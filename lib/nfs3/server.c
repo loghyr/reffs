@@ -337,7 +337,12 @@ static int nfs3_op_setattr(struct rpc_trans *rt)
 	struct reffs_sattr rs;
 	nfs3_sattr3_to_reffs_sattr(sa, &rs);
 
-	ret = vfs_setattr(inode, &rs, &ap);
+	/* NFSv3 has no DS truncate fan-out for a layout-backed file. */
+	if (rs.size_set && inode->i_layout_segments &&
+	    inode->i_layout_segments->lss_count > 0)
+		ret = -EIO;
+	else
+		ret = vfs_setattr(inode, &rs, &ap);
 
 update_wcc_nolock:
 	if (ret)
