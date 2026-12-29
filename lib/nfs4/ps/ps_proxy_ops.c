@@ -2277,6 +2277,8 @@ int ps_proxy_pipeline_read(struct mds_session *ms, const uint8_t *upstream_fh,
 
 	if (count == 0)
 		return 0;
+	if (offset > SIZE_MAX - count)
+		return -EOVERFLOW;
 
 	/*
 	 * The pipeline reads from stripe 0 up to buf_len bytes (no
