@@ -1,5 +1,11 @@
 # Canonical CHUNK store format: design decision register
 
+Current-source update (2026-12-29): the checked regular-file inode-sync
+interface and V1 exact-length reader boundaries now exist. See the
+[dated audit](ffv2-reffs-v4-inode-publication-current-audit-20261229.md)
+for their scope and the remaining V4 gates. The table below records its
+2026-12-25 source checkpoint.
+
 Read-only checkpoint for blocked `ds-8a65b`, 2026-12-25. Inputs: split Chunks `e597788be5336d9e013981427cf61ff0fec32e61`, Reffs source `e25f098f7d8992c1de273b67dcf752b131ec84b7`, Linux NFSD StGit `af551f77546e743d3da0e46ce530cb9913723911`. This register organizes provisional format work; it assigns no disk format or writer. No new format codec, build, store, service or runtime test has run.
 
 ## Candidate direction
