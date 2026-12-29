@@ -483,6 +483,9 @@ static void check_v2_wire_shape(uint32_t encoding, uint32_t nfiles,
 	if (encoding == FFV2_ENCODING_PASSTHROUGH && nfiles == 1 &&
 	    k == 1 && m == 0 && stripe_unit == 65536)
 		export_name = "passthrough-one.ffv2";
+	else if (encoding == FFV2_ENCODING_PASSTHROUGH && nfiles == 3 &&
+		 k == 3 && m == 0 && stripe_unit == 65536)
+		export_name = "passthrough-three.ffv2";
 	else if (encoding == FFV2_ENCODING_RS_VANDERMONDE && nfiles == 3 &&
 		 k == 2 && m == 1 && stripe_unit == 65536)
 		export_name = "rs-two-plus-one.ffv2";
