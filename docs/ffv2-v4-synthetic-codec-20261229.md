@@ -59,3 +59,10 @@ sync ordering, stable reply semantics, old-process exclusion, file-birth
 identity persistence, raw `i_db` route gating, V3 import, mixed-peer
 coverage agreement, or physical DS custody. Those remain prerequisites
 before any new-format writer is connected.
+
+A later fixture check uses literal XDR header words and separately calculated
+CRC32C/Fletcher4 algorithms to pin stored and projected-response answers for
+all five Python-supported digests (CRC32, CRC32C, Fletcher4, SHA256 and
+SHA512). It also refuses a non-word-aligned Fletcher4 canonical input. This
+extends checksum-shape evidence; it does not select a live algorithm or
+change the deliberate NONE/BLAKE3 limitations above.
