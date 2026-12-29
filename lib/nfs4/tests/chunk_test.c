@@ -6652,6 +6652,145 @@ START_TEST(test_chunk_escrow_survives_writer_expiry_cleanup)
 }
 END_TEST
 
+static void check_writer_expiry_checked(mode_t directory_mode,
+					bool should_fail, bool renamed)
+{
+	struct server_state *ss = server_state_find();
+	struct cm_ctx *cm = cm_alloc(1);
+	struct chunk_store *cs, *cold = NULL;
+	struct chunk_expiry_outcome outcome;
+	const uint64_t writer = 0xfeed;
+	struct chunk_block pending = {
+		.cb_state = CHUNK_STATE_PENDING,
+		.cb_chunk_size = 4096,
+		.cb_writer_clientid = writer,
+	};
+	struct chunk_block finalized = {
+		.cb_state = CHUNK_STATE_FINALIZED,
+		.cb_chunk_size = 4096,
+		.cb_writer_clientid = writer,
+	};
+	struct chunk_block adopted = {
+		.cb_state = CHUNK_STATE_FINALIZED,
+		.cb_flags = CHUNK_BLOCK_LOCKED,
+		.cb_lock_client_id = 0xBEEF,
+		.cb_lock_offset = 22,
+		.cb_lock_count = 1,
+		.cb_lock_escrow_id = { 0x51 },
+		.cb_chunk_size = 4096,
+		.cb_writer_clientid = writer,
+	};
+	struct chunk_block other = {
+		.cb_state = CHUNK_STATE_PENDING,
+		.cb_chunk_size = 4096,
+		.cb_writer_clientid = writer + 1,
+	};
+	char chunks_dir[512];
+	int ret, len;
+	bool changed = !should_fail || renamed;
+
+	ck_assert_ptr_nonnull(ss);
+	cm_set_inode(cm, g_inode);
+	mark_chunked(g_inode, INODE_CHUNKED_YES);
+	cs = chunk_store_get(g_inode, ss->ss_state_dir);
+	ck_assert_ptr_nonnull(cs);
+	cs->cs_chunk_size = 4096;
+	ck_assert_int_eq(chunk_store_write(cs, 20, &pending), 0);
+	ck_assert_int_eq(chunk_store_write(cs, 21, &finalized), 0);
+	ck_assert_int_eq(chunk_store_write(cs, 22, &adopted), 0);
+	ck_assert_int_eq(chunk_store_write(cs, 23, &other), 0);
+	ck_assert_int_eq(chunk_store_persist(cs, ss->ss_state_dir,
+						g_inode->i_ino), 0);
+	len = snprintf(chunks_dir, sizeof(chunks_dir), "%s/chunks",
+		       ss->ss_state_dir);
+	ck_assert_int_ge(len, 0);
+	ck_assert_uint_lt((size_t)len, sizeof(chunks_dir));
+	if (should_fail)
+		ck_assert_int_eq(chmod(chunks_dir, directory_mode), 0);
+	ret = chunk_store_rollback_for_client_checked(
+		cs, writer, ss->ss_state_dir, g_inode->i_ino, &outcome);
+	if (should_fail)
+		ck_assert_int_eq(chmod(chunks_dir, 0700), 0);
+	if (should_fail)
+		ck_assert_int_lt(ret, 0);
+	else
+		ck_assert_int_eq(ret, 0);
+	ck_assert_uint_eq(outcome.changed, 3);
+	ck_assert_int_eq(outcome.renamed, renamed);
+	ck_assert_int_eq(outcome.restored, should_fail && !renamed);
+	ck_assert_int_eq(cs->cs_dirty, should_fail && renamed);
+	ck_assert_int_eq(chunk_store_lookup_any(cs, 20)->cb_state,
+			 changed ? CHUNK_STATE_EMPTY : CHUNK_STATE_PENDING);
+	ck_assert_int_eq(chunk_store_lookup_any(cs, 21)->cb_state,
+			 changed ? CHUNK_STATE_EMPTY : CHUNK_STATE_FINALIZED);
+	ck_assert_int_eq(!!(chunk_store_lookup_any(cs, 22)->cb_flags &
+			     CHUNK_BLOCK_ESCROW), changed);
+	ck_assert_uint_eq(chunk_store_lookup_any(cs, 22)->cb_lock_client_id,
+			  changed ? CHUNK_GUARD_CLIENT_ID_MDS : 0xBEEF);
+	ck_assert_int_eq(chunk_store_has_escrow(cs, 22, 1,
+						adopted.cb_lock_escrow_id), changed);
+	ck_assert_int_eq(chunk_store_lookup_any(cs, 23)->cb_state,
+			 CHUNK_STATE_PENDING);
+	ck_assert_int_eq(chunk_store_load_checked(ss->ss_state_dir,
+						g_inode->i_ino, &cold), 0);
+	ck_assert_ptr_nonnull(cold);
+	ck_assert_int_eq(chunk_store_lookup_any(cold, 20)->cb_state,
+			 changed ? CHUNK_STATE_EMPTY : CHUNK_STATE_PENDING);
+	ck_assert_int_eq(chunk_store_lookup_any(cold, 21)->cb_state,
+			 changed ? CHUNK_STATE_EMPTY : CHUNK_STATE_FINALIZED);
+	ck_assert_int_eq(!!(chunk_store_lookup_any(cold, 22)->cb_flags &
+			     CHUNK_BLOCK_ESCROW), changed);
+	ck_assert_uint_eq(chunk_store_lookup_any(cold, 22)->cb_lock_client_id,
+			  changed ? CHUNK_GUARD_CLIENT_ID_MDS : 0xBEEF);
+	ck_assert_int_eq(chunk_store_has_escrow(cold, 22, 1,
+						adopted.cb_lock_escrow_id), changed);
+	ck_assert_int_eq(chunk_store_lookup_any(cold, 23)->cb_state,
+			 CHUNK_STATE_PENDING);
+	chunk_store_destroy(cold);
+	cm_free(cm);
+	server_state_put(ss);
+}
+
+START_TEST(test_writer_expiry_checked_zero_change)
+{
+	struct server_state *ss = server_state_find();
+	struct cm_ctx *cm = cm_alloc(1);
+	struct chunk_store *cs;
+	struct chunk_expiry_outcome outcome = { .changed = 99 };
+
+	ck_assert_ptr_nonnull(ss);
+	cm_set_inode(cm, g_inode);
+	mark_chunked(g_inode, INODE_CHUNKED_YES);
+	cs = chunk_store_get(g_inode, ss->ss_state_dir);
+	ck_assert_ptr_nonnull(cs);
+	ck_assert_int_eq(chunk_store_rollback_for_client_checked(
+		cs, 0xfeed, ss->ss_state_dir, g_inode->i_ino, &outcome), 0);
+	ck_assert_uint_eq(outcome.changed, 0);
+	ck_assert(!outcome.renamed);
+	ck_assert(!outcome.restored);
+	cm_free(cm);
+	server_state_put(ss);
+}
+END_TEST
+
+START_TEST(test_writer_expiry_checked_success)
+{
+	check_writer_expiry_checked(0, false, true);
+}
+END_TEST
+
+START_TEST(test_writer_expiry_checked_pre_rename_failure)
+{
+	check_writer_expiry_checked(0500, true, false);
+}
+END_TEST
+
+START_TEST(test_writer_expiry_checked_post_rename_failure)
+{
+	check_writer_expiry_checked(0300, true, true);
+}
+END_TEST
+
 START_TEST(test_chunk_escrow_requires_mds_session)
 {
 	static const escrow_id4 escrow = { 1 };
@@ -7214,6 +7353,10 @@ static Suite *chunk_suite(void)
 	tcase_add_test(tc_h, test_chunk_escrow_release_rejects_stale_id);
 	tcase_add_test(tc_h, test_chunk_lock_adopts_escrow);
 	tcase_add_test(tc_h, test_chunk_escrow_survives_writer_expiry_cleanup);
+	tcase_add_test(tc_h, test_writer_expiry_checked_zero_change);
+	tcase_add_test(tc_h, test_writer_expiry_checked_success);
+	tcase_add_test(tc_h, test_writer_expiry_checked_pre_rename_failure);
+	tcase_add_test(tc_h, test_writer_expiry_checked_post_rename_failure);
 	tcase_add_test(tc_h, test_chunk_escrow_requires_mds_session);
 	tcase_add_test(tc_h, test_chunk_escrow_enumerate_probe);
 	tcase_add_test(tc_h, test_chunk_escrow_enumerate_reply_room);
