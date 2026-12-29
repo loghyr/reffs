@@ -18,6 +18,7 @@
 #include "reffs/super_block.h"
 #include "reffs/vfs.h"
 #include "nfs4/compound.h"
+#include "nfs4/errors.h"
 #include "nfs4/ops.h"
 
 #include "nfs4_test_harness.h"
@@ -102,6 +103,56 @@ START_TEST(test_remove_rejects_rebound_name)
 }
 END_TEST
 
+START_TEST(test_remove_delays_assigned_target)
+{
+	struct inode *target = create_file("remove-assigned");
+	struct inode *found;
+	nfs_argop4 arg = { .argop = OP_REMOVE };
+	nfs_resop4 result = { .resop = OP_REMOVE };
+	COMPOUND4args args = {
+		.argarray = { .argarray_len = 1, .argarray_val = &arg },
+	};
+	COMPOUND4res response = {
+		.resarray = { .resarray_len = 1, .resarray_val = &result },
+	};
+	struct compound compound = {
+		.c_curr_op = 0,
+		.c_inode = test_root,
+		.c_curr_sb = test_sb,
+		.c_args = &args,
+		.c_res = &response,
+		.c_ap = test_ap,
+	};
+	uint64_t changeid = atomic_load_explicit(&test_root->i_changeid,
+						 memory_order_acquire);
+
+	compound.c_curr_nfh.nfh_sb = test_sb->sb_id;
+	compound.c_curr_nfh.nfh_ino = test_root->i_ino;
+	arg.nfs_argop4_u.opremove.target.utf8string_val = "remove-assigned";
+	arg.nfs_argop4_u.opremove.target.utf8string_len =
+		strlen("remove-assigned");
+	target->i_layout_barrier.active = true;
+
+	ck_assert_uint_eq(nfs4_op_remove(&compound), 0);
+	ck_assert_int_eq(result.nfs_resop4_u.opremove.status, NFS4ERR_DELAY);
+	ck_assert(nfs4_error_valid_for_op(OP_REMOVE,
+					result.nfs_resop4_u.opremove.status));
+	ck_assert_uint_eq(atomic_load_explicit(&target->i_nlink,
+					       memory_order_acquire), 1);
+	ck_assert_uint_eq(atomic_load_explicit(&test_root->i_changeid,
+					       memory_order_acquire), changeid);
+	found = lookup_file("remove-assigned");
+	ck_assert_ptr_eq(found, target);
+	inode_active_put(found);
+
+	target->i_layout_barrier.active = false;
+	ck_assert_uint_eq(nfs4_op_remove(&compound), 0);
+	ck_assert_int_eq(result.nfs_resop4_u.opremove.status, NFS4_OK);
+	ck_assert_ptr_null(inode_name_get_inode(test_root, "remove-assigned"));
+	inode_active_put(target);
+}
+END_TEST
+
 START_TEST(test_rename_rejects_assigned_destination)
 {
 	struct inode *source = create_file("rename-source");
@@ -143,7 +194,9 @@ START_TEST(test_rename_rejects_assigned_destination)
 	destination->i_layout_barrier.active = true;
 
 	ck_assert_uint_eq(nfs4_op_rename(&compound), 0);
-	ck_assert_int_eq(result.nfs_resop4_u.oprename.status, NFS4ERR_NOTSUPP);
+	ck_assert_int_eq(result.nfs_resop4_u.oprename.status, NFS4ERR_DELAY);
+	ck_assert(nfs4_error_valid_for_op(OP_RENAME,
+					result.nfs_resop4_u.oprename.status));
 	ck_assert_uint_eq(atomic_load_explicit(&source->i_nlink,
 					       memory_order_acquire),
 			  source_nlink);
@@ -161,9 +214,12 @@ START_TEST(test_rename_rejects_assigned_destination)
 	inode_active_put(found);
 
 	destination->i_layout_barrier.active = false;
-	ck_assert_int_eq(vfs_remove(test_root, "rename-source", &test_ap, NULL,
-				    NULL),
-			 0);
+	ck_assert_uint_eq(nfs4_op_rename(&compound), 0);
+	ck_assert_int_eq(result.nfs_resop4_u.oprename.status, NFS4_OK);
+	ck_assert_ptr_null(inode_name_get_inode(test_root, "rename-source"));
+	found = lookup_file("rename-destination");
+	ck_assert_ptr_eq(found, source);
+	inode_active_put(found);
 	ck_assert_int_eq(vfs_remove(test_root, "rename-destination", &test_ap,
 				    NULL, NULL),
 			 0);
@@ -179,6 +235,7 @@ static Suite *namespace_layout_guard_suite(void)
 
 	tcase_add_checked_fixture(test, setup, teardown);
 	tcase_add_test(test, test_remove_rejects_rebound_name);
+	tcase_add_test(test, test_remove_delays_assigned_target);
 	tcase_add_test(test, test_rename_rejects_assigned_destination);
 	suite_add_tcase(suite, test);
 	return suite;
