@@ -652,7 +652,13 @@ START_TEST(test_repair_expired_trust_entry)
 
 	cm_set_inode(cm, g_inode);
 	register_trust(&stid, g_inode->i_ino, 0xDEAD0001, LAYOUTIOMODE4_RW,
-		       past_expire_ns());
+		       future_expire_ns());
+	struct trust_entry *entry = trust_stateid_find(&stid);
+
+	ck_assert_ptr_nonnull(entry);
+	atomic_store_explicit(&entry->te_expire_ns, past_expire_ns(),
+			      memory_order_release);
+	trust_entry_put(entry);
 	set_repair_args(cm, &stid, buf, CHUNK_SZ, CHUNK_SZ, 0, NULL, 0);
 
 	nfs4_op_chunk_write_repair(cm->compound);
