@@ -5295,6 +5295,84 @@ START_TEST(test_chunk_error_quarantines_committed_chunk)
 }
 END_TEST
 
+static void check_chunk_error_persist_failure(mode_t directory_mode,
+					      bool renamed)
+{
+	static char payload[CHUNK_SZ];
+	chunk_owner4 owner = { .co_client_id = 0xBEEF, .co_id = 99 };
+	struct cm_ctx *cm = cm_alloc(1);
+	struct chunk_store *reloaded = NULL;
+	const char *state_dir;
+	char chunks_dir[512];
+	uint32_t prior_flags;
+	nfsstat4 status;
+	int len;
+
+	cm_set_inode(cm, g_inode);
+	ck_assert_int_eq(run_chunk_write(cm, payload), NFS4_OK);
+	ck_assert_int_eq(run_chunk_finalize(cm, &owner), NFS4_OK);
+	cm_reset_slot(cm, 0);
+	set_single_lifecycle_args(cm, OP_CHUNK_COMMIT, 0, &owner);
+	CHUNK_COMMIT4args *commit = &cm->compound->c_args->argarray
+		.argarray_val[0].nfs_argop4_u.opchunk_commit;
+	commit->cca_stateid = cm->chunk_stateid;
+	nfs4_op_chunk_commit(cm->compound);
+	ck_assert_int_eq(cm->compound->c_res->resarray.resarray_val[0]
+			.nfs_resop4_u.opchunk_commit.ccr_status, NFS4_OK);
+	free_commit_res(cm);
+
+	/* Retain a pre-existing flag so the refusal checks exact restoration. */
+	struct chunk_block *block = chunk_store_lookup(g_inode->i_chunk_store, 0);
+
+	block->cb_flags |= CHUNK_BLOCK_REPAIR_PROVENANCE;
+	g_inode->i_chunk_store->cs_dirty = true;
+	state_dir = cm->compound->c_server_state->ss_state_dir;
+	ck_assert_int_eq(chunk_store_persist(g_inode->i_chunk_store,
+					   state_dir, g_inode->i_ino), 0);
+	prior_flags = chunk_store_lookup(g_inode->i_chunk_store, 0)->cb_flags;
+	len = snprintf(chunks_dir, sizeof(chunks_dir), "%s/chunks", state_dir);
+	ck_assert_int_ge(len, 0);
+	ck_assert_uint_lt((size_t)len, sizeof(chunks_dir));
+	ck_assert_int_eq(chmod(chunks_dir, directory_mode), 0);
+	cm_reset_slot(cm, 0);
+	cm_set_op(cm, 0, OP_CHUNK_ERROR);
+	CHUNK_ERROR4args *error = &cm->compound->c_args->argarray
+		.argarray_val[0].nfs_argop4_u.opchunk_error;
+	error->cea_stateid = cm->chunk_stateid;
+	error->cea_offset = 0;
+	error->cea_count = 1;
+	error->cea_error = NFS4ERR_PAYLOAD_NOT_ATOMIC;
+	error->cea_owner = owner;
+	nfs4_op_chunk_error(cm->compound);
+	status = cm->compound->c_res->resarray.resarray_val[0]
+		.nfs_resop4_u.opchunk_error.cer_status;
+	ck_assert_int_eq(chmod(chunks_dir, 0700), 0);
+	ck_assert_int_eq(status, NFS4ERR_SERVERFAULT);
+	uint32_t expected = prior_flags |
+		(renamed ? CHUNK_BLOCK_ERROR : 0);
+
+	ck_assert_uint_eq(chunk_store_lookup(g_inode->i_chunk_store, 0)
+				->cb_flags, expected);
+	ck_assert_int_eq(chunk_store_load_checked(state_dir, g_inode->i_ino,
+					      &reloaded), 0);
+	ck_assert_ptr_nonnull(reloaded);
+	ck_assert_uint_eq(chunk_store_lookup(reloaded, 0)->cb_flags, expected);
+	chunk_store_destroy(reloaded);
+	cm_free(cm);
+}
+
+START_TEST(test_chunk_error_pre_rename_failure_restores_flags)
+{
+	check_chunk_error_persist_failure(0500, false);
+}
+END_TEST
+
+START_TEST(test_chunk_error_post_rename_failure_keeps_flags)
+{
+	check_chunk_error_persist_failure(0300, true);
+}
+END_TEST
+
 /* ------------------------------------------------------------------ */
 /* Group G: chunk-collision counter observability                     */
 /*                                                                     */
@@ -6916,6 +6994,8 @@ static Suite *chunk_suite(void)
 	tcase_add_checked_fixture(tc_f, chunk_setup, chunk_teardown);
 	tcase_add_test(tc_f, test_chunk_full_cycle);
 	tcase_add_test(tc_f, test_chunk_error_quarantines_committed_chunk);
+	tcase_add_test(tc_f, test_chunk_error_pre_rename_failure_restores_flags);
+	tcase_add_test(tc_f, test_chunk_error_post_rename_failure_keeps_flags);
 	tcase_add_test(tc_f,
 		       test_chunk_read_loads_persisted_store_after_restart);
 	tcase_add_test(tc_f, test_chunk_commit_loads_finalized_store);
