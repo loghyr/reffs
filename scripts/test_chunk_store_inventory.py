@@ -66,6 +66,7 @@ class InventoryTest(unittest.TestCase):
                 "empty": {"none": 1}, "pending": {"crc32": 1},
                 "finalized": {"unknown": 1},
                 "committed": {"sha256": 1}})
+            self.assertEqual(row["checksum_algorithm"], 1)
             self.assertEqual(row["checksum_length_mismatches"], {
                 "empty": 0, "pending": 0, "finalized": 0,
                 "committed": 1})

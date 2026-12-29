@@ -104,8 +104,9 @@ def _inspect(name, chunks_fd):
                                     actual_len > chunk_size)):
                     raise ValueError(f"invalid V3 block {start + index}")
                 states[state] += 1
-                algorithm = fields[6]
-                slot = algorithm if algorithm < len(ALGORITHM_LENGTHS) else 7
+                block_algorithm = fields[6]
+                slot = (block_algorithm if block_algorithm < len(ALGORITHM_LENGTHS)
+                        else 7)
                 algorithms[state][slot] += 1
                 if (slot != 7 and
                         checksum_len != ALGORITHM_LENGTHS[slot]):
