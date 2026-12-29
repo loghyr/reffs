@@ -2413,6 +2413,15 @@ START_TEST(test_stripe_refuses_refresh_after_prior_shard_write)
 }
 END_TEST
 
+START_TEST(test_whole_file_retry_accounts_for_earlier_stripes)
+{
+	ck_assert(ec_write_stripe_retry_safe(0, 0));
+	ck_assert(!ec_write_stripe_retry_safe(0, 1));
+	ck_assert(!ec_write_stripe_retry_safe(1, 0));
+	ck_assert(!ec_write_stripe_retry_safe(1, 1));
+}
+END_TEST
+
 START_TEST(test_chunk_carriers_forward_selected_rpc_credentials)
 {
 	static const nfs_opnum4 ops[] = {
@@ -3554,6 +3563,7 @@ static Suite *ec_pipeline_dispatch_suite(void)
 	tcase_add_test(tc, test_chunk_lifecycle_requires_every_result_slot);
 	tcase_add_test(tc, test_chunk_rollback_accepted_subset_receipt);
 	tcase_add_test(tc, test_stripe_refuses_refresh_after_prior_shard_write);
+	tcase_add_test(tc, test_whole_file_retry_accounts_for_earlier_stripes);
 	tcase_add_test(tc, test_chunk_carriers_forward_selected_rpc_credentials);
 	tcase_add_test(tc, test_chunk_lifecycle_refuses_missing_data_stateid);
 	tcase_add_test(tc, test_projection_final_chunk_requires_exact_bytes);
