@@ -59,6 +59,8 @@ START_TEST(test_compose_ram_ram)
 	struct reffs_storage_ops *ops =
 		reffs_backend_compose(REFFS_MD_RAM, REFFS_DATA_RAM);
 	struct data_block db = { .db_ops = ops };
+	struct super_block sb = { .sb_ops = ops };
+	struct inode inode = { .i_sb = &sb, .i_mode = S_IFREG | 0644 };
 
 	ck_assert_ptr_nonnull(ops);
 	ck_assert(ops->sb_alloc != NULL);
@@ -72,6 +74,10 @@ START_TEST(test_compose_ram_ram)
 	ck_assert(ops->db_sync == NULL);
 	ck_assert_int_eq(data_block_sync(&db), -EOPNOTSUPP);
 	ck_assert_int_eq(data_block_sync(NULL), -EINVAL);
+	ck_assert(ops->inode_sync_checked == NULL);
+	ck_assert_int_eq(inode_sync_to_disk_checked(&inode, NULL),
+			 -EOPNOTSUPP);
+	ck_assert_int_eq(inode_sync_to_disk_checked(NULL, NULL), -EINVAL);
 
 	reffs_backend_free_ops(ops);
 }
@@ -88,6 +94,7 @@ START_TEST(test_compose_posix_posix)
 	ck_assert(ops->inode_alloc != NULL);
 	ck_assert(ops->inode_free != NULL);
 	ck_assert(ops->inode_sync != NULL);
+	ck_assert(ops->inode_sync_checked != NULL);
 	ck_assert(ops->dir_sync != NULL);
 	ck_assert(ops->db_alloc != NULL);
 	ck_assert(ops->db_read != NULL);
@@ -170,6 +177,36 @@ START_TEST(test_compose_posix_data_roundtrip)
 	struct inode *inode = inode_alloc(sb, 0);
 	ck_assert_ptr_nonnull(inode);
 	inode->i_mode = S_IFREG | 0644;
+	inode->i_size = 123;
+	bool renamed = false;
+	ck_assert_int_eq(inode_sync_to_disk_checked(inode, &renamed), 0);
+	ck_assert(renamed);
+	char meta_path[512], meta_dir[512], moved_meta_dir[512];
+	snprintf(meta_path, sizeof(meta_path), "%s/sb_201/ino_%lu.meta",
+		 state_dir, (unsigned long)inode->i_ino);
+	ck_assert_int_eq(access(meta_path, F_OK), 0);
+	struct {
+		struct reffs_disk_header hdr;
+		struct inode_disk id;
+	} saved;
+	FILE *meta = fopen(meta_path, "rb");
+	ck_assert_ptr_nonnull(meta);
+	ck_assert_int_eq(fread(&saved, 1, sizeof(saved), meta), sizeof(saved));
+	ck_assert_int_eq(fclose(meta), 0);
+	ck_assert_uint_eq(saved.hdr.rdh_magic, REFFS_DISK_MAGIC_META);
+	ck_assert_uint_eq(saved.id.id_size, 123);
+	snprintf(meta_dir, sizeof(meta_dir), "%s/sb_201", state_dir);
+	snprintf(moved_meta_dir, sizeof(moved_meta_dir), "%s/sb_201.hidden",
+		 state_dir);
+	ck_assert_int_eq(rename(meta_dir, moved_meta_dir), 0);
+	ck_assert_int_eq(inode_sync_to_disk_checked(inode, &renamed), -ENOENT);
+	ck_assert(!renamed);
+	ck_assert_int_eq(rename(moved_meta_dir, meta_dir), 0);
+	meta = fopen(meta_path, "rb");
+	ck_assert_ptr_nonnull(meta);
+	ck_assert_int_eq(fread(&saved, 1, sizeof(saved), meta), sizeof(saved));
+	ck_assert_int_eq(fclose(meta), 0);
+	ck_assert_uint_eq(saved.id.id_size, 123);
 
 	/* Allocate a data block */
 	const char *test_data = "hello composition";

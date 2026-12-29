@@ -608,6 +608,17 @@ void inode_sync_to_disk(struct inode *inode)
 	}
 }
 
+int inode_sync_to_disk_checked(struct inode *inode, bool *renamed)
+{
+	if (renamed)
+		*renamed = false;
+	if (!inode || !inode->i_sb || !inode->i_sb->sb_ops)
+		return -EINVAL;
+	if (!inode->i_sb->sb_ops->inode_sync_checked)
+		return -EOPNOTSUPP;
+	return inode->i_sb->sb_ops->inode_sync_checked(inode, renamed);
+}
+
 /* ------------------------------------------------------------------ */
 /* Name lookup helpers                                                  */
 /* ------------------------------------------------------------------ */
