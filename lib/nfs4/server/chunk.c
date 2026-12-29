@@ -1884,12 +1884,13 @@ uint32_t nfs4_op_chunk_finalize(struct compound *compound)
 
 	struct chunk_store *cs;
 	*status = chunk_existing_store_locked(compound, &cs);
-	if (*status != NFS4_OK) {
+	if (*status != NFS4_OK && *status != NFS4ERR_NOENT) {
 		pthread_mutex_unlock(&compound->c_inode->i_attr_mutex);
 		return 0;
 	}
+	*status = NFS4_OK;
 
-	if (chunk_lifecycle_test_delay(
+	if (cs && chunk_lifecycle_test_delay(
 		    &compound->c_server_state
 			     ->ss_test_chunk_finalize_delay_count)) {
 		TRACE("CHUNK_FINALIZE: test delay injection");
@@ -1923,6 +1924,10 @@ uint32_t nfs4_op_chunk_finalize(struct compound *compound)
 	for (uint32_t i = 0; i < nowners; i++) {
 		chunk_owner4 *co = &args->cfa_chunks.cfa_chunks_val[i];
 		uint64_t owner_offset;
+		if (!cs) {
+			resok->cfr_status.cfr_status_val[i] = NFS4ERR_INVAL;
+			continue;
+		}
 
 		if (chunk_lifecycle_owner_offset(cs, args->cfa_offset, count,
 					 co, &owner_offset) &&
@@ -1942,7 +1947,8 @@ uint32_t nfs4_op_chunk_finalize(struct compound *compound)
 	}
 
 	/* Persist metadata -- FINALIZED state must survive DS restart. */
-	if (chunk_store_persist(cs, compound->c_server_state->ss_state_dir,
+	if (cs && chunk_store_persist(cs,
+				compound->c_server_state->ss_state_dir,
 				compound->c_inode->i_ino) != 0) {
 		for (uint32_t i = 0; i < nowners; i++) {
 			if (resok->cfr_status.cfr_status_val[i] == NFS4_OK) {
@@ -2038,12 +2044,13 @@ uint32_t nfs4_op_chunk_commit(struct compound *compound)
 
 	struct chunk_store *cs;
 	*status = chunk_existing_store_locked(compound, &cs);
-	if (*status != NFS4_OK) {
+	if (*status != NFS4_OK && *status != NFS4ERR_NOENT) {
 		pthread_mutex_unlock(&compound->c_inode->i_attr_mutex);
 		return 0;
 	}
+	*status = NFS4_OK;
 
-	if (chunk_lifecycle_test_delay(
+	if (cs && chunk_lifecycle_test_delay(
 		    &compound->c_server_state
 			     ->ss_test_chunk_commit_delay_count)) {
 		TRACE("CHUNK_COMMIT: test delay injection");
@@ -2073,6 +2080,10 @@ uint32_t nfs4_op_chunk_commit(struct compound *compound)
 	for (uint32_t i = 0; i < nowners; i++) {
 		chunk_owner4 *co = &args->cca_chunks.cca_chunks_val[i];
 		uint64_t owner_offset;
+		if (!cs) {
+			resok->ccr_status.ccr_status_val[i] = NFS4ERR_INVAL;
+			continue;
+		}
 
 		if (chunk_lifecycle_owner_offset(cs, args->cca_offset, count,
 					 co, &owner_offset) &&
@@ -2092,7 +2103,8 @@ uint32_t nfs4_op_chunk_commit(struct compound *compound)
 	}
 
 	/* Persist metadata -- COMMITTED state is the durability guarantee. */
-	if (chunk_store_persist(cs, compound->c_server_state->ss_state_dir,
+	if (cs && chunk_store_persist(cs,
+				compound->c_server_state->ss_state_dir,
 				compound->c_inode->i_ino) != 0) {
 		for (uint32_t i = 0; i < nowners; i++) {
 			if (resok->ccr_status.ccr_status_val[i] == NFS4_OK) {
@@ -2116,7 +2128,8 @@ uint32_t nfs4_op_chunk_commit(struct compound *compound)
 
 	/* Sync data to disk for FILE_SYNC4 semantics.  Done under the
 	 * mutex to prevent interleaving with concurrent writes. */
-	inode_sync_to_disk(compound->c_inode);
+	if (cs)
+		inode_sync_to_disk(compound->c_inode);
 
 	pthread_mutex_unlock(&compound->c_inode->i_attr_mutex);
 
@@ -2826,10 +2839,11 @@ uint32_t nfs4_op_chunk_rollback(struct compound *compound)
 
 	struct chunk_store *cs;
 	*status = chunk_existing_store_locked(compound, &cs);
-	if (*status != NFS4_OK) {
+	if (*status != NFS4_OK && *status != NFS4ERR_NOENT) {
 		pthread_mutex_unlock(&compound->c_inode->i_attr_mutex);
 		return 0;
 	}
+	*status = NFS4_OK;
 
 	/* COMMITTED repair rollback still needs retained-generation support. */
 	uint32_t nowners = args->cra_chunks.cra_chunks_len;
@@ -2857,6 +2871,10 @@ uint32_t nfs4_op_chunk_rollback(struct compound *compound)
 
 		if (chunk_cid_is_reserved(co->co_client_id)) {
 			entry_status[i] = NFS4ERR_INVAL;
+			continue;
+		}
+		if (!cs) {
+			entry_status[i] = NFS4ERR_NO_PREDECESSOR;
 			continue;
 		}
 		if (chunk_lifecycle_owner_offset(cs, args->cra_offset, count,

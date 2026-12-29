@@ -992,6 +992,77 @@ START_TEST(test_chunk_rollback_error_arm_has_no_array)
 }
 END_TEST
 
+START_TEST(test_chunk_rollback_absent_store_reports_owner)
+{
+	chunk_owner4 owner = { .co_client_id = 0xBEEF, .co_id = 99 };
+	struct cm_ctx *cm = cm_alloc(1);
+	struct chunk_store *loaded = NULL;
+	CHUNK_ROLLBACK4res *res;
+
+	cm_set_inode(cm, g_inode);
+	set_single_lifecycle_args(cm, OP_CHUNK_ROLLBACK, 0, &owner);
+	nfs4_op_chunk_rollback(cm->compound);
+	res = &cm->compound->c_res->resarray.resarray_val[0]
+			.nfs_resop4_u.opchunk_rollback;
+	ck_assert_int_eq(res->crr_status, NFS4_OK);
+	ck_assert_uint_eq(res->CHUNK_ROLLBACK4res_u.crr_resok4
+				.crr_chunk_status.crr_chunk_status_len, 1);
+	ck_assert_int_eq(res->CHUNK_ROLLBACK4res_u.crr_resok4
+				.crr_chunk_status.crr_chunk_status_val[0],
+			 NFS4ERR_NO_PREDECESSOR);
+	ck_assert_ptr_null(g_inode->i_chunk_store);
+	ck_assert_int_eq(chunk_store_load_checked(
+		cm->compound->c_server_state->ss_state_dir,
+		g_inode->i_ino, &loaded), -ENOENT);
+	ck_assert_ptr_null(loaded);
+	free_rollback_res(cm);
+	cm_free(cm);
+}
+END_TEST
+
+START_TEST(test_chunk_rollback_absent_store_preflights_reply)
+{
+	chunk_owner4 owner = { .co_client_id = 0xBEEF, .co_id = 99 };
+	struct cm_ctx *cm = cm_alloc(1);
+	struct nfs4_session session = { 0 };
+	CHUNK_ROLLBACK4res *res;
+	u_long size;
+
+	cm_set_inode(cm, g_inode);
+	set_single_lifecycle_args(cm, OP_CHUNK_ROLLBACK, 0, &owner);
+	nfs4_op_chunk_rollback(cm->compound);
+	size = xdr_sizeof((xdrproc_t)xdr_COMPOUND4res,
+			  cm->compound->c_res);
+	free_rollback_res(cm);
+
+	cm_reset_slot(cm, 0);
+	set_single_lifecycle_args(cm, OP_CHUNK_ROLLBACK, 0, &owner);
+	session.ns_maxresponsesize = size + CHUNK_RPC_HEADER_BYTES - 1;
+	cm->compound->c_session = &session;
+	nfs4_op_chunk_rollback(cm->compound);
+	res = &cm->compound->c_res->resarray.resarray_val[0]
+			.nfs_resop4_u.opchunk_rollback;
+	ck_assert_int_eq(res->crr_status, NFS4ERR_REP_TOO_BIG);
+	ck_assert_uint_eq(res->CHUNK_ROLLBACK4res_u.crr_resok4
+				.crr_chunk_status.crr_chunk_status_len, 0);
+	ck_assert_ptr_null(g_inode->i_chunk_store);
+
+	cm_reset_slot(cm, 0);
+	set_single_lifecycle_args(cm, OP_CHUNK_ROLLBACK, 0, &owner);
+	session.ns_maxresponsesize = size + CHUNK_RPC_HEADER_BYTES;
+	nfs4_op_chunk_rollback(cm->compound);
+	res = &cm->compound->c_res->resarray.resarray_val[0]
+			.nfs_resop4_u.opchunk_rollback;
+	ck_assert_int_eq(res->crr_status, NFS4_OK);
+	ck_assert_uint_eq(xdr_sizeof((xdrproc_t)xdr_COMPOUND4res,
+					   cm->compound->c_res), size);
+	ck_assert_ptr_null(g_inode->i_chunk_store);
+	free_rollback_res(cm);
+	cm->compound->c_session = NULL;
+	cm_free(cm);
+}
+END_TEST
+
 static void set_chunk_lock_args(struct cm_ctx *cm, uint64_t offset,
 				uint32_t count, uint64_t cohort,
 				uint32_t client, uint32_t owner, uint32_t flags,
@@ -2101,8 +2172,7 @@ END_TEST
 /* ------------------------------------------------------------------ */
 
 /*
- * CHUNK_FINALIZE without a prior CHUNK_WRITE (no chunk store) must
- * return NFS4ERR_NOENT.
+ * An absent store is an evaluated owner failure, not a whole-op NOENT.
  */
 START_TEST(test_chunk_finalize_no_store)
 {
@@ -2132,7 +2202,13 @@ START_TEST(test_chunk_finalize_no_store)
 
 	CHUNK_FINALIZE4res *res = &cm->compound->c_res->resarray.resarray_val[0]
 					   .nfs_resop4_u.opchunk_finalize;
-	ck_assert_int_eq(res->cfr_status, NFS4ERR_NOENT);
+	ck_assert_int_eq(res->cfr_status, NFS4_OK);
+	ck_assert_uint_eq(res->CHUNK_FINALIZE4res_u.cfr_resok4.cfr_status
+				.cfr_status_len, 1);
+	ck_assert_int_eq(res->CHUNK_FINALIZE4res_u.cfr_resok4.cfr_status
+				.cfr_status_val[0], NFS4ERR_INVAL);
+	ck_assert_ptr_null(g_inode->i_chunk_store);
+	free_finalize_res(cm);
 
 	cm_free(cm);
 }
@@ -2492,8 +2568,7 @@ END_TEST
 /* ------------------------------------------------------------------ */
 
 /*
- * CHUNK_COMMIT without a prior CHUNK_WRITE (no chunk store) must
- * return NFS4ERR_NOENT.
+ * An absent store is an evaluated owner failure, not a whole-op NOENT.
  */
 START_TEST(test_chunk_commit_no_store)
 {
@@ -2523,7 +2598,13 @@ START_TEST(test_chunk_commit_no_store)
 
 	CHUNK_COMMIT4res *res = &cm->compound->c_res->resarray.resarray_val[0]
 					 .nfs_resop4_u.opchunk_commit;
-	ck_assert_int_eq(res->ccr_status, NFS4ERR_NOENT);
+	ck_assert_int_eq(res->ccr_status, NFS4_OK);
+	ck_assert_uint_eq(res->CHUNK_COMMIT4res_u.ccr_resok4.ccr_status
+				.ccr_status_len, 1);
+	ck_assert_int_eq(res->CHUNK_COMMIT4res_u.ccr_resok4.ccr_status
+				.ccr_status_val[0], NFS4ERR_INVAL);
+	ck_assert_ptr_null(g_inode->i_chunk_store);
+	free_commit_res(cm);
 
 	cm_free(cm);
 }
@@ -6691,6 +6772,8 @@ static Suite *chunk_suite(void)
 	tcase_add_test(tc_a, test_chunk_commit_mixed_lock_is_per_owner);
 	tcase_add_test(tc_a, test_chunk_rollback_mixed_lock_is_per_owner);
 	tcase_add_test(tc_a, test_chunk_rollback_error_arm_has_no_array);
+	tcase_add_test(tc_a, test_chunk_rollback_absent_store_reports_owner);
+	tcase_add_test(tc_a, test_chunk_rollback_absent_store_preflights_reply);
 	tcase_add_test(tc_a, test_chunk_store_reserve_does_not_publish);
 	tcase_add_test(tc_a, test_chunk_write_capacity_refusal_preserves_payload);
 	tcase_add_test(tc_a, test_chunk_write_initial_alloc_error_status);
