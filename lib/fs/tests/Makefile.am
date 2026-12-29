@@ -135,6 +135,7 @@ TESTS = \
 	posix_recovery_17 \
 	posix_force_load \
 	root_identity_test \
+	v4_inode_codec_test \
 	fs_usage_ram \
 	$(FS_USAGE_POSIX_TEST) \
 	layout_segment_test \
@@ -157,3 +158,6 @@ posix_force_load_LDADD = $(LDADD)
 
 root_identity_test_SOURCES = root_identity_test.c
 root_identity_test_LDADD = $(LDADD)
+
+v4_inode_codec_test_SOURCES = v4_inode_codec_test.c
+v4_inode_codec_test_LDADD = $(LDADD)
