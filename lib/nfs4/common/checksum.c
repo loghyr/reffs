@@ -462,3 +462,49 @@ int chunk_checksum_generation_digest(uint32_t algorithm,
 					       payload_id, payload, effective_len,
 					       value, value_len);
 }
+
+static int chunk_checksum_canonical_verify(
+	const checksum4 *checksum, const write_chunk_guard4 *request_guard,
+	const chunk_guard4 *generation_guard, const chunk_owner4 *owner,
+	uint32_t payload_id, const uint8_t *payload, uint32_t effective_len)
+{
+	uint8_t computed[64];
+	uint32_t computed_len;
+	int expected_len, ret;
+
+	if (!checksum)
+		return -EINVAL;
+	expected_len = chunk_checksum_expected_len(checksum->cs_algorithm);
+	if (expected_len < 0 ||
+	    checksum->cs_value.cs_value_len != (uint32_t)expected_len ||
+	    (expected_len && !checksum->cs_value.cs_value_val))
+		return -EINVAL;
+	ret = chunk_checksum_canonical_digest(checksum->cs_algorithm,
+		request_guard, generation_guard, owner, payload_id, payload,
+		effective_len, computed, &computed_len);
+	if (ret)
+		return ret;
+	if (!computed_len)
+		return 0;
+	/* Integrity check, not a MAC. */
+	return memcmp(computed, checksum->cs_value.cs_value_val,
+		      computed_len) ? -EBADMSG : 0;
+}
+
+int chunk_checksum_request_verify(const checksum4 *checksum,
+				  const write_chunk_guard4 *guard,
+				  const chunk_owner4 *owner, uint32_t payload_id,
+				  const uint8_t *payload, uint32_t effective_len)
+{
+	return chunk_checksum_canonical_verify(checksum, guard, NULL, owner,
+					       payload_id, payload, effective_len);
+}
+
+int chunk_checksum_generation_verify(const checksum4 *checksum,
+				     const chunk_guard4 *guard,
+				     const chunk_owner4 *owner, uint32_t payload_id,
+				     const uint8_t *payload, uint32_t effective_len)
+{
+	return chunk_checksum_canonical_verify(checksum, NULL, guard, owner,
+					       payload_id, payload, effective_len);
+}

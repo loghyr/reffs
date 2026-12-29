@@ -448,6 +448,64 @@ START_TEST(test_canonical_digest_known_answers)
 }
 END_TEST
 
+START_TEST(test_canonical_verify_uses_covered_fields)
+{
+	/* Independent RFC 4506/zlib vectors from the known-answer test. */
+	static const uint8_t payload[] = { 0xaa, 0xbb, 0xcc };
+	static const uint8_t request_value[] = { 0xa9, 0xe4, 0xf7, 0xbc };
+	static const uint8_t generation_value[] = { 0xa1, 0x6e, 0xa7, 0x31 };
+	uint8_t changed_payload[] = { 0xab, 0xbb, 0xcc };
+	chunk_owner4 owner = {
+		.co_cohort_id = UINT64_C(0x0102030405060708),
+		.co_client_id = 9,
+		.co_id = 10,
+	};
+	write_chunk_guard4 request = { .cwg_check = FALSE };
+	chunk_guard4 generation = { .cg_gen_id = 0x99aabbcd,
+				    .cg_client_id = 0xddeeff00 };
+	checksum4 checksum = {
+		.cs_algorithm = CHECKSUM_ALG_CRC32,
+		.cs_value = { .cs_value_len = sizeof(request_value),
+			      .cs_value_val = (char *)request_value },
+	};
+
+	ck_assert_int_eq(chunk_checksum_request_verify(&checksum, &request,
+		&owner, 11, payload, sizeof(payload)), 0);
+	ck_assert_int_eq(chunk_checksum_request_verify(&checksum, &request,
+		&owner, 11, changed_payload, sizeof(changed_payload)), -EBADMSG);
+	owner.co_id++;
+	ck_assert_int_eq(chunk_checksum_request_verify(&checksum, &request,
+		&owner, 11, payload, sizeof(payload)), -EBADMSG);
+	owner.co_id--;
+	request.cwg_check = TRUE;
+	ck_assert_int_eq(chunk_checksum_request_verify(&checksum, &request,
+		&owner, 11, payload, sizeof(payload)), -EBADMSG);
+	request.cwg_check = FALSE;
+
+	checksum.cs_value.cs_value_val = (char *)generation_value;
+	ck_assert_int_eq(chunk_checksum_generation_verify(&checksum, &generation,
+		&owner, 11, payload, sizeof(payload)), 0);
+	generation.cg_gen_id++;
+	ck_assert_int_eq(chunk_checksum_generation_verify(&checksum, &generation,
+		&owner, 11, payload, sizeof(payload)), -EBADMSG);
+	generation.cg_gen_id--;
+	checksum.cs_value.cs_value_len--;
+	ck_assert_int_eq(chunk_checksum_generation_verify(&checksum, &generation,
+		&owner, 11, payload, sizeof(payload)), -EINVAL);
+	checksum.cs_value.cs_value_len++;
+	checksum.cs_value.cs_value_val = NULL;
+	ck_assert_int_eq(chunk_checksum_generation_verify(&checksum, &generation,
+		&owner, 11, payload, sizeof(payload)), -EINVAL);
+	checksum.cs_algorithm = UINT32_MAX;
+	ck_assert_int_eq(chunk_checksum_generation_verify(&checksum, &generation,
+		&owner, 11, payload, sizeof(payload)), -EINVAL);
+	checksum.cs_algorithm = CHECKSUM_ALG_NONE;
+	checksum.cs_value.cs_value_len = 0;
+	ck_assert_int_eq(chunk_checksum_generation_verify(&checksum, &generation,
+		&owner, 11, payload, sizeof(payload)), 0);
+}
+END_TEST
+
 START_TEST(test_canonical_streaming_equivalence_and_refusal)
 {
 	static const uint32_t algorithms[] = {
@@ -608,6 +666,7 @@ static Suite *chunk_checksum_suite(void)
 	tcase_add_test(test_case, test_canonical_request_and_generation_bytes);
 	tcase_add_test(test_case, test_canonical_input_refusal_keeps_output);
 	tcase_add_test(test_case, test_canonical_digest_known_answers);
+	tcase_add_test(test_case, test_canonical_verify_uses_covered_fields);
 	tcase_add_test(test_case, test_canonical_streaming_equivalence_and_refusal);
 	tcase_add_test(test_case, test_canonical_stored_and_noent_corpus_vectors);
 	suite_add_tcase(suite, test_case);

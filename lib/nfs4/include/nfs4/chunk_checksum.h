@@ -143,6 +143,19 @@ int chunk_checksum_generation_digest(uint32_t algorithm,
 				     const uint8_t *payload, uint32_t effective_len,
 				     uint8_t *value, uint32_t *value_len);
 
+/* Pure canonical comparisons for a request checksum or a retained
+ * generation/read response checksum.  Callers select the coverage format;
+ * these helpers do not change the current V3 payload-only wire path.
+ * Return -EINVAL for malformed checksum shape and -EBADMSG for a mismatch. */
+int chunk_checksum_request_verify(const checksum4 *checksum,
+				  const write_chunk_guard4 *guard,
+				  const chunk_owner4 *owner, uint32_t payload_id,
+				  const uint8_t *payload, uint32_t effective_len);
+int chunk_checksum_generation_verify(const checksum4 *checksum,
+				     const chunk_guard4 *guard,
+				     const chunk_owner4 *owner, uint32_t payload_id,
+				     const uint8_t *payload, uint32_t effective_len);
+
 /*
  * Encode an arbitrary algorithm + raw value bytes into a checksum4.
  * Allocates a fresh cs_value buffer of `len` bytes.  Caller-owned on
