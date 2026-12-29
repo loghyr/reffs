@@ -81,25 +81,31 @@ static void posix_sb_free(struct super_block *sb)
 	}
 }
 
-static void posix_inode_sync(struct inode *inode)
+static int posix_inode_meta_sync(struct inode *inode, bool *renamed)
 {
+	if (renamed)
+		*renamed = false;
 	struct super_block *sb = inode->i_sb;
 	struct posix_sb_private *sb_priv = sb->sb_storage_private;
 	if (!sb_priv)
-		return;
+		return -EINVAL;
 
 	char path[PATH_MAX];
 	char tmp_path[PATH_MAX];
-	snprintf(path, sizeof(path), "%s/ino_%" PRIu64 ".meta", sb_priv->sb_dir,
-		 inode->i_ino);
+	int n = snprintf(path, sizeof(path), "%s/ino_%" PRIu64 ".meta",
+			 sb_priv->sb_dir, inode->i_ino);
+	if (n < 0 || (size_t)n >= sizeof(path))
+		return -ENAMETOOLONG;
 	/*
 	 * Include the thread ID in the tmp filename to avoid races when
 	 * multiple threads concurrently sync the same inode.  Each thread
 	 * gets its own tmp file; the final rename() is atomic and the last
 	 * writer wins (all contain the same inode snapshot so that is fine).
 	 */
-	snprintf(tmp_path, sizeof(tmp_path), "%s.tmp.%lu", path,
-		 (unsigned long)pthread_self());
+	n = snprintf(tmp_path, sizeof(tmp_path), "%s.tmp.%lu", path,
+		     (unsigned long)pthread_self());
+	if (n < 0 || (size_t)n >= sizeof(tmp_path))
+		return -ENAMETOOLONG;
 
 	trace_fs_inode(inode, __func__, __LINE__);
 
@@ -138,31 +144,99 @@ static void posix_inode_sync(struct inode *inode)
 		       sync_label_len);
 
 	int fd = open(tmp_path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-	if (fd >= 0) {
-		if (write(fd, &meta, sizeof(meta)) == sizeof(meta)) {
-			if (reffs_fdatasync(fd) < 0) {
-				int err = errno;
-				LOG("fdatasync %s failed: %s", tmp_path,
-				    strerror(err));
-				close(fd);
-				unlink(tmp_path);
-			} else {
-				close(fd);
-				if (rename(tmp_path, path) < 0) {
-					LOG("rename %s to %s failed: %s",
-					    tmp_path, path, strerror(errno));
-					unlink(tmp_path);
-				}
-			}
-		} else {
-			LOG("Failed to write inode meta to %s", tmp_path);
-			close(fd);
-			unlink(tmp_path);
+	int ret = 0;
+
+	if (fd < 0)
+		return -errno;
+	size_t done = 0;
+	while (done < sizeof(meta)) {
+		ssize_t wrote = write(fd, (const char *)&meta + done,
+				      sizeof(meta) - done);
+		if (wrote > 0) {
+			done += (size_t)wrote;
+			continue;
 		}
-	} else {
-		LOG("Failed to open %s for sync: %s", tmp_path,
-		    strerror(errno));
+		if (wrote < 0 && errno == EINTR)
+			continue;
+		ret = wrote == 0 ? -EIO : -errno;
+		goto out_file;
 	}
+	do {
+		ret = reffs_fdatasync(fd);
+	} while (ret < 0 && errno == EINTR);
+	if (ret < 0) {
+		ret = -errno;
+		goto out_file;
+	}
+	if (close(fd) < 0) {
+		ret = -errno;
+		goto out_unlink;
+	}
+	if (rename(tmp_path, path) < 0) {
+		ret = -errno;
+		goto out_unlink;
+	}
+	if (renamed)
+		*renamed = true;
+	fd = open(sb_priv->sb_dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	if (fd < 0)
+		return -errno;
+	ret = fsync(fd) == 0 ? 0 : -errno;
+	if (close(fd) < 0 && !ret)
+		ret = -errno;
+	if (ret)
+		return ret;
+	/* Persist a newly created sb_<id> directory name as well. */
+	char parent[PATH_MAX];
+
+	if (strlen(sb_priv->sb_dir) >= sizeof(parent))
+		return -ENAMETOOLONG;
+	strcpy(parent, sb_priv->sb_dir);
+	char *slash = strrchr(parent, '/');
+
+	if (!slash)
+		return -EINVAL;
+	if (slash == parent)
+		slash[1] = '\0';
+	else
+		*slash = '\0';
+	fd = open(parent, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	if (fd < 0)
+		return -errno;
+	ret = fsync(fd) == 0 ? 0 : -errno;
+	if (close(fd) < 0 && !ret)
+		ret = -errno;
+	return ret;
+
+out_file:
+	if (close(fd) < 0 && !ret)
+		ret = -errno;
+out_unlink:
+	unlink(tmp_path);
+	return ret;
+}
+
+static int posix_inode_sync_checked(struct inode *inode, bool *renamed)
+{
+	if (renamed)
+		*renamed = false;
+	if (!inode || !inode->i_sb || !S_ISREG(inode->i_mode) ||
+	    (inode->i_layout_segments && inode->i_layout_segments->lss_count))
+		return -EOPNOTSUPP;
+	return posix_inode_meta_sync(inode, renamed);
+}
+
+static void posix_inode_sync(struct inode *inode)
+{
+	struct posix_sb_private *sb_priv = inode->i_sb->sb_storage_private;
+	char path[PATH_MAX], tmp_path[PATH_MAX];
+	int fd;
+	int ret = posix_inode_meta_sync(inode, NULL);
+
+	if (ret)
+		LOG("inode metadata sync failed: %s", strerror(-ret));
+	if (!sb_priv)
+		return;
 
 	if (S_ISLNK(inode->i_mode) && inode->i_symlink) {
 		snprintf(path, sizeof(path), "%s/ino_%" PRIu64 ".lnk",
@@ -1106,6 +1180,7 @@ const struct reffs_storage_ops posix_storage_ops = {
 	.inode_alloc = inode_load_from_disk,
 	.inode_free = posix_inode_free,
 	.inode_sync = posix_inode_sync,
+	.inode_sync_checked = posix_inode_sync_checked,
 	.dir_sync = posix_dir_sync,
 	.dir_find_entry_by_ino = posix_dir_find_entry_by_ino,
 	.dir_find_entry_by_name = posix_dir_find_entry_by_name,

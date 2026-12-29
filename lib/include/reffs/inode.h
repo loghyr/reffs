@@ -295,6 +295,7 @@ struct inode *inode_name_get_inode(struct inode *inode, char *name);
 void inode_schedule_delayed_release(struct inode *inode, int delay_seconds);
 
 void inode_sync_to_disk(struct inode *inode);
+int inode_sync_to_disk_checked(struct inode *inode, bool *renamed);
 
 /*
  * Ensure the parent dirent of this inode is available and return a ref-held dirent.
