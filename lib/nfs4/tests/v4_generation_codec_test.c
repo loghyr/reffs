@@ -768,6 +768,68 @@ START_TEST(test_cold_inode_stream_phase_and_identity)
 }
 END_TEST
 
+START_TEST(test_cold_preparing_stream_validates_without_admission)
+{
+	uint8_t object[171], manifest[256];
+	struct reffs_v4_inode_record inode = decoded_inode();
+	struct reffs_v4_cold_slot slots[2];
+	struct stream_fixture fixture = { 0 };
+	struct reffs_v4_manifest *result = (void *)0x1;
+	unsigned int selected = 99;
+
+	literal(object);
+	matching_manifest_bytes(object, sizeof(object), manifest);
+	slots[0] = (struct reffs_v4_cold_slot){ manifest, sizeof(manifest) };
+	slots[1] = (struct reffs_v4_cold_slot){ NULL, 0 };
+	fixture.object = object;
+	fixture.length = sizeof(object);
+	ck_assert_ptr_nonnull(SHA256(object, sizeof(object),
+					       fixture.expected_digest));
+	inode.phase = REFFS_V4_INODE_PREPARING;
+	ck_assert_int_eq(reffs_v4_cold_preparing_validate_stream(
+		&inode, slots, &fixture, stream_fetch, stream_release,
+		&result, &selected), 0);
+	ck_assert_uint_eq(selected, 0);
+	ck_assert_uint_eq(inode.phase, REFFS_V4_INODE_PREPARING);
+	ck_assert_uint_eq(fixture.fetches, 1);
+	ck_assert_uint_eq(fixture.releases, 1);
+	reffs_v4_manifest_free(result);
+	result = (void *)0x1;
+	selected = 99;
+	ck_assert_int_eq(reffs_v4_cold_inode_join_stream(
+		&inode, slots, &fixture, stream_fetch, stream_release,
+		&result, &selected), -EACCES);
+	ck_assert_ptr_eq(result, (void *)0x1);
+	ck_assert_uint_eq(selected, 99);
+	inode.file_id[0] ^= 1;
+	ck_assert_int_eq(reffs_v4_cold_preparing_validate_stream(
+		&inode, slots, &fixture, stream_fetch, stream_release,
+		&result, &selected), -EBADMSG);
+	ck_assert_ptr_eq(result, (void *)0x1);
+	ck_assert_uint_eq(selected, 99);
+	inode.file_id[0] ^= 1;
+	manifest[255] ^= 1;
+	ck_assert_int_eq(reffs_v4_cold_preparing_validate_stream(
+		&inode, slots, &fixture, stream_fetch, stream_release,
+		&result, &selected), -EBADMSG);
+	ck_assert_ptr_eq(result, (void *)0x1);
+	ck_assert_uint_eq(selected, 99);
+	manifest[255] ^= 1;
+	fixture.missing = true;
+	ck_assert_int_eq(reffs_v4_cold_preparing_validate_stream(
+		&inode, slots, &fixture, stream_fetch, stream_release,
+		&result, &selected), -ENOENT);
+	ck_assert_ptr_eq(result, (void *)0x1);
+	ck_assert_uint_eq(selected, 99);
+	inode.phase = REFFS_V4_INODE_ENABLED;
+	ck_assert_int_eq(reffs_v4_cold_preparing_validate_stream(
+		&inode, slots, &fixture, stream_fetch, stream_release,
+		&result, &selected), -EACCES);
+	ck_assert_ptr_eq(result, (void *)0x1);
+	ck_assert_uint_eq(selected, 99);
+}
+END_TEST
+
 static void fixture_object_name(const uint8_t *object, size_t length,
 				char name[69])
 {
@@ -921,7 +983,16 @@ START_TEST(test_cold_slot_file_reopen_and_phase_gate)
 	ck_assert_uint_eq(joined.inode_no, inode.inode_no);
 	ck_assert_uint_eq(selected, 0);
 	reffs_v4_manifest_free(result);
-	result = NULL;
+	joined.inode_no = 99;
+	result = (void *)0x1;
+	selected = 99;
+	ck_assert_int_eq(reffs_v4_cold_file_validate_preparing_at(
+			dirfd, "inode", "slot0", "slot1", inode.store_id,
+			inode.super_id, inode.inode_no, &joined, &result,
+			&selected), -EACCES);
+	ck_assert_uint_eq(joined.inode_no, 99);
+	ck_assert_ptr_eq(result, (void *)0x1);
+	ck_assert_uint_eq(selected, 99);
 	ck_assert_int_eq(reffs_v4_inode_read_at(dirfd, "inode",
 				  inode.store_id, inode.super_id,
 				  inode.inode_no, &loaded), 0);
@@ -1010,6 +1081,25 @@ START_TEST(test_cold_slot_file_reopen_and_phase_gate)
 	ck_assert_uint_eq(joined.inode_no, 99);
 	ck_assert_ptr_eq(result, (void *)0x1);
 	ck_assert_uint_eq(selected, 99);
+	ck_assert_int_eq(reffs_v4_cold_file_validate_preparing_at(
+			dirfd, "inode", "slot0", "slot1", inode.store_id,
+			inode.super_id, inode.inode_no, &joined, &result,
+			&selected), 0);
+	ck_assert_uint_eq(joined.phase, REFFS_V4_INODE_PREPARING);
+	ck_assert_uint_eq(selected, 0);
+	reffs_v4_manifest_free(result);
+	joined.inode_no = 99;
+	result = (void *)0x1;
+	selected = 99;
+	ck_assert_int_eq(unlinkat(dirfd, object_name, 0), 0);
+	ck_assert_int_eq(reffs_v4_cold_file_validate_preparing_at(
+			dirfd, "inode", "slot0", "slot1", inode.store_id,
+			inode.super_id, inode.inode_no, &joined, &result,
+			&selected), -EBADMSG);
+	ck_assert_uint_eq(joined.inode_no, 99);
+	ck_assert_ptr_eq(result, (void *)0x1);
+	ck_assert_uint_eq(selected, 99);
+	put_object_file(dirfd, object_name, object, sizeof(object));
 	ck_assert_int_eq(reffs_v4_inode_read_at(dirfd, "inode",
 				  inode.store_id, inode.super_id,
 				  inode.inode_no, &loaded), 0);
@@ -1104,6 +1194,7 @@ int main(void)
 	tcase_add_test(tc, test_cold_stream_bounds_live_object_and_selects);
 	tcase_add_test(tc, test_cold_stream_release_on_refusal);
 	tcase_add_test(tc, test_cold_inode_stream_phase_and_identity);
+	tcase_add_test(tc, test_cold_preparing_stream_validates_without_admission);
 	tcase_add_test(tc, test_cold_file_provider_exact_and_changed_object);
 	tcase_add_test(tc, test_cold_file_provider_missing_short_and_symlink);
 	tcase_add_test(tc, test_cold_slot_file_reopen_and_phase_gate);
