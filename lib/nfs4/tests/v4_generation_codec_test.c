@@ -863,6 +863,7 @@ START_TEST(test_cold_slot_file_reopen_and_phase_gate)
 	uint8_t object[171], raw_manifest[256];
 	uint8_t raw_inode[REFFS_V4_INODE_MAX_LEN];
 	struct reffs_v4_inode_record inode = decoded_inode(), loaded = { 0 };
+	struct reffs_v4_inode_record joined = { .inode_no = 99 };
 	struct reffs_v4_cold_slot slots[2] = { 0 };
 	struct reffs_v4_cold_file_context context;
 	struct reffs_v4_manifest *result = NULL;
@@ -886,6 +887,14 @@ START_TEST(test_cold_slot_file_reopen_and_phase_gate)
 	dirfd = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
 	ck_assert_int_ge(dirfd, 0);
 	context.dirfd = dirfd;
+	ck_assert_int_eq(reffs_v4_cold_file_join_at(
+			dirfd, "inode", "slot0", "slot1", inode.store_id,
+			inode.super_id, inode.inode_no, &joined, &result,
+			&selected), 0);
+	ck_assert_uint_eq(joined.inode_no, inode.inode_no);
+	ck_assert_uint_eq(selected, 0);
+	reffs_v4_manifest_free(result);
+	result = NULL;
 	ck_assert_int_eq(reffs_v4_inode_read_at(dirfd, "inode",
 				  inode.store_id, inode.super_id,
 				  inode.inode_no, &loaded), 0);
@@ -901,7 +910,39 @@ START_TEST(test_cold_slot_file_reopen_and_phase_gate)
 	ck_assert_uint_eq(selected, 0);
 	reffs_v4_manifest_free(result);
 	reffs_v4_cold_file_release(&context, slots[0].bytes, slots[0].length);
+	/* A bad present second slot refuses the entire cold root. */
+	uint8_t bad_slot[256];
+	memcpy(bad_slot, raw_manifest, sizeof(bad_slot));
+	bad_slot[255] ^= 1;
+	put_object_file(dirfd, "slot1", bad_slot, sizeof(bad_slot));
+	joined.inode_no = 99;
+	result = (void *)0x1;
+	selected = 99;
+	ck_assert_int_eq(reffs_v4_cold_file_join_at(
+			dirfd, "inode", "slot0", "slot1", inode.store_id,
+			inode.super_id, inode.inode_no, &joined, &result,
+			&selected), -EBADMSG);
+	ck_assert_uint_eq(joined.inode_no, 99);
+	ck_assert_ptr_eq(result, (void *)0x1);
+	ck_assert_uint_eq(selected, 99);
+	ck_assert_int_eq(unlinkat(dirfd, "slot1", 0), 0);
+	ck_assert_int_eq(unlinkat(dirfd, object_name, 0), 0);
+	ck_assert_int_eq(reffs_v4_cold_file_join_at(
+			dirfd, "inode", "slot0", "slot1", inode.store_id,
+			inode.super_id, inode.inode_no, &joined, &result,
+			&selected), -ENOENT);
+	ck_assert_uint_eq(joined.inode_no, 99);
+	ck_assert_ptr_eq(result, (void *)0x1);
+	ck_assert_uint_eq(selected, 99);
+	put_object_file(dirfd, object_name, object, sizeof(object));
 	ck_assert_int_eq(unlinkat(dirfd, "slot0", 0), 0);
+	ck_assert_int_eq(reffs_v4_cold_file_join_at(
+			dirfd, "inode", "slot0", "slot1", inode.store_id,
+			inode.super_id, inode.inode_no, &joined, &result,
+			&selected), -ENOENT);
+	ck_assert_uint_eq(joined.inode_no, 99);
+	ck_assert_ptr_eq(result, (void *)0x1);
+	ck_assert_uint_eq(selected, 99);
 	raw_manifest[255] ^= 1; /* named slot is present but seal is damaged */
 	put_object_file(dirfd, "slot0", raw_manifest, sizeof(raw_manifest));
 	ck_assert_int_eq(reffs_v4_cold_file_read_slot_at(
@@ -916,6 +957,13 @@ START_TEST(test_cold_slot_file_reopen_and_phase_gate)
 	ck_assert_ptr_eq(result, (void *)0x1);
 	ck_assert_uint_eq(selected, 99);
 	reffs_v4_cold_file_release(&context, slots[0].bytes, slots[0].length);
+	ck_assert_int_eq(reffs_v4_cold_file_join_at(
+			dirfd, "inode", "slot0", "slot1", inode.store_id,
+			inode.super_id, inode.inode_no, &joined, &result,
+			&selected), -EBADMSG);
+	ck_assert_uint_eq(joined.inode_no, 99);
+	ck_assert_ptr_eq(result, (void *)0x1);
+	ck_assert_uint_eq(selected, 99);
 	ck_assert_int_eq(unlinkat(dirfd, "slot0", 0), 0);
 	raw_manifest[255] ^= 1;
 	put_object_file(dirfd, "slot0", raw_manifest, sizeof(raw_manifest));
@@ -928,6 +976,13 @@ START_TEST(test_cold_slot_file_reopen_and_phase_gate)
 	dirfd = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
 	ck_assert_int_ge(dirfd, 0);
 	context.dirfd = dirfd;
+	ck_assert_int_eq(reffs_v4_cold_file_join_at(
+			dirfd, "inode", "slot0", "slot1", inode.store_id,
+			inode.super_id, inode.inode_no, &joined, &result,
+			&selected), -EACCES);
+	ck_assert_uint_eq(joined.inode_no, 99);
+	ck_assert_ptr_eq(result, (void *)0x1);
+	ck_assert_uint_eq(selected, 99);
 	ck_assert_int_eq(reffs_v4_inode_read_at(dirfd, "inode",
 				  inode.store_id, inode.super_id,
 				  inode.inode_no, &loaded), 0);

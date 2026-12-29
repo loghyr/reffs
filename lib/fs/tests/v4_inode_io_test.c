@@ -178,6 +178,11 @@ START_TEST(test_expected_identity_and_nofollow)
 	ck_assert_int_eq(read_record(r.store_id, r.super_id, r.inode_no,
 				     "alias", &loaded), -EBADMSG);
 	ck_assert_int_eq(unlinkat(rootfd, "alias", AT_REMOVEDIR), 0);
+	ck_assert_int_eq(mkfifoat(rootfd, "alias", 0600), 0);
+	ck_assert_int_eq(read_record(r.store_id, r.super_id, r.inode_no,
+				     "alias", &loaded), -EBADMSG);
+	ck_assert_uint_eq(loaded.inode_no, 99);
+	ck_assert_int_eq(unlinkat(rootfd, "alias", 0), 0);
 	ck_assert_int_eq(read_record(r.store_id, r.super_id, r.inode_no,
 				     "../inode", &loaded), -EINVAL);
 }
