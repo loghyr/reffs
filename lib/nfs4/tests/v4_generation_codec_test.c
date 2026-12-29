@@ -6,10 +6,14 @@
 #endif
 
 #include <errno.h>
+#include <fcntl.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 #include <check.h>
 #include <openssl/sha.h>
@@ -17,6 +21,7 @@
 #include "nfs4/v4_generation_codec.h"
 #include "nfs4/v4_generation_join.h"
 #include "nfs4/v4_cold_select.h"
+#include "nfs4/v4_cold_file.h"
 #include "reffs/v4_manifest_codec.h"
 
 /* Independently encoded by the Python V4 model: CRC32C, payload aabbcc. */
@@ -570,6 +575,7 @@ END_TEST
 struct stream_fixture {
 	const uint8_t *object;
 	size_t length;
+	uint8_t expected_digest[SHA256_DIGEST_LENGTH];
 	unsigned int fetches;
 	unsigned int releases;
 	unsigned int active;
@@ -578,13 +584,16 @@ struct stream_fixture {
 };
 
 static int stream_fetch(void *context, uint64_t index,
-			uint64_t generation_id, const uint8_t **bytes,
+			uint64_t generation_id, const uint8_t digest[32],
+			const uint8_t **bytes,
 			size_t *length)
 {
 	struct stream_fixture *fixture = context;
 
 	ck_assert_uint_eq(index, 0);
 	ck_assert_uint_eq(generation_id, 7);
+	ck_assert_int_eq(memcmp(digest, fixture->expected_digest,
+					  sizeof(fixture->expected_digest)), 0);
 	ck_assert_uint_eq(fixture->active, 0);
 	fixture->fetches++;
 	if (fixture->missing)
@@ -640,6 +649,8 @@ START_TEST(test_cold_stream_bounds_live_object_and_selects)
 	slots[1] = (struct reffs_v4_cold_slot){ second, sizeof(second) };
 	fixture.object = object;
 	fixture.length = sizeof(object);
+	ck_assert_ptr_nonnull(SHA256(object, sizeof(object),
+					       fixture.expected_digest));
 	ck_assert_int_eq(reffs_v4_cold_select_stream(
 				slots, &fixture, stream_fetch, stream_release,
 				&result, &selected), 0);
@@ -666,6 +677,8 @@ START_TEST(test_cold_stream_release_on_refusal)
 	slots[1] = (struct reffs_v4_cold_slot){ second, sizeof(second) };
 	fixture.object = object;
 	fixture.length = sizeof(object);
+	ck_assert_ptr_nonnull(SHA256(object, sizeof(object),
+					       fixture.expected_digest));
 	second[255] ^= 1; /* first object released before second slot fails */
 	stream_refuse_unchanged(slots, &fixture);
 	ck_assert_uint_eq(fixture.fetches, 1);
@@ -697,6 +710,8 @@ START_TEST(test_cold_inode_stream_phase_and_identity)
 	slots[1] = (struct reffs_v4_cold_slot){ NULL, 0 };
 	fixture.object = object;
 	fixture.length = sizeof(object);
+	ck_assert_ptr_nonnull(SHA256(object, sizeof(object),
+					       fixture.expected_digest));
 	inode.phase = REFFS_V4_INODE_PREPARING;
 	ck_assert_int_ne(reffs_v4_cold_inode_join_stream(
 			&inode, slots, &fixture, stream_fetch, stream_release,
@@ -722,6 +737,122 @@ START_TEST(test_cold_inode_stream_phase_and_identity)
 	ck_assert_uint_eq(fixture.releases, 2);
 	ck_assert_ptr_eq(result, (void *)0x1);
 	ck_assert_uint_eq(selected, 99);
+}
+END_TEST
+
+static void fixture_object_name(const uint8_t *object, size_t length,
+				char name[69])
+{
+	static const char hex[] = "0123456789abcdef";
+	uint8_t digest[SHA256_DIGEST_LENGTH];
+
+	ck_assert_ptr_nonnull(SHA256(object, length, digest));
+	memcpy(name, "obj-", 4);
+	for (unsigned int i = 0; i < sizeof(digest); i++) {
+		name[4 + 2 * i] = hex[digest[i] >> 4];
+		name[5 + 2 * i] = hex[digest[i] & 15];
+	}
+	name[68] = '\0';
+}
+
+static void put_object_file(int dirfd, const char *name,
+			    const uint8_t *bytes, size_t length)
+{
+	int fd = openat(dirfd, name, O_WRONLY | O_CREAT | O_EXCL, 0600);
+
+	ck_assert_int_ge(fd, 0);
+	ck_assert_int_eq(write(fd, bytes, length), length);
+	ck_assert_int_eq(close(fd), 0);
+}
+
+START_TEST(test_cold_file_provider_exact_and_changed_object)
+{
+	char path[] = "/tmp/reffs-v4-cold-XXXXXX", name[69];
+	uint8_t object[171], manifest[256];
+	const size_t object_len = 167;
+	struct reffs_v4_inode_record inode = decoded_inode();
+	struct reffs_v4_cold_slot slots[2];
+	struct reffs_v4_cold_file_context context;
+	struct reffs_v4_manifest *result = NULL;
+	struct reffs_v4_generation changed = { 0 };
+	unsigned int selected = 99;
+	int dirfd;
+
+	ck_assert_ptr_nonnull(mkdtemp(path));
+	dirfd = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+	ck_assert_int_ge(dirfd, 0);
+	context.dirfd = dirfd;
+	literal(object);
+	object[127] = 0; /* NONE: internal object digest remains required */
+	object[131] = 0;
+	memmove(object + 132, object + 136, 3);
+	reseal(object, object_len);
+	fixture_object_name(object, object_len, name);
+	matching_manifest_bytes(object, object_len, manifest);
+	slots[0] = (struct reffs_v4_cold_slot){ manifest, sizeof(manifest) };
+	slots[1] = (struct reffs_v4_cold_slot){ NULL, 0 };
+	put_object_file(dirfd, name, object, object_len);
+	ck_assert_int_eq(reffs_v4_cold_inode_join_stream(
+			&inode, slots, &context, reffs_v4_cold_file_fetch,
+			reffs_v4_cold_file_release, &result, &selected), 0);
+	ck_assert_uint_eq(selected, 0);
+	reffs_v4_manifest_free(result);
+	result = (void *)0x1;
+	selected = 99;
+	ck_assert_int_eq(unlinkat(dirfd, name, 0), 0);
+	object[132] ^= 1;
+	reseal(object, object_len); /* valid object, wrong named digest */
+	ck_assert_int_eq(reffs_v4_generation_decode(object, object_len,
+						     &changed), 0);
+	put_object_file(dirfd, name, object, object_len);
+	ck_assert_int_eq(reffs_v4_cold_inode_join_stream(
+			&inode, slots, &context, reffs_v4_cold_file_fetch,
+			reffs_v4_cold_file_release, &result, &selected),
+			-EBADMSG);
+	ck_assert_ptr_eq(result, (void *)0x1);
+	ck_assert_uint_eq(selected, 99);
+	ck_assert_int_eq(unlinkat(dirfd, name, 0), 0);
+	ck_assert_int_eq(close(dirfd), 0);
+	ck_assert_int_eq(rmdir(path), 0);
+}
+END_TEST
+
+START_TEST(test_cold_file_provider_missing_short_and_symlink)
+{
+	char path[] = "/tmp/reffs-v4-cold-XXXXXX", name[69];
+	uint8_t object[171];
+	uint8_t digest[SHA256_DIGEST_LENGTH];
+	const uint8_t *bytes = (void *)0x1;
+	size_t length = 99;
+	struct reffs_v4_cold_file_context context;
+	int dirfd, ret;
+
+	ck_assert_ptr_nonnull(mkdtemp(path));
+	dirfd = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+	ck_assert_int_ge(dirfd, 0);
+	context.dirfd = dirfd;
+	literal(object);
+	fixture_object_name(object, sizeof(object), name);
+	ck_assert_ptr_nonnull(SHA256(object, sizeof(object), digest));
+	ret = reffs_v4_cold_file_fetch(&context, 0, 7, digest,
+					   &bytes, &length);
+	ck_assert_int_eq(ret, -ENOENT);
+	put_object_file(dirfd, name, object, 10);
+	ret = reffs_v4_cold_file_fetch(&context, 0, 7, digest,
+					   &bytes, &length);
+	ck_assert_int_eq(ret, -EBADMSG);
+	ck_assert_ptr_eq(bytes, (void *)0x1);
+	ck_assert_uint_eq(length, 99);
+	ck_assert_int_eq(unlinkat(dirfd, name, 0), 0);
+	ck_assert_int_eq(symlinkat("missing-target", dirfd, name), 0);
+	ret = reffs_v4_cold_file_fetch(&context, 0, 7, digest,
+					   &bytes, &length);
+	ck_assert_int_eq(ret, -ELOOP);
+	ck_assert_ptr_eq(bytes, (void *)0x1);
+	ck_assert_uint_eq(length, 99);
+	ck_assert_int_eq(unlinkat(dirfd, name, 0), 0);
+	ck_assert_int_eq(close(dirfd), 0);
+	ck_assert_int_eq(rmdir(path), 0);
 }
 END_TEST
 
@@ -752,6 +883,8 @@ int main(void)
 	tcase_add_test(tc, test_cold_stream_bounds_live_object_and_selects);
 	tcase_add_test(tc, test_cold_stream_release_on_refusal);
 	tcase_add_test(tc, test_cold_inode_stream_phase_and_identity);
+	tcase_add_test(tc, test_cold_file_provider_exact_and_changed_object);
+	tcase_add_test(tc, test_cold_file_provider_missing_short_and_symlink);
 	suite_add_tcase(suite, tc);
 	runner = srunner_create(suite);
 	srunner_run_all(runner, CK_NORMAL);

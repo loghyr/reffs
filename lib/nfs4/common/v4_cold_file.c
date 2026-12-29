@@ -1,0 +1,114 @@
+/* SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> */
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+
+#ifdef HAVE_CONFIG_H
+#include "config.h" /* IWYU pragma: keep */
+#endif
+
+#include <errno.h>
+#include <fcntl.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include "nfs4/v4_cold_file.h"
+#include "nfs4/v4_generation_codec.h"
+
+static void object_name(const uint8_t digest[32], char name[69])
+{
+	static const char hex[] = "0123456789abcdef";
+
+	memcpy(name, "obj-", 4);
+	for (unsigned int i = 0; i < 32; i++) {
+		name[4 + i * 2] = hex[digest[i] >> 4];
+		name[5 + i * 2] = hex[digest[i] & 15];
+	}
+	name[68] = '\0';
+}
+
+int reffs_v4_cold_file_fetch(void *context, uint64_t index,
+			     uint64_t generation_id, const uint8_t digest[32],
+			     const uint8_t **bytes, size_t *length)
+{
+	const struct reffs_v4_cold_file_context *file = context;
+	struct stat before, after;
+	char name[69];
+	uint8_t *buffer = NULL, extra;
+	size_t size, done = 0;
+	int fd, ret = 0;
+	ssize_t n;
+
+	if (!file || file->dirfd < 0 || !generation_id || !digest ||
+	    !bytes || !length)
+		return -EINVAL;
+	(void)index; /* exact index and generation are checked by the join */
+	object_name(digest, name);
+	fd = openat(file->dirfd, name,
+		    O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+	if (fd < 0)
+		return -errno;
+	if (fstat(fd, &before) < 0) {
+		ret = -errno;
+		goto out;
+	}
+	if (!S_ISREG(before.st_mode) ||
+	    before.st_size < REFFS_V4_GENERATION_HEADER_LEN + 1 +
+		REFFS_V4_GENERATION_SEAL_LEN ||
+	    before.st_size > REFFS_V4_GENERATION_MAX_LEN) {
+		ret = -EBADMSG;
+		goto out;
+	}
+	size = (size_t)before.st_size;
+	buffer = malloc(size);
+	if (!buffer) {
+		ret = -ENOMEM;
+		goto out;
+	}
+	while (done < size) {
+		n = read(fd, buffer + done, size - done);
+		if (n > 0) {
+			done += (size_t)n;
+			continue;
+		}
+		if (n < 0 && errno == EINTR)
+			continue;
+		ret = n < 0 ? -errno : -EBADMSG;
+		goto out;
+	}
+	do {
+		n = read(fd, &extra, 1);
+	} while (n < 0 && errno == EINTR);
+	if (n != 0) {
+		ret = n < 0 ? -errno : -EBADMSG;
+		goto out;
+	}
+	if (fstat(fd, &after) < 0) {
+		ret = -errno;
+		goto out;
+	}
+	if (before.st_dev != after.st_dev || before.st_ino != after.st_ino ||
+	    before.st_size != after.st_size) {
+		ret = -EBADMSG;
+		goto out;
+	}
+out:
+	if (close(fd) < 0 && !ret)
+		ret = -errno;
+	if (ret) {
+		free(buffer);
+		return ret;
+	}
+	*bytes = buffer;
+	*length = size;
+	return 0;
+}
+
+void reffs_v4_cold_file_release(void *context, const uint8_t *bytes,
+				 size_t length)
+{
+	(void)context;
+	(void)length;
+	free((void *)bytes);
+}
