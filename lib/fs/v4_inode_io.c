@@ -7,14 +7,17 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <inttypes.h>
 #include <limits.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
 #include "reffs/v4_inode_io.h"
+#include "reffs/filehandle_v2.h"
 
 static bool basename_valid(const char *name)
 {
@@ -105,6 +108,39 @@ out:
 	if (close(fd) < 0 && !ret)
 		ret = -errno;
 	return ret;
+}
+
+int reffs_v4_inode_resolve_handle_at(
+	int dirfd, const uint8_t *handle_bytes, size_t handle_len,
+	const uint8_t store_id[16], const uint8_t super_id[16],
+	uint64_t superblock_no, struct reffs_v4_inode_record *record)
+{
+	if (dirfd < 0 || !handle_bytes || !store_id || !super_id ||
+	    !superblock_no || !record)
+		return -EINVAL;
+	struct reffs_filehandle_v2 handle;
+	int ret = reffs_filehandle_v2_decode(handle_bytes, handle_len,
+					     &handle);
+	if (ret)
+		return ret;
+	if (memcmp(handle.store_id, store_id, 16) ||
+	    memcmp(handle.filesystem_id, super_id, 16) ||
+	    handle.superblock_no != superblock_no)
+		return -EBADMSG;
+	char name[64];
+	int n = snprintf(name, sizeof(name), "ino_%" PRIu64 ".meta",
+			 handle.inode_no);
+	if (n < 0 || (size_t)n >= sizeof(name))
+		return -EINVAL;
+	struct reffs_v4_inode_record loaded;
+	ret = reffs_v4_inode_read_at(dirfd, name, store_id, super_id,
+				     handle.inode_no, &loaded);
+	if (ret)
+		return ret;
+	if (memcmp(loaded.file_id, handle.birth_id, 16))
+		return -EBADMSG;
+	*record = loaded;
+	return 0;
 }
 
 int reffs_v4_inode_publish_preparing_at(
