@@ -24,6 +24,16 @@ struct reffs_v4_cold_object {
 	size_t length;
 };
 
+/* Fetch exactly one referenced object. A successful fetch returns borrowed
+ * bytes valid until release; release is called once on every successful
+ * fetch, including validation refusal. Failed fetches retain their own
+ * resources. The provider must bind the exact immutable object key. */
+typedef int (*reffs_v4_cold_fetch_fn)(void *context, uint64_t index,
+				      uint64_t generation_id,
+				      const uint8_t **bytes, size_t *length);
+typedef void (*reffs_v4_cold_release_fn)(void *context,
+					 const uint8_t *bytes, size_t length);
+
 /* objects must be sorted uniquely by (index, generation_id). Validates every
  * present slot and every nonempty reference, including the unselected slot.
  * On success, caller owns *result and frees it with reffs_v4_manifest_free().
@@ -34,6 +44,15 @@ int reffs_v4_cold_select(const struct reffs_v4_cold_slot slots[2],
 			 struct reffs_v4_manifest **result,
 			 unsigned int *selected_slot);
 
+/* Same slot rules without retaining an array of complete object buffers.
+ * At most one fetched object is live inside this function at a time.
+ * The caller still owns provider memory, consistency and lifetime. */
+int reffs_v4_cold_select_stream(const struct reffs_v4_cold_slot slots[2],
+				void *context, reffs_v4_cold_fetch_fn fetch,
+				reffs_v4_cold_release_fn release,
+				struct reffs_v4_manifest **result,
+				unsigned int *selected_slot);
+
 /* Check a previously decoded inode marker against the complete cold root.
  * PREPARING never selects a root. This is an offline consistency helper,
  * not a production admission or durable publication interface. */
@@ -43,5 +62,12 @@ int reffs_v4_cold_inode_join(const struct reffs_v4_inode_record *inode,
 			     size_t object_count,
 			     struct reffs_v4_manifest **result,
 			     unsigned int *selected_slot);
+
+/* Streaming equivalent with the same PREPARING/ENABLED phase gate. */
+int reffs_v4_cold_inode_join_stream(
+		const struct reffs_v4_inode_record *inode,
+		const struct reffs_v4_cold_slot slots[2], void *context,
+		reffs_v4_cold_fetch_fn fetch, reffs_v4_cold_release_fn release,
+		struct reffs_v4_manifest **result, unsigned int *selected_slot);
 
 #endif

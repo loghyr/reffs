@@ -5,6 +5,8 @@
 #include "config.h" /* IWYU pragma: keep */
 #endif
 
+#include <errno.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -565,6 +567,164 @@ START_TEST(test_cold_inode_enabled_requires_complete_root)
 }
 END_TEST
 
+struct stream_fixture {
+	const uint8_t *object;
+	size_t length;
+	unsigned int fetches;
+	unsigned int releases;
+	unsigned int active;
+	unsigned int peak;
+	bool missing;
+};
+
+static int stream_fetch(void *context, uint64_t index,
+			uint64_t generation_id, const uint8_t **bytes,
+			size_t *length)
+{
+	struct stream_fixture *fixture = context;
+
+	ck_assert_uint_eq(index, 0);
+	ck_assert_uint_eq(generation_id, 7);
+	ck_assert_uint_eq(fixture->active, 0);
+	fixture->fetches++;
+	if (fixture->missing)
+		return -ENOENT;
+	fixture->active++;
+	if (fixture->active > fixture->peak)
+		fixture->peak = fixture->active;
+	*bytes = fixture->object;
+	*length = fixture->length;
+	return 0;
+}
+
+static void stream_release(void *context, const uint8_t *bytes,
+			   size_t length)
+{
+	struct stream_fixture *fixture = context;
+
+	ck_assert_ptr_eq(bytes, fixture->object);
+	ck_assert_uint_eq(length, fixture->length);
+	ck_assert_uint_eq(fixture->active, 1);
+	fixture->releases++;
+	fixture->active--;
+}
+
+static void stream_refuse_unchanged(const struct reffs_v4_cold_slot slots[2],
+				    struct stream_fixture *fixture)
+{
+	struct reffs_v4_manifest *result = (void *)0x1;
+	unsigned int selected = 99;
+
+	ck_assert_int_ne(reffs_v4_cold_select_stream(
+				 slots, fixture, stream_fetch, stream_release,
+				 &result, &selected), 0);
+	ck_assert_ptr_eq(result, (void *)0x1);
+	ck_assert_uint_eq(selected, 99);
+	ck_assert_uint_eq(fixture->active, 0);
+}
+
+START_TEST(test_cold_stream_bounds_live_object_and_selects)
+{
+	uint8_t object[171], first[256], second[256];
+	struct reffs_v4_cold_slot slots[2];
+	struct stream_fixture fixture = { 0 };
+	struct reffs_v4_manifest *result = NULL;
+	unsigned int selected = 99;
+
+	literal(object);
+	matching_manifest_bytes(object, sizeof(object), first);
+	memcpy(second, first, sizeof(second));
+	second[83] = 3;
+	reseal(second, sizeof(second));
+	slots[0] = (struct reffs_v4_cold_slot){ first, sizeof(first) };
+	slots[1] = (struct reffs_v4_cold_slot){ second, sizeof(second) };
+	fixture.object = object;
+	fixture.length = sizeof(object);
+	ck_assert_int_eq(reffs_v4_cold_select_stream(
+				slots, &fixture, stream_fetch, stream_release,
+				&result, &selected), 0);
+	ck_assert_uint_eq(selected, 1);
+	ck_assert_uint_eq(result->sequence, 3);
+	ck_assert_uint_eq(fixture.fetches, 2);
+	ck_assert_uint_eq(fixture.releases, 2);
+	ck_assert_uint_eq(fixture.active, 0);
+	ck_assert_uint_eq(fixture.peak, 1);
+	reffs_v4_manifest_free(result);
+}
+END_TEST
+
+START_TEST(test_cold_stream_release_on_refusal)
+{
+	uint8_t object[171], first[256], second[256];
+	struct reffs_v4_cold_slot slots[2];
+	struct stream_fixture fixture = { 0 };
+
+	literal(object);
+	matching_manifest_bytes(object, sizeof(object), first);
+	memcpy(second, first, sizeof(second));
+	slots[0] = (struct reffs_v4_cold_slot){ first, sizeof(first) };
+	slots[1] = (struct reffs_v4_cold_slot){ second, sizeof(second) };
+	fixture.object = object;
+	fixture.length = sizeof(object);
+	second[255] ^= 1; /* first object released before second slot fails */
+	stream_refuse_unchanged(slots, &fixture);
+	ck_assert_uint_eq(fixture.fetches, 1);
+	ck_assert_uint_eq(fixture.releases, 1);
+	slots[1] = (struct reffs_v4_cold_slot){ NULL, 0 };
+	object[136] ^= 1; /* fetched malformed object is still released */
+	stream_refuse_unchanged(slots, &fixture);
+	ck_assert_uint_eq(fixture.fetches, 2);
+	ck_assert_uint_eq(fixture.releases, 2);
+	fixture.missing = true;
+	stream_refuse_unchanged(slots, &fixture);
+	ck_assert_uint_eq(fixture.fetches, 3);
+	ck_assert_uint_eq(fixture.releases, 2); /* failed fetch owns itself */
+}
+END_TEST
+
+START_TEST(test_cold_inode_stream_phase_and_identity)
+{
+	uint8_t object[171], manifest[256];
+	struct reffs_v4_inode_record inode = decoded_inode();
+	struct reffs_v4_cold_slot slots[2];
+	struct stream_fixture fixture = { 0 };
+	struct reffs_v4_manifest *result = (void *)0x1;
+	unsigned int selected = 99;
+
+	literal(object);
+	matching_manifest_bytes(object, sizeof(object), manifest);
+	slots[0] = (struct reffs_v4_cold_slot){ manifest, sizeof(manifest) };
+	slots[1] = (struct reffs_v4_cold_slot){ NULL, 0 };
+	fixture.object = object;
+	fixture.length = sizeof(object);
+	inode.phase = REFFS_V4_INODE_PREPARING;
+	ck_assert_int_ne(reffs_v4_cold_inode_join_stream(
+			&inode, slots, &fixture, stream_fetch, stream_release,
+			&result, &selected), 0);
+	ck_assert_uint_eq(fixture.fetches, 0);
+	ck_assert_ptr_eq(result, (void *)0x1);
+	ck_assert_uint_eq(selected, 99);
+	inode.phase = REFFS_V4_INODE_ENABLED;
+	ck_assert_int_eq(reffs_v4_cold_inode_join_stream(
+			&inode, slots, &fixture, stream_fetch, stream_release,
+			&result, &selected), 0);
+	ck_assert_uint_eq(fixture.fetches, 1);
+	ck_assert_uint_eq(fixture.releases, 1);
+	ck_assert_uint_eq(selected, 0);
+	reffs_v4_manifest_free(result);
+	result = (void *)0x1;
+	selected = 99;
+	inode.file_id[0] ^= 1;
+	ck_assert_int_ne(reffs_v4_cold_inode_join_stream(
+			&inode, slots, &fixture, stream_fetch, stream_release,
+			&result, &selected), 0);
+	ck_assert_uint_eq(fixture.fetches, 2);
+	ck_assert_uint_eq(fixture.releases, 2);
+	ck_assert_ptr_eq(result, (void *)0x1);
+	ck_assert_uint_eq(selected, 99);
+}
+END_TEST
+
 int main(void)
 {
 	Suite *suite = suite_create("v4_generation_codec");
@@ -589,6 +749,9 @@ int main(void)
 	tcase_add_test(tc, test_cold_inode_preparing_never_selects);
 	tcase_add_test(tc, test_cold_inode_all_identity_components_required);
 	tcase_add_test(tc, test_cold_inode_enabled_requires_complete_root);
+	tcase_add_test(tc, test_cold_stream_bounds_live_object_and_selects);
+	tcase_add_test(tc, test_cold_stream_release_on_refusal);
+	tcase_add_test(tc, test_cold_inode_stream_phase_and_identity);
 	suite_add_tcase(suite, tc);
 	runner = srunner_create(suite);
 	srunner_run_all(runner, CK_NORMAL);
