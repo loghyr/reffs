@@ -5053,6 +5053,90 @@ START_TEST(test_chunk_finalize_pre_rename_error_restores_state)
 }
 END_TEST
 
+static void check_chunk_escrow_index_persist_failure(bool removing,
+						    mode_t directory_mode,
+						    bool renamed)
+{
+	struct cm_ctx *cm = cm_alloc(1);
+	struct chunk_store *reloaded = NULL;
+	struct chunk_store *cs;
+	struct chunk_block empty = { .cb_state = CHUNK_STATE_EMPTY };
+	struct chunk_block escrow = {
+		.cb_state = CHUNK_STATE_EMPTY,
+		.cb_flags = CHUNK_BLOCK_LOCKED | CHUNK_BLOCK_ESCROW,
+		.cb_lock_client_id = CHUNK_GUARD_CLIENT_ID_MDS,
+		.cb_lock_offset = 7,
+		.cb_lock_count = 1,
+		.cb_lock_escrow_id = { 0xA1 },
+	};
+	const char *state_dir;
+	char chunks_dir[512];
+	bool did_rename = false;
+	bool expected_escrow = removing ? !renamed : renamed;
+	int len, ret;
+
+	cm_set_inode(cm, g_inode);
+	state_dir = cm->compound->c_server_state->ss_state_dir;
+	cs = chunk_store_get(g_inode, state_dir);
+	ck_assert_ptr_nonnull(cs);
+	ck_assert_int_eq(chunk_store_write(cs, 7,
+					 removing ? &escrow : &empty), 0);
+	ck_assert_int_eq(chunk_store_persist(cs, state_dir, g_inode->i_ino), 0);
+	ck_assert_uint_eq(cs->cs_nescrows, removing ? 1 : 0);
+	*chunk_store_lookup_any(cs, 7) = removing ? empty : escrow;
+	cs->cs_dirty = true;
+	len = snprintf(chunks_dir, sizeof(chunks_dir), "%s/chunks", state_dir);
+	ck_assert_int_ge(len, 0);
+	ck_assert_uint_lt((size_t)len, sizeof(chunks_dir));
+	ck_assert_int_eq(chmod(chunks_dir, directory_mode), 0);
+	ret = chunk_store_persist_outcome(cs, state_dir, g_inode->i_ino,
+					  &did_rename);
+	ck_assert_int_eq(chmod(chunks_dir, 0700), 0);
+	ck_assert_int_lt(ret, 0);
+	ck_assert_int_eq(did_rename, renamed);
+	if (!did_rename) {
+		*chunk_store_lookup_any(cs, 7) = removing ? escrow : empty;
+		cs->cs_dirty = false;
+	}
+	ck_assert_uint_eq(cs->cs_nescrows, expected_escrow ? 1 : 0);
+	ck_assert_int_eq(chunk_store_has_escrow(cs, 7, 1,
+						  escrow.cb_lock_escrow_id),
+			 expected_escrow);
+	ck_assert_int_eq(chunk_store_load_checked(state_dir, g_inode->i_ino,
+					      &reloaded), 0);
+	ck_assert_ptr_nonnull(reloaded);
+	ck_assert_uint_eq(reloaded->cs_nescrows, expected_escrow ? 1 : 0);
+	ck_assert_int_eq(chunk_store_has_escrow(reloaded, 7, 1,
+						  escrow.cb_lock_escrow_id),
+			 expected_escrow);
+	chunk_store_destroy(reloaded);
+	cm_free(cm);
+}
+
+START_TEST(test_chunk_escrow_index_add_pre_rename_failure)
+{
+	check_chunk_escrow_index_persist_failure(false, 0500, false);
+}
+END_TEST
+
+START_TEST(test_chunk_escrow_index_add_post_rename_failure)
+{
+	check_chunk_escrow_index_persist_failure(false, 0300, true);
+}
+END_TEST
+
+START_TEST(test_chunk_escrow_index_remove_pre_rename_failure)
+{
+	check_chunk_escrow_index_persist_failure(true, 0500, false);
+}
+END_TEST
+
+START_TEST(test_chunk_escrow_index_remove_post_rename_failure)
+{
+	check_chunk_escrow_index_persist_failure(true, 0300, true);
+}
+END_TEST
+
 START_TEST(test_chunk_rollback_loads_finalized_store)
 {
 	static char payload[CHUNK_SZ];
@@ -7074,6 +7158,10 @@ static Suite *chunk_suite(void)
 	tcase_add_test(tc_f, test_chunk_commit_loads_finalized_store);
 	tcase_add_test(tc_f, test_chunk_finalize_post_rename_error_keeps_visible_state);
 	tcase_add_test(tc_f, test_chunk_finalize_pre_rename_error_restores_state);
+	tcase_add_test(tc_f, test_chunk_escrow_index_add_pre_rename_failure);
+	tcase_add_test(tc_f, test_chunk_escrow_index_add_post_rename_failure);
+	tcase_add_test(tc_f, test_chunk_escrow_index_remove_pre_rename_failure);
+	tcase_add_test(tc_f, test_chunk_escrow_index_remove_post_rename_failure);
 	tcase_add_test(tc_f, test_chunk_rollback_loads_finalized_store);
 	tcase_add_test(tc_f, test_chunk_rollback_pending_pre_rename_restores_state);
 	tcase_add_test(tc_f, test_chunk_rollback_pending_post_rename_keeps_state);

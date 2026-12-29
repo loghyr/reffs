@@ -88,8 +88,10 @@ static bool escrow_range_equal(const struct chunk_escrow_range *a,
 	       memcmp(a->cer_id, id, CHUNK_LOCK_ESCROW_ID_SIZE) == 0;
 }
 
-/* Rebuild the deduplicated range index from the authoritative block flags. */
-int chunk_store_refresh_escrows(struct chunk_store *cs)
+/* Construct a deduplicated index without publishing it into the store. */
+static int chunk_store_build_escrows(const struct chunk_store *cs,
+				    struct chunk_escrow_range **out_ranges,
+				    uint32_t *out_count, uint32_t *out_cap)
 {
 	struct chunk_escrow_range *ranges = NULL;
 	uint32_t nranges = 0;
@@ -143,6 +145,21 @@ int chunk_store_refresh_escrows(struct chunk_store *cs)
 		nranges++;
 	}
 
+	*out_ranges = ranges;
+	*out_count = nranges;
+	*out_cap = cap;
+	return 0;
+}
+
+/* Rebuild the deduplicated range index from the authoritative block flags. */
+int chunk_store_refresh_escrows(struct chunk_store *cs)
+{
+	struct chunk_escrow_range *ranges = NULL;
+	uint32_t nranges = 0, cap = 0;
+	int ret = chunk_store_build_escrows(cs, &ranges, &nranges, &cap);
+
+	if (ret)
+		return ret;
 	free(cs->cs_escrows);
 	cs->cs_escrows = ranges;
 	cs->cs_nescrows = nranges;
@@ -618,6 +635,8 @@ int chunk_store_persist_outcome(struct chunk_store *cs, const char *state_dir,
 				uint64_t inode_ino, bool *renamed)
 {
 	char path[512], tmp[520];
+	struct chunk_escrow_range *next_escrows = NULL;
+	uint32_t next_count = 0, next_cap = 0;
 	int ret;
 
 	if (renamed)
@@ -625,26 +644,30 @@ int chunk_store_persist_outcome(struct chunk_store *cs, const char *state_dir,
 	if (!cs || !cs->cs_dirty)
 		return 0;
 
-	ret = chunk_store_refresh_escrows(cs);
+	ret = chunk_store_build_escrows(cs, &next_escrows, &next_count,
+					&next_cap);
 	if (ret)
 		return ret;
 
 	ret = ensure_chunks_dir(state_dir);
 	if (ret)
-		return ret;
+		goto err_free_index;
 
 	ret = chunk_meta_path(path, sizeof(path), state_dir, inode_ino);
 	if (ret)
-		return ret;
+		goto err_free_index;
 
-	if (snprintf(tmp, sizeof(tmp), "%s.tmp", path) >= (int)sizeof(tmp))
-		return -ENAMETOOLONG;
+	if (snprintf(tmp, sizeof(tmp), "%s.tmp", path) >= (int)sizeof(tmp)) {
+		ret = -ENAMETOOLONG;
+		goto err_free_index;
+	}
 
 	int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0600);
 
 	if (fd < 0) {
 		LOG("chunk_store_persist: open(%s): %m", tmp);
-		return -errno;
+		ret = -errno;
+		goto err_free_index;
 	}
 
 	/* Write header. */
@@ -655,7 +678,7 @@ int chunk_store_persist_outcome(struct chunk_store *cs, const char *state_dir,
 		.csh_inode_ino = inode_ino,
 		.csh_chunk_size = cs->cs_chunk_size,
 		.csh_checksum_algorithm = cs->cs_checksum_algorithm,
-		.csh_escrow_count = cs->cs_nescrows,
+		.csh_escrow_count = next_count,
 		.csh_escrow_record_size =
 			sizeof(struct chunk_escrow_range_disk),
 	};
@@ -681,10 +704,10 @@ int chunk_store_persist_outcome(struct chunk_store *cs, const char *state_dir,
 		}
 	}
 
-	for (uint32_t i = 0; i < cs->cs_nescrows; i++) {
+	for (uint32_t i = 0; i < next_count; i++) {
 		struct chunk_escrow_range_disk dsk;
 
-		escrow_range_to_disk(&cs->cs_escrows[i], &dsk);
+		escrow_range_to_disk(&next_escrows[i], &dsk);
 		n = write(fd, &dsk, sizeof(dsk));
 		if (n != (ssize_t)sizeof(dsk)) {
 			LOG("chunk_store_persist: escrow range %u write: %m",
@@ -712,6 +735,11 @@ int chunk_store_persist_outcome(struct chunk_store *cs, const char *state_dir,
 		ret = -errno;
 		goto err_unlink;
 	}
+	free(cs->cs_escrows);
+	cs->cs_escrows = next_escrows;
+	cs->cs_nescrows = next_count;
+	cs->cs_escrow_cap = next_cap;
+	next_escrows = NULL;
 	if (renamed)
 		*renamed = true;
 	char dir[512];
@@ -733,6 +761,8 @@ err_close:
 	close(fd);
 err_unlink:
 	unlink(tmp);
+err_free_index:
+	free(next_escrows);
 	return ret;
 }
 
