@@ -1,0 +1,175 @@
+/* SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> */
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+
+#ifdef HAVE_CONFIG_H
+#include "config.h" /* IWYU pragma: keep */
+#endif
+
+#include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include <check.h>
+
+#include "reffs/v4_inode_io.h"
+
+static char root[PATH_MAX];
+static int rootfd;
+
+static void setup(void)
+{
+	const char *tmp = getenv("TMPDIR");
+	if (!tmp)
+		tmp = "/tmp";
+	ck_assert_int_lt(snprintf(root, sizeof(root), "%s/reffs-v4-io-XXXXXX",
+				  tmp), (int)sizeof(root));
+	ck_assert_ptr_nonnull(mkdtemp(root));
+	rootfd = open(root, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+	ck_assert_int_ge(rootfd, 0);
+}
+
+static void teardown(void)
+{
+	unlinkat(rootfd, "alias", 0);
+	unlinkat(rootfd, "inode", 0);
+	close(rootfd);
+	rmdir(root);
+}
+
+static struct reffs_v4_inode_record fixture(void)
+{
+	struct reffs_v4_inode_record r = { 0 };
+	r.store_id[0] = 1;
+	r.super_id[0] = 2;
+	r.file_id[0] = 3;
+	r.inode_no = 17;
+	r.revision = 1;
+	r.phase = REFFS_V4_INODE_PREPARING;
+	r.metadata.nlink = 1;
+	r.metadata.mode = S_IFREG | 0640;
+	return r;
+}
+
+static void put_bytes(const uint8_t *bytes, size_t length)
+{
+	int fd = openat(rootfd, "inode", O_WRONLY | O_CREAT | O_TRUNC |
+					 O_CLOEXEC | O_NOFOLLOW, 0600);
+	ck_assert_int_ge(fd, 0);
+	size_t done = 0;
+	while (done < length) {
+		ssize_t n = write(fd, bytes + done, length - done);
+		ck_assert_int_gt(n, 0);
+		done += (size_t)n;
+	}
+	ck_assert_int_eq(close(fd), 0);
+}
+
+static size_t put_record(struct reffs_v4_inode_record *r)
+{
+	uint8_t bytes[REFFS_V4_INODE_MAX_LEN];
+	size_t length = 0;
+	ck_assert_int_eq(reffs_v4_inode_encode(r, bytes, sizeof(bytes),
+						 &length), 0);
+	put_bytes(bytes, length);
+	return length;
+}
+
+static int read_record(const uint8_t store[16], const uint8_t super[16],
+		       uint64_t inode_no, const char *name,
+		       struct reffs_v4_inode_record *out)
+{
+	return reffs_v4_inode_read_at(rootfd, name, store, super, inode_no,
+				      out);
+}
+
+START_TEST(test_read_both_phases_without_admission)
+{
+	struct reffs_v4_inode_record r = fixture();
+	struct reffs_v4_inode_record loaded = { 0 };
+	put_record(&r);
+	ck_assert_int_eq(read_record(r.store_id, r.super_id, r.inode_no,
+				     "inode", &loaded), 0);
+	ck_assert_uint_eq(loaded.phase, REFFS_V4_INODE_PREPARING);
+	ck_assert_uint_eq(loaded.file_id[0], 3);
+	r.phase = REFFS_V4_INODE_ENABLED;
+	r.revision = 2;
+	put_record(&r);
+	ck_assert_int_eq(read_record(r.store_id, r.super_id, r.inode_no,
+				     "inode", &loaded), 0);
+	ck_assert_uint_eq(loaded.phase, REFFS_V4_INODE_ENABLED);
+	ck_assert_uint_eq(loaded.revision, 2);
+}
+END_TEST
+
+START_TEST(test_expected_identity_and_nofollow)
+{
+	struct reffs_v4_inode_record r = fixture();
+	struct reffs_v4_inode_record loaded = { .inode_no = 99 };
+	uint8_t other[16] = { 0 };
+	put_record(&r);
+	other[0] = 9;
+	ck_assert_int_eq(read_record(other, r.super_id, r.inode_no,
+				     "inode", &loaded), -EBADMSG);
+	ck_assert_int_eq(read_record(r.store_id, other, r.inode_no,
+				     "inode", &loaded), -EBADMSG);
+	ck_assert_int_eq(read_record(r.store_id, r.super_id, 18,
+				     "inode", &loaded), -EBADMSG);
+	ck_assert_uint_eq(loaded.inode_no, 99);
+	ck_assert_int_eq(symlinkat("inode", rootfd, "alias"), 0);
+	ck_assert_int_ne(read_record(r.store_id, r.super_id, r.inode_no,
+				     "alias", &loaded), 0);
+	ck_assert_uint_eq(loaded.inode_no, 99);
+	ck_assert_int_eq(unlinkat(rootfd, "alias", 0), 0);
+	ck_assert_int_eq(mkdirat(rootfd, "alias", 0700), 0);
+	ck_assert_int_eq(read_record(r.store_id, r.super_id, r.inode_no,
+				     "alias", &loaded), -EBADMSG);
+	ck_assert_int_eq(unlinkat(rootfd, "alias", AT_REMOVEDIR), 0);
+	ck_assert_int_eq(read_record(r.store_id, r.super_id, r.inode_no,
+				     "../inode", &loaded), -EINVAL);
+}
+END_TEST
+
+START_TEST(test_short_trailing_and_damaged_records_refuse)
+{
+	struct reffs_v4_inode_record r = fixture();
+	struct reffs_v4_inode_record loaded = { .inode_no = 99 };
+	uint8_t bytes[REFFS_V4_INODE_MAX_LEN + 1];
+	size_t length = 0;
+	ck_assert_int_eq(reffs_v4_inode_encode(&r, bytes, sizeof(bytes),
+						 &length), 0);
+	put_bytes(bytes, length - 1);
+	ck_assert_int_ne(read_record(r.store_id, r.super_id, r.inode_no,
+				     "inode", &loaded), 0);
+	bytes[length] = 0;
+	put_bytes(bytes, length + 1);
+	ck_assert_int_ne(read_record(r.store_id, r.super_id, r.inode_no,
+				     "inode", &loaded), 0);
+	bytes[80] ^= 1;
+	put_bytes(bytes, length);
+	ck_assert_int_eq(read_record(r.store_id, r.super_id, r.inode_no,
+				     "inode", &loaded), -EBADMSG);
+	ck_assert_uint_eq(loaded.inode_no, 99);
+}
+END_TEST
+
+int main(void)
+{
+	Suite *suite = suite_create("v4_inode_io");
+	TCase *tc = tcase_create("bounded cold read");
+	tcase_add_checked_fixture(tc, setup, teardown);
+	tcase_add_test(tc, test_read_both_phases_without_admission);
+	tcase_add_test(tc, test_expected_identity_and_nofollow);
+	tcase_add_test(tc, test_short_trailing_and_damaged_records_refuse);
+	suite_add_tcase(suite, tc);
+	SRunner *runner = srunner_create(suite);
+	srunner_run_all(runner, CK_NORMAL);
+	int failures = srunner_ntests_failed(runner);
+	srunner_free(runner);
+	return failures ? 1 : 0;
+}
