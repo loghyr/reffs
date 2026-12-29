@@ -2890,7 +2890,22 @@ uint32_t nfs4_op_chunk_rollback(struct compound *compound)
 	}
 	resok->crr_chunk_status.crr_chunk_status_val = entry_status;
 	resok->crr_chunk_status.crr_chunk_status_len = nowners;
-	bool changed = false;
+	struct rollback_change {
+		uint64_t offset;
+		enum chunk_state prior_state;
+	};
+	struct rollback_change *saved = cs ?
+		calloc(nowners, sizeof(*saved)) : NULL;
+	if (cs && !saved) {
+		free(entry_status);
+		resok->crr_chunk_status.crr_chunk_status_val = NULL;
+		resok->crr_chunk_status.crr_chunk_status_len = 0;
+		pthread_mutex_unlock(&compound->c_inode->i_attr_mutex);
+		*status = NFS4ERR_DELAY;
+		return 0;
+	}
+	uint32_t nsaved = 0;
+	bool dirty_before = cs && cs->cs_dirty;
 
 	for (uint32_t i = 0; i < nowners; i++) {
 		chunk_owner4 *co = &args->cra_chunks.cra_chunks_val[i];
@@ -2912,20 +2927,35 @@ uint32_t nfs4_op_chunk_rollback(struct compound *compound)
 			entry_status[i] = NFS4ERR_CHUNK_LOCKED;
 			continue;
 		}
+		uint64_t changed_offset;
+		enum chunk_state prior_state;
 		int ret = chunk_store_rollback(cs, args->cra_offset, count,
 					       co->co_cohort_id,
-					       co->co_client_id, co->co_id);
+					       co->co_client_id, co->co_id,
+					       &changed_offset, &prior_state);
 		entry_status[i] = ret == 0 ? NFS4_OK :
 			ret == -ENOTSUP ? NFS4ERR_NOTSUPP :
 			ret == -ENOENT ? NFS4ERR_NO_PREDECESSOR :
 			NFS4ERR_INVAL;
-		changed |= ret == 0;
+		if (ret == 0) {
+			saved[nsaved].offset = changed_offset;
+			saved[nsaved].prior_state = prior_state;
+			nsaved++;
+		}
 	}
 
 	/* Persist all successful transitions before publishing their statuses. */
-	if (changed && chunk_store_persist(cs,
+	bool renamed = false;
+	if (nsaved && chunk_store_persist_outcome(cs,
 				compound->c_server_state->ss_state_dir,
-				compound->c_inode->i_ino) != 0) {
+				compound->c_inode->i_ino, &renamed) != 0) {
+		if (!renamed) {
+			for (uint32_t i = nsaved; i > 0; i--)
+				cs->cs_blocks[saved[i - 1].offset].cb_state =
+					saved[i - 1].prior_state;
+			cs->cs_dirty = dirty_before;
+		}
+		free(saved);
 		free(entry_status);
 		resok->crr_chunk_status.crr_chunk_status_val = NULL;
 		resok->crr_chunk_status.crr_chunk_status_len = 0;
@@ -2933,6 +2963,7 @@ uint32_t nfs4_op_chunk_rollback(struct compound *compound)
 		*status = NFS4ERR_SERVERFAULT;
 		return 0;
 	}
+	free(saved);
 
 	pthread_mutex_unlock(&compound->c_inode->i_attr_mutex);
 

@@ -518,7 +518,8 @@ int chunk_store_transition(struct chunk_store *cs, uint64_t offset,
 
 int chunk_store_rollback(struct chunk_store *cs, uint64_t offset,
 			 uint32_t count, uint64_t cohort_id, uint32_t client_id,
-			 uint32_t owner_id)
+			 uint32_t owner_id, uint64_t *changed_offset,
+			 enum chunk_state *prior_state)
 {
 	for (uint64_t off = 0; off < cs->cs_nblocks; off++) {
 
@@ -537,6 +538,10 @@ int chunk_store_rollback(struct chunk_store *cs, uint64_t offset,
 		switch (blk->cb_state) {
 		case CHUNK_STATE_PENDING:
 		case CHUNK_STATE_FINALIZED:
+			if (changed_offset)
+				*changed_offset = off;
+			if (prior_state)
+				*prior_state = blk->cb_state;
 			blk->cb_state = CHUNK_STATE_EMPTY;
 			cs->cs_dirty = true;
 			return 0;

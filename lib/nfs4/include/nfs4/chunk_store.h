@@ -307,10 +307,13 @@ int chunk_store_transition(struct chunk_store *cs, uint64_t offset,
  * Returns 0 after removing the matching owner block.  A matching owner outside
  * the range returns -ERANGE, an absent association returns -ENOENT, and a
  * matching COMMITTED generation returns -ENOTSUP.
+ * On success, optional outputs identify the changed entry and its prior
+ * state so a caller can restore it if persistence fails before rename.
  */
 int chunk_store_rollback(struct chunk_store *cs, uint64_t offset,
 			 uint32_t count, uint64_t cohort_id, uint32_t client_id,
-			 uint32_t owner_id);
+			 uint32_t owner_id, uint64_t *changed_offset,
+			 enum chunk_state *prior_state);
 
 /*
  * chunk_store_rollback_for_client -- sweep ALL blocks in PENDING or
