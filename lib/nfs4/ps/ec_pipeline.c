@@ -2170,7 +2170,10 @@ int ec_write_stripe_with_file(struct mds_session *ms, struct mds_file *mf,
 	size_t ds_stride;
 	int outer_retry = 0;
 	/* The caller cannot re-LAYOUTGET over an accepted shard. */
-	unsigned int successful_shards;
+	unsigned int successful_shards = 0;
+	int failed_mirror = -1;
+	bool commit_started = false;
+	struct ps_chunk_write_observation *write_observation = NULL;
 	int ret;
 
 	if (shared_ctx)
@@ -2305,10 +2308,16 @@ int ec_write_stripe_with_file(struct mds_session *ms, struct mds_file *mf,
 					    &owner_id);
 		if (ret)
 			goto out_shards;
+		write_observation = calloc(1, sizeof(*write_observation));
+		if (!write_observation) {
+			ret = -ENOMEM;
+			goto out_shards;
+		}
 	}
 
 retry_stripe:
 	successful_shards = 0;
+	failed_mirror = -1;
 	/* Point data shards into stripe_bytes (the encode call only
 	 * reads from data_shards; the nonsys copy below provides a
 	 * separate mutable buffer for encodings that overwrite their input).
@@ -2350,18 +2359,19 @@ retry_stripe:
 			guard = &ctx.ctx_read_guards[i];
 
 		if (ctx.ctx_ds_sess) {
-			ret = ec_chunk_write(
+			ret = ec_chunk_write_observed(
 				&ctx, i,
 				base_block,
 				chunk_sz, src, wsz, ctx.ctx_cohort_id,
 				owner_id,
-				guard);
+				guard, write_observation);
 		} else {
 			ret = ds_write(&ctx.ctx_conns[i], em->em_fh,
 				       em->em_fh_len, stripe_no * ds_stride,
 				       src, wsz);
 		}
 		if (ret) {
+			failed_mirror = i;
 			ec_log("ec_write_stripe: stripe %llu data[%d] "
 			       "FAILED: %d\n",
 			       (unsigned long long)stripe_no, i, ret);
@@ -2406,18 +2416,19 @@ retry_stripe:
 							  k + i, shard_size);
 
 		if (ctx.ctx_ds_sess) {
-			ret = ec_chunk_write(
+			ret = ec_chunk_write_observed(
 				&ctx, k + i,
 				base_block,
 				chunk_sz, parity_shards[i], wsz,
 				ctx.ctx_cohort_id, owner_id,
-				NULL);
+				NULL, write_observation);
 		} else {
 			ret = ds_write(&ctx.ctx_conns[k + i], em->em_fh,
 				       em->em_fh_len, stripe_no * ds_stride,
 				       parity_shards[i], wsz);
 		}
 		if (ret) {
+			failed_mirror = k + i;
 			ec_log("ec_write_stripe: stripe %llu parity[%d] "
 			       "FAILED: %d\n",
 			       (unsigned long long)stripe_no, i, ret);
@@ -2494,6 +2505,7 @@ retry_stripe:
 			 * FILE_SYNC4 inline flush path into the WRITE-reply
 			 * composer.
 			 */
+			commit_started = true;
 			ret = ds_chunk_commit(
 				ctx.ctx_ds_sess[i], em->em_fh, em->em_fh_len,
 				base_block, blocks_per_stripe,
@@ -2512,6 +2524,79 @@ retry_stripe:
 	}
 
 out_shards:
+	/* A failed write may still have an exact accepted subset.  Discharge
+	 * that subset before the earlier, fully accepted shards.  After COMMIT
+	 * starts, some shards may already be durable and cannot be rolled back.
+	 */
+	if (ret && ctx.ctx_ds_sess && write_observation && !commit_started &&
+	    (successful_shards || (failed_mirror >= 0 &&
+				    write_observation->valid &&
+				    write_observation->accepted_count))) {
+		uint32_t *indices = write_observation->accepted_indices;
+		int cleanup_error = 0;
+
+		if (failed_mirror >= 0 && !write_observation->valid)
+			ec_log("ec_write_stripe: stripe %llu mirror %d "
+			       "has no accepted-set receipt; discharge uncertain\n",
+			       (unsigned long long)stripe_no, failed_mirror);
+
+		for (int i = (int)successful_shards; i >= 0; i--) {
+			struct ec_mirror *em;
+			struct authunix_parms auth;
+			const struct authunix_parms *rollback_creds;
+			uint32_t requested, accepted;
+			int mirror, cleanup_ret;
+
+			if (i == (int)successful_shards) {
+				if (failed_mirror < 0 || !write_observation->valid ||
+				    !write_observation->accepted_count)
+					continue;
+				mirror = failed_mirror;
+				requested = write_observation->requested_count;
+				accepted = write_observation->accepted_count;
+			} else {
+				size_t wsz;
+
+				mirror = i;
+				wsz = shard_write_size(ctx.ctx_encoding, mirror,
+							shard_size);
+				cleanup_ret = ds_chunk_write_plan(base_block,
+					chunk_sz, (uint32_t)wsz, owner_id,
+					&requested);
+				if (cleanup_ret) {
+					ec_log("ec_write_stripe: stripe %llu mirror %d "
+					       "rollback plan failed: %d\n",
+					       (unsigned long long)stripe_no, mirror,
+					       cleanup_ret);
+					cleanup_error = -EIO;
+					continue;
+				}
+				accepted = requested;
+				for (uint32_t j = 0; j < accepted; j++)
+					indices[j] = j;
+			}
+			em = &ctx.ctx_layout.el_mirrors[mirror];
+			cleanup_ret = ec_chunk_auth(&ctx, em, &auth,
+						    &rollback_creds);
+			if (!cleanup_ret)
+				cleanup_ret = ds_chunk_rollback_accepted(
+					ctx.ctx_ds_sess[mirror], em->em_fh,
+					em->em_fh_len, base_block, requested,
+					ctx.ctx_cohort_id, em->em_client_id,
+					owner_id, indices, accepted,
+					&em->em_data_stateid, rollback_creds);
+			if (cleanup_ret) {
+				ec_log("ec_write_stripe: stripe %llu mirror %d "
+				       "rollback failed: %d\n",
+				       (unsigned long long)stripe_no, mirror,
+				       cleanup_ret);
+				cleanup_error = -EIO;
+			}
+		}
+		if (cleanup_error)
+			ret = cleanup_error;
+	}
+	free(write_observation);
 	if (enc_data) {
 		for (int i = 0; i < k; i++)
 			free(enc_data[i]);
