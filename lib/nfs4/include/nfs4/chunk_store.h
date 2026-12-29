@@ -334,6 +334,23 @@ int chunk_store_rollback(struct chunk_store *cs, uint64_t offset,
 uint32_t chunk_store_rollback_for_client(struct chunk_store *cs,
 					 uint64_t writer_clientid);
 
+struct chunk_expiry_outcome {
+	uint32_t changed; /* selected entries, including restored entries */
+	bool renamed; /* replacement metadata is visible; sync may still fail */
+	bool restored; /* pre-rename failure restored the prior memory state */
+};
+
+/*
+ * Per-inode checked expiry cleanup. Caller holds i_attr_mutex. A negative
+ * return with renamed=false restores all selected entries and the dirty bit;
+ * renamed=true leaves the visible replacement in memory and reports uncertain
+ * directory-sync durability. No global client-expiry decision is made here.
+ */
+int chunk_store_rollback_for_client_checked(
+	struct chunk_store *cs, uint64_t writer_clientid,
+	const char *state_dir, uint64_t inode_ino,
+	struct chunk_expiry_outcome *outcome);
+
 /*
  * chunk_store_persist -- write metadata to disk.
  *

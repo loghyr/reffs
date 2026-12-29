@@ -578,6 +578,17 @@ int chunk_store_rollback(struct chunk_store *cs, uint64_t offset,
 	return -ENOENT;
 }
 
+static bool chunk_expiry_changes_block(const struct chunk_block *blk,
+				       uint64_t writer_clientid)
+{
+	if (blk->cb_writer_clientid != writer_clientid ||
+	    (blk->cb_flags & CHUNK_BLOCK_ESCROW))
+		return false;
+	return chunk_block_has_escrow_custody(blk) ||
+	       blk->cb_state == CHUNK_STATE_PENDING ||
+	       blk->cb_state == CHUNK_STATE_FINALIZED;
+}
+
 uint32_t chunk_store_rollback_for_client(struct chunk_store *cs,
 					 uint64_t writer_clientid)
 {
@@ -589,10 +600,7 @@ uint32_t chunk_store_rollback_for_client(struct chunk_store *cs,
 	for (uint64_t off = 0; off < cs->cs_nblocks; off++) {
 		struct chunk_block *blk = &cs->cs_blocks[off];
 
-		if (blk->cb_writer_clientid != writer_clientid)
-			continue;
-		/* An MDS escrow pins the payload and owner association. */
-		if (blk->cb_flags & CHUNK_BLOCK_ESCROW)
+		if (!chunk_expiry_changes_block(blk, writer_clientid))
 			continue;
 		if (chunk_block_has_escrow_custody(blk)) {
 			/* Return adopted custody to the MDS on lease expiry. */
@@ -625,6 +633,63 @@ uint32_t chunk_store_rollback_for_client(struct chunk_store *cs,
 	if (ntransitioned > 0)
 		cs->cs_dirty = true;
 	return ntransitioned;
+}
+
+struct chunk_expiry_snapshot {
+	uint64_t offset;
+	struct chunk_block block;
+};
+
+int chunk_store_rollback_for_client_checked(
+	struct chunk_store *cs, uint64_t writer_clientid,
+	const char *state_dir, uint64_t inode_ino,
+	struct chunk_expiry_outcome *outcome)
+{
+	struct chunk_expiry_snapshot *saved;
+	uint32_t selected = 0, at = 0;
+	bool was_dirty, renamed = false;
+	int ret;
+
+	if (!outcome)
+		return -EINVAL;
+	*outcome = (struct chunk_expiry_outcome){ 0 };
+	if (!cs || !state_dir)
+		return -EINVAL;
+	for (uint64_t off = 0; off < cs->cs_nblocks; off++)
+		if (chunk_expiry_changes_block(&cs->cs_blocks[off], writer_clientid))
+			selected++;
+	if (!selected)
+		return 0;
+	saved = calloc(selected, sizeof(*saved));
+	if (!saved)
+		return -ENOMEM;
+	for (uint64_t off = 0; off < cs->cs_nblocks; off++) {
+		if (!chunk_expiry_changes_block(&cs->cs_blocks[off],
+						writer_clientid))
+			continue;
+		saved[at].offset = off;
+		saved[at++].block = cs->cs_blocks[off];
+	}
+	was_dirty = cs->cs_dirty;
+	outcome->changed = selected;
+	if (chunk_store_rollback_for_client(cs, writer_clientid) != selected) {
+		ret = -EIO;
+		goto restore;
+	}
+	ret = chunk_store_persist_outcome(cs, state_dir, inode_ino, &renamed);
+	outcome->renamed = renamed;
+	if (ret && !renamed)
+		goto restore;
+	free(saved);
+	return ret;
+
+restore:
+	for (uint32_t i = 0; i < selected; i++)
+		cs->cs_blocks[saved[i].offset] = saved[i].block;
+	cs->cs_dirty = was_dirty;
+	outcome->restored = true;
+	free(saved);
+	return ret;
 }
 
 /* ------------------------------------------------------------------ */
