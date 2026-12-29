@@ -1540,6 +1540,13 @@ out_close:
  */
 #define EC_DELAY_RETRY_MAX 10
 
+/* Earlier accepted shards remain owned by this attempt until discharge. */
+bool ec_write_stripe_retry_safe(size_t earlier_stripes,
+				unsigned int successful_shards)
+{
+	return !earlier_stripes && !successful_shards;
+}
+
 static int ec_layout_refresh(struct ec_context *ctx, struct mds_session *ms,
 			     layouttype4 layout_type, layoutiomode4 iomode,
 			     int attempt)
@@ -1842,7 +1849,7 @@ int ec_write_encoding_with_file(struct mds_session *ms, struct mds_file *mf,
 	for (size_t s = 0; s < nstripes; s++) {
 		int outer_retry = 0;
 		int delay_retry = 0;
-		/* A retry cannot replay a cohort after another shard accepted it. */
+		/* Earlier stripes remain accepted until the final lifecycle phase. */
 		unsigned int successful_shards;
 
 retry_stripe:
@@ -1905,7 +1912,8 @@ retry_stripe:
 			ec_log("ec_write: data[%d] ok\n", i);
 			successful_shards++;
 		}
-		if (ret == -ESTALE && !successful_shards &&
+		if (ret == -ESTALE &&
+		    ec_write_stripe_retry_safe(s, successful_shards) &&
 		    outer_retry < EC_OUTER_RETRY_MAX) {
 			outer_retry++;
 			ec_log("ec_write: stripe %zu data STALE, "
@@ -1921,7 +1929,8 @@ retry_stripe:
 			ret = -ESTALE;
 			break;
 		}
-		if (ret == -EAGAIN && !successful_shards &&
+		if (ret == -EAGAIN &&
+		    ec_write_stripe_retry_safe(s, successful_shards) &&
 		    delay_retry < EC_DELAY_RETRY_MAX) {
 			/*
 			 * MDS chunk-collision gate signalled NFS4ERR_DELAY
@@ -1947,7 +1956,7 @@ retry_stripe:
 #endif
 			goto retry_stripe;
 		}
-		if (successful_shards &&
+		if (!ec_write_stripe_retry_safe(s, successful_shards) &&
 		    (ret == -ESTALE || ret == -EAGAIN))
 			ret = -EIO;
 		if (ret)
@@ -1986,7 +1995,8 @@ retry_stripe:
 			ec_log("ec_write: parity[%d] ok\n", i);
 			successful_shards++;
 		}
-		if (ret == -ESTALE && !successful_shards &&
+		if (ret == -ESTALE &&
+		    ec_write_stripe_retry_safe(s, successful_shards) &&
 		    outer_retry < EC_OUTER_RETRY_MAX) {
 			outer_retry++;
 			ec_log("ec_write: stripe %zu parity STALE, "
@@ -2002,7 +2012,8 @@ retry_stripe:
 			ret = -ESTALE;
 			break;
 		}
-		if (ret == -EAGAIN && !successful_shards &&
+		if (ret == -EAGAIN &&
+		    ec_write_stripe_retry_safe(s, successful_shards) &&
 		    delay_retry < EC_DELAY_RETRY_MAX) {
 			long base_ms = 50L << delay_retry;
 			if (base_ms > 500)
@@ -2021,7 +2032,7 @@ retry_stripe:
 #endif
 			goto retry_stripe;
 		}
-		if (successful_shards &&
+		if (!ec_write_stripe_retry_safe(s, successful_shards) &&
 		    (ret == -ESTALE || ret == -EAGAIN))
 			ret = -EIO;
 		if (ret)
@@ -2344,7 +2355,8 @@ retry_stripe:
 		}
 		successful_shards++;
 	}
-	if (ret == -ESTALE && !successful_shards &&
+	if (ret == -ESTALE &&
+	    ec_write_stripe_retry_safe(0, successful_shards) &&
 	    outer_retry < EC_OUTER_RETRY_MAX) {
 		outer_retry++;
 		ec_log("ec_write_stripe: stripe %llu data STALE, "
@@ -2358,7 +2370,8 @@ retry_stripe:
 		ret = -ESTALE;
 		goto out_shards;
 	}
-	if (successful_shards && (ret == -ESTALE || ret == -EAGAIN))
+	if (!ec_write_stripe_retry_safe(0, successful_shards) &&
+	    (ret == -ESTALE || ret == -EAGAIN))
 		ret = -EIO;
 	if (ret)
 		goto out_shards;
@@ -2398,7 +2411,8 @@ retry_stripe:
 		}
 		successful_shards++;
 	}
-	if (ret == -ESTALE && !successful_shards &&
+	if (ret == -ESTALE &&
+	    ec_write_stripe_retry_safe(0, successful_shards) &&
 	    outer_retry < EC_OUTER_RETRY_MAX) {
 		outer_retry++;
 		ec_log("ec_write_stripe: stripe %llu parity STALE, "
@@ -2412,7 +2426,8 @@ retry_stripe:
 		ret = -ESTALE;
 		goto out_shards;
 	}
-	if (successful_shards && (ret == -ESTALE || ret == -EAGAIN))
+	if (!ec_write_stripe_retry_safe(0, successful_shards) &&
+	    (ret == -ESTALE || ret == -EAGAIN))
 		ret = -EIO;
 	if (ret)
 		goto out_shards;

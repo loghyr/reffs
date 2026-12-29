@@ -156,6 +156,10 @@ int ec_chunk_write(struct ec_context *ctx, int mirror_idx,
 		   uint32_t wsz, uint64_t cohort_id, uint32_t owner_id,
 		   const chunk_guard4 *guard);
 
+/* Retry eligibility before any accepted shard in this write attempt. */
+bool ec_write_stripe_retry_safe(size_t earlier_stripes,
+				unsigned int successful_shards);
+
 /*
  * Per-mirror CHUNK_READ.  Mirrors ec_chunk_write -- same
  * dispatch hook at the top, same fall-through to ds_chunk_read
