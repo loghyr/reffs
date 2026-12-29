@@ -1651,6 +1651,101 @@ static int ec_layout_refresh(struct ec_context *ctx, struct mds_session *ms,
 /* EC Write                                                            */
 /* ------------------------------------------------------------------ */
 
+/* Discharge only writes whose CHUNK_WRITE acceptance is known.  A current
+ * mixed reply uses its exact indices; completed shards use their checked
+ * full request plan.  The caller must retain the original layout and DS
+ * sessions until this walk finishes. */
+int ec_rollback_whole_file_known(struct ec_context *ctx,
+				 size_t completed_stripes,
+				 unsigned int successful_shards,
+				 int failed_mirror,
+				 uint32_t blocks_per_stripe,
+				 uint32_t chunk_sz, size_t shard_size,
+				 struct ps_chunk_write_observation *observation)
+{
+	uint32_t *indices;
+	int cleanup_error = 0;
+	int mirrors;
+
+	if (!ctx || !ctx->ctx_ds_sess || !ctx->ctx_layout.el_mirrors ||
+	    !ctx->ctx_encoding || !observation || !blocks_per_stripe ||
+	    !chunk_sz || !shard_size)
+		return -EINVAL;
+	mirrors = ctx->ctx_k + ctx->ctx_m;
+	if (mirrors <= 0 || (uint32_t)mirrors > ctx->ctx_layout.el_nmirrors ||
+	    successful_shards > (unsigned int)mirrors ||
+	    failed_mirror >= mirrors || failed_mirror < -1 ||
+	    (failed_mirror >= 0 && successful_shards >= (unsigned int)mirrors) ||
+	    completed_stripes > UINT32_MAX / blocks_per_stripe -
+		(successful_shards || failed_mirror >= 0))
+		return -EINVAL;
+	indices = observation->accepted_indices;
+	if (failed_mirror >= 0 && !observation->valid) {
+		ec_log("ec_write: mirror %d has no accepted-set receipt; "
+		       "discharge uncertain\n", failed_mirror);
+		cleanup_error = -EIO;
+	}
+	for (size_t s = completed_stripes +
+	     (successful_shards || failed_mirror >= 0); s > 0; s--) {
+		size_t stripe = s - 1;
+		int last_mirror = stripe == completed_stripes ?
+			(int)successful_shards : mirrors - 1;
+		uint64_t base = (uint64_t)stripe * blocks_per_stripe;
+		uint32_t first_owner = (uint32_t)base;
+
+		for (int i = last_mirror; i >= 0; i--) {
+			struct ec_mirror *em;
+			struct authunix_parms auth;
+			const struct authunix_parms *rollback_creds;
+			uint32_t requested, accepted;
+			int mirror, cleanup_ret;
+
+			if (stripe == completed_stripes &&
+			    i == (int)successful_shards) {
+				if (failed_mirror < 0 || !observation->valid ||
+				    !observation->accepted_count)
+					continue;
+				mirror = failed_mirror;
+				requested = observation->requested_count;
+				accepted = observation->accepted_count;
+			} else {
+				mirror = i;
+				cleanup_ret = ds_chunk_write_plan(base, chunk_sz,
+					(uint32_t)shard_write_size(
+					ctx->ctx_encoding, mirror, shard_size),
+					first_owner, &requested);
+				if (cleanup_ret) {
+					ec_log("ec_write: stripe %zu mirror %d "
+					       "rollback plan failed: %d\n",
+					       stripe, mirror, cleanup_ret);
+					cleanup_error = -EIO;
+					continue;
+				}
+				accepted = requested;
+				for (uint32_t j = 0; j < accepted; j++)
+					indices[j] = j;
+			}
+			em = &ctx->ctx_layout.el_mirrors[mirror];
+			cleanup_ret = ec_chunk_auth(ctx, em, &auth,
+						    &rollback_creds);
+			if (!cleanup_ret)
+				cleanup_ret = ds_chunk_rollback_accepted(
+					ctx->ctx_ds_sess[mirror], em->em_fh,
+					em->em_fh_len, base, requested,
+					ctx->ctx_cohort_id, em->em_client_id,
+					first_owner, indices, accepted,
+					&em->em_data_stateid, rollback_creds);
+			if (cleanup_ret) {
+				ec_log("ec_write: stripe %zu mirror %d "
+				       "rollback failed: %d\n",
+				       stripe, mirror, cleanup_ret);
+				cleanup_error = -EIO;
+			}
+		}
+	}
+	return cleanup_error;
+}
+
 int ec_write_encoding_with_file(struct mds_session *ms, struct mds_file *mf,
 				const uint8_t *data, size_t data_len, int k,
 				int m, enum ec_encoding_type encoding_type,
@@ -1660,6 +1755,11 @@ int ec_write_encoding_with_file(struct mds_session *ms, struct mds_file *mf,
 {
 	struct ec_context ctx;
 	size_t stripe_data, padded_len, nstripes;
+	struct ps_chunk_write_observation *write_observation = NULL;
+	size_t completed_stripes = 0;
+	unsigned int successful_shards = 0;
+	int failed_mirror = -1;
+	bool commit_started = false;
 	int ret;
 
 	if (!mf) {
@@ -1859,16 +1959,20 @@ int ec_write_encoding_with_file(struct mds_session *ms, struct mds_file *mf,
 					    &blocks_per_stripe, &total_blocks);
 		if (ret)
 			goto out_nonsys;
+		write_observation = calloc(1, sizeof(*write_observation));
+		if (!write_observation) {
+			ret = -ENOMEM;
+			goto out_nonsys;
+		}
 	}
 
 	for (size_t s = 0; s < nstripes; s++) {
 		int outer_retry = 0;
 		int delay_retry = 0;
-		/* Earlier stripes remain accepted until the final lifecycle phase. */
-		unsigned int successful_shards;
 
 retry_stripe:
 		successful_shards = 0;
+		failed_mirror = -1;
 		/*
 		 * Point data shards into the padded buffer.  Striping
 		 * encodings (RS / Mojette / STRIPE) give each shard a
@@ -1907,18 +2011,19 @@ retry_stripe:
 			       s, i, em->em_fh_len, wsz);
 			if (ctx.ctx_ds_sess) {
 				/* Whole-file path: no RMW, no guard. */
-				ret = ec_chunk_write(
+				ret = ec_chunk_write_observed(
 					&ctx, i,
 					(uint64_t)s * blocks_per_stripe,
 					chunk_sz, src, wsz, ctx.ctx_cohort_id,
 					(uint32_t)(s * blocks_per_stripe),
-					NULL);
+					NULL, write_observation);
 			} else {
 				ret = ds_write(&ctx.ctx_conns[i], em->em_fh,
 					       em->em_fh_len, s * ds_stride,
 					       src, wsz);
 			}
 			if (ret) {
+				failed_mirror = i;
 				ec_log("ec_write: data[%d] FAILED: %d\n", i,
 				       ret);
 				ec_report_ds_error(&ctx, i, OP_WRITE);
@@ -1989,19 +2094,20 @@ retry_stripe:
 			       s, i, em->em_fh_len, wsz);
 			if (ctx.ctx_ds_sess) {
 				/* Whole-file path: no RMW, no guard. */
-				ret = ec_chunk_write(
+				ret = ec_chunk_write_observed(
 					&ctx, k + i,
 					(uint64_t)s * blocks_per_stripe,
 					chunk_sz, parity_shards[i], wsz,
 					ctx.ctx_cohort_id,
 					(uint32_t)(s * blocks_per_stripe),
-					NULL);
+					NULL, write_observation);
 			} else {
 				ret = ds_write(&ctx.ctx_conns[k + i], em->em_fh,
 					       em->em_fh_len, s * ds_stride,
 					       parity_shards[i], wsz);
 			}
 			if (ret) {
+				failed_mirror = k + i;
 				ec_log("ec_write: parity[%d] FAILED: %d\n", i,
 				       ret);
 				ec_report_ds_error(&ctx, k + i, OP_WRITE);
@@ -2052,8 +2158,12 @@ retry_stripe:
 			ret = -EIO;
 		if (ret)
 			break;
+		completed_stripes = s + 1;
 	}
 
+	/* Every successful stripe is now represented by completed_stripes. */
+	if (!ret)
+		successful_shards = 0;
 	/* FINALIZE + COMMIT for CHUNK ops (v2). */
 	if (ret == 0 && ctx.ctx_ds_sess) {
 		/*
@@ -2088,6 +2198,7 @@ retry_stripe:
 			ret = ec_chunk_auth(&ctx, em, &auth, &creds);
 			if (ret)
 				break;
+			commit_started = true;
 			ret = ds_chunk_commit(ctx.ctx_ds_sess[i], em->em_fh,
 					      em->em_fh_len, 0, total_blocks,
 					      ctx.ctx_cohort_id,
@@ -2097,6 +2208,18 @@ retry_stripe:
 	}
 
 out_nonsys:
+	if (ret && ctx.ctx_ds_sess && write_observation && !commit_started &&
+	    (completed_stripes || successful_shards ||
+	     (failed_mirror >= 0 && write_observation->valid &&
+	      write_observation->accepted_count))) {
+		int cleanup_ret = ec_rollback_whole_file_known(
+			&ctx, completed_stripes, successful_shards, failed_mirror,
+			blocks_per_stripe, chunk_sz, shard_size, write_observation);
+
+		if (cleanup_ret)
+			ret = -EIO;
+	}
+	free(write_observation);
 	if (nonsys) {
 		for (int i = 0; i < k; i++)
 			free(enc_data[i]);

@@ -163,6 +163,15 @@ int ec_chunk_write_observed(struct ec_context *ctx, int mirror_idx,
 			    const chunk_guard4 *guard,
 			    struct ps_chunk_write_observation *observation);
 
+/* Internal whole-file pre-COMMIT discharge, exposed to the mock fixture. */
+int ec_rollback_whole_file_known(struct ec_context *ctx,
+				 size_t completed_stripes,
+				 unsigned int successful_shards,
+				 int failed_mirror,
+				 uint32_t blocks_per_stripe,
+				 uint32_t chunk_sz, size_t shard_size,
+				 struct ps_chunk_write_observation *observation);
+
 /* Retry eligibility before any accepted shard in this write attempt. */
 bool ec_write_stripe_retry_safe(size_t earlier_stripes,
 				unsigned int successful_shards);

@@ -81,9 +81,12 @@ static bool g_stripe_mixed_second;
 static bool g_stripe_rollback_reply;
 static int g_stripe_rollback_fail_call;
 static uint32_t g_stripe_rollback_calls;
-static uint32_t g_stripe_rollback_mirrors[2];
-static uint32_t g_stripe_rollback_accepted[2];
+static uint32_t g_stripe_rollback_max_calls;
+static uint32_t g_stripe_rollback_mirrors[8];
+static uint32_t g_stripe_rollback_accepted[8];
+static uint64_t g_stripe_rollback_offsets[8];
 static uint64_t g_stripe_rollback_cohort;
+static bool g_stripe_check_authority;
 static bool g_rpc_auth_present;
 static bool g_rpc_auth_ffv2;
 static uid_t g_rpc_auth_uid;
@@ -286,8 +289,7 @@ int mds_compound_send_with_auth(struct mds_compound *mc,
 		CHUNK_ROLLBACK4resok *ok;
 		uint32_t call = g_stripe_rollback_calls++;
 
-		ck_assert_uint_lt(call, 2);
-		ck_assert_uint_eq(args->cra_offset, 0);
+		ck_assert_uint_lt(call, g_stripe_rollback_max_calls);
 		ck_assert_uint_eq(args->cra_count, 2);
 		ck_assert_uint_gt(args->cra_chunks.cra_chunks_len, 0);
 		if (!call)
@@ -296,13 +298,29 @@ int mds_compound_send_with_auth(struct mds_compound *mc,
 		ck_assert_uint_ne(g_stripe_rollback_cohort, 0);
 		g_stripe_rollback_accepted[call] =
 			args->cra_chunks.cra_chunks_len;
+		g_stripe_rollback_offsets[call] = args->cra_offset;
 		g_stripe_rollback_mirrors[call] =
 			args->cra_chunks.cra_chunks_val[0].co_client_id;
+		if (g_stripe_check_authority) {
+			uint32_t mirror = g_stripe_rollback_mirrors[call] - 0x1234;
+
+			ck_assert_uint_lt(mirror, 2);
+			ck_assert_ptr_eq(ms, g_plain_mirror_sessions[mirror]);
+			ck_assert_uint_eq(args->cra_stateid.seqid, 17 + mirror);
+			ck_assert_uint_eq(mc->mc_args.argarray.argarray_val[1]
+				.nfs_argop4_u.opputfh.object.nfs_fh4_len, 1);
+			ck_assert_uint_eq((uint8_t)mc->mc_args.argarray
+				.argarray_val[1].nfs_argop4_u.opputfh.object
+				.nfs_fh4_val[0], mirror ? 0xbb : 0xaa);
+			ck_assert_ptr_nonnull(creds);
+			ck_assert_uint_eq(creds->aup_uid, 1024 + mirror);
+			ck_assert_uint_eq(creds->aup_gid, 1024 + mirror);
+		}
 		for (uint32_t i = 0; i < args->cra_chunks.cra_chunks_len; i++) {
 			ck_assert_uint_eq(args->cra_chunks.cra_chunks_val[i]
 				.co_cohort_id, g_stripe_rollback_cohort);
 			ck_assert_uint_eq(args->cra_chunks.cra_chunks_val[i]
-				.co_id, i);
+				.co_id, args->cra_offset + i);
 		}
 		if (g_stripe_rollback_fail_call == (int)g_stripe_rollback_calls)
 			return -EIO;
@@ -1232,11 +1250,15 @@ static void dispatch_setup(void)
 	g_stripe_rollback_reply = false;
 	g_stripe_rollback_fail_call = 0;
 	g_stripe_rollback_calls = 0;
+	g_stripe_rollback_max_calls = 2;
 	memset(g_stripe_rollback_mirrors, 0,
 	       sizeof(g_stripe_rollback_mirrors));
 	memset(g_stripe_rollback_accepted, 0,
 	       sizeof(g_stripe_rollback_accepted));
+	memset(g_stripe_rollback_offsets, 0,
+	       sizeof(g_stripe_rollback_offsets));
 	g_stripe_rollback_cohort = 0;
+	g_stripe_check_authority = false;
 	g_rpc_auth_present = false;
 	g_rpc_auth_ffv2 = false;
 	g_rpc_auth_uid = 0;
@@ -2605,6 +2627,70 @@ START_TEST(test_whole_file_retry_accounts_for_earlier_stripes)
 }
 END_TEST
 
+START_TEST(test_whole_file_discharge_walk_keeps_stripe_owners)
+{
+	struct ec_context ctx = build_ctx(false, false);
+	struct ps_chunk_write_observation *obs =
+		calloc(1, sizeof(*obs));
+
+	ck_assert_ptr_nonnull(obs);
+	ctx.ctx_k = 2;
+	ctx.ctx_cohort_id = 77;
+	ctx.ctx_layout.el_chunk_size = 8;
+	ctx.ctx_layout.el_mirrors[0].em_data_stateid.seqid = 17;
+	ctx.ctx_layout.el_mirrors[1].em_data_stateid.seqid = 18;
+	ctx.ctx_encoding = ec_stripe_create(2);
+	ck_assert_ptr_nonnull(ctx.ctx_encoding);
+	obs->valid = true;
+	obs->requested_count = 2;
+	obs->accepted_count = 1;
+	obs->accepted_indices[0] = 0;
+	g_stripe_rollback_reply = true;
+	g_stripe_check_authority = true;
+	g_stripe_rollback_max_calls = 4;
+	ck_assert_int_eq(ec_rollback_whole_file_known(&ctx, 1, 1, 1, 2,
+			8, 16, obs), 0);
+	ck_assert_uint_eq(g_stripe_rollback_calls, 4);
+	ck_assert_uint_eq(g_stripe_rollback_offsets[0], 2);
+	ck_assert_uint_eq(g_stripe_rollback_mirrors[0], 0x1235);
+	ck_assert_uint_eq(g_stripe_rollback_accepted[0], 1);
+	ck_assert_uint_eq(g_stripe_rollback_offsets[1], 2);
+	ck_assert_uint_eq(g_stripe_rollback_mirrors[1], 0x1234);
+	ck_assert_uint_eq(g_stripe_rollback_accepted[1], 2);
+	ck_assert_uint_eq(g_stripe_rollback_offsets[2], 0);
+	ck_assert_uint_eq(g_stripe_rollback_mirrors[2], 0x1235);
+	ck_assert_uint_eq(g_stripe_rollback_accepted[2], 2);
+	ck_assert_uint_eq(g_stripe_rollback_offsets[3], 0);
+	ck_assert_uint_eq(g_stripe_rollback_mirrors[3], 0x1234);
+	ck_assert_uint_eq(g_stripe_rollback_accepted[3], 2);
+
+	/* FINALIZE failed after both stripes completed: no extra current
+	 * stripe may be inferred from the last successful shard count. */
+	g_stripe_rollback_calls = 0;
+	g_stripe_rollback_cohort = 0;
+	ck_assert_int_eq(ec_rollback_whole_file_known(&ctx, 2, 0, -1, 2,
+			8, 16, obs), 0);
+	ck_assert_uint_eq(g_stripe_rollback_calls, 4);
+	ck_assert_uint_eq(g_stripe_rollback_offsets[0], 2);
+	ck_assert_uint_eq(g_stripe_rollback_offsets[1], 2);
+	ck_assert_uint_eq(g_stripe_rollback_offsets[2], 0);
+	ck_assert_uint_eq(g_stripe_rollback_offsets[3], 0);
+
+	/* An uncertain current write never becomes a proved discharge,
+	 * even when every earlier accepted shard is rolled back. */
+	obs->valid = false;
+	g_stripe_rollback_calls = 0;
+	g_stripe_rollback_cohort = 0;
+	ck_assert_int_eq(ec_rollback_whole_file_known(&ctx, 1, 0, 0, 2,
+			8, 16, obs), -EIO);
+	ck_assert_uint_eq(g_stripe_rollback_calls, 2);
+	ck_assert_uint_eq(g_stripe_rollback_offsets[0], 0);
+	ck_assert_uint_eq(g_stripe_rollback_offsets[1], 0);
+	ec_encoding_destroy(ctx.ctx_encoding);
+	free(obs);
+}
+END_TEST
+
 START_TEST(test_chunk_carriers_forward_selected_rpc_credentials)
 {
 	static const nfs_opnum4 ops[] = {
@@ -3750,6 +3836,7 @@ static Suite *ec_pipeline_dispatch_suite(void)
 	tcase_add_test(tc, test_stripe_rolls_back_exact_mixed_and_prior_accepts);
 	tcase_add_test(tc, test_stripe_rolls_back_after_finalize_failure);
 	tcase_add_test(tc, test_whole_file_retry_accounts_for_earlier_stripes);
+	tcase_add_test(tc, test_whole_file_discharge_walk_keeps_stripe_owners);
 	tcase_add_test(tc, test_chunk_carriers_forward_selected_rpc_credentials);
 	tcase_add_test(tc, test_chunk_lifecycle_refuses_missing_data_stateid);
 	tcase_add_test(tc, test_projection_final_chunk_requires_exact_bytes);
