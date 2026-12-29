@@ -6,6 +6,7 @@
 #endif
 
 #include <errno.h>
+#include <ftw.h>
 #include <pthread.h>
 #include <sched.h>
 #include <stdint.h>
@@ -1354,9 +1355,18 @@ START_TEST(test_fixed_layout_restart_rebinds_only_clean_owner)
 }
 END_TEST
 
-START_TEST(test_fixed_posix_backing_reload_preserves_encoding)
+static int remove_fixture_entry(const char *path,
+				const struct stat *st __attribute__((unused)),
+				int type __attribute__((unused)),
+				struct FTW *walk __attribute__((unused)))
 {
-	char directory[] = "/tmp/reffs-fixed-posix-XXXXXX";
+	return remove(path);
+}
+
+static void fixed_backing_reload_preserves_encoding(char *directory,
+					    enum reffs_storage_type backend,
+					    uint64_t sb_id)
+{
 	char path[PATH_MAX];
 	struct dstore *ds = make_dstore();
 	struct super_block *sb;
@@ -1381,8 +1391,7 @@ START_TEST(test_fixed_posix_backing_reload_preserves_encoding)
 	ck_assert_int_eq(ffv2_prototype_snapshot_replace(
 				 ds, make_snapshot(10, 0x60)), 0);
 
-	sb = super_block_alloc(902, "/fixed-posix", REFFS_STORAGE_POSIX,
-			       directory);
+	sb = super_block_alloc(sb_id, "/fixed-backend", backend, directory);
 	ck_assert_ptr_nonnull(sb);
 	uuid_generate(sb->sb_uuid);
 	sb->sb_dstore_ids[0] = ds->ds_id;
@@ -1436,6 +1445,8 @@ START_TEST(test_fixed_posix_backing_reload_preserves_encoding)
 	ck_assert_ptr_nonnull(ds->ds_fixed_inventory);
 	ck_assert_int_eq(ffv2_fixed_inventory_load(ds->ds_state_dir, ds->ds_id,
 						   ds->ds_fixed_inventory), 0);
+	ck_assert_uint_eq(ds->ds_fixed_inventory->disk_version,
+			  FFV2_FIXED_INVENTORY_VERSION);
 	ck_assert_uint_eq(ds->ds_fixed_inventory->segment_encoding_type,
 			  REFFS_ENCODING_RS_VANDERMONDE);
 	owner->i_layout_barrier.active = false;
@@ -1473,15 +1484,24 @@ START_TEST(test_fixed_posix_backing_reload_preserves_encoding)
 	rcu_barrier();
 	ds->ds_prototype_config.enabled = false;
 	destroy_dstore(ds);
+	if (backend == REFFS_STORAGE_ROCKSDB) {
+		/* Only the private mkdtemp tree belongs to this fixture. */
+		ck_assert_int_eq(nftw(directory, remove_fixture_entry, 32,
+				      FTW_DEPTH | FTW_PHYS), 0);
+		return;
+	}
 	ck_assert_int_lt(snprintf(path, sizeof(path),
-				  "%s/sb_902/ino_101.layouts", directory),
+				  "%s/sb_%lu/ino_101.layouts", directory,
+				  (unsigned long)sb_id),
 			 (int)sizeof(path));
 	ck_assert_int_eq(unlink(path), 0);
 	ck_assert_int_lt(snprintf(path, sizeof(path),
-				  "%s/sb_902/ino_101.meta", directory),
+				  "%s/sb_%lu/ino_101.meta", directory,
+				  (unsigned long)sb_id),
 			 (int)sizeof(path));
 	ck_assert_int_eq(unlink(path), 0);
-	ck_assert_int_lt(snprintf(path, sizeof(path), "%s/sb_902", directory),
+	ck_assert_int_lt(snprintf(path, sizeof(path), "%s/sb_%lu", directory,
+				  (unsigned long)sb_id),
 			 (int)sizeof(path));
 	ck_assert_int_eq(rmdir(path), 0);
 	ck_assert_int_lt(snprintf(path, sizeof(path),
@@ -1493,6 +1513,23 @@ START_TEST(test_fixed_posix_backing_reload_preserves_encoding)
 			 (int)sizeof(path));
 	ck_assert_int_eq(unlink(path), 0);
 	ck_assert_int_eq(rmdir(directory), 0);
+}
+
+START_TEST(test_fixed_posix_backing_reload_preserves_encoding)
+{
+	char directory[] = "/tmp/reffs-fixed-posix-XXXXXX";
+
+	fixed_backing_reload_preserves_encoding(directory, REFFS_STORAGE_POSIX,
+						  902);
+}
+END_TEST
+
+START_TEST(test_fixed_rocksdb_backing_reload_preserves_encoding)
+{
+	char directory[] = "/tmp/reffs-fixed-rocksdb-XXXXXX";
+
+	fixed_backing_reload_preserves_encoding(directory, REFFS_STORAGE_ROCKSDB,
+						  903);
 }
 END_TEST
 
@@ -1892,6 +1929,8 @@ static Suite *prototype_suite(void)
 		       test_fixed_layout_restart_rebinds_only_clean_owner);
 	tcase_add_test(test,
 		       test_fixed_posix_backing_reload_preserves_encoding);
+	tcase_add_test(test,
+		       test_fixed_rocksdb_backing_reload_preserves_encoding);
 	suite_add_tcase(suite, test);
 	return suite;
 }
