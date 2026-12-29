@@ -3,7 +3,7 @@
 # SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com>
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
-"""Cold selection controls for an uncommitted V4 inode-format proposal."""
+"""Cold selection controls for a proposed V4 inode admission contract."""
 
 from dataclasses import replace
 import unittest
@@ -17,7 +17,8 @@ from test_chunk_v4_publication_model import FILE, STORE, fixture
 class FormatSelectionTest(unittest.TestCase):
     def setUp(self):
         before, after, old_slot, new_slot, _receipt, _manifest = fixture()
-        self.marker = formats.InodeMarker(17, 4, STORE, FILE)
+        self.marker = formats.InodeMarker(17, 4, STORE, FILE, "enabled")
+        self.preparing = replace(self.marker, phase="preparing")
         self.root = formats.V4Root(17, STORE, FILE, old_slot, new_slot,
                                    {(0, 1): before, (0, 2): after})
 
@@ -25,6 +26,7 @@ class FormatSelectionTest(unittest.TestCase):
         selected = formats.select_cold(formats.InodeMarker(17, 1),
                                        self.root, v3_sidecar=True)
         self.assertEqual(selected.format, 1)
+        self.assertEqual(selected.phase, "legacy")
         self.assertIsNone(selected.snapshot)
         with self.assertRaisesRegex(ValueError, "V1 marker"):
             formats.select_cold(formats.InodeMarker(17, 1, STORE, FILE))
@@ -32,7 +34,19 @@ class FormatSelectionTest(unittest.TestCase):
     def test_exact_v4_binding_selects_complete_snapshot(self):
         selected = formats.select_cold(self.marker, self.root)
         self.assertEqual(selected.format, 4)
+        self.assertEqual(selected.phase, "enabled")
         self.assertEqual(selected.snapshot.manifest.sequence, 2)
+
+    def test_preparing_identity_never_selects_staged_bytes(self):
+        for root in (None, self.root,
+                     replace(self.root, slot0=None, slot1=None)):
+            with self.subTest(root=root):
+                selected = formats.select_cold(self.preparing, root)
+                self.assertEqual(selected.phase, "preparing")
+                self.assertIsNone(selected.snapshot)
+        with self.assertRaisesRegex(ValueError, "root and inode"):
+            formats.select_cold(self.preparing,
+                                replace(self.root, birth_id=b"n" * 16))
 
     def test_missing_or_damaged_root_refuses(self):
         with self.assertRaisesRegex(ValueError, "root and inode"):
@@ -81,41 +95,51 @@ class FormatSelectionTest(unittest.TestCase):
                     formats.select_cold(self.marker, self.root,
                                         **{field: True})
         for marker in (formats.InodeMarker(17, 5),
-                       formats.InodeMarker(17, 4, STORE, bytes(16)),
-                       formats.InodeMarker(0, 4, STORE, FILE)):
+                       formats.InodeMarker(17, 4, STORE, bytes(16),
+                                           "enabled"),
+                       formats.InodeMarker(17, 4, STORE, FILE, "unknown"),
+                       formats.InodeMarker(0, 4, STORE, FILE, "enabled")):
             with self.subTest(marker=marker):
                 with self.assertRaises(ValueError):
                     formats.select_cold(marker, self.root)
 
-    def test_format_transition_cuts_never_select_v4_early(self):
+    def test_format_transition_cuts_never_enable_v4_early(self):
         old = formats.InodeMarker(17, 1)
         expected = {
-            "before_root_sync": (1, 1),
-            "after_root_sync": (1,),
-            "after_marker_rename": (1, 4),
-            "after_marker_sync": (4,),
+            "after_prepare_rename": ("legacy", "preparing"),
+            "after_prepare_sync": ("preparing",),
+            "before_root_sync": ("preparing", "preparing"),
+            "after_root_sync": ("preparing",),
+            "after_enable_rename": ("preparing", "enabled"),
+            "after_enable_sync": ("enabled",),
         }
-        for cut, versions in expected.items():
+        for cut, phases in expected.items():
             with self.subTest(cut=cut):
-                images = formats.transition_images(old, self.marker,
-                                                    self.root, cut)
-                self.assertEqual(tuple(formats.select_cold(*image).format
-                                       for image in images), versions)
+                images = formats.transition_images(
+                    old, self.preparing, self.marker, self.root, cut)
+                selected = tuple(formats.select_cold(*image)
+                                 for image in images)
+                self.assertEqual(tuple(item.phase for item in selected),
+                                 phases)
+                self.assertEqual(tuple(item.snapshot is not None
+                                       for item in selected),
+                                 tuple(phase == "enabled" for phase in phases))
 
     def test_transition_refuses_invalid_root_before_marker_choice(self):
         old = formats.InodeMarker(17, 1)
         for root in (None, replace(self.root, birth_id=b"n" * 16)):
             with self.subTest(root=root):
                 with self.assertRaises(ValueError):
-                    formats.transition_images(old, self.marker, root,
-                                              "after_marker_rename")
-        with self.assertRaisesRegex(ValueError, "changes inode number"):
+                    formats.transition_images(old, self.preparing,
+                                              self.marker, root,
+                                              "after_enable_rename")
+        with self.assertRaisesRegex(ValueError, "changes identity or phase"):
             formats.transition_images(formats.InodeMarker(18, 1),
-                                      self.marker, self.root,
-                                      "after_marker_rename")
+                                      self.preparing, self.marker, self.root,
+                                      "after_enable_rename")
         with self.assertRaisesRegex(ValueError, "unknown format-transition"):
-            formats.transition_images(old, self.marker, self.root,
-                                      "invented_cut")
+            formats.transition_images(old, self.preparing,
+                                      self.marker, self.root, "invented_cut")
 
 
 if __name__ == "__main__":
