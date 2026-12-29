@@ -42,7 +42,6 @@ class V4ModelTest(unittest.TestCase):
         decoded = model.decode_generation(raw)
         self.assertEqual(decoded.identity, gen)
         self.assertEqual(decoded.payload, payload)
-        self.assertTrue(decoded.verified)
         self.assertEqual(decoded.checksum.hex(),
                          "bc1548c53744cd537702d9f7925fb935"
                          "42b98619284f3b07164f38ca889da7f5")
@@ -104,20 +103,17 @@ class V4ModelTest(unittest.TestCase):
                                                  0xddeeff00)[1],
                          model.decode_generation(raw).checksum)
 
-    def test_response_refuses_damaged_or_unverifiable_stored_object(self):
+    def test_response_refuses_damaged_stored_object(self):
         raw = bytearray(model.encode_generation(generation(), b"payload"))
         raw[-1] ^= 1
         with self.assertRaisesRegex(ValueError, "generation digest"):
             model.response_checksum(bytes(raw), 1, 2)
-        raw = model.encode_generation(generation(algorithm=0), b"payload")
-        with self.assertRaisesRegex(ValueError, "no verifiable"):
-            model.response_checksum(raw, 1, 2)
         raw = model.encode_generation(generation(), b"payload")
         with self.assertRaisesRegex(ValueError, "current response guard"):
             model.response_checksum(raw, -1, 2)
 
-    def test_hole_checksum_refuses_invalid_geometry_and_none(self):
-        for algorithm, length in ((0, 3), (1, 0), (1, model.MAX_PAYLOAD + 1),
+    def test_hole_checksum_refuses_invalid_geometry(self):
+        for algorithm, length in ((1, 0), (1, model.MAX_PAYLOAD + 1),
                                   (99, 3)):
             with self.subTest(algorithm=algorithm, length=length):
                 with self.assertRaises(ValueError):
@@ -153,13 +149,28 @@ class V4ModelTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "stored-generation checksum"):
             model.decode_generation(bytes(raw))
 
-    def test_none_can_be_parsed_but_cannot_select_as_verified(self):
+    def test_none_selects_with_internal_seal_and_empty_wire_value(self):
         raw = model.encode_generation(generation(algorithm=0), b"payload")
-        self.assertFalse(model.decode_generation(raw).verified)
+        self.assertEqual(model.decode_generation(raw).checksum, b"")
         entry = model.Entry(0, model.reference(raw))
         slot = model.encode_manifest(manifest(1, [entry]))
-        with self.assertRaisesRegex(ValueError, "unverifiable generation"):
-            model.select_cold(slot, None, {(0, 1): raw})
+        self.assertEqual(model.select_cold(slot, None, {(0, 1): raw}).sequence,
+                         1)
+        self.assertEqual(model.response_checksum(raw, 1, 2), (0, b""))
+        self.assertEqual(model.synthetic_hole_checksum(0, 3), (0, b""))
+        damaged = bytearray(raw)
+        damaged[-1] ^= 1
+        with self.assertRaisesRegex(ValueError, "missing or changed"):
+            model.select_cold(slot, None, {(0, 1): bytes(damaged)})
+
+    def test_unsupported_nonzero_stored_algorithm_refuses(self):
+        raw = bytearray(model.encode_generation(
+            generation(algorithm=4), b"payload"))
+        struct.pack_into("!I", raw, model.OBJECT_HEADER.size - 8, 6)
+        raw[-model.HASH_BYTES:] = hashlib.sha256(
+            raw[:-model.HASH_BYTES]).digest()
+        with self.assertRaisesRegex(ValueError, "unsupported stored"):
+            model.decode_generation(bytes(raw))
 
     def test_two_valid_slots_select_complete_newer_generation(self):
         before = model.encode_generation(generation(1), b"prior")

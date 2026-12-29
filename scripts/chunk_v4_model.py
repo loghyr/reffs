@@ -54,7 +54,6 @@ class DecodedGeneration:
     identity: Generation
     payload: bytes
     checksum: bytes
-    verified: bool
 
 
 @dataclass(frozen=True)
@@ -170,10 +169,13 @@ def decode_generation(raw):
                           gen_id, guard_gen, guard_client, cohort,
                           owner_client, owner_id, payload_id, algorithm)
     computed = _canonical_checksum(identity, payload)
+    if computed is None and algorithm != 0:
+        raise ValueError("unsupported stored checksum algorithm")
     if computed is not None and checksum != computed:
         raise ValueError("stored-generation checksum mismatch")
-    return DecodedGeneration(identity, payload, checksum,
-                             computed is not None)
+    # NONE has no protocol checksum. The object seal above still validates
+    # the exact retained header and payload before this record is returned.
+    return DecodedGeneration(identity, payload, checksum)
 
 
 def reference(raw):
@@ -188,27 +190,26 @@ def response_checksum(raw_generation, current_guard_gen, current_guard_client):
     validation with a checksum over unverified response bytes.
     """
     decoded = decode_generation(raw_generation)
-    if not decoded.verified:
-        raise ValueError("stored generation has no verifiable checksum")
     if not _u32(current_guard_gen) or not _u32(current_guard_client):
         raise ValueError("invalid current response guard")
     response = replace(decoded.identity, guard_gen=current_guard_gen,
                        guard_client=current_guard_client)
-    return response.algorithm, _canonical_checksum(response, decoded.payload)
+    value = _canonical_checksum(response, decoded.payload)
+    return response.algorithm, b"" if value is None else value
 
 
 def synthetic_hole_checksum(algorithm, nominal_size):
     """Checksum a NOENT zero response; no stored generation exists."""
     if not _u32(algorithm) or algorithm >= len(ALGORITHM_LENGTHS) or \
-       algorithm == 0 or not isinstance(nominal_size, int) or \
+       not isinstance(nominal_size, int) or \
        not 0 < nominal_size <= MAX_PAYLOAD:
         raise ValueError("invalid synthetic response geometry or algorithm")
     empty = Generation(bytes(16), bytes(16), bytes(16), 0, 0, 0, 0, 0,
                        0, 0, 0, 0, algorithm)
     value = _canonical_checksum(empty, bytes(nominal_size))
-    if value is None:
+    if value is None and algorithm != 0:
         raise ValueError("checksum algorithm is not implemented by model")
-    return algorithm, value
+    return algorithm, b"" if value is None else value
 
 
 def _reference_ok(ref):
@@ -315,8 +316,7 @@ def select_cold(slot_a, slot_b, objects):
                 if object_raw is None or hashlib.sha256(object_raw).digest() != ref.digest:
                     raise ValueError("missing or changed generation reference")
                 generation = decode_generation(object_raw)
-                if not generation.verified or \
-                   generation.identity.store_id != manifest.store_id or \
+                if generation.identity.store_id != manifest.store_id or \
                    generation.identity.super_id != manifest.super_id or \
                    generation.identity.file_id != manifest.file_id or \
                    generation.identity.inode_no != manifest.inode_no or \
