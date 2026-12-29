@@ -1952,6 +1952,65 @@ START_TEST(test_chunk_write_multi_block)
 }
 END_TEST
 
+/* A later contested block must refuse the entire batch before the first
+ * block's payload or metadata changes. The error arm carries no arrays. */
+START_TEST(test_chunk_write_later_block_conflict_is_noop)
+{
+	char original[2 * CHUNK_SZ], replacement[2 * CHUNK_SZ];
+	char observed[sizeof(original)];
+	struct cm_ctx *cm = cm_alloc(1);
+	struct chunk_store *cs;
+	struct chunk_block before[2];
+	CHUNK_WRITE4res *res;
+	int64_t size_before;
+
+	memset(original, 0x35, sizeof(original));
+	memset(replacement, 0x6a, sizeof(replacement));
+	cm_set_inode(cm, g_inode);
+	set_write_args(cm, original, sizeof(original), CHUNK_SZ, 0, NULL, 0);
+	nfs4_op_chunk_write(cm->compound);
+	res = &cm->compound->c_res->resarray.resarray_val[0]
+			.nfs_resop4_u.opchunk_write;
+	ck_assert_int_eq(res->cwr_status, NFS4_OK);
+	free_write_res(cm);
+	free_write_args(cm);
+	cs = g_inode->i_chunk_store;
+	ck_assert_ptr_nonnull(cs);
+	ck_assert_ptr_nonnull(chunk_store_lookup(cs, 0));
+	ck_assert_ptr_nonnull(chunk_store_lookup(cs, 1));
+	/* The first position belongs to this request; the second does not. */
+	cs->cs_blocks[1].cb_cohort_id = 0x1234;
+	memcpy(before, cs->cs_blocks, sizeof(before));
+	size_before = g_inode->i_size;
+	ck_assert_int_eq(data_block_read(g_inode->i_db, observed,
+					 sizeof(observed), 0), (ssize_t)sizeof(observed));
+	ck_assert_int_eq(memcmp(observed, original, sizeof(original)), 0);
+
+	cm_reset_slot(cm, 0);
+	set_write_args(cm, replacement, sizeof(replacement), CHUNK_SZ, 0,
+		       NULL, 0);
+	nfs4_op_chunk_write(cm->compound);
+	res = &cm->compound->c_res->resarray.resarray_val[0]
+			.nfs_resop4_u.opchunk_write;
+	ck_assert_int_eq(res->cwr_status, NFS4ERR_DELAY);
+	ck_assert_uint_eq(xdr_sizeof((xdrproc_t)xdr_CHUNK_WRITE4res, res),
+			  sizeof(nfsstat4));
+	ck_assert_ptr_null(res->CHUNK_WRITE4res_u.cwr_resok4
+			   .cwr_block_status.cwr_block_status_val);
+	ck_assert_ptr_null(res->CHUNK_WRITE4res_u.cwr_resok4
+			   .cwr_block_activated.cwr_block_activated_val);
+	ck_assert_ptr_null(res->CHUNK_WRITE4res_u.cwr_resok4
+			   .cwr_owners.cwr_owners_val);
+	ck_assert_int_eq(g_inode->i_size, size_before);
+	ck_assert_int_eq(memcmp(cs->cs_blocks, before, sizeof(before)), 0);
+	ck_assert_int_eq(data_block_read(g_inode->i_db, observed,
+					 sizeof(observed), 0), (ssize_t)sizeof(observed));
+	ck_assert_int_eq(memcmp(observed, original, sizeof(original)), 0);
+	free_write_args(cm);
+	cm_free(cm);
+}
+END_TEST
+
 /*
  * CHUNK_WRITE must update i_size.  After writing one chunk at offset 0,
  * i_size must equal chunk_size.
@@ -7374,6 +7433,7 @@ static Suite *chunk_suite(void)
 	tcase_add_test(tc_b, test_chunk_write_single_block);
 	tcase_add_test(tc_b, test_chunk_write_refuses_changed_file_stride);
 	tcase_add_test(tc_b, test_chunk_write_multi_block);
+	tcase_add_test(tc_b, test_chunk_write_later_block_conflict_is_noop);
 	tcase_add_test(tc_b, test_chunk_write_updates_inode_size);
 	tcase_add_test(tc_b, test_chunk_write_valid_crc);
 	tcase_add_test(tc_b, test_chunk_write_registered_algorithm);
