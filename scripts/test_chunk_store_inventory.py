@@ -29,9 +29,12 @@ def make_store(chunks, inode, nblocks=0, version=3):
     return path, payload
 
 
-def make_record(state, checksum_len=0, chunk_len=0):
+def make_record(state, checksum_len=0, chunk_len=0, checksum_algo=None):
     record = bytearray(inventory.BLOCK_BYTES)
     struct.pack_into("@I", record, 0, state)
+    if checksum_algo is None:
+        checksum_algo = 1 if checksum_len else 0
+    struct.pack_into("@I", record, 24, checksum_algo)
     struct.pack_into("@I", record, 28, checksum_len)
     struct.pack_into("@I", record, 96, chunk_len)
     return bytes(record)
@@ -47,6 +50,29 @@ def make_record_store(chunks, inode, blocks, escrows=(), chunk_size=4096):
 
 
 class InventoryTest(unittest.TestCase):
+    def test_checksum_shapes_do_not_claim_payload_verification(self):
+        with tempfile.TemporaryDirectory() as root:
+            chunks = Path(root) / "chunks"
+            chunks.mkdir()
+            path, original = make_record_store(chunks, 11, [
+                make_record(0), make_record(1, 4, 4),
+                make_record(2, 4, 4, checksum_algo=99),
+                make_record(3, 12, 4, checksum_algo=4)])
+            output = io.StringIO()
+
+            self.assertEqual(inventory.inventory(root, output), 0)
+            row = json.loads(output.getvalue().splitlines()[0])
+            self.assertEqual(row["checksum_algorithms"], {
+                "empty": {"none": 1}, "pending": {"crc32": 1},
+                "finalized": {"unknown": 1},
+                "committed": {"sha256": 1}})
+            self.assertEqual(row["checksum_length_mismatches"], {
+                "empty": 0, "pending": 0, "finalized": 0,
+                "committed": 1})
+            self.assertEqual(row["sha256"],
+                             hashlib.sha256(original).hexdigest())
+            self.assertEqual(path.read_bytes(), original)
+
     def test_block_states_and_escrow_range_are_inventory_only(self):
         with tempfile.TemporaryDirectory() as root:
             chunks = Path(root) / "chunks"

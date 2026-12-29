@@ -33,6 +33,10 @@ ESCROW_BYTES = ESCROW.size
 MAX_BLOCKS = 1024 * 1024
 MAX_ESCROWS = 4096
 MAX_PAYLOAD_BYTES = 4 * 1024 * 1024
+STATE_NAMES = ("empty", "pending", "finalized", "committed")
+ALGORITHM_NAMES = ("none", "crc32", "crc32c", "fletcher4", "sha256",
+                   "sha512", "blake3", "unknown")
+ALGORITHM_LENGTHS = (0, 4, 4, 32, 32, 64, 32)
 NAME = re.compile(r"(0|[1-9][0-9]*)\.meta\Z")
 READ_BYTES = 1024 * 1024
 
@@ -82,6 +86,8 @@ def _inspect(name, chunks_fd):
             raise ValueError("metadata byte length differs from V3 geometry")
         digest = hashlib.sha256(header)
         states = [0, 0, 0, 0]
+        algorithms = [[0] * len(ALGORITHM_NAMES) for _ in STATE_NAMES]
+        length_mismatches = [0] * len(STATE_NAMES)
         block_batch = max(1, READ_BYTES // BLOCK_BYTES)
         for start in range(0, nblocks, block_batch):
             count = min(block_batch, nblocks - start)
@@ -98,6 +104,12 @@ def _inspect(name, chunks_fd):
                                     actual_len > chunk_size)):
                     raise ValueError(f"invalid V3 block {start + index}")
                 states[state] += 1
+                algorithm = fields[6]
+                slot = algorithm if algorithm < len(ALGORITHM_LENGTHS) else 7
+                algorithms[state][slot] += 1
+                if (slot != 7 and
+                        checksum_len != ALGORITHM_LENGTHS[slot]):
+                    length_mismatches[state] += 1
         escrow_batch = max(1, READ_BYTES // ESCROW_BYTES)
         for start in range(0, escrows, escrow_batch):
             count = min(escrow_batch, escrows - start)
@@ -123,8 +135,13 @@ def _inspect(name, chunks_fd):
             "version": version, "nblocks": nblocks,
             "chunk_size": chunk_size, "checksum_algorithm": algorithm,
             "escrow_count": escrows, "bytes": before.st_size,
-            "block_states": {"empty": states[0], "pending": states[1],
-                             "finalized": states[2], "committed": states[3]},
+            "block_states": dict(zip(STATE_NAMES, states)),
+            "checksum_algorithms": {
+                state: {name: count for name, count in
+                        zip(ALGORITHM_NAMES, algorithms[index]) if count}
+                for index, state in enumerate(STATE_NAMES)},
+            "checksum_length_mismatches":
+                dict(zip(STATE_NAMES, length_mismatches)),
             "sha256": digest.hexdigest(),
         }
     finally:
