@@ -13,6 +13,7 @@
 
 #include "nfs4/v4_generation_codec.h"
 #include "nfs4/v4_generation_join.h"
+#include "nfs4/v4_cold_select.h"
 #include "reffs/v4_manifest_codec.h"
 
 /* Independently encoded by the Python V4 model: CRC32C, payload aabbcc. */
@@ -53,18 +54,24 @@ static void literal(uint8_t out[171])
 
 static void reseal(uint8_t *bytes, size_t length);
 
+static void matching_manifest_bytes(const uint8_t *object,
+				    size_t object_length, uint8_t bytes[256])
+{
+	ck_assert_uint_eq(strlen(manifest_hex), 512);
+	for (size_t i = 0; i < 256; i++)
+		bytes[i] = (hex_nibble(manifest_hex[2 * i]) << 4) |
+			hex_nibble(manifest_hex[2 * i + 1]);
+	ck_assert_ptr_nonnull(SHA256(object, object_length, bytes + 112));
+	reseal(bytes, 256);
+}
+
 static struct reffs_v4_manifest *matching_manifest(const uint8_t *object,
 						   size_t object_length)
 {
 	uint8_t bytes[256];
 	struct reffs_v4_manifest *manifest = NULL;
 
-	ck_assert_uint_eq(strlen(manifest_hex), 512);
-	for (size_t i = 0; i < sizeof(bytes); i++)
-		bytes[i] = (hex_nibble(manifest_hex[2 * i]) << 4) |
-			hex_nibble(manifest_hex[2 * i + 1]);
-	ck_assert_ptr_nonnull(SHA256(object, object_length, bytes + 112));
-	reseal(bytes, sizeof(bytes));
+	matching_manifest_bytes(object, object_length, bytes);
 	ck_assert_int_eq(reffs_v4_manifest_decode(bytes, sizeof(bytes),
 						 &manifest), 0);
 	return manifest;
@@ -274,6 +281,161 @@ START_TEST(test_join_requires_valid_full_object)
 }
 END_TEST
 
+static void select_refuse_unchanged(
+		const struct reffs_v4_cold_slot slots[2],
+		const struct reffs_v4_cold_object *objects, size_t count)
+{
+	struct reffs_v4_manifest *result = (void *)0x1;
+	unsigned int selected = 99;
+
+	ck_assert_int_ne(reffs_v4_cold_select(slots, objects, count, &result,
+						      &selected), 0);
+	ck_assert_ptr_eq(result, (void *)0x1);
+	ck_assert_uint_eq(selected, 99);
+}
+
+START_TEST(test_cold_select_one_and_two_valid_slots)
+{
+	uint8_t object[171], first[256], second[256];
+	struct reffs_v4_cold_object objects[1];
+	struct reffs_v4_cold_slot slots[2];
+	struct reffs_v4_manifest *result = NULL;
+	unsigned int selected = 99;
+
+	literal(object);
+	matching_manifest_bytes(object, sizeof(object), first);
+	memcpy(second, first, sizeof(second));
+	objects[0] = (struct reffs_v4_cold_object){ 0, 7, object,
+						       sizeof(object) };
+	slots[0] = (struct reffs_v4_cold_slot){ first, sizeof(first) };
+	slots[1] = (struct reffs_v4_cold_slot){ NULL, 0 };
+	ck_assert_int_eq(reffs_v4_cold_select(slots, objects, 1, &result,
+						      &selected), 0);
+	ck_assert_uint_eq(selected, 0);
+	ck_assert_uint_eq(result->sequence, 2);
+	reffs_v4_manifest_free(result);
+	result = NULL;
+	slots[1] = (struct reffs_v4_cold_slot){ second, sizeof(second) };
+	ck_assert_int_eq(reffs_v4_cold_select(slots, objects, 1, &result,
+						      &selected), 0);
+	ck_assert_uint_eq(selected, 0); /* identical equal-sequence slots */
+	reffs_v4_manifest_free(result);
+	result = NULL;
+	second[83] = 3; /* higher sequence, same complete reference */
+	reseal(second, sizeof(second));
+	ck_assert_int_eq(reffs_v4_cold_select(slots, objects, 1, &result,
+						      &selected), 0);
+	ck_assert_uint_eq(selected, 1);
+	ck_assert_uint_eq(result->sequence, 3);
+	reffs_v4_manifest_free(result);
+	result = NULL;
+	slots[0] = (struct reffs_v4_cold_slot){ NULL, 0 };
+	ck_assert_int_eq(reffs_v4_cold_select(slots, objects, 1, &result,
+						      &selected), 0);
+	ck_assert_uint_eq(selected, 1);
+	reffs_v4_manifest_free(result);
+}
+END_TEST
+
+START_TEST(test_cold_select_refuses_incomplete_or_invalid_present_slot)
+{
+	uint8_t object[171], first[256], second[256];
+	struct reffs_v4_cold_object object_ref;
+	struct reffs_v4_cold_slot slots[2];
+
+	literal(object);
+	matching_manifest_bytes(object, sizeof(object), first);
+	memcpy(second, first, sizeof(second));
+	object_ref = (struct reffs_v4_cold_object){ 0, 7, object,
+						       sizeof(object) };
+	slots[0] = (struct reffs_v4_cold_slot){ first, sizeof(first) };
+	slots[1] = (struct reffs_v4_cold_slot){ second, sizeof(second) };
+	second[255] ^= 1; /* invalid lower/equal slot is not skipped */
+	select_refuse_unchanged(slots, &object_ref, 1);
+	memcpy(second, first, sizeof(second));
+	second[83] = 3;
+	second[111] = 8; /* higher slot points to absent generation */
+	reseal(second, sizeof(second));
+	select_refuse_unchanged(slots, &object_ref, 1);
+	slots[1] = (struct reffs_v4_cold_slot){ NULL, 1 };
+	select_refuse_unchanged(slots, &object_ref, 1);
+}
+END_TEST
+
+START_TEST(test_cold_select_refuses_conflicting_slots)
+{
+	uint8_t object[171], first[256], second[256];
+	struct reffs_v4_cold_object object_ref;
+	struct reffs_v4_cold_slot slots[2];
+
+	literal(object);
+	matching_manifest_bytes(object, sizeof(object), first);
+	memcpy(second, first, sizeof(second));
+	object_ref = (struct reffs_v4_cold_object){ 0, 7, object,
+						       sizeof(object) };
+	slots[0] = (struct reffs_v4_cold_slot){ first, sizeof(first) };
+	slots[1] = (struct reffs_v4_cold_slot){ second, sizeof(second) };
+	second[91] = 1; /* same sequence, different valid high-water */
+	reseal(second, sizeof(second));
+	select_refuse_unchanged(slots, &object_ref, 1);
+	memcpy(second, first, sizeof(second));
+	second[95] = 0; /* no references in second slot */
+	second[52] ^= 1; /* different file identity */
+	reseal(second, 128);
+	slots[1].length = 128;
+	select_refuse_unchanged(slots, &object_ref, 1);
+}
+END_TEST
+
+START_TEST(test_cold_select_requires_unique_object_keys)
+{
+	uint8_t object[171], first[256];
+	struct reffs_v4_cold_object objects[2];
+	struct reffs_v4_cold_slot slots[2];
+
+	literal(object);
+	matching_manifest_bytes(object, sizeof(object), first);
+	objects[0] = (struct reffs_v4_cold_object){ 0, 7, object,
+						       sizeof(object) };
+	objects[1] = objects[0];
+	slots[0] = (struct reffs_v4_cold_slot){ first, sizeof(first) };
+	slots[1] = (struct reffs_v4_cold_slot){ NULL, 0 };
+	select_refuse_unchanged(slots, objects, 2);
+	objects[1].generation_id = 6; /* descending object list */
+	select_refuse_unchanged(slots, objects, 2);
+}
+END_TEST
+
+START_TEST(test_cold_select_checks_private_and_predecessor_refs)
+{
+	uint8_t object[171], first[256];
+	struct reffs_v4_cold_object object_ref;
+	struct reffs_v4_cold_slot slots[2];
+	struct reffs_v4_manifest *result = NULL;
+	unsigned int selected = 99;
+
+	literal(object);
+	matching_manifest_bytes(object, sizeof(object), first);
+	object_ref = (struct reffs_v4_cold_object){ 0, 7, object,
+						       sizeof(object) };
+	slots[0] = (struct reffs_v4_cold_slot){ first, sizeof(first) };
+	slots[1] = (struct reffs_v4_cold_slot){ NULL, 0 };
+	memcpy(first + 144, first + 104, 40); /* private */
+	memcpy(first + 184, first + 104, 40); /* predecessor */
+	reseal(first, sizeof(first));
+	ck_assert_int_eq(reffs_v4_cold_select(slots, &object_ref, 1,
+						      &result, &selected), 0);
+	reffs_v4_manifest_free(result);
+	first[152] ^= 1; /* private digest */
+	reseal(first, sizeof(first));
+	select_refuse_unchanged(slots, &object_ref, 1);
+	first[152] ^= 1;
+	first[191] = 8; /* missing predecessor generation */
+	reseal(first, sizeof(first));
+	select_refuse_unchanged(slots, &object_ref, 1);
+}
+END_TEST
+
 int main(void)
 {
 	Suite *suite = suite_create("v4_generation_codec");
@@ -289,6 +451,11 @@ int main(void)
 	tcase_add_test(tc, test_join_rejects_wrong_reference_and_missing_role);
 	tcase_add_test(tc, test_join_rejects_all_parent_identity_mismatches);
 	tcase_add_test(tc, test_join_requires_valid_full_object);
+	tcase_add_test(tc, test_cold_select_one_and_two_valid_slots);
+	tcase_add_test(tc, test_cold_select_refuses_incomplete_or_invalid_present_slot);
+	tcase_add_test(tc, test_cold_select_refuses_conflicting_slots);
+	tcase_add_test(tc, test_cold_select_requires_unique_object_keys);
+	tcase_add_test(tc, test_cold_select_checks_private_and_predecessor_refs);
 	suite_add_tcase(suite, tc);
 	runner = srunner_create(suite);
 	srunner_run_all(runner, CK_NORMAL);
