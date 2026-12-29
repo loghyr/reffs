@@ -1,5 +1,11 @@
 # Reffs canonical-store file identity: checked publication seam
 
+Current-source update (2026-12-29): both persistent metadata backends now
+have a checked regular-file inode-sync callback, and the V1 readers reject
+extended inode records. The [dated audit](ffv2-reffs-v4-inode-publication-current-audit-20261229.md)
+separates those changes from the still-missing V4 identity and publication
+contract. The observations below are from the pinned 2026-12-25 source.
+
 Read-only design input for `ds-8a65b`, at Reffs `e25f098f7d8992c1de273b67dcf752b131ec84b7` and Chunks `e597788be5336d9e013981427cf61ff0fec32e61`. This narrows the first empty-store V4 proposal. It changes no source, format bytes, service or accepted ref.
 
 ## Observed source constraint
