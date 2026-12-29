@@ -7,6 +7,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -28,24 +29,17 @@ static void object_name(const uint8_t digest[32], char name[69])
 	name[68] = '\0';
 }
 
-int reffs_v4_cold_file_fetch(void *context, uint64_t index,
-			     uint64_t generation_id, const uint8_t digest[32],
-			     const uint8_t **bytes, size_t *length)
+static int read_regular_at(int dirfd, const char *name,
+			   size_t minimum, size_t maximum,
+			   const uint8_t **bytes, size_t *length)
 {
-	const struct reffs_v4_cold_file_context *file = context;
 	struct stat before, after;
-	char name[69];
 	uint8_t *buffer = NULL, extra;
 	size_t size, done = 0;
 	int fd, ret = 0;
 	ssize_t n;
 
-	if (!file || file->dirfd < 0 || !generation_id || !digest ||
-	    !bytes || !length)
-		return -EINVAL;
-	(void)index; /* exact index and generation are checked by the join */
-	object_name(digest, name);
-	fd = openat(file->dirfd, name,
+	fd = openat(dirfd, name,
 		    O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
 	if (fd < 0)
 		return -errno;
@@ -54,9 +48,8 @@ int reffs_v4_cold_file_fetch(void *context, uint64_t index,
 		goto out;
 	}
 	if (!S_ISREG(before.st_mode) ||
-	    before.st_size < REFFS_V4_GENERATION_HEADER_LEN + 1 +
-		REFFS_V4_GENERATION_SEAL_LEN ||
-	    before.st_size > REFFS_V4_GENERATION_MAX_LEN) {
+	    before.st_size < (off_t)minimum ||
+	    before.st_size > (off_t)maximum) {
 		ret = -EBADMSG;
 		goto out;
 	}
@@ -103,6 +96,36 @@ out:
 	*bytes = buffer;
 	*length = size;
 	return 0;
+}
+
+int reffs_v4_cold_file_fetch(void *context, uint64_t index,
+			     uint64_t generation_id, const uint8_t digest[32],
+			     const uint8_t **bytes, size_t *length)
+{
+	const struct reffs_v4_cold_file_context *file = context;
+	char name[69];
+
+	if (!file || file->dirfd < 0 || !generation_id || !digest ||
+	    !bytes || !length)
+		return -EINVAL;
+	(void)index; /* exact index and generation are checked by the join */
+	object_name(digest, name);
+	return read_regular_at(file->dirfd, name,
+		REFFS_V4_GENERATION_HEADER_LEN + 1 +
+		REFFS_V4_GENERATION_SEAL_LEN,
+		REFFS_V4_GENERATION_MAX_LEN, bytes, length);
+}
+
+int reffs_v4_cold_file_read_slot_at(int dirfd, const char *name,
+				    const uint8_t **bytes, size_t *length)
+{
+	if (dirfd < 0 || !name || !*name || !strcmp(name, ".") ||
+	    !strcmp(name, "..") || strnlen(name, NAME_MAX + 1) > NAME_MAX ||
+	    strchr(name, '/') || !bytes || !length)
+		return -EINVAL;
+	return read_regular_at(dirfd, name,
+		REFFS_V4_MANIFEST_HEADER_LEN + REFFS_V4_MANIFEST_SEAL_LEN,
+		REFFS_V4_MANIFEST_MAX_LEN, bytes, length);
 }
 
 void reffs_v4_cold_file_release(void *context, const uint8_t *bytes,
