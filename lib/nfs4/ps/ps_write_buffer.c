@@ -126,17 +126,6 @@ static bool pds_test_bit(const uint8_t *mask, uint32_t bit)
 	return (mask[bit >> 3] & (1u << (bit & 7u))) != 0;
 }
 
-static bool pds_all_bits_set(const uint8_t *mask, uint32_t nbits)
-{
-	uint32_t i;
-
-	for (i = 0; i < nbits; i++) {
-		if (!pds_test_bit(mask, i))
-			return false;
-	}
-	return true;
-}
-
 /* ------------------------------------------------------------------ */
 /* Release callbacks (Rule 6 lifecycle)                                */
 /* ------------------------------------------------------------------ */
@@ -175,6 +164,7 @@ static void pwb_dirty_table_drain(struct ps_write_buffer *buf)
 		cds_lfht_next(buf->pwb_dirty_ht, &iter);
 		cds_lfht_del(buf->pwb_dirty_ht, node);
 		free(ds->pds_partial_mask);
+		free(ds->pds_byte_mask);
 		free(ds);
 	}
 	rcu_read_unlock();
@@ -768,6 +758,7 @@ static struct ps_dirty_stripe *pds_lookup_or_alloc(struct ps_write_buffer *buf,
 	ds->pds_stripe_no = stripe_no;
 	k = buf->pwb_geom.pwbg_k;
 	ds->pds_partial_mask_bits = k;
+	ds->pds_byte_mask_bits = k * buf->pwb_geom.pwbg_shard_size;
 	/*
 	 * Allocate the partial mask up-front (tiny -- 1 byte for the
 	 * typical k=4).  "Fully dirty" is signalled by promoting the
@@ -778,6 +769,12 @@ static struct ps_dirty_stripe *pds_lookup_or_alloc(struct ps_write_buffer *buf,
 	 */
 	ds->pds_partial_mask = calloc(1, (k + 7u) / 8u);
 	if (!ds->pds_partial_mask) {
+		free(ds);
+		return NULL;
+	}
+	ds->pds_byte_mask = calloc(1, ((size_t)ds->pds_byte_mask_bits + 7u) / 8u);
+	if (!ds->pds_byte_mask) {
+		free(ds->pds_partial_mask);
 		free(ds);
 		return NULL;
 	}
@@ -797,6 +794,7 @@ static struct ps_dirty_stripe *pds_lookup_or_alloc(struct ps_write_buffer *buf,
 		if (existing != &ds->pds_ht_node) {
 			rcu_read_unlock();
 			free(ds->pds_partial_mask);
+			free(ds->pds_byte_mask);
 			free(ds);
 			return caa_container_of(
 				existing, struct ps_dirty_stripe, pds_ht_node);
@@ -874,11 +872,7 @@ int ps_write_buffer_mark_dirty(struct ps_write_buffer *buf, uint64_t offset,
 		uint32_t last_shard;
 		uint32_t shard;
 
-		/*
-		 * Stripe already fully dirty (every shard previously
-		 * marked).  A further partial mark cannot demote it;
-		 * skip the bit accounting entirely.
-		 */
+		/* A fully covered stripe cannot be demoted by a later WRITE. */
 		if (!ds->pds_partial_mask)
 			continue;
 
@@ -892,14 +886,23 @@ int ps_write_buffer_mark_dirty(struct ps_write_buffer *buf, uint64_t offset,
 
 		for (shard = first_shard; shard <= last_shard; shard++)
 			pds_set_bit(ds->pds_partial_mask, shard);
+		for (uint64_t byte = hit_lo - stripe_base;
+		     byte < hit_hi - stripe_base; byte++) {
+			if (!pds_test_bit(ds->pds_byte_mask, (uint32_t)byte)) {
+				pds_set_bit(ds->pds_byte_mask, (uint32_t)byte);
+				ds->pds_dirty_byte_count++;
+			}
+		}
 
 		/*
-		 * Promote to fully dirty (NULL mask, no RMW at flush)
-		 * if this mark filled the last empty shard.
+		 * Direct encode is safe only when every byte, rather than merely
+		 * every shard, has been accepted by WRITE.
 		 */
-		if (pds_all_bits_set(ds->pds_partial_mask, k)) {
+		if (ds->pds_dirty_byte_count == ds->pds_byte_mask_bits) {
 			free(ds->pds_partial_mask);
 			ds->pds_partial_mask = NULL;
+			free(ds->pds_byte_mask);
+			ds->pds_byte_mask = NULL;
 		}
 	}
 	free(entries);
@@ -981,6 +984,7 @@ void ps_write_buffer_dirty_remove(struct ps_write_buffer *buf,
 	cds_lfht_del(buf->pwb_dirty_ht, node);
 	rcu_read_unlock();
 	free(ds->pds_partial_mask);
+	free(ds->pds_byte_mask);
 	free(ds);
 }
 
@@ -994,6 +998,35 @@ bool ps_dirty_stripe_shard_is_dirty(const struct ps_dirty_stripe *ds,
 	if (shard >= ds->pds_partial_mask_bits)
 		return false;
 	return pds_test_bit(ds->pds_partial_mask, shard);
+}
+
+bool ps_dirty_stripe_byte_is_dirty(const struct ps_dirty_stripe *ds,
+				   uint32_t byte_offset)
+{
+	if (!ds || byte_offset >= ds->pds_byte_mask_bits)
+		return false;
+	return !ds->pds_byte_mask ||
+		pds_test_bit(ds->pds_byte_mask, byte_offset);
+}
+
+int ps_dirty_stripe_overlay(const struct ps_dirty_stripe *ds,
+			    uint8_t *stripe, size_t stripe_size,
+			    const uint8_t *buffered, size_t buffered_capacity,
+			    size_t stripe_base)
+{
+	if (!ds || !stripe || !buffered ||
+	    stripe_size != ds->pds_byte_mask_bits ||
+	    stripe_base > buffered_capacity)
+		return -EIO;
+
+	for (size_t byte = 0; byte < stripe_size; byte++) {
+		if (!ps_dirty_stripe_byte_is_dirty(ds, (uint32_t)byte))
+			continue;
+		if (byte >= buffered_capacity - stripe_base)
+			return -EIO;
+		stripe[byte] = buffered[stripe_base + byte];
+	}
+	return 0;
 }
 
 /* ------------------------------------------------------------------ */

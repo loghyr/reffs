@@ -42,18 +42,19 @@
  * pwb_mutex -- no concurrent access discipline beyond the buffer's
  * leaf mutex.
  *
- * pds_partial_mask == NULL means "fully dirty" -- every data shard
- * in this stripe is in the buffer; flush can encode directly from
- * the buffer with no RMW read.  Non-NULL means the mask has one
- * bit per data shard (pwbg_k bits, rounded up to bytes); a bit
- * set means that shard has been written.  The mask is promoted to
- * NULL ("fully dirty") when all bits become set.
+ * pds_partial_mask has one bit per data shard touched.  pds_byte_mask
+ * has one bit per byte accepted by WRITE, so RMW overlays only those
+ * bytes.  Both masks become NULL only when every byte in the stripe
+ * has been written; only then may flush encode directly from the buffer.
  */
 struct ps_dirty_stripe {
 	struct cds_lfht_node pds_ht_node;
 	uint32_t pds_stripe_no;
 	uint32_t pds_partial_mask_bits; /* == geom.pwbg_k when allocated */
 	uint8_t *pds_partial_mask; /* NULL => fully dirty */
+	uint32_t pds_byte_mask_bits; /* == k * shard_size */
+	uint32_t pds_dirty_byte_count;
+	uint8_t *pds_byte_mask; /* NULL => every byte dirty */
 };
 
 struct ps_write_buffer {
@@ -201,7 +202,7 @@ struct ps_dirty_stripe *
 ps_write_buffer_dirty_lookup(struct ps_write_buffer *buf, uint32_t stripe_no);
 
 /*
- * True iff every data shard in this stripe is dirty (no RMW read
+ * True iff every byte in this stripe is dirty (no RMW read
  * needed at flush).  Equivalent to pds_partial_mask == NULL.
  * Caller MUST hold the owning buffer's pwb_mutex.
  */
@@ -215,6 +216,16 @@ bool ps_dirty_stripe_is_fully_dirty(const struct ps_dirty_stripe *ds);
  */
 bool ps_dirty_stripe_shard_is_dirty(const struct ps_dirty_stripe *ds,
 				    uint32_t shard);
+
+/* Exact accepted-byte coverage, used by the partial-stripe RMW overlay. */
+bool ps_dirty_stripe_byte_is_dirty(const struct ps_dirty_stripe *ds,
+				   uint32_t byte_offset);
+
+/* Overlay accepted bytes on a stripe read from storage; caller holds pwb_mutex. */
+int ps_dirty_stripe_overlay(const struct ps_dirty_stripe *ds,
+			    uint8_t *stripe, size_t stripe_size,
+			    const uint8_t *buffered, size_t buffered_capacity,
+			    size_t stripe_base);
 
 /*
  * Remove a single stripe entry from the buffer's dirty hash

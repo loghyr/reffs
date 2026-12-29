@@ -2446,7 +2446,7 @@ static int pwb_ensure_capacity(struct ps_write_buffer *buf,
  *     (the 4b.2 full-stripe path).
  *   - partial-mask: RMW.  Alloc a stripe-sized scratch buffer,
  *     ec_read_stripe_with_file the existing stripe from the DS,
- *     overwrite the shards covered by pds_partial_mask with bytes
+ *     overwrite only bytes accepted by buffered WRITE with bytes
  *     from buf->pwb_data, then ec_write_stripe_with_file the merged
  *     stripe (the 4b.3 RMW path).
  *
@@ -2587,9 +2587,6 @@ static int pwb_flush_range_locked(struct ps_write_buffer *buf,
 
 		if (is_partial) {
 			uint8_t *scratch;
-			uint32_t k = buf->pwb_geom.pwbg_k;
-			size_t shard_sz = buf->pwb_geom.pwbg_shard_size;
-			bool capacity_ok = true;
 
 			scratch = malloc(stripe_size);
 			if (!scratch) {
@@ -2623,22 +2620,11 @@ static int pwb_flush_range_locked(struct ps_write_buffer *buf,
 				break;
 			}
 
-			for (uint32_t shard = 0; shard < k; shard++) {
-				size_t shard_off;
-
-				if (!ps_dirty_stripe_shard_is_dirty(ds, shard))
-					continue;
-				shard_off = base + (size_t)shard * shard_sz;
-				if (shard_off + shard_sz > buf->pwb_capacity) {
-					capacity_ok = false;
-					break;
-				}
-				memcpy(scratch + (size_t)shard * shard_sz,
-				       buf->pwb_data + shard_off, shard_sz);
-			}
-			if (!capacity_ok) {
+			ret = ps_dirty_stripe_overlay(ds, scratch, stripe_size,
+						      buf->pwb_data,
+						      buf->pwb_capacity, base);
+			if (ret) {
 				free(scratch);
-				ret = -EIO;
 				break;
 			}
 

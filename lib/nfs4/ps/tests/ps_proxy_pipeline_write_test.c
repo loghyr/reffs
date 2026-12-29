@@ -550,6 +550,9 @@ START_TEST(test_write_dirty_allocation_refusal_keeps_prior_bytes)
 	ck_assert(!ps_dirty_stripe_is_fully_dirty(first));
 	ck_assert(ps_dirty_stripe_shard_is_dirty(first, 0));
 	ck_assert(!ps_dirty_stripe_shard_is_dirty(first, 1));
+	ck_assert(ps_dirty_stripe_byte_is_dirty(first, 0));
+	ck_assert(!ps_dirty_stripe_byte_is_dirty(first, 1));
+	ck_assert_uint_eq(first->pds_dirty_byte_count, 1);
 	ck_assert_ptr_null(ps_write_buffer_dirty_lookup(buf, 1));
 	ck_assert_ptr_null(ps_write_buffer_dirty_lookup(buf, 2));
 	pthread_mutex_unlock(&buf->pwb_mutex);
