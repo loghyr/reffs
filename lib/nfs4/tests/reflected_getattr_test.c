@@ -1746,6 +1746,72 @@ START_TEST(test_setattr_size_fanout_sets_flag)
 }
 END_TEST
 
+START_TEST(test_ffv2_nonzero_size_refuses_before_fanout)
+{
+	struct dstore_mock *dm = dstore_mock_alloc(20);
+	struct rg_ctx *ctx = make_rg_ctx(1);
+	struct compound *c = ctx->compound;
+	SETATTR4args *args;
+	SETATTR4res *res;
+	uint32_t bm_word[1], attr_words[2];
+	int64_t old_size = inode_a->i_size;
+	struct data_block *old_db = inode_a->i_db;
+
+	ck_assert_ptr_nonnull(dm);
+	inode_a->i_layout_segments = mock_layout_segments_alloc(20, 0, NULL);
+	ck_assert_ptr_nonnull(inode_a->i_layout_segments);
+	inode_a->i_layout_segments->lss_segs[0].ls_layout_type =
+		LAYOUT4_FLEX_FILES_V2;
+	set_compound_current_inode(ctx, inode_a);
+	c->c_curr_op = 0;
+	c->c_args->argarray.argarray_val[0].argop = OP_SETATTR;
+	args = &c->c_args->argarray.argarray_val[0].nfs_argop4_u.opsetattr;
+	fill_fattr4_size(&args->obj_attributes, 4096, bm_word, attr_words);
+	ck_assert_uint_eq(nfs4_op_setattr(c), 0);
+	res = &c->c_res->resarray.resarray_val[0].nfs_resop4_u.opsetattr;
+	ck_assert_int_eq(res->status, NFS4ERR_NOTSUPP);
+	ck_assert_uint_eq(dstore_mock_truncate_calls(dm), 0);
+	ck_assert_int_eq(inode_a->i_size, old_size);
+	ck_assert_ptr_eq(inode_a->i_db, old_db);
+	ck_assert(!(c->c_flags & COMPOUND_DS_ATTRS_REFRESHED));
+
+	free_rg_ctx(ctx);
+	layout_segments_free(inode_a->i_layout_segments);
+	inode_a->i_layout_segments = NULL;
+	dstore_mock_free(dm);
+}
+END_TEST
+
+START_TEST(test_ffv2_zero_size_still_fans_out)
+{
+	struct dstore_mock *dm = dstore_mock_alloc(20);
+	struct rg_ctx *ctx = make_rg_ctx(1);
+	struct compound *c = ctx->compound;
+	SETATTR4args *args;
+	uint32_t bm_word[1], attr_words[2];
+
+	ck_assert_ptr_nonnull(dm);
+	inode_a->i_layout_segments = mock_layout_segments_alloc(20, 0, NULL);
+	ck_assert_ptr_nonnull(inode_a->i_layout_segments);
+	inode_a->i_layout_segments->lss_segs[0].ls_layout_type =
+		LAYOUT4_FLEX_FILES_V2;
+	set_compound_current_inode(ctx, inode_a);
+	c->c_curr_op = 0;
+	c->c_args->argarray.argarray_val[0].argop = OP_SETATTR;
+	args = &c->c_args->argarray.argarray_val[0].nfs_argop4_u.opsetattr;
+	fill_fattr4_size(&args->obj_attributes, 0, bm_word, attr_words);
+	ck_assert_uint_eq(nfs4_op_setattr(c), NFS4_OP_FLAG_ASYNC);
+	mock_drive_fanout(&ctx->rt);
+	ck_assert_uint_eq(dstore_mock_truncate_calls(dm), 1);
+	ck_assert(c->c_flags & COMPOUND_DS_ATTRS_REFRESHED);
+
+	free_rg_ctx(ctx);
+	layout_segments_free(inode_a->i_layout_segments);
+	inode_a->i_layout_segments = NULL;
+	dstore_mock_free(dm);
+}
+END_TEST
+
 /*
  * SETATTR(size) with NO layout segments must NOT go async.  The flag
  * must remain clear (synchronous path, no DS fan-out).
@@ -3867,6 +3933,8 @@ Suite *reflected_getattr_suite(void)
 
 	tcase_add_checked_fixture(tc_c, rg_dstore_setup, rg_dstore_teardown);
 	tcase_add_test(tc_c, test_setattr_size_fanout_sets_flag);
+	tcase_add_test(tc_c, test_ffv2_nonzero_size_refuses_before_fanout);
+	tcase_add_test(tc_c, test_ffv2_zero_size_still_fans_out);
 	tcase_add_test(tc_c, test_setattr_size_no_segs_no_fanout);
 	tcase_add_test(tc_c, test_setattr_size_rejects_fixed_owner);
 	suite_add_tcase(s, tc_c);
