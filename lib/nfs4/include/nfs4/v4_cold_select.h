@@ -8,6 +8,7 @@
 #include <stdint.h>
 
 #include "reffs/v4_manifest_codec.h"
+#include "reffs/v4_inode_codec.h"
 
 #define REFFS_V4_COLD_MAX_OBJECTS (2U * REFFS_V4_MANIFEST_MAX_ENTRIES * 3U)
 
@@ -32,5 +33,15 @@ int reffs_v4_cold_select(const struct reffs_v4_cold_slot slots[2],
 			 size_t object_count,
 			 struct reffs_v4_manifest **result,
 			 unsigned int *selected_slot);
+
+/* Check a previously decoded inode marker against the complete cold root.
+ * PREPARING never selects a root. This is an offline consistency helper,
+ * not a production admission or durable publication interface. */
+int reffs_v4_cold_inode_join(const struct reffs_v4_inode_record *inode,
+			     const struct reffs_v4_cold_slot slots[2],
+			     const struct reffs_v4_cold_object *objects,
+			     size_t object_count,
+			     struct reffs_v4_manifest **result,
+			     unsigned int *selected_slot);
 
 #endif

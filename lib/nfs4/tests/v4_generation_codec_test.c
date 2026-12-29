@@ -7,6 +7,7 @@
 
 #include <stdint.h>
 #include <string.h>
+#include <sys/stat.h>
 
 #include <check.h>
 #include <openssl/sha.h>
@@ -436,6 +437,134 @@ START_TEST(test_cold_select_checks_private_and_predecessor_refs)
 }
 END_TEST
 
+static struct reffs_v4_inode_record decoded_inode(void)
+{
+	struct reffs_v4_inode_record input = { 0 }, output = { 0 };
+	uint8_t bytes[REFFS_V4_INODE_MAX_LEN];
+	size_t written = 0;
+
+	for (unsigned int i = 0; i < 16; i++) {
+		input.store_id[i] = (uint8_t)(i + 1);
+		input.super_id[i] = (uint8_t)(i + 17);
+		input.file_id[i] = (uint8_t)(i + 33);
+	}
+	input.inode_no = 17;
+	input.revision = 1;
+	input.phase = REFFS_V4_INODE_ENABLED;
+	input.metadata.nlink = 1;
+	input.metadata.mode = S_IFREG | 0644;
+	input.metadata.size = 3;
+	ck_assert_int_eq(reffs_v4_inode_encode(&input, bytes, sizeof(bytes),
+						&written), 0);
+	ck_assert_int_eq(reffs_v4_inode_decode(bytes, written, &output), 0);
+	return output;
+}
+
+static void inode_join_refuse_unchanged(
+		const struct reffs_v4_inode_record *inode,
+		const struct reffs_v4_cold_slot slots[2],
+		const struct reffs_v4_cold_object *objects, size_t count)
+{
+	struct reffs_v4_manifest *result = (void *)0x1;
+	unsigned int slot = 99;
+
+	ck_assert_int_ne(reffs_v4_cold_inode_join(inode, slots, objects,
+					count, &result, &slot), 0);
+	ck_assert_ptr_eq(result, (void *)0x1);
+	ck_assert_uint_eq(slot, 99);
+}
+
+START_TEST(test_cold_inode_enabled_exact_root)
+{
+	uint8_t object[171], manifest[256];
+	struct reffs_v4_inode_record inode = decoded_inode();
+	struct reffs_v4_cold_object object_ref;
+	struct reffs_v4_cold_slot slots[2];
+	struct reffs_v4_manifest *result = NULL;
+	unsigned int slot = 99;
+
+	literal(object);
+	matching_manifest_bytes(object, sizeof(object), manifest);
+	object_ref = (struct reffs_v4_cold_object){ 0, 7, object,
+						       sizeof(object) };
+	slots[0] = (struct reffs_v4_cold_slot){ manifest, sizeof(manifest) };
+	slots[1] = (struct reffs_v4_cold_slot){ NULL, 0 };
+	ck_assert_int_eq(reffs_v4_cold_inode_join(&inode, slots, &object_ref,
+						  1, &result, &slot), 0);
+	ck_assert_uint_eq(slot, 0);
+	ck_assert_uint_eq(result->inode_no, inode.inode_no);
+	reffs_v4_manifest_free(result);
+}
+END_TEST
+
+START_TEST(test_cold_inode_preparing_never_selects)
+{
+	uint8_t object[171], manifest[256];
+	struct reffs_v4_inode_record inode = decoded_inode();
+	struct reffs_v4_cold_object object_ref;
+	struct reffs_v4_cold_slot slots[2];
+
+	literal(object);
+	matching_manifest_bytes(object, sizeof(object), manifest);
+	object_ref = (struct reffs_v4_cold_object){ 0, 7, object,
+						       sizeof(object) };
+	slots[0] = (struct reffs_v4_cold_slot){ manifest, sizeof(manifest) };
+	slots[1] = (struct reffs_v4_cold_slot){ NULL, 0 };
+	inode.phase = REFFS_V4_INODE_PREPARING;
+	inode_join_refuse_unchanged(&inode, slots, &object_ref, 1);
+	slots[0] = (struct reffs_v4_cold_slot){ NULL, 0 };
+	inode_join_refuse_unchanged(&inode, slots, &object_ref, 1);
+}
+END_TEST
+
+START_TEST(test_cold_inode_all_identity_components_required)
+{
+	uint8_t object[171], manifest[256];
+	struct reffs_v4_inode_record inode = decoded_inode();
+	struct reffs_v4_cold_object object_ref;
+	struct reffs_v4_cold_slot slots[2];
+
+	literal(object);
+	matching_manifest_bytes(object, sizeof(object), manifest);
+	object_ref = (struct reffs_v4_cold_object){ 0, 7, object,
+						       sizeof(object) };
+	slots[0] = (struct reffs_v4_cold_slot){ manifest, sizeof(manifest) };
+	slots[1] = (struct reffs_v4_cold_slot){ NULL, 0 };
+	inode.store_id[0] ^= 1;
+	inode_join_refuse_unchanged(&inode, slots, &object_ref, 1);
+	inode.store_id[0] ^= 1;
+	inode.super_id[0] ^= 1;
+	inode_join_refuse_unchanged(&inode, slots, &object_ref, 1);
+	inode.super_id[0] ^= 1;
+	inode.file_id[0] ^= 1;
+	inode_join_refuse_unchanged(&inode, slots, &object_ref, 1);
+	inode.file_id[0] ^= 1;
+	inode.inode_no++;
+	inode_join_refuse_unchanged(&inode, slots, &object_ref, 1);
+}
+END_TEST
+
+START_TEST(test_cold_inode_enabled_requires_complete_root)
+{
+	uint8_t object[171], manifest[256];
+	struct reffs_v4_inode_record inode = decoded_inode();
+	struct reffs_v4_cold_object object_ref;
+	struct reffs_v4_cold_slot slots[2];
+
+	literal(object);
+	matching_manifest_bytes(object, sizeof(object), manifest);
+	object_ref = (struct reffs_v4_cold_object){ 0, 7, object,
+						       sizeof(object) };
+	slots[0] = (struct reffs_v4_cold_slot){ manifest, sizeof(manifest) };
+	slots[1] = (struct reffs_v4_cold_slot){ NULL, 0 };
+	inode_join_refuse_unchanged(&inode, slots, NULL, 0);
+	manifest[255] ^= 1;
+	inode_join_refuse_unchanged(&inode, slots, &object_ref, 1);
+	slots[0] = (struct reffs_v4_cold_slot){ NULL, 0 };
+	inode_join_refuse_unchanged(&inode, slots, &object_ref, 1);
+}
+END_TEST
+
 int main(void)
 {
 	Suite *suite = suite_create("v4_generation_codec");
@@ -456,6 +585,10 @@ int main(void)
 	tcase_add_test(tc, test_cold_select_refuses_conflicting_slots);
 	tcase_add_test(tc, test_cold_select_requires_unique_object_keys);
 	tcase_add_test(tc, test_cold_select_checks_private_and_predecessor_refs);
+	tcase_add_test(tc, test_cold_inode_enabled_exact_root);
+	tcase_add_test(tc, test_cold_inode_preparing_never_selects);
+	tcase_add_test(tc, test_cold_inode_all_identity_components_required);
+	tcase_add_test(tc, test_cold_inode_enabled_requires_complete_root);
 	suite_add_tcase(suite, tc);
 	runner = srunner_create(suite);
 	srunner_run_all(runner, CK_NORMAL);
