@@ -1456,10 +1456,9 @@ uint32_t nfs4_op_close(struct compound *compound)
 		/*
 		 * Flush any buffered WRITEs for this
 		 * (stateid, fh) BEFORE the upstream CLOSE releases the
-		 * open stateid.  Best-effort -- if the flush fails the
-		 * bytes are lost, but the CLOSE still proceeds so the
-		 * upstream stateid does not leak.  TRACE the loss for
-		 * operator visibility.
+		 * open stateid. Refuse CLOSE if buffered bytes cannot be
+		 * discharged; forwarding would release the stateid needed
+		 * to resolve a partially completed stripe.
 		 */
 		int flush_ret = ps_proxy_pipeline_close(
 			ms, upstream_fh, upstream_fh_len,
@@ -1467,10 +1466,13 @@ uint32_t nfs4_op_close(struct compound *compound)
 			(const uint8_t *)args->open_stateid.other,
 			&compound->c_ap);
 
-		if (flush_ret < 0 && flush_ret != -ENOENT)
-			TRACE("proxy close: pre-CLOSE flush failed ret=%d "
-			      "(bytes may be lost; proceeding with forward CLOSE)",
+		if (flush_ret < 0) {
+			TRACE("proxy close: pre-CLOSE flush held ret=%d",
 			      flush_ret);
+			ps_listener_session_release(binding->psb_listener_id);
+			*status = errno_to_nfs4(flush_ret, OP_CLOSE);
+			return 0;
+		}
 
 		struct ps_proxy_close_reply creply;
 

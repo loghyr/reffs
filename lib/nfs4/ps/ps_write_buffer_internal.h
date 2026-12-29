@@ -109,6 +109,11 @@ struct ps_write_buffer {
 	struct ps_write_buffer_geom pwb_geom;
 	bool pwb_geom_set;
 	struct cds_lfht *pwb_dirty_ht;
+	/* A stripe writer returned without a proven pre-COMMIT discharge.
+	 * Keep the buffered bytes and refuse automatic replay or CLOSE until
+	 * an explicit reconciliation policy exists. Protected by pwb_mutex. */
+	bool pwb_unresolved;
+	uint32_t pwb_unresolved_stripe;
 
 	/*
 	 * Composed-verifier state.  pwb_mds_verf
