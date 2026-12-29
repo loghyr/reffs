@@ -445,6 +445,8 @@ int trust_stateid_register_fh(const stateid4 *stateid, uint64_t sb,
 	if (strnlen(binding_principal, TRUST_PRINCIPAL_MAX) ==
 	    TRUST_PRINCIPAL_MAX)
 		return -EINVAL;
+	if (expire_mono_ns != 0 && expire_mono_ns <= reffs_now_ns())
+		return -EINVAL;
 
 	unsigned long hash = trust_hash((const uint8_t *)stateid->other);
 
@@ -481,10 +483,34 @@ int trust_stateid_register_fh(const stateid4 *stateid, uint64_t sb,
 				rcu_read_unlock();
 				return -EINVAL;
 			}
+			/*
+			 * A late renewal cannot revive this entry. Earlier retries
+			 * retain its deadline; only a later one advances it. The
+			 * independent local renewal scan remains a separate path.
+			 */
+			uint64_t retained = atomic_load_explicit(
+				&te->te_expire_ns, memory_order_acquire);
+
+			for (;;) {
+				if (retained != 0 && retained <= reffs_now_ns()) {
+					trust_entry_put(te);
+					rcu_read_unlock();
+					return -ESTALE;
+				}
+				if ((retained == 0) != (expire_mono_ns == 0)) {
+					trust_entry_put(te);
+					rcu_read_unlock();
+					return -EINVAL;
+				}
+				if (expire_mono_ns <= retained ||
+				    atomic_compare_exchange_weak_explicit(
+					    &te->te_expire_ns, &retained,
+					    expire_mono_ns, memory_order_acq_rel,
+					    memory_order_acquire))
+					break;
+			}
 			if (te->te_sb == 0 && sb != 0)
 				te->te_sb = sb;
-			atomic_store_explicit(&te->te_expire_ns, expire_mono_ns,
-					      memory_order_relaxed);
 			atomic_store_explicit(&te->te_flags, TRUST_ACTIVE,
 					      memory_order_release);
 			rcu_read_unlock();
