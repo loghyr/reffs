@@ -366,9 +366,8 @@ START_TEST(test_set_default_coding_replicated_accepted)
 END_TEST
 
 /*
- * Replication with parity shards, and replication of a single copy,
- * are both incoherent -- rejected at the boundary rather than stored
- * and puzzled over at LAYOUTGET time.
+ * Replication with parity shards or no copies is incoherent. One copy
+ * remains REPLICATED when the administrator selects that encoding.
  */
 START_TEST(test_set_default_coding_replicated_rejects_bad_shapes)
 {
@@ -386,16 +385,39 @@ START_TEST(test_set_default_coding_replicated_rejects_bad_shapes)
 	};
 	ck_assert_int_eq(super_block_set_default_coding(sb, &parity), -EINVAL);
 
+	struct reffs_coding_spec empty = {
+		.cs_encoding_type = REFFS_ENCODING_REPLICATED,
+		.cs_k = 0,
+		.cs_m = 0,
+	};
+	ck_assert_int_eq(super_block_set_default_coding(sb, &empty), -EINVAL);
+
+	/* Neither attempt may have disturbed the stored policy. */
+	ck_assert(reffs_coding_spec_is_unset(&sb->sb_default_coding));
+
+	super_block_destroy(sb);
+	super_block_release_dirents(sb);
+	super_block_put(sb);
+}
+END_TEST
+
+START_TEST(test_set_default_coding_single_copy_replicated)
+{
+	ck_assert_int_eq(reffs_fs_mkdir("/coding_rep_single", 0755), 0);
+	struct super_block *sb = super_block_alloc(
+		26, (char *)"/coding_rep_single", REFFS_STORAGE_RAM, NULL);
 	struct reffs_coding_spec single = {
 		.cs_encoding_type = REFFS_ENCODING_REPLICATED,
 		.cs_k = 1,
 		.cs_m = 0,
 	};
-	ck_assert_int_eq(super_block_set_default_coding(sb, &single), -EINVAL);
 
-	/* Neither attempt may have disturbed the stored policy. */
-	ck_assert(reffs_coding_spec_is_unset(&sb->sb_default_coding));
-
+	ck_assert_ptr_nonnull(sb);
+	uuid_generate(sb->sb_uuid);
+	ck_assert_int_eq(super_block_set_default_coding(sb, &single), 0);
+	ck_assert_uint_eq(sb->sb_default_coding.cs_encoding_type,
+			  REFFS_ENCODING_REPLICATED);
+	ck_assert_uint_eq(sb->sb_default_coding.cs_k, 1);
 	super_block_destroy(sb);
 	super_block_release_dirents(sb);
 	super_block_put(sb);
@@ -747,6 +769,7 @@ static Suite *sb_persistence_suite(void)
 	tcase_add_test(tc, test_registry_default_coding_persisted);
 	tcase_add_test(tc, test_registry_default_coding_absent_legacy);
 	tcase_add_test(tc, test_set_default_coding_replicated_accepted);
+	tcase_add_test(tc, test_set_default_coding_single_copy_replicated);
 	tcase_add_test(tc,
 		       test_set_default_coding_replicated_rejects_bad_shapes);
 	suite_add_tcase(s, tc);

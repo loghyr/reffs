@@ -328,6 +328,24 @@ START_TEST(test_segment_replicated_honoured)
 }
 END_TEST
 
+START_TEST(test_segment_single_copy_stays_replicated)
+{
+	struct reffs_coding_spec rep = {
+		.cs_encoding_type = REFFS_ENCODING_REPLICATED,
+		.cs_k = 1,
+		.cs_m = 0,
+	};
+	uint16_t k = 0, m = 99;
+	uint32_t encoding = 99;
+
+	ck_assert_int_eq(default_coding_resolve_segment(
+		&rep, 1, &k, &m, &encoding), 0);
+	ck_assert_uint_eq(k, 1);
+	ck_assert_uint_eq(m, 0);
+	ck_assert_uint_eq(encoding, FFV2_ENCODING_REPLICATED);
+}
+END_TEST
+
 /*
  * The declared replica count wins over the runway count.  A surplus
  * runway must not silently widen the layout -- the same bug the
@@ -482,6 +500,12 @@ START_TEST(test_replicated_two_copy_wire_shape)
 }
 END_TEST
 
+START_TEST(test_replicated_single_copy_wire_shape)
+{
+	check_v2_wire_shape(FFV2_ENCODING_REPLICATED, 1, 1, 0, 65536);
+}
+END_TEST
+
 START_TEST(test_replicated_surplus_runway_excluded)
 {
 	check_v2_wire_shape(FFV2_ENCODING_REPLICATED, 3, 2, 0, 65536);
@@ -591,11 +615,13 @@ static Suite *default_coding_dispatch_suite(void)
 	tcase_add_test(tc_seg, test_segment_unset_falls_back_to_legacy);
 	tcase_add_test(tc_seg, test_segment_explicit_passthrough_equals_unset);
 	tcase_add_test(tc_seg, test_segment_replicated_honoured);
+	tcase_add_test(tc_seg, test_segment_single_copy_stays_replicated);
 	tcase_add_test(tc_seg, test_segment_replicated_ignores_surplus_runway);
 	tcase_add_test(tc_seg, test_segment_replicated_short_runway_eagain);
 	tcase_add_test(tc_seg, test_passthrough_one_copy_wire_shape);
 	tcase_add_test(tc_seg, test_passthrough_three_copy_wire_shape);
 	tcase_add_test(tc_seg, test_replicated_two_copy_wire_shape);
+	tcase_add_test(tc_seg, test_replicated_single_copy_wire_shape);
 	tcase_add_test(tc_seg, test_replicated_surplus_runway_excluded);
 	tcase_add_test(tc_seg, test_rs_wire_shape_preserved);
 	tcase_add_test(tc_seg, test_chunked_zero_unit_legacy_fallback);
