@@ -47,5 +47,8 @@ ssize_t data_block_resize(struct data_block *db, size_t size);
 
 size_t data_block_get_size(struct data_block *db);
 int data_block_get_fd(struct data_block *db);
+/* Caller holds a live db reference and serializes writes/FD release.
+ * Does not establish atomicity with inode or CHUNK metadata. */
+int data_block_sync(struct data_block *db);
 
 #endif /* _REFFS_DATA_BLOCK_H */

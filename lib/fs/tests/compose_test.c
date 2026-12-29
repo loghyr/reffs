@@ -58,6 +58,7 @@ START_TEST(test_compose_ram_ram)
 {
 	struct reffs_storage_ops *ops =
 		reffs_backend_compose(REFFS_MD_RAM, REFFS_DATA_RAM);
+	struct data_block db = { .db_ops = ops };
 
 	ck_assert_ptr_nonnull(ops);
 	ck_assert(ops->sb_alloc != NULL);
@@ -68,6 +69,9 @@ START_TEST(test_compose_ram_ram)
 	ck_assert(ops->db_get_fd != NULL);
 	ck_assert(ops->inode_free != NULL);
 	ck_assert_int_eq(ops->type, REFFS_STORAGE_RAM);
+	ck_assert(ops->db_sync == NULL);
+	ck_assert_int_eq(data_block_sync(&db), -EOPNOTSUPP);
+	ck_assert_int_eq(data_block_sync(NULL), -EINVAL);
 
 	reffs_backend_free_ops(ops);
 }
@@ -89,6 +93,7 @@ START_TEST(test_compose_posix_posix)
 	ck_assert(ops->db_read != NULL);
 	ck_assert(ops->db_write != NULL);
 	ck_assert(ops->db_get_fd != NULL);
+	ck_assert(ops->db_sync != NULL);
 	ck_assert_int_eq(ops->type, REFFS_STORAGE_POSIX);
 
 	reffs_backend_free_ops(ops);
@@ -175,12 +180,29 @@ START_TEST(test_compose_posix_data_roundtrip)
 	/* Verify fd is valid (POSIX data backend) */
 	int fd = data_block_get_fd(db);
 	ck_assert_int_ge(fd, 0);
+	ck_assert_int_eq(data_block_sync(db), 0);
+	char dirpath[512], moved[512];
+	snprintf(dirpath, sizeof(dirpath), "%s/sb_201", state_dir);
+	snprintf(moved, sizeof(moved), "%s/sb_201.moved", state_dir);
+	ck_assert_int_eq(rename(dirpath, moved), 0);
+	ck_assert_int_eq(data_block_sync(db), -ENOENT);
+	ck_assert_int_eq(rename(moved, dirpath), 0);
+	/* A released descriptor is reopened before a later sync. */
+	sb->sb_ops->db_release_resources(db);
+	ck_assert_int_eq(data_block_sync(db), 0);
 
 	/* Read back */
 	char buf[64] = { 0 };
 	ssize_t nread = data_block_read(db, buf, data_len, 0);
 	ck_assert_int_eq(nread, (ssize_t)data_len);
 	ck_assert_str_eq(buf, test_data);
+
+	char path[512];
+	snprintf(path, sizeof(path), "%s/sb_201/ino_%lu.dat", state_dir,
+		 (unsigned long)inode->i_ino);
+	sb->sb_ops->db_release_resources(db);
+	ck_assert_int_eq(unlink(path), 0);
+	ck_assert_int_eq(data_block_sync(db), -ENOENT);
 
 	data_block_put(db);
 	inode->i_db = NULL;
