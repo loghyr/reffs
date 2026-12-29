@@ -31,6 +31,7 @@
 #include "reffs/inode.h"
 #include "reffs/super_block.h"
 #include "ffv2_status.h"
+#include "chunk_result.h"
 
 #define TEST_K 4
 #define TEST_M 2
@@ -347,7 +348,7 @@ static void assert_chunk_auth(unsigned int index,
 	ck_assert_uint_eq(creds->aup_gid, 2001 + index);
 }
 
-int __wrap_ds_chunk_write(struct mds_session *ds,
+int __wrap_ds_chunk_write_observed(struct mds_session *ds,
 			  const uint8_t *fh __attribute__((unused)),
 			  uint32_t fh_len __attribute__((unused)),
 			  uint64_t block_offset, uint32_t chunk_size,
@@ -358,7 +359,8 @@ int __wrap_ds_chunk_write(struct mds_session *ds,
 			  uint32_t checksum_algorithm __attribute__((unused)),
 			  const stateid4 *stateid,
 			  const chunk_guard4 *guard,
-			  const struct authunix_parms *creds)
+			  const struct authunix_parms *creds,
+			  struct ps_chunk_write_observation *observation)
 {
 	unsigned int index = ds_index(ds);
 
@@ -369,6 +371,13 @@ int __wrap_ds_chunk_write(struct mds_session *ds,
 	ck_assert_uint_eq(chunk_size, 4096);
 	ck_assert_uint_eq(data_len, 4096);
 	ck_assert_uint_eq(layout_client_id, 42);
+	ck_assert_ptr_nonnull(observation);
+	memset(observation, 0, sizeof(*observation));
+	observation->valid = true;
+	observation->requested_count = 1;
+	observation->accepted_count = 1;
+	observation->accepted_indices[0] = 0;
+	observation->committed = FILE_SYNC4;
 	assert_chunk_auth(index, creds);
 	if (g_variant == LAYOUT_TIGHT_TOKEN) {
 		ck_assert_ptr_nonnull(stateid);
