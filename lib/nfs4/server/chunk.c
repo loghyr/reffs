@@ -2216,20 +2216,41 @@ uint32_t nfs4_op_chunk_error(struct compound *compound)
 		return 0;
 	}
 
+	uint32_t *saved_flags = calloc(args->cea_count, sizeof(*saved_flags));
+	if (!saved_flags) {
+		pthread_mutex_unlock(&compound->c_inode->i_attr_mutex);
+		*status = NFS4ERR_DELAY;
+		return 0;
+	}
+	bool dirty_before = cs->cs_dirty;
 	for (uint32_t i = 0; i < args->cea_count; i++) {
 		struct chunk_block *blk =
 			chunk_store_lookup(cs, args->cea_offset + i);
 
+		saved_flags[i] = blk->cb_flags;
 		blk->cb_flags |= CHUNK_BLOCK_ERROR;
 		cs->cs_dirty = true;
 	}
 
-	if (chunk_store_persist(cs, compound->c_server_state->ss_state_dir,
-				compound->c_inode->i_ino) != 0) {
+	bool renamed = false;
+	if (chunk_store_persist_outcome(cs,
+				compound->c_server_state->ss_state_dir,
+				compound->c_inode->i_ino, &renamed) != 0) {
+		if (!renamed) {
+			for (uint32_t i = 0; i < args->cea_count; i++) {
+				struct chunk_block *blk = chunk_store_lookup(
+					cs, args->cea_offset + i);
+
+				blk->cb_flags = saved_flags[i];
+			}
+			cs->cs_dirty = dirty_before;
+		}
+		free(saved_flags);
 		pthread_mutex_unlock(&compound->c_inode->i_attr_mutex);
 		*status = NFS4ERR_SERVERFAULT;
 		return 0;
 	}
+	free(saved_flags);
 	pthread_mutex_unlock(&compound->c_inode->i_attr_mutex);
 
 	return 0;
