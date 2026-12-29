@@ -1465,7 +1465,11 @@ static int nfs3_op_create(struct rpc_trans *rt)
 	if (args->how.mode != EXCLUSIVE) {
 		struct reffs_sattr rs;
 		nfs3_sattr3_to_reffs_sattr(sa, &rs);
-		ret = vfs_setattr(new_inode, &rs, NULL);
+		if (rs.size_set && new_inode->i_layout_segments &&
+		    new_inode->i_layout_segments->lss_count > 0)
+			ret = -EIO;
+		else
+			ret = vfs_setattr(new_inode, &rs, NULL);
 		if (ret) {
 			wcc = &resfail->dir_wcc;
 			goto update_wcc;

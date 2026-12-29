@@ -961,6 +961,13 @@ uint32_t nfs4_op_open(struct compound *compound)
 	 * their createattrs applied immediately after vfs_create.
 	 */
 	if (!new_file && createattrs && createattrs->attrmask.bitmap4_len > 0) {
+		if (bitmap4_attribute_is_set(&createattrs->attrmask,
+					     FATTR4_SIZE) &&
+		    target->i_layout_segments &&
+		    target->i_layout_segments->lss_count > 0) {
+			*status = NFS4ERR_IO;
+			goto out;
+		}
 		*status = nfs4_apply_createattrs(
 			createattrs, target, &resok->attrset, &compound->c_ap);
 		if (*status)
