@@ -164,9 +164,8 @@ static nfsstat4 chunk_write_response_preflight(struct compound *compound,
 	return NFS4_OK;
 }
 
-/* FINALIZE/COMMIT have one fixed-width status per owner; ROLLBACK has only
- * a verifier.  Measure the complete successful reply before transitioning
- * any chunk state. */
+/* Lifecycle successes have one fixed-width status per owner.  Measure the
+ * complete successful reply before transitioning any chunk state. */
 static nfsstat4 chunk_lifecycle_response_preflight(struct compound *compound,
 						  nfs_opnum4 op,
 						  uint32_t nowners)
@@ -199,25 +198,29 @@ static nfsstat4 chunk_lifecycle_response_preflight(struct compound *compound,
 	memset(&slots[count - 1], 0, sizeof(*slots));
 	slots[count - 1].resop = op;
 
-	if (op != OP_CHUNK_ROLLBACK) {
-		statuses = calloc(nowners, sizeof(*statuses));
-		if (!statuses) {
-			free(slots);
-			return NFS4ERR_DELAY;
-		}
-		if (op == OP_CHUNK_FINALIZE) {
-			CHUNK_FINALIZE4resok *ok =
-				&slots[count - 1].nfs_resop4_u.opchunk_finalize
-					 .CHUNK_FINALIZE4res_u.cfr_resok4;
-			ok->cfr_status.cfr_status_len = nowners;
-			ok->cfr_status.cfr_status_val = statuses;
-		} else {
-			CHUNK_COMMIT4resok *ok =
-				&slots[count - 1].nfs_resop4_u.opchunk_commit
-					 .CHUNK_COMMIT4res_u.ccr_resok4;
-			ok->ccr_status.ccr_status_len = nowners;
-			ok->ccr_status.ccr_status_val = statuses;
-		}
+	statuses = calloc(nowners, sizeof(*statuses));
+	if (!statuses) {
+		free(slots);
+		return NFS4ERR_DELAY;
+	}
+	if (op == OP_CHUNK_FINALIZE) {
+		CHUNK_FINALIZE4resok *ok =
+			&slots[count - 1].nfs_resop4_u.opchunk_finalize
+				 .CHUNK_FINALIZE4res_u.cfr_resok4;
+		ok->cfr_status.cfr_status_len = nowners;
+		ok->cfr_status.cfr_status_val = statuses;
+	} else if (op == OP_CHUNK_COMMIT) {
+		CHUNK_COMMIT4resok *ok =
+			&slots[count - 1].nfs_resop4_u.opchunk_commit
+				 .CHUNK_COMMIT4res_u.ccr_resok4;
+		ok->ccr_status.ccr_status_len = nowners;
+		ok->ccr_status.ccr_status_val = statuses;
+	} else {
+		CHUNK_ROLLBACK4resok *ok =
+			&slots[count - 1].nfs_resop4_u.opchunk_rollback
+				 .CHUNK_ROLLBACK4res_u.crr_resok4;
+		ok->crr_chunk_status.crr_chunk_status_len = nowners;
+		ok->crr_chunk_status.crr_chunk_status_val = statuses;
 	}
 
 	encoded_size = xdr_sizeof((xdrproc_t)xdr_COMPOUND4res, &trial);
@@ -2775,19 +2778,19 @@ uint32_t nfs4_op_chunk_rollback(struct compound *compound)
 		return 0;
 	}
 
-	uint32_t count = (uint32_t)args->crb_count;
+	uint32_t count = (uint32_t)args->cra_count;
 
-	if (args->crb_chunks.crb_chunks_len == 0) {
+	if (args->cra_chunks.cra_chunks_len == 0) {
 		*status = NFS4ERR_INVAL;
 		return 0;
 	}
-	*status = chunk_lifecycle_check_range(args->crb_offset, count);
+	*status = chunk_lifecycle_check_range(args->cra_offset, count);
 	if (*status != NFS4_OK)
 		return 0;
 	*status = NFS4_OK;
 
 	nfsstat4 bounds_err =
-		chunk_lifecycle_check_bounds(args->crb_chunks.crb_chunks_len);
+		chunk_lifecycle_check_bounds(args->cra_chunks.cra_chunks_len);
 
 	if (bounds_err != NFS4_OK) {
 		*status = bounds_err;
@@ -2795,7 +2798,7 @@ uint32_t nfs4_op_chunk_rollback(struct compound *compound)
 	}
 
 	nfsstat4 stid_err =
-		chunk_check_trusted_stateid(compound, &args->crb_stateid,
+		chunk_check_trusted_stateid(compound, &args->cra_stateid,
 					    CHUNK_GUARD_CLIENT_ID_NONE, false);
 
 	if (stid_err != NFS4_OK) {
@@ -2812,32 +2815,8 @@ uint32_t nfs4_op_chunk_rollback(struct compound *compound)
 		return 0;
 	}
 
-	/*
-	 * Per draft-haynes-nfsv4-flexfiles-v2 fig-chunk-state-machine:
-	 * ROLLBACK admits PENDING -> EMPTY and FINALIZED -> EMPTY.  The
-	 * COMMITTED -> newer-COMMITTED repair path requires cg_gen_id
-	 * handling and is not implemented here; chunk_store_rollback returns
-	 * -ENOTSUP for that case and we surface NFS4ERR_NOTSUPP.
-	 *
-	 * Unlike FINALIZE/COMMIT (which return per-owner status arrays),
-	 * the CHUNK_ROLLBACK4resok shape carries only writeverf -- the
-	 * outer crr_status reports the operation's overall outcome.  We
-	 * apply each owner's rollback in sequence; the first failure
-	 * stops the loop and surfaces in *status.
-	 */
-	uint32_t nowners = args->crb_chunks.crb_chunks_len;
-
-	for (uint32_t i = 0; i < nowners; i++) {
-		chunk_owner4 *co = &args->crb_chunks.crb_chunks_val[i];
-
-		if (chunk_lock_conflict(cs, args->crb_offset, count,
-					co->co_cohort_id, co->co_client_id,
-					co->co_id)) {
-			pthread_mutex_unlock(&compound->c_inode->i_attr_mutex);
-			*status = NFS4ERR_CHUNK_LOCKED;
-			return 0;
-		}
-	}
+	/* COMMITTED repair rollback still needs retained-generation support. */
+	uint32_t nowners = args->cra_chunks.cra_chunks_len;
 	nfsstat4 size_err = chunk_lifecycle_response_preflight(
 		compound, OP_CHUNK_ROLLBACK, nowners);
 
@@ -2846,28 +2825,45 @@ uint32_t nfs4_op_chunk_rollback(struct compound *compound)
 		*status = size_err;
 		return 0;
 	}
+	nfsstat4 *entry_status = calloc(nowners, sizeof(*entry_status));
+	if (!entry_status) {
+		pthread_mutex_unlock(&compound->c_inode->i_attr_mutex);
+		*status = NFS4ERR_DELAY;
+		return 0;
+	}
+	resok->crr_chunk_status.crr_chunk_status_val = entry_status;
+	resok->crr_chunk_status.crr_chunk_status_len = nowners;
+	bool changed = false;
 
 	for (uint32_t i = 0; i < nowners; i++) {
-		chunk_owner4 *co = &args->crb_chunks.crb_chunks_val[i];
-		int ret = chunk_store_rollback(cs, args->crb_offset, count,
+		chunk_owner4 *co = &args->cra_chunks.cra_chunks_val[i];
+		if (chunk_cid_is_reserved(co->co_client_id)) {
+			entry_status[i] = NFS4ERR_INVAL;
+			continue;
+		}
+		if (chunk_lock_conflict(cs, args->cra_offset, count,
+					co->co_cohort_id, co->co_client_id,
+					co->co_id)) {
+			entry_status[i] = NFS4ERR_CHUNK_LOCKED;
+			continue;
+		}
+		int ret = chunk_store_rollback(cs, args->cra_offset, count,
 					       co->co_cohort_id,
 					       co->co_client_id, co->co_id);
-
-		if (ret == -ENOTSUP) {
-			pthread_mutex_unlock(&compound->c_inode->i_attr_mutex);
-			*status = NFS4ERR_NOTSUPP;
-			return 0;
-		}
-		if (ret < 0) {
-			pthread_mutex_unlock(&compound->c_inode->i_attr_mutex);
-			*status = NFS4ERR_INVAL;
-			return 0;
-		}
+		entry_status[i] = ret == 0 ? NFS4_OK :
+			ret == -ENOTSUP ? NFS4ERR_NOTSUPP :
+			ret == -ENOENT ? NFS4ERR_NO_PREDECESSOR :
+			NFS4ERR_INVAL;
+		changed |= ret == 0;
 	}
 
-	/* Persist the EMPTY state -- rollback must survive DS restart. */
-	if (chunk_store_persist(cs, compound->c_server_state->ss_state_dir,
+	/* Persist all successful transitions before publishing their statuses. */
+	if (changed && chunk_store_persist(cs,
+				compound->c_server_state->ss_state_dir,
 				compound->c_inode->i_ino) != 0) {
+		free(entry_status);
+		resok->crr_chunk_status.crr_chunk_status_val = NULL;
+		resok->crr_chunk_status.crr_chunk_status_len = 0;
 		pthread_mutex_unlock(&compound->c_inode->i_attr_mutex);
 		*status = NFS4ERR_SERVERFAULT;
 		return 0;

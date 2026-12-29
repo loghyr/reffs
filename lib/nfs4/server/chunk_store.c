@@ -520,11 +520,7 @@ int chunk_store_rollback(struct chunk_store *cs, uint64_t offset,
 			 uint32_t count, uint64_t cohort_id, uint32_t client_id,
 			 uint32_t owner_id)
 {
-	for (uint32_t i = 0; i < count; i++) {
-		uint64_t off = offset + i;
-
-		if (off >= cs->cs_nblocks)
-			return -EINVAL;
+	for (uint64_t off = 0; off < cs->cs_nblocks; off++) {
 
 		struct chunk_block *blk = &cs->cs_blocks[off];
 
@@ -535,6 +531,8 @@ int chunk_store_rollback(struct chunk_store *cs, uint64_t offset,
 		    blk->cb_client_id != client_id ||
 		    blk->cb_owner_id != owner_id)
 			continue;
+		if (off < offset || off - offset >= count)
+			return -ERANGE;
 
 		switch (blk->cb_state) {
 		case CHUNK_STATE_PENDING:
@@ -555,7 +553,7 @@ int chunk_store_rollback(struct chunk_store *cs, uint64_t offset,
 		}
 	}
 
-	return -EINVAL;
+	return -ENOENT;
 }
 
 uint32_t chunk_store_rollback_for_client(struct chunk_store *cs,
