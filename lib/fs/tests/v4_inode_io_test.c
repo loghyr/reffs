@@ -17,6 +17,7 @@
 
 #include <check.h>
 
+#include "reffs/filehandle_v2.h"
 #include "reffs/v4_inode_io.h"
 
 static char root[PATH_MAX];
@@ -58,11 +59,28 @@ static void setup(void)
 
 static void teardown(void)
 {
+	unlinkat(rootfd, "ino_17.meta", 0);
 	unlinkat(rootfd, "alias", 0);
 	unlinkat(rootfd, "staging", 0);
 	unlinkat(rootfd, "inode", 0);
 	close(rootfd);
 	rmdir(root);
+}
+
+static size_t make_handle(const struct reffs_v4_inode_record *r,
+			  uint8_t bytes[REFFS_FILEHANDLE_V2_LEN])
+{
+	struct reffs_filehandle_v2 h = { 0 };
+	memcpy(h.store_id, r->store_id, 16);
+	memcpy(h.filesystem_id, r->super_id, 16);
+	memcpy(h.birth_id, r->file_id, 16);
+	h.superblock_no = 4;
+	h.inode_no = r->inode_no;
+	size_t length = 0;
+	ck_assert_int_eq(reffs_filehandle_v2_encode(&h, bytes,
+						     REFFS_FILEHANDLE_V2_LEN,
+						     &length), 0);
+	return length;
 }
 
 static struct reffs_v4_inode_record fixture(void)
@@ -101,6 +119,13 @@ static size_t put_record(struct reffs_v4_inode_record *r)
 						 &length), 0);
 	put_bytes(bytes, length);
 	return length;
+}
+
+static void put_join_record(struct reffs_v4_inode_record *r)
+{
+	put_record(r);
+	ck_assert_int_eq(renameat(rootfd, "inode", rootfd, "ino_17.meta"),
+			 0);
 }
 
 static int read_record(const uint8_t store[16], const uint8_t super[16],
@@ -261,6 +286,82 @@ START_TEST(test_preparing_directory_sync_stop_reports_visible_final)
 }
 END_TEST
 
+START_TEST(test_v2_handle_join_returns_phase_without_admission)
+{
+	struct reffs_v4_inode_record r = fixture();
+	uint8_t handle[REFFS_FILEHANDLE_V2_LEN];
+	size_t length = make_handle(&r, handle);
+	struct reffs_v4_inode_record loaded = { 0 };
+	put_join_record(&r);
+	ck_assert_int_eq(reffs_v4_inode_resolve_handle_at(
+		rootfd, handle, length, r.store_id, r.super_id, 4,
+		&loaded), 0);
+	ck_assert_uint_eq(loaded.phase, REFFS_V4_INODE_PREPARING);
+	ck_assert_int_eq(memcmp(loaded.file_id, r.file_id, 16), 0);
+	r.phase = REFFS_V4_INODE_ENABLED;
+	r.revision = 2;
+	put_join_record(&r);
+	ck_assert_int_eq(reffs_v4_inode_resolve_handle_at(
+		rootfd, handle, length, r.store_id, r.super_id, 4,
+		&loaded), 0);
+	ck_assert_uint_eq(loaded.phase, REFFS_V4_INODE_ENABLED);
+	ck_assert_uint_eq(loaded.revision, 2);
+}
+END_TEST
+
+START_TEST(test_v2_handle_join_refuses_stale_and_wrong_root)
+{
+	struct reffs_v4_inode_record r = fixture();
+	uint8_t handle[REFFS_FILEHANDLE_V2_LEN];
+	size_t length = make_handle(&r, handle);
+	uint8_t other[16] = { 9 };
+	struct reffs_v4_inode_record loaded = { .inode_no = 99 };
+	put_join_record(&r);
+	ck_assert_int_eq(reffs_v4_inode_resolve_handle_at(
+		rootfd, handle, length, other, r.super_id, 4,
+		&loaded), -EBADMSG);
+	ck_assert_int_eq(reffs_v4_inode_resolve_handle_at(
+		rootfd, handle, length, r.store_id, other, 4,
+		&loaded), -EBADMSG);
+	ck_assert_int_eq(reffs_v4_inode_resolve_handle_at(
+		rootfd, handle, length, r.store_id, r.super_id, 5,
+		&loaded), -EBADMSG);
+	ck_assert_uint_eq(loaded.inode_no, 99);
+	r.file_id[0] = 4; /* same inode number, new file incarnation */
+	put_join_record(&r);
+	ck_assert_int_eq(reffs_v4_inode_resolve_handle_at(
+		rootfd, handle, length, r.store_id, r.super_id, 4,
+		&loaded), -EBADMSG);
+	ck_assert_uint_eq(loaded.inode_no, 99);
+}
+END_TEST
+
+START_TEST(test_v2_handle_join_refuses_damaged_and_unsafe_entry)
+{
+	struct reffs_v4_inode_record r = fixture();
+	uint8_t handle[REFFS_FILEHANDLE_V2_LEN];
+	size_t length = make_handle(&r, handle);
+	struct reffs_v4_inode_record loaded = { .inode_no = 99 };
+	put_join_record(&r);
+	handle[40] ^= 1;
+	ck_assert_int_eq(reffs_v4_inode_resolve_handle_at(
+		rootfd, handle, length, r.store_id, r.super_id, 4,
+		&loaded), -EBADMSG);
+	handle[40] ^= 1;
+	ck_assert_int_eq(unlinkat(rootfd, "ino_17.meta", 0), 0);
+	ck_assert_int_eq(symlinkat("inode", rootfd, "ino_17.meta"), 0);
+	ck_assert_int_ne(reffs_v4_inode_resolve_handle_at(
+		rootfd, handle, length, r.store_id, r.super_id, 4,
+		&loaded), 0);
+	ck_assert_uint_eq(loaded.inode_no, 99);
+	ck_assert_int_eq(unlinkat(rootfd, "ino_17.meta", 0), 0);
+	ck_assert_int_eq(reffs_v4_inode_resolve_handle_at(
+		rootfd, handle, length, r.store_id, r.super_id, 4,
+		&loaded), -ENOENT);
+	ck_assert_uint_eq(loaded.inode_no, 99);
+}
+END_TEST
+
 int main(void)
 {
 	Suite *suite = suite_create("v4_inode_io");
@@ -274,6 +375,9 @@ int main(void)
 	tcase_add_test(tc, test_preparing_file_sync_stop_retains_temp);
 	tcase_add_test(tc,
 		       test_preparing_directory_sync_stop_reports_visible_final);
+	tcase_add_test(tc, test_v2_handle_join_returns_phase_without_admission);
+	tcase_add_test(tc, test_v2_handle_join_refuses_stale_and_wrong_root);
+	tcase_add_test(tc, test_v2_handle_join_refuses_damaged_and_unsafe_entry);
 	suite_add_tcase(suite, tc);
 	SRunner *runner = srunner_create(suite);
 	srunner_run_all(runner, CK_NORMAL);

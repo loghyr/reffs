@@ -21,6 +21,18 @@ int reffs_v4_inode_read_at(int dirfd, const char *name,
 			   struct reffs_v4_inode_record *record);
 
 /*
+ * Read-only experimental join of a V2 handle to a cold V4 inode. The caller
+ * owns and serializes dirfd and supplies trusted root IDs and superblock
+ * number; the handle's unkeyed digest is not authority. A matching phase is
+ * returned as data, never an I/O admission decision. On refusal, *record is
+ * unchanged. No production GETFH/PUTFH path calls this helper.
+ */
+int reffs_v4_inode_resolve_handle_at(
+	int dirfd, const uint8_t *handle_bytes, size_t handle_len,
+	const uint8_t store_id[16], const uint8_t super_id[16],
+	uint64_t superblock_no, struct reffs_v4_inode_record *record);
+
+/*
  * Publish only a PREPARING record in a caller-owned, serialized directory.
  * `temp_name` and `final_name` must be distinct, absent basenames. On a
  * failure after linkat, *linked is true: the final name may be visible but
