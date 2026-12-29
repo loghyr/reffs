@@ -73,8 +73,10 @@ int reffs_v4_manifest_decode(const uint8_t *bytes, size_t length,
 	    !nonzero(bytes + 52, 16) || !get_u64(bytes + 68) ||
 	    !get_u64(bytes + 76))
 		return -EBADMSG;
+	uint64_t high_water = get_u64(bytes + 84);
 	uint32_t count = get_u32(bytes + 92);
-	if (count > REFFS_V4_MANIFEST_MAX_ENTRIES ||
+	if (high_water > REFFS_V4_MANIFEST_MAX_CHUNKS ||
+	    count > REFFS_V4_MANIFEST_MAX_ENTRIES ||
 	    length != REFFS_V4_MANIFEST_HEADER_LEN +
 		(size_t)count * REFFS_V4_MANIFEST_ENTRY_LEN +
 		REFFS_V4_MANIFEST_SEAL_LEN)
@@ -93,7 +95,7 @@ int reffs_v4_manifest_decode(const uint8_t *bytes, size_t length,
 	memcpy(tmp->file_id, bytes + 52, 16);
 	tmp->inode_no = get_u64(bytes + 68);
 	tmp->sequence = get_u64(bytes + 76);
-	tmp->logical_size = get_u64(bytes + 84);
+	tmp->high_water = high_water;
 	tmp->count = count;
 	uint64_t previous = 0;
 	for (uint32_t i = 0; i < count; i++) {
@@ -105,6 +107,7 @@ int reffs_v4_manifest_decode(const uint8_t *bytes, size_t length,
 		parse_ref(&entry->private_ref, p + 48);
 		parse_ref(&entry->predecessor, p + 88);
 		if ((i && entry->index <= previous) ||
+		    entry->index >= high_water ||
 		    !reference_valid(&entry->committed) ||
 		    !reference_valid(&entry->private_ref) ||
 		    !reference_valid(&entry->predecessor) ||
