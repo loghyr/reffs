@@ -703,6 +703,88 @@ START_TEST(test_inband_ffv2_single_file_refuses_mds_io)
 }
 END_TEST
 
+START_TEST(test_ffv2_refuses_other_local_data_ops)
+{
+	struct rg_ctx *ctx = make_rg_ctx(1);
+	struct compound *c = ctx->compound;
+	nfs_argop4 *arg = &c->c_args->argarray.argarray_val[0];
+	nfs_resop4 *res = &c->c_res->resarray.resarray_val[0];
+	struct data_block *old_db = inode_a->i_db;
+	int64_t old_size = inode_a->i_size;
+
+	inode_a->i_mode = S_IFREG | 0666;
+	inode_a->i_layout_segments = make_inband_layout(1);
+	inode_a->i_layout_segments->lss_segs[0].ls_layout_type =
+		LAYOUT4_FLEX_FILES_V2;
+	set_compound_current_inode(ctx, inode_a);
+
+	arg->argop = OP_READ_PLUS;
+	arg->nfs_argop4_u.opread_plus.rpa_count = 1;
+	ck_assert_int_eq(nfs4_op_read_plus(c), 0);
+	ck_assert_int_eq(res->nfs_resop4_u.opread_plus.rp_status, NFS4ERR_IO);
+
+	arg->argop = OP_SEEK;
+	arg->nfs_argop4_u.opseek.sa_what = NFS4_CONTENT_DATA;
+	ck_assert_int_eq(nfs4_op_seek(c), 0);
+	ck_assert_int_eq(res->nfs_resop4_u.opseek.sa_status, NFS4ERR_IO);
+
+	arg->argop = OP_ALLOCATE;
+	arg->nfs_argop4_u.opallocate.aa_length = 1;
+	ck_assert_int_eq(nfs4_op_allocate(c), 0);
+	ck_assert_int_eq(res->nfs_resop4_u.opallocate.ar_status, NFS4ERR_IO);
+
+	arg->argop = OP_DEALLOCATE;
+	arg->nfs_argop4_u.opdeallocate.da_length = 1;
+	ck_assert_int_eq(nfs4_op_deallocate(c), 0);
+	ck_assert_int_eq(res->nfs_resop4_u.opdeallocate.dr_status, NFS4ERR_IO);
+
+	ck_assert_ptr_eq(inode_a->i_db, old_db);
+	ck_assert_int_eq(inode_a->i_size, old_size);
+	free_rg_ctx(ctx);
+	layout_segments_free(inode_a->i_layout_segments);
+	inode_a->i_layout_segments = NULL;
+}
+END_TEST
+
+START_TEST(test_ffv2_refuses_copy_and_clone_in_both_roles)
+{
+	struct rg_ctx *ctx = make_rg_ctx(1);
+	struct compound *c = ctx->compound;
+	nfs_argop4 *arg = &c->c_args->argarray.argarray_val[0];
+	nfs_resop4 *res = &c->c_res->resarray.resarray_val[0];
+
+	inode_a->i_mode = S_IFREG | 0666;
+	inode_b->i_mode = S_IFREG | 0666;
+	set_compound_current_inode(ctx, inode_a);
+	c->c_saved_sb = super_block_get(test_sb);
+	c->c_saved_nfh.nfh_sb = test_sb->sb_id;
+	c->c_saved_nfh.nfh_ino = inode_b->i_ino;
+	arg->argop = OP_COPY;
+	arg->nfs_argop4_u.opcopy.ca_synchronous = TRUE;
+
+	for (unsigned int role = 0; role < 2; role++) {
+		struct inode *selected = role ? inode_a : inode_b;
+
+		selected->i_layout_segments = make_inband_layout(1);
+		selected->i_layout_segments->lss_segs[0].ls_layout_type =
+			LAYOUT4_FLEX_FILES_V2;
+		ck_assert_int_eq(nfs4_op_copy(c), 0);
+		ck_assert_int_eq(res->nfs_resop4_u.opcopy.cr_status,
+				 NFS4ERR_IO);
+		arg->argop = OP_CLONE;
+		ck_assert_int_eq(nfs4_op_clone(c), 0);
+		ck_assert_int_eq(res->nfs_resop4_u.opclone.cl_status,
+				 NFS4ERR_IO);
+		ck_assert_ptr_null(inode_a->i_db);
+		ck_assert_ptr_null(inode_b->i_db);
+		layout_segments_free(selected->i_layout_segments);
+		selected->i_layout_segments = NULL;
+		arg->argop = OP_COPY;
+	}
+	free_rg_ctx(ctx);
+}
+END_TEST
+
 /*
  * PUTFH to a different inode MUST clear COMPOUND_DS_ATTRS_REFRESHED.
  *
@@ -3909,6 +3991,8 @@ Suite *reflected_getattr_suite(void)
 	tcase_add_test(tc_inband, test_inband_refuses_multiple_segments);
 	tcase_add_test(tc_inband, test_inband_single_file_uses_remote_dstore);
 	tcase_add_test(tc_inband, test_inband_ffv2_single_file_refuses_mds_io);
+	tcase_add_test(tc_inband, test_ffv2_refuses_other_local_data_ops);
+	tcase_add_test(tc_inband, test_ffv2_refuses_copy_and_clone_in_both_roles);
 	suite_add_tcase(s, tc_inband);
 
 	return s;

@@ -68,6 +68,7 @@ static inline ssize_t copy_file_range(int src_fd, loff_t *soff, int dst_fd,
 #include "reffs/identity.h"
 #include "reffs/server.h"
 #include "reffs/super_block.h"
+#include "reffs/layout_segment.h"
 #include "nfs4/changeid.h"
 #include "nfs4/compound.h"
 #include "nfs4/errors.h"
@@ -178,6 +179,11 @@ uint32_t nfs4_op_copy(struct compound *compound)
 	ret = inode_access_check(compound->c_inode, &compound->c_ap, W_OK);
 	if (ret) {
 		*status = errno_to_nfs4(ret, OP_COPY);
+		goto out;
+	}
+	if (layout_segments_has_ffv2(src_inode->i_layout_segments) ||
+	    layout_segments_has_ffv2(compound->c_inode->i_layout_segments)) {
+		*status = NFS4ERR_IO;
 		goto out;
 	}
 
@@ -472,6 +478,11 @@ uint32_t nfs4_op_clone(struct compound *compound)
 	ret = inode_access_check(compound->c_inode, &compound->c_ap, W_OK);
 	if (ret) {
 		*status = errno_to_nfs4(ret, OP_CLONE);
+		goto out;
+	}
+	if (layout_segments_has_ffv2(src_inode->i_layout_segments) ||
+	    layout_segments_has_ffv2(compound->c_inode->i_layout_segments)) {
+		*status = NFS4ERR_IO;
 		goto out;
 	}
 

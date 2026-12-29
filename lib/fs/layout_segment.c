@@ -79,6 +79,17 @@ bool layout_segment_encoding_valid(const struct layout_segment *seg)
 	return (uint32_t)seg->ls_k + seg->ls_m <= seg->ls_nfiles;
 }
 
+bool layout_segments_has_ffv2(const struct layout_segments *lss)
+{
+	if (!lss || !lss->lss_segs)
+		return false;
+	for (uint32_t i = 0; i < lss->lss_count; i++) {
+		if (lss->lss_segs[i].ls_layout_type == LAYOUT4_FLEX_FILES_V2)
+			return true;
+	}
+	return false;
+}
+
 int layout_segments_disk_format(const struct layout_segments *lss)
 {
 	bool known = false, unknown = false;
