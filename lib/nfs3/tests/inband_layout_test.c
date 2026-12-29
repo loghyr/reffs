@@ -20,6 +20,7 @@
 #include "reffs/layout_segment.h"
 #include "reffs/rpc.h"
 #include "reffs/super_block.h"
+#include "reffs/vfs.h"
 #include "dstore_mock.h"
 #include "fs_test_harness.h"
 
@@ -330,6 +331,73 @@ START_TEST(test_legacy_layout_refuses_v3_size)
 }
 END_TEST
 
+START_TEST(test_unchecked_create_refuses_existing_layout_size)
+{
+	struct inode *root = inode_find(test_sb, INODE_ROOT_ID);
+	struct inode *file = NULL;
+	struct authunix_parms ap = { .aup_uid = 0, .aup_gid = 0 };
+	struct reffs_sattr initial = { .size_set = true, .size = 8 };
+	struct network_file_handle nfh = {
+		.nfh_sb = test_sb->sb_id,
+		.nfh_ino = INODE_ROOT_ID,
+	};
+	CREATE3args args = { 0 };
+	CREATE3res res = { 0 };
+	struct protocol_handler ph = { .ph_args = &args, .ph_res = &res };
+	struct rpc_trans rt = { .rt_context = &ph };
+	struct data_block *old_db;
+	char name[] = "layout-create";
+
+	ck_assert_ptr_nonnull(root);
+	ck_assert_int_eq(vfs_create(root, name, 0666, &ap, &file, NULL,
+				    NULL), 0);
+	ck_assert_ptr_nonnull(file);
+	ck_assert_int_eq(vfs_setattr(file, &initial, NULL), 0);
+	old_db = file->i_db;
+	ck_assert_ptr_nonnull(old_db);
+	file->i_layout_segments = make_layout(1);
+	file->i_layout_segments->lss_segs[0].ls_layout_type =
+		LAYOUT4_FLEX_FILES_V2;
+
+	args.where.dir.data.data_len = sizeof(nfh);
+	args.where.dir.data.data_val = (char *)&nfh;
+	args.where.name = name;
+	args.how.mode = UNCHECKED;
+	args.how.createhow3_u.obj_attributes.size.set_it = TRUE;
+	args.how.createhow3_u.obj_attributes.size.set_size3_u.size = 0;
+	rt.rt_info.ri_cred.rc_flavor = AUTH_SYS;
+	rt.rt_info.ri_cred.rc_unix.aup_uid = 0;
+	rt.rt_info.ri_cred.rc_unix.aup_gid = 0;
+	nfs3_operations_handler[NFSPROC3_CREATE].roh_action(&rt);
+	ck_assert_int_eq(res.status, NFS3ERR_IO);
+	ck_assert_int_eq(file->i_size, 8);
+	ck_assert_ptr_eq(file->i_db, old_db);
+	ck_assert_uint_eq(file->i_mode, S_IFREG | 0666);
+
+	args.how.createhow3_u.obj_attributes.size.set_it = FALSE;
+	args.how.createhow3_u.obj_attributes.mode.set_it = TRUE;
+	args.how.createhow3_u.obj_attributes.mode.set_mode3_u.mode = 0600;
+	memset(&res, 0, sizeof(res));
+	nfs3_operations_handler[NFSPROC3_CREATE].roh_action(&rt);
+	ck_assert_int_eq(res.status, NFS3_OK);
+	ck_assert_int_eq(file->i_size, 8);
+	ck_assert_uint_eq(file->i_mode, S_IFREG | 0600);
+	free(res.CREATE3res_u.resok.obj.post_op_fh3_u.handle.data.data_val);
+
+	layout_segments_free(file->i_layout_segments);
+	file->i_layout_segments = NULL;
+	args.how.createhow3_u.obj_attributes.size.set_it = TRUE;
+	memset(&res, 0, sizeof(res));
+	nfs3_operations_handler[NFSPROC3_CREATE].roh_action(&rt);
+	ck_assert_int_eq(res.status, NFS3_OK);
+	ck_assert_int_eq(file->i_size, 0);
+	free(res.CREATE3res_u.resok.obj.post_op_fh3_u.handle.data.data_val);
+	ck_assert_int_eq(vfs_remove(root, name, &ap, NULL, NULL), 0);
+	inode_active_put(file);
+	inode_active_put(root);
+}
+END_TEST
+
 int main(void)
 {
 	Suite *suite = suite_create("NFSv3 in-band layout safety");
@@ -344,6 +412,7 @@ int main(void)
 	tcase_add_test(tc, test_ffv2_single_file_refuses_mds_io);
 	tcase_add_test(tc, test_layout_refuses_v3_size_but_allows_metadata);
 	tcase_add_test(tc, test_legacy_layout_refuses_v3_size);
+	tcase_add_test(tc, test_unchecked_create_refuses_existing_layout_size);
 	suite_add_tcase(suite, tc);
 	return fs_test_run(suite);
 }
