@@ -900,7 +900,7 @@ uint32_t nfs4_op_remove(struct compound *compound)
 
 	if (!nfs4_layout_remove_lock(target)) {
 		inode_active_put(target);
-		*status = NFS4ERR_NOTSUPP;
+		*status = NFS4ERR_DELAY;
 		goto out;
 	}
 
@@ -1123,7 +1123,7 @@ uint32_t nfs4_op_rename(struct compound *compound)
 	if (!nfs4_layout_remove_lock(target)) {
 		inode_active_put(target);
 		target = NULL;
-		*status = NFS4ERR_NOTSUPP;
+		*status = NFS4ERR_DELAY;
 		goto out;
 	}
 
