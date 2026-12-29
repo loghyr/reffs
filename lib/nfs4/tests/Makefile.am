@@ -80,6 +80,9 @@ cb_pending_LDADD = \
 	$(ZSTD_LIBS)					\
 	$(HDR_HISTOGRAM_LIBS) $(JEMALLOC_LIBS)
 
+v4_generation_codec_test_LDADD = \
+	$(top_builddir)/lib/nfs4/common/libreffs_nfs4_common.la $(LDADD)
+
 proxy_registration_test_LDADD = \
 	@CHECK_LIBS@					\
 	$(top_builddir)/lib/tests/libreffs_test.la	\
@@ -198,6 +201,7 @@ TESTS = \
 	bitmap \
 	cb_pending \
 	chunk_checksum_test \
+	v4_generation_codec_test \
 	chunk_test \
 	chunk_repair_test \
 	compound_async \
