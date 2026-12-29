@@ -58,8 +58,9 @@ struct reffs_storage_ops {
 	int (*inode_alloc)(struct inode *inode);
 	void (*inode_free)(struct inode *inode);
 	void (*inode_sync)(struct inode *inode);
-	/* Fallible regular-file metadata checkpoint; rename may precede an
-	 * error from directory sync. NULL means unsupported. */
+	/* Fallible regular-file metadata and layout checkpoint. A POSIX
+	 * rename may precede an error from directory sync. NULL means
+	 * unsupported. */
 	int (*inode_sync_checked)(struct inode *inode, bool *renamed);
 
 	/* Data block operations */
