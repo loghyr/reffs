@@ -257,8 +257,8 @@ struct ec_context {
 	 * it after threading the guards through.  Fixed-size array
 	 * keeps the struct shallow-copyable across the shared-ctx
 	 * pattern's `ctx = *shared_ctx` step; geometry exceeding
-	 * EC_CTX_MAX_MIRRORS leaves the flag false (no guards), which
-	 * degrades to today's unguarded behaviour.
+	 * EC_CTX_MAX_MIRRORS leaves the flag false (no complete guard set);
+	 * FFv2 range RMW refuses before write in that case.
 	 *
 	 * The captured owners themselves have no reader yet -- the write
 	 * path needs only the guard.  They are retained for the cohort
@@ -2765,6 +2765,7 @@ int ec_read_stripe_with_file(struct mds_session *ms, struct mds_file *mf,
 	size_t ds_stride;
 	int total;
 	int outer_retry = 0;
+	int guarded_data_shards = 0;
 	int ret;
 
 	if (shared_ctx)
@@ -2890,6 +2891,7 @@ int ec_read_stripe_with_file(struct mds_session *ms, struct mds_file *mf,
 
 retry_stripe_read: {
 	bool stale_seen = false;
+	guarded_data_shards = 0;
 
 	for (int i = 0; i < total; i++) {
 		struct ec_mirror *em = &ctx.ctx_layout.el_mirrors[i];
@@ -2906,15 +2908,15 @@ retry_stripe_read: {
 			 * when we have a shared ctx and the geometry fits.
 			 * That captured version becomes the cwa_guard the
 			 * matching ec_write_stripe_with_file presents on
-			 * the corresponding data-shard CHUNK_WRITE.  nblk>1
-				 * (variable-size shards) only captures block 0; the
-				 * multi-block guard case remains unsupported.
+			 * the corresponding data-shard CHUNK_WRITE. A multi-block
+			 * shard cannot be guarded by this one-guard-per-shard context.
 			 */
 			chunk_owner4 owner_capture = { 0 };
 			chunk_guard4 guard_capture = { 0 };
 			chunk_owner4 *capture_arg = NULL;
 
-			if (shared_ctx && i < EC_CTX_MAX_MIRRORS && i < k)
+			if (shared_ctx && nblk == 1 && i < EC_CTX_MAX_MIRRORS &&
+			    i < k)
 				capture_arg = &owner_capture;
 
 			err_opnum = OP_CHUNK_READ;
@@ -2928,9 +2930,10 @@ retry_stripe_read: {
 			if (ret == FFV2_ERR_PAYLOAD_LOST)
 				goto out_shards;
 
-			if (capture_arg && ret == 0) {
+			if (capture_arg && present[i]) {
 				ctx.ctx_read_owners[i] = owner_capture;
 				ctx.ctx_read_guards[i] = guard_capture;
+				guarded_data_shards++;
 			}
 		} else {
 			ret = ds_read(&ctx.ctx_conns[i], em->em_fh,
@@ -2990,7 +2993,8 @@ retry_stripe_read: {
 	 * the shared-ctx caller (ec_write_encoding_range RMW prefix read).
 	 */
 	if (shared_ctx) {
-		ctx.ctx_read_owners_valid = true;
+		ctx.ctx_read_owners_valid = ctx.ctx_ds_sess &&
+			k <= EC_CTX_MAX_MIRRORS && guarded_data_shards == k;
 		if (is_mirror && ctx.ctx_ds_sess) {
 			if (k > EC_CTX_MAX_MIRRORS)
 				ctx.ctx_read_owners_valid = false;
@@ -3603,8 +3607,7 @@ rmw_retry:
 				       (unsigned long long)s, ret);
 				goto out_disconnect;
 			}
-			if (is_mirror && ctx.ctx_ds_sess &&
-			    !ctx.ctx_read_owners_valid) {
+			if (ctx.ctx_ds_sess && !ctx.ctx_read_owners_valid) {
 				ret = -EIO;
 				goto out_disconnect;
 			}
