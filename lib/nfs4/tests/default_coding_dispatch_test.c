@@ -30,6 +30,7 @@
 #include <arpa/inet.h>
 #include <errno.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -471,6 +472,30 @@ static void check_v2_wire_shape(uint32_t encoding, uint32_t nfiles,
 					  (passthrough || file < k) ?
 					  FFV2_DS_FLAGS_ACTIVE : 0);
 		}
+	}
+	/* Optional, exact producer bytes for an offline peer-decoder fixture.
+	 * The caller supplies a new task-owned directory; exclusive creation
+	 * prevents a repeated run from replacing prior evidence.
+	 */
+	const char *export_dir = getenv("REFFS_FFV2_WIRE_EXPORT_DIR");
+	const char *export_name = NULL;
+
+	if (encoding == FFV2_ENCODING_PASSTHROUGH && nfiles == 1 &&
+	    k == 1 && m == 0 && stripe_unit == 65536)
+		export_name = "passthrough-one.ffv2";
+	else if (encoding == FFV2_ENCODING_RS_VANDERMONDE && nfiles == 3 &&
+		 k == 2 && m == 1 && stripe_unit == 65536)
+		export_name = "rs-two-plus-one.ffv2";
+	if (export_dir && export_name) {
+		char path[512];
+		int n = snprintf(path, sizeof(path), "%s/%s", export_dir,
+				 export_name);
+		ck_assert_int_ge(n, 0);
+		ck_assert_int_lt(n, (int)sizeof(path));
+		FILE *fp = fopen(path, "wbx");
+		ck_assert_ptr_nonnull(fp);
+		ck_assert(fwrite(body, 1, body_size, fp) == body_size);
+		ck_assert_int_eq(fclose(fp), 0);
 	}
 	xdr_free((xdrproc_t)xdr_ffv2_layout4, (caddr_t)&decoded);
 	free(body);
