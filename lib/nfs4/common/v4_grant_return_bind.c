@@ -431,3 +431,45 @@ int reffs_v4_grant_return_select(
 	*selected_serial = selected->grant_serial;
 	return 0;
 }
+
+int reffs_v4_grant_return_prepare(const struct reffs_v4_issued_layout *grants,
+				  size_t grant_count, const uint8_t *raw_body,
+				  size_t raw_body_len,
+				  struct reffs_v4_ioerr_batch *batch,
+				  struct reffs_v4_ioerr_receipt *receipts_out,
+				  size_t receipt_capacity, uint8_t *seals_out,
+				  size_t seal_capacity)
+{
+	struct reffs_v4_ioerr_receipt receipts[MAX_ISSUED_MEMBERS] = { 0 };
+	uint8_t seals[MAX_ISSUED_MEMBERS * SHA256_DIGEST_LENGTH];
+	struct reffs_v4_ioerr_batch candidate;
+	uint64_t serial;
+	int ret;
+
+	if (!grants || !grant_count || !raw_body || !batch ||
+	    batch->grant_serial || !receipts_out || !seals_out)
+		return -EINVAL;
+	candidate = *batch;
+	ret = reffs_v4_grant_return_collect(raw_body, raw_body_len, &candidate,
+					    receipts, MAX_ISSUED_MEMBERS, seals,
+					    sizeof(seals));
+	if (ret)
+		return ret;
+	ret = reffs_v4_grant_return_select(
+		grants, grant_count, &candidate, raw_body, raw_body_len,
+		receipts, candidate.receipt_count,
+		candidate.receipt_count * SHA256_DIGEST_LENGTH, &serial);
+	if (ret)
+		return ret;
+	if (candidate.receipt_count > receipt_capacity ||
+	    candidate.receipt_count * SHA256_DIGEST_LENGTH > seal_capacity)
+		return -ENOSPC;
+	memcpy(receipts_out, receipts,
+	       candidate.receipt_count * sizeof(*receipts));
+	memcpy(seals_out, seals,
+	       candidate.receipt_count * SHA256_DIGEST_LENGTH);
+	candidate.grant_serial = serial;
+	candidate.receipt_seals = seals_out;
+	*batch = candidate;
+	return 0;
+}

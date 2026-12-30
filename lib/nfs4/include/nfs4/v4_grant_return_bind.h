@@ -45,6 +45,19 @@ int reffs_v4_grant_return_select(
 	size_t receipt_count, size_t receipt_seal_bytes,
 	uint64_t *selected_serial);
 
+/* Offline one-step raw-body collection plus unique issued-grant binding.
+ * batch supplies the return's trusted identity/range and grant_serial == 0;
+ * its digest, count, seals pointer and selected serial are published together
+ * with ordered receipts only on success. Caller output regions must not
+ * overlap. No file I/O, custody publication, return ACK or repair. */
+int reffs_v4_grant_return_prepare(const struct reffs_v4_issued_layout *grants,
+				  size_t grant_count, const uint8_t *raw_body,
+				  size_t raw_body_len,
+				  struct reffs_v4_ioerr_batch *batch,
+				  struct reffs_v4_ioerr_receipt *receipts_out,
+				  size_t receipt_capacity, uint8_t *seals_out,
+				  size_t seal_capacity);
+
 /* Cold join after the raw body is gone: validate sealed receipt tuples and
  * exact grant membership. This does not re-prove the original raw body digest
  * or authorize repair; that was checked at batch publication. */
