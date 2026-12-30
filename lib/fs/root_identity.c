@@ -234,15 +234,17 @@ static int inventory_exists(const char *state_dir, bool *exists)
 }
 
 static int probe_pair(const char *backend_path, uuid_t backend_uuid,
-		      uuid_t root_uuid, bool allow_v2, uint32_t *version)
+		      uuid_t root_uuid, bool allow_v2, uint32_t *version,
+		      enum reffs_root_identity_transition *transition)
 {
 	unsigned char backend[ID_LEN], root[ID_LEN];
 	struct stat marker;
 	uint32_t backend_version, root_version;
+	enum reffs_root_identity_transition staged;
 	int parent = -1, dirfd = -1, ret;
 
 	if (!backend_path || !*backend_path || !backend_uuid || !root_uuid ||
-	    (allow_v2 && !version))
+	    (allow_v2 && !version && !transition))
 		return -EINVAL;
 	parent = open(backend_path,
 		      O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
@@ -279,10 +281,17 @@ static int probe_pair(const char *backend_path, uuid_t backend_uuid,
 		ret = -EBADMSG;
 	if (ret)
 		goto out;
-	if (root_version != backend_version) {
+	if (root_version != backend_version &&
+	    (!transition || root_version != ID_VERSION ||
+	     backend_version != ID_CANDIDATE_VERSION)) {
 		ret = -EBADMSG;
 		goto out;
 	}
+	staged = backend_version == ID_VERSION ?
+			 REFFS_ROOT_IDENTITY_V1_PAIR :
+		 root_version == ID_VERSION ?
+			 REFFS_ROOT_IDENTITY_BACKEND_V2_ROOT_V1 :
+			 REFFS_ROOT_IDENTITY_V2_PAIR;
 	if (memcmp(root + 8, backend + 8, 2 * sizeof(uuid_t))) {
 		ret = -EXDEV;
 		goto out;
@@ -297,6 +306,8 @@ out:
 		memcpy(root_uuid, root + 24, sizeof(uuid_t));
 		if (version)
 			*version = root_version;
+		if (transition)
+			*transition = staged;
 	}
 	return ret;
 }
@@ -304,7 +315,8 @@ out:
 int reffs_root_identity_probe(const char *backend_path, uuid_t backend_uuid,
 			      uuid_t root_uuid)
 {
-	return probe_pair(backend_path, backend_uuid, root_uuid, false, NULL);
+	return probe_pair(backend_path, backend_uuid, root_uuid, false, NULL,
+			  NULL);
 }
 
 int reffs_root_identity_probe_version(const char *backend_path,
@@ -312,7 +324,18 @@ int reffs_root_identity_probe_version(const char *backend_path,
 				      uuid_t root_uuid,
 				      uint32_t *version)
 {
-	return probe_pair(backend_path, backend_uuid, root_uuid, true, version);
+	return probe_pair(backend_path, backend_uuid, root_uuid, true, version,
+			  NULL);
+}
+
+int reffs_root_identity_probe_transition(
+	const char *backend_path, uuid_t backend_uuid, uuid_t root_uuid,
+	enum reffs_root_identity_transition *transition)
+{
+	if (!transition)
+		return -EINVAL;
+	return probe_pair(backend_path, backend_uuid, root_uuid, true, NULL,
+			  transition);
 }
 
 int reffs_root_identity_plan_v2(
@@ -324,7 +347,8 @@ int reffs_root_identity_plan_v2(
 
 	if (!plan)
 		return -EINVAL;
-	ret = probe_pair(backend_path, backend_uuid, root_uuid, false, NULL);
+	ret = probe_pair(backend_path, backend_uuid, root_uuid, false, NULL,
+			 NULL);
 	if (ret)
 		return ret;
 	encode_version(staged.backend, sizeof(staged.backend), BACKEND_MAGIC,

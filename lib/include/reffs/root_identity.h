@@ -29,6 +29,20 @@ int reffs_root_identity_probe_version(const char *backend_path,
 				      uuid_t root_uuid,
 				      uint32_t *version);
 
+/* Offline inventory of an externally serialized, backend-first V1-to-V2
+ * transition. The staged phase is not service admission; the production
+ * loader stays V1-only. Refuse all other mixed pairs. Outputs stay unchanged
+ * on refusal, and this function never writes or syncs either record. */
+enum reffs_root_identity_transition {
+	REFFS_ROOT_IDENTITY_V1_PAIR = 1,
+	REFFS_ROOT_IDENTITY_BACKEND_V2_ROOT_V1 = 2,
+	REFFS_ROOT_IDENTITY_V2_PAIR = 3,
+};
+
+int reffs_root_identity_probe_transition(
+	const char *backend_path, uuid_t backend_uuid, uuid_t root_uuid,
+	enum reffs_root_identity_transition *transition);
+
 /* A read-only candidate for an explicit, externally serialized V1-to-V2
  * transition. The planner never publishes these bytes or admits V4 I/O.
  */
