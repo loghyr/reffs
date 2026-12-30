@@ -20,4 +20,13 @@ int reffs_v4_retained_root_read_at(
 	struct reffs_v4_inode_record *inode_result,
 	struct reffs_v4_retained_manifest **manifest_result);
 
+/* Offline provisional naming: "manifest-" plus 32 lowercase hex UUID digits.
+ * Read only the manifest named by the sealed CURRENT record. Other files in
+ * the directory cannot win by sequence or filename enumeration. */
+int reffs_v4_retained_root_select_at(
+	int dirfd, const char *inode_name, const uint8_t store_id[16],
+	const uint8_t super_id[16], uint64_t inode_no, uint32_t max_rows,
+	struct reffs_v4_inode_record *inode_result,
+	struct reffs_v4_retained_manifest **manifest_result);
+
 #endif
