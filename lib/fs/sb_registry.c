@@ -120,6 +120,7 @@ static int sb_registry_save_locked(const char *state_dir)
 	bool duplicate_id = false;
 	bool invalid_counts = false;
 	bool invalid_path = false;
+	bool invalid_id = false;
 
 	if (count > 0) {
 		entries = calloc(count, sizeof(*entries));
@@ -133,6 +134,10 @@ static int sb_registry_save_locked(const char *state_dir)
 		    sb->sb_id == SUPER_BLOCK_ROOT_ID ||
 		    sb->sb_lifecycle == SB_DESTROYED)
 			continue;
+		if (sb->sb_id < SB_REGISTRY_FIRST_ID) {
+			invalid_id = true;
+			break;
+		}
 		if (sb->sb_nall_flavors > SB_REGISTRY_MAX_FLAVORS ||
 		    sb->sb_ndstores > SB_REGISTRY_MAX_DSTORES) {
 			invalid_counts = true;
@@ -192,6 +197,10 @@ static int sb_registry_save_locked(const char *state_dir)
 		i++;
 	}
 	rcu_read_unlock();
+	if (invalid_id) {
+		free(entries);
+		return -EINVAL;
+	}
 	if (invalid_path) {
 		free(entries);
 		return -ENAMETOOLONG;
