@@ -540,13 +540,10 @@ int sb_client_rules_load(const char *state_dir, uint64_t sb_id,
 
 	n = read(fd, &nrules, sizeof(nrules));
 	if (n != (ssize_t)sizeof(nrules)) {
-		close(fd);
-		return (n < 0) ? -errno : -EINVAL;
-	}
+		int ret = (n < 0) ? -errno : -EINVAL;
 
-	if (nrules == 0) {
 		close(fd);
-		return 0;
+		return ret;
 	}
 
 	/* Cap to prevent absurd allocations from corrupt files. */
@@ -566,8 +563,10 @@ int sb_client_rules_load(const char *state_dir, uint64_t sb_id,
 
 		n = read(fd, &rec, sizeof(rec));
 		if (n != (ssize_t)sizeof(rec)) {
+			int ret = (n < 0) ? -errno : -EINVAL;
+
 			close(fd);
-			return (n < 0) ? -errno : -EINVAL;
+			return ret;
 		}
 
 		strncpy(rules[i].scr_match, rec.srcr_match,
@@ -587,7 +586,17 @@ int sb_client_rules_load(const char *state_dir, uint64_t sb_id,
 				(enum reffs_auth_flavor)rec.srcr_flavors[f];
 	}
 
-	close(fd);
+	char trailing;
+
+	n = read(fd, &trailing, sizeof(trailing));
+	if (n != 0) {
+		int ret = (n < 0) ? -errno : -EINVAL;
+
+		close(fd);
+		return ret;
+	}
+	if (close(fd))
+		return -errno;
 
 	super_block_set_client_rules(sb, rules, nrules);
 	return 0;
