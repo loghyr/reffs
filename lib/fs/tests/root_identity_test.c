@@ -43,7 +43,29 @@ static unsigned int v2_file_sync_calls;
 static unsigned int fail_v2_file_sync_call;
 static unsigned int v2_replace_calls;
 static unsigned int fail_v2_replace_call;
+static bool force_short_record_read;
+static bool force_eintr_record_read;
+static bool force_eintr_eof_read;
 static uint32_t test_crc(const unsigned char *data, size_t len);
+
+ssize_t reffs_root_identity_read_record(int fd, void *buf, size_t len)
+{
+	if (force_eintr_record_read) {
+		force_eintr_record_read = false;
+		errno = EINTR;
+		return -1;
+	}
+	if (force_short_record_read && len > 1) {
+		force_short_record_read = false;
+		return read(fd, buf, len / 2);
+	}
+	if (force_eintr_eof_read && len == 1) {
+		force_eintr_eof_read = false;
+		errno = EINTR;
+		return -1;
+	}
+	return read(fd, buf, len);
+}
 
 int reffs_root_identity_sync_directory(int dirfd)
 {
@@ -1217,6 +1239,44 @@ START_TEST(root_identity_creation_race)
 }
 END_TEST
 
+START_TEST(root_identity_probe_completes_short_and_interrupted_reads)
+{
+	struct fixture f;
+	struct reffs_root_identity_v2_plan plan;
+	uuid_t published, backend, root;
+	uint32_t version = 0;
+
+	fixture_init(&f);
+	ck_assert_int_eq(reffs_root_identity_load_or_create(f.backend, f.state,
+							published), 0);
+	force_eintr_record_read = true;
+	force_short_record_read = true;
+	force_eintr_eof_read = true;
+	ck_assert_int_eq(reffs_root_identity_probe_version(
+				 f.backend, backend, root, &version), 0);
+	ck_assert(!force_eintr_record_read);
+	ck_assert(!force_short_record_read);
+	ck_assert(!force_eintr_eof_read);
+	ck_assert_uint_eq(version, REFFS_DISK_VERSION_1);
+	ck_assert_int_eq(uuid_compare(root, published), 0);
+
+	ck_assert_int_eq(reffs_root_identity_plan_v2(f.backend, &plan), 0);
+	ck_assert_int_eq(reffs_root_identity_publish_v2_offline(f.backend,
+							    &plan), 0);
+	force_eintr_record_read = true;
+	force_short_record_read = true;
+	force_eintr_eof_read = true;
+	ck_assert_int_eq(reffs_root_identity_probe_version(
+				 f.backend, backend, root, &version), 0);
+	ck_assert(!force_eintr_record_read);
+	ck_assert(!force_short_record_read);
+	ck_assert(!force_eintr_eof_read);
+	ck_assert_uint_eq(version, REFFS_DISK_VERSION_2);
+	ck_assert_int_eq(uuid_compare(root, published), 0);
+	fixture_fini(&f);
+}
+END_TEST
+
 static Suite *root_identity_suite(void)
 {
 	Suite *suite = suite_create("POSIX root identity");
@@ -1224,6 +1284,8 @@ static Suite *root_identity_suite(void)
 
 	tcase_add_test(core, root_identity_two_starts);
 	tcase_add_test(core, root_identity_probe_reads_without_publication);
+	tcase_add_test(core,
+		       root_identity_probe_completes_short_and_interrupted_reads);
 	tcase_add_test(core, root_identity_offline_version_probe_is_read_only);
 	tcase_add_test(core,
 		       root_identity_transition_probe_classifies_ordered_pair);

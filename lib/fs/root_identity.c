@@ -43,6 +43,13 @@ __attribute__((weak)) int reffs_root_identity_sync_v2_file(int fd)
 	return fsync(fd);
 }
 
+/* The bounded record reader uses this seam for short-read/EINTR fixtures. */
+__attribute__((weak)) ssize_t reffs_root_identity_read_record(int fd, void *buf,
+						       size_t len)
+{
+	return read(fd, buf, len);
+}
+
 __attribute__((weak)) int reffs_root_identity_replace_v2_record(
 	int dirfd, const char *temporary, const char *name)
 {
@@ -100,6 +107,7 @@ static int read_record_version(int dirfd, const char *name,
 	struct stat st;
 	unsigned char extra;
 	uint32_t decoded_version = 0;
+	size_t offset = 0;
 	ssize_t n;
 	int ret = 0;
 	int fd = openat(dirfd, name,
@@ -115,12 +123,20 @@ static int read_record_version(int dirfd, const char *name,
 		ret = -EBADMSG;
 		goto out;
 	}
-	n = read(fd, data, len);
-	if (n != (ssize_t)len) {
-		ret = n < 0 ? -errno : -EBADMSG;
-		goto out;
+	while (offset < len) {
+		n = reffs_root_identity_read_record(fd, data + offset,
+						      len - offset);
+		if (n < 0 && errno == EINTR)
+			continue;
+		if (n <= 0) {
+			ret = n < 0 ? -errno : -EBADMSG;
+			goto out;
+		}
+		offset += (size_t)n;
 	}
-	n = read(fd, &extra, 1);
+	do {
+		n = reffs_root_identity_read_record(fd, &extra, 1);
+	} while (n < 0 && errno == EINTR);
 	if (n != 0) {
 		ret = n < 0 ? -errno : -EBADMSG;
 		goto out;
