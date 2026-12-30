@@ -15,6 +15,10 @@
 
 int reffs_v4_issued_layout_name(const struct reffs_v4_issued_layout *record,
 				char *name, size_t capacity);
+/* Derive the same name before loading the complete retained record. */
+int reffs_v4_issued_layout_name_for(const uint8_t file_id[16],
+				    uint64_t grant_serial, char *name,
+				    size_t capacity);
 
 /* Caller owns dirfd, serializes its mutations and owns body_out. All record
  * and body outputs remain unchanged on failure. This is an offline fixture
