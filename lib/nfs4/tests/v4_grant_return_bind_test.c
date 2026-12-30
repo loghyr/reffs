@@ -408,6 +408,102 @@ START_TEST(test_collect_refusals_preserve_outputs)
 }
 END_TEST
 
+START_TEST(test_prepare_collects_and_selects_atomically)
+{
+	struct fixture f;
+	struct reffs_v4_ioerr_batch batch;
+	struct reffs_v4_ioerr_receipt receipts[32];
+	uint8_t seals[32 * 32];
+	const unsigned int counts[] = { 1, 2, 32 };
+
+	for (size_t c = 0; c < sizeof(counts) / sizeof(counts[0]); c++) {
+		unsigned int count = counts[c];
+
+		fixture_init(&f, count);
+		batch = f.batch;
+		batch.grant_serial = 0;
+		batch.receipt_count = 0;
+		batch.receipt_seals = NULL;
+		memset(batch.raw_body_digest, 0, sizeof(batch.raw_body_digest));
+		memset(receipts, 0, sizeof(receipts));
+		memset(seals, 0, sizeof(seals));
+		ck_assert_int_eq(reffs_v4_grant_return_prepare(
+					 &f.grant, 1, f.raw_body, f.raw_length,
+					 &batch, receipts, 32, seals,
+					 sizeof(seals)),
+				 0);
+		ck_assert_uint_eq(batch.grant_serial, f.grant.grant_serial);
+		ck_assert_uint_eq(batch.receipt_count, count);
+		ck_assert_ptr_eq(batch.receipt_seals, seals);
+		ck_assert_int_eq(memcmp(batch.raw_body_digest,
+					f.batch.raw_body_digest, 32),
+				 0);
+		ck_assert_int_eq(memcmp(seals, f.seals, count * 32), 0);
+		for (unsigned int i = 0; i < count; i++)
+			ck_assert_int_eq(memcmp(&receipts[i], &f.receipts[i],
+						sizeof(receipts[i])),
+					 0);
+		ck_assert_int_eq(
+			reffs_v4_grant_return_bind(&f.grant, &batch, f.raw_body,
+						   f.raw_length, receipts,
+						   count, count * 32),
+			0);
+	}
+}
+END_TEST
+
+static void
+assert_prepare_refusal_unchanged(const struct fixture *f,
+				 const struct reffs_v4_issued_layout *grants,
+				 size_t grant_count, size_t raw_length,
+				 size_t receipt_capacity, int expected)
+{
+	struct reffs_v4_ioerr_batch batch = f->batch, before;
+	struct reffs_v4_ioerr_receipt receipts[32];
+	uint8_t seals[32 * 32];
+	uint8_t receipt_bytes[sizeof(receipts)];
+	uint8_t seal_bytes[sizeof(seals)];
+
+	batch.grant_serial = 0;
+	batch.receipt_count = 9;
+	memset(batch.raw_body_digest, 0x44, sizeof(batch.raw_body_digest));
+	before = batch;
+	memset(receipts, 0x55, sizeof(receipts));
+	memset(seals, 0x66, sizeof(seals));
+	memcpy(receipt_bytes, receipts, sizeof(receipts));
+	memcpy(seal_bytes, seals, sizeof(seals));
+	ck_assert_int_eq(reffs_v4_grant_return_prepare(
+				 grants, grant_count, f->raw_body, raw_length,
+				 &batch, receipts, receipt_capacity, seals,
+				 sizeof(seals)),
+			 expected);
+	ck_assert_int_eq(memcmp(&batch, &before, sizeof(batch)), 0);
+	ck_assert_int_eq(memcmp(receipts, receipt_bytes, sizeof(receipts)), 0);
+	ck_assert_int_eq(memcmp(seals, seal_bytes, sizeof(seals)), 0);
+}
+
+START_TEST(test_prepare_refuses_ambiguous_bad_body_and_capacity)
+{
+	struct fixture f;
+	struct reffs_v4_issued_layout grants[2];
+
+	fixture_init(&f, 2);
+	grants[0] = f.grant;
+	grants[1] = f.grant;
+	grants[1].grant_serial++;
+	assert_prepare_refusal_unchanged(&f, grants, 2, f.raw_length, 32,
+					 -EEXIST);
+	grants[1].clientid++;
+	assert_prepare_refusal_unchanged(&f, grants, 2, f.raw_length - 1, 32,
+					 -EBADMSG);
+	assert_prepare_refusal_unchanged(&f, grants, 2, f.raw_length, 1,
+					 -ENOSPC);
+	grants[0].body_len--;
+	assert_prepare_refusal_unchanged(&f, grants, 2, f.raw_length, 32,
+					 -EBADMSG);
+}
+END_TEST
+
 START_TEST(test_select_unique_return_identity)
 {
 	struct fixture f;
@@ -1199,6 +1295,9 @@ int main(void)
 	tcase_add_test(cases, test_select_unique_return_identity);
 	tcase_add_test(cases, test_collect_raw_return_receipts_bind);
 	tcase_add_test(cases, test_collect_refusals_preserve_outputs);
+	tcase_add_test(cases, test_prepare_collects_and_selects_atomically);
+	tcase_add_test(cases,
+		       test_prepare_refuses_ambiguous_bad_body_and_capacity);
 	tcase_add_test(cases, test_select_refuses_missing_ambiguous_and_bad_body);
 	tcase_add_test(cases, test_linux_layoutreturn_literal_body);
 	tcase_add_test(cases, test_cold_codec_records_bind);
