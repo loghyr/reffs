@@ -19,6 +19,7 @@
 
 #include "reffs/root_identity.h"
 #include "reffs/v4_native_binding.h"
+#include "reffs/v4_retained_root_file.h"
 
 static const uint8_t binding_magic[8] = {
 	'R', 'F', 'B', 'I', 'N', 'D', 'V', '4'
@@ -257,6 +258,44 @@ int reffs_v4_native_binding_read_at(const char *backend_path, int state_dirfd,
 		return -EXDEV;
 	*record = decoded;
 	return 0;
+}
+
+int reffs_v4_native_binding_inspect_empty_at(
+	const char *backend_path, int state_dirfd, int inode_dirfd,
+	const char *inode_name, uint64_t inode_no,
+	struct reffs_v4_native_binding *binding_result,
+	struct reffs_v4_inode_record *inode_result)
+{
+	struct reffs_v4_retained_manifest *manifest = NULL;
+	struct reffs_v4_native_binding binding;
+	struct reffs_v4_inode_record inode;
+	int ret;
+
+	if (!backend_path || state_dirfd < 0 || inode_dirfd < 0 ||
+	    !inode_name || !inode_no || !binding_result || !inode_result)
+		return -EINVAL;
+	ret = reffs_v4_native_binding_read_at(backend_path, state_dirfd,
+					      &binding);
+	if (ret)
+		return ret;
+	if (binding.phase != REFFS_V4_NATIVE_ENABLED)
+		return -EAGAIN;
+	ret = reffs_v4_retained_root_select_at(inode_dirfd, inode_name,
+					       binding.store_id,
+					       binding.super_id, inode_no, 0,
+					       &inode, &manifest);
+	if (ret)
+		return ret;
+	if (inode.phase != REFFS_V4_INODE_ENABLED)
+		ret = -EAGAIN;
+	else if (manifest->count || manifest->high_water)
+		ret = -EBADMSG;
+	if (!ret) {
+		*binding_result = binding;
+		*inode_result = inode;
+	}
+	reffs_v4_retained_manifest_free(manifest);
+	return ret;
 }
 
 static bool basename_valid(const char *name)
