@@ -138,6 +138,7 @@ TESTS = \
 	filehandle_v2_test \
 	root_identity_test \
 	v4_inode_codec_test \
+	v4_inode_legacy_test \
 	v4_inode_io_test \
 	v4_manifest_codec_test \
 	v4_native_binding_test \
@@ -168,6 +169,9 @@ root_identity_test_LDADD = $(LDADD)
 
 v4_inode_codec_test_SOURCES = v4_inode_codec_test.c
 v4_inode_codec_test_LDADD = $(LDADD)
+
+v4_inode_legacy_test_SOURCES = v4_inode_legacy_test.c
+v4_inode_legacy_test_LDADD = $(LDADD)
 
 v4_inode_io_test_SOURCES = v4_inode_io_test.c
 v4_inode_io_test_LDADD = $(LDADD)

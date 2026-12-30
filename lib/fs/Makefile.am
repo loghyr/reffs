@@ -34,6 +34,7 @@ libreffs_fs_la_SOURCES = \
 	super_block.c \
 	v4_inode_codec.c \
 	v4_inode_io.c \
+	v4_inode_legacy.c \
 	v4_manifest_codec.c \
 	v4_native_binding.c \
 	v4_retained_root_codec.c \

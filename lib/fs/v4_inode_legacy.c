@@ -1,0 +1,155 @@
+/* SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> */
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+
+#ifdef HAVE_CONFIG_H
+#include "config.h" /* IWYU pragma: keep */
+#endif
+
+#include <errno.h>
+#include <fcntl.h>
+#include <inttypes.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include "reffs/backend.h"
+#include "reffs/inode.h"
+#include "reffs/v4_inode_legacy.h"
+
+static bool nonzero_id(const uint8_t id[16])
+{
+	uint8_t any = 0;
+
+	for (unsigned int i = 0; i < 16; i++)
+		any |= id[i];
+	return any != 0;
+}
+
+static bool same_file(const struct stat *before, const struct stat *after)
+{
+	return before->st_dev == after->st_dev &&
+	       before->st_ino == after->st_ino &&
+	       before->st_size == after->st_size &&
+	       before->st_mtim.tv_sec == after->st_mtim.tv_sec &&
+	       before->st_mtim.tv_nsec == after->st_mtim.tv_nsec &&
+	       before->st_ctim.tv_sec == after->st_ctim.tv_sec &&
+	       before->st_ctim.tv_nsec == after->st_ctim.tv_nsec;
+}
+
+int reffs_v4_inode_legacy_preview_at(int sb_dirfd, uint64_t inode_no,
+				     const uint8_t store_id[16],
+				     const uint8_t super_id[16],
+				     const uint8_t file_id[16],
+				     struct reffs_v4_inode_record *result)
+{
+	struct {
+		struct reffs_disk_header header;
+		struct inode_disk inode;
+	} legacy;
+	struct reffs_v4_inode_record candidate = { 0 };
+	struct stat before, after;
+	char name[64];
+	uint8_t encoded[REFFS_V4_INODE_MAX_LEN];
+	size_t done = 0, written = 0;
+	int fd, n, ret = 0;
+
+	if (sb_dirfd < 0 || !inode_no || !store_id || !super_id || !file_id ||
+	    !result || !nonzero_id(store_id) || !nonzero_id(super_id) ||
+	    !nonzero_id(file_id))
+		return -EINVAL;
+	n = snprintf(name, sizeof(name), "ino_%" PRIu64 ".meta", inode_no);
+	if (n < 0 || (size_t)n >= sizeof(name))
+		return -EINVAL;
+	fd = openat(sb_dirfd, name,
+		    O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+	if (fd < 0)
+		return -errno;
+	if (fstat(fd, &before) < 0) {
+		ret = -errno;
+		goto out;
+	}
+	if (!S_ISREG(before.st_mode) ||
+	    before.st_size != (off_t)sizeof(legacy)) {
+		ret = -EBADMSG;
+		goto out;
+	}
+	while (done < sizeof(legacy)) {
+		ssize_t got = read(fd, (uint8_t *)&legacy + done,
+				   sizeof(legacy) - done);
+
+		if (got > 0) {
+			done += (size_t)got;
+			continue;
+		}
+		if (got < 0 && errno == EINTR)
+			continue;
+		ret = got < 0 ? -errno : -EBADMSG;
+		goto out;
+	}
+	if (fstat(fd, &after) < 0) {
+		ret = -errno;
+		goto out;
+	}
+	if (!same_file(&before, &after) ||
+	    legacy.header.rdh_magic != REFFS_DISK_MAGIC_META ||
+	    legacy.header.rdh_version != REFFS_DISK_VERSION_1) {
+		ret = -EBADMSG;
+		goto out;
+	}
+	if (legacy.inode.id_dacl_count || legacy.inode.id_sacl_count ||
+	    legacy.inode.id_xattr_count) {
+		ret = -EOPNOTSUPP;
+		goto out;
+	}
+	memcpy(candidate.store_id, store_id, 16);
+	memcpy(candidate.super_id, super_id, 16);
+	memcpy(candidate.file_id, file_id, 16);
+	candidate.inode_no = inode_no;
+	candidate.revision = 1;
+	candidate.phase = REFFS_V4_INODE_PREPARING;
+	candidate.metadata.uid = legacy.inode.id_uid;
+	candidate.metadata.gid = legacy.inode.id_gid;
+	candidate.metadata.nlink = legacy.inode.id_nlink;
+	candidate.metadata.mode = legacy.inode.id_mode;
+	candidate.metadata.size = legacy.inode.id_size;
+	candidate.metadata.times[0].seconds = legacy.inode.id_atime.tv_sec;
+	candidate.metadata.times[0].nanoseconds = legacy.inode.id_atime.tv_nsec;
+	candidate.metadata.times[1].seconds = legacy.inode.id_btime.tv_sec;
+	candidate.metadata.times[1].nanoseconds = legacy.inode.id_btime.tv_nsec;
+	candidate.metadata.times[2].seconds = legacy.inode.id_ctime.tv_sec;
+	candidate.metadata.times[2].nanoseconds = legacy.inode.id_ctime.tv_nsec;
+	candidate.metadata.times[3].seconds = legacy.inode.id_mtime.tv_sec;
+	candidate.metadata.times[3].nanoseconds = legacy.inode.id_mtime.tv_nsec;
+	candidate.metadata.changeid = legacy.inode.id_changeid;
+	candidate.metadata.attr_flags = legacy.inode.id_attr_flags;
+	candidate.metadata.parent_ino = legacy.inode.id_parent_ino;
+	candidate.metadata.dev_major = legacy.inode.id_dev_major;
+	candidate.metadata.dev_minor = legacy.inode.id_dev_minor;
+	candidate.metadata.sec_label_lfs = legacy.inode.id_sec_label_lfs;
+	candidate.metadata.sec_label_pi = legacy.inode.id_sec_label_pi;
+	candidate.metadata.sec_label_len = legacy.inode.id_sec_label_len;
+	if (candidate.metadata.sec_label_len > REFFS_V4_INODE_MAX_LABEL) {
+		ret = -EBADMSG;
+		goto out;
+	}
+	memcpy(candidate.metadata.sec_label, legacy.inode.id_sec_label,
+	       candidate.metadata.sec_label_len);
+	ret = reffs_v4_inode_encode(&candidate, encoded, sizeof(encoded),
+				    &written);
+	if (ret) {
+		if (ret == -EINVAL)
+			ret = -EBADMSG;
+		goto out;
+	}
+	if (close(fd) < 0)
+		return -errno;
+	*result = candidate;
+	return 0;
+out:
+	if (close(fd) < 0 && !ret)
+		ret = -errno;
+	return ret;
+}
