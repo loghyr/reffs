@@ -297,6 +297,43 @@ START_TEST(test_v2_replicated_mirrors_roundtrip)
 }
 END_TEST
 
+START_TEST(test_v2_layout_body_requires_exact_decode)
+{
+	struct passthrough_layout_fixture f;
+	ffv2_layout4 decoded = { 0 };
+	XDR xdrs;
+	u_long size;
+	char *buffer;
+
+	make_replicated_layout(&f, 2);
+	size = xdr_sizeof((xdrproc_t)xdr_ffv2_layout4, &f.wire);
+	ck_assert_uint_gt(size, 4);
+	buffer = calloc(1, size + 4);
+	ck_assert_ptr_nonnull(buffer);
+	xdrmem_create(&xdrs, buffer, size, XDR_ENCODE);
+	ck_assert(xdr_ffv2_layout4(&xdrs, &f.wire));
+	ck_assert_uint_eq(xdr_getpos(&xdrs), size);
+	xdr_destroy(&xdrs);
+
+	ck_assert_int_eq(ec_layout_decode_ffv2_body(buffer, size, &decoded),
+			 0);
+	ck_assert_uint_eq(decoded.ffv2l_mirrors.ffv2l_mirrors_len, 2);
+	xdr_free((xdrproc_t)xdr_ffv2_layout4, (caddr_t)&decoded);
+	memset(&decoded, 0, sizeof(decoded));
+	decoded.ffv2l_flags = 0x12345678;
+	ck_assert_int_eq(ec_layout_decode_ffv2_body(buffer, size - 4,
+						   &decoded), -EIO);
+	ck_assert_uint_eq(decoded.ffv2l_flags, 0x12345678);
+	ck_assert_int_eq(ec_layout_decode_ffv2_body(buffer, size + 4,
+						   &decoded), -EIO);
+	ck_assert_uint_eq(decoded.ffv2l_flags, 0x12345678);
+	ck_assert_int_eq(ec_layout_decode_ffv2_body(buffer, 65537,
+						   &decoded), -EINVAL);
+	ck_assert_uint_eq(decoded.ffv2l_flags, 0x12345678);
+	free(buffer);
+}
+END_TEST
+
 START_TEST(test_v2_replicated_shape_refusal)
 {
 	struct passthrough_layout_fixture f;
@@ -450,6 +487,7 @@ static Suite *ec_layout_checksum_suite(void)
 	tcase_add_test(tc, test_v2_synthetic_ids_require_exact_decimal);
 	tcase_add_test(tc, test_v2_passthrough_shape_refusal);
 	tcase_add_test(tc, test_v2_replicated_mirrors_roundtrip);
+	tcase_add_test(tc, test_v2_layout_body_requires_exact_decode);
 	tcase_add_test(tc, test_v2_replicated_shape_refusal);
 	suite_add_tcase(s, tc);
 	return s;
