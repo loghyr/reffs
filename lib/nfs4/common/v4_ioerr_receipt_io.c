@@ -6,9 +6,11 @@
 #endif
 
 #include <errno.h>
+#include <dirent.h>
 #include <fcntl.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -229,4 +231,72 @@ out:
 	if (unlinkat(dirfd, temp_name, 0) < 0)
 		return -errno;
 	return reffs_v4_ioerr_receipt_sync_directory(dirfd) < 0 ? -errno : 0;
+}
+
+int reffs_v4_ioerr_receipt_scan_at(int dirfd, const uint8_t store_id[16],
+				   const uint8_t super_id[16],
+				   const uint8_t file_id[16], uint64_t inode_no,
+				   struct reffs_v4_ioerr_receipt *out,
+				   size_t capacity, size_t *count)
+{
+	struct reffs_v4_ioerr_receipt *staged = NULL;
+	struct dirent *entry;
+	DIR *directory;
+	size_t found = 0;
+	int fd, ret = 0;
+
+	if (dirfd < 0 || !store_id || !super_id || !file_id || !inode_no ||
+	    !count || (capacity && !out))
+		return -EINVAL;
+	if (capacity > SIZE_MAX / sizeof(*staged))
+		return -EOVERFLOW;
+	if (capacity) {
+		staged = calloc(capacity, sizeof(*staged));
+		if (!staged)
+			return -ENOMEM;
+	}
+	/* An independent file description avoids changing the caller's offset. */
+	fd = openat(dirfd, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	if (fd < 0) {
+		ret = -errno;
+		goto out_free;
+	}
+	directory = fdopendir(fd);
+	if (!directory) {
+		ret = -errno;
+		close(fd);
+		goto out_free;
+	}
+	for (;;) {
+		errno = 0;
+		entry = readdir(directory);
+		if (!entry) {
+			if (errno)
+				ret = -errno;
+			break;
+		}
+		if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, ".."))
+			continue;
+		if (found == capacity) {
+			ret = -ENOSPC;
+			break;
+		}
+		ret = reffs_v4_ioerr_receipt_read_at(dirfd, entry->d_name,
+						     store_id, super_id,
+						     file_id, inode_no,
+						     &staged[found]);
+		if (ret)
+			break;
+		found++;
+	}
+	if (closedir(directory) < 0 && !ret)
+		ret = -errno;
+	if (!ret) {
+		if (found)
+			memcpy(out, staged, found * sizeof(*staged));
+		*count = found;
+	}
+out_free:
+	free(staged);
+	return ret;
 }

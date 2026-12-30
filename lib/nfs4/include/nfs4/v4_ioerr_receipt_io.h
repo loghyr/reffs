@@ -28,6 +28,13 @@ int reffs_v4_ioerr_receipt_publish_at(
 	int dirfd, const char *temp_name,
 	const struct reffs_v4_ioerr_receipt *receipt, bool *linked);
 
+/* Publish the complete verified set only after a clean directory scan. */
+int reffs_v4_ioerr_receipt_scan_at(int dirfd, const uint8_t store_id[16],
+				   const uint8_t super_id[16],
+				   const uint8_t file_id[16], uint64_t inode_no,
+				   struct reffs_v4_ioerr_receipt *out,
+				   size_t capacity, size_t *count);
+
 /* Offline fault-control seams; normal definitions call fsync(2). */
 int reffs_v4_ioerr_receipt_sync_file(int fd);
 int reffs_v4_ioerr_receipt_sync_directory(int dirfd);
