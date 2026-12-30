@@ -13,6 +13,7 @@ noinst_LTLIBRARIES = libreffs_nfs4_common.la libreffs_nfs4_cold.la
 
 libreffs_nfs4_common_la_SOURCES = checksum.c v4_generation_codec.c \
 	v4_generation_join.c v4_retained_generation_codec.c \
+	v4_retained_generation_file.c \
 	v4_ioerr_receipt.c v4_ioerr_receipt_io.c \
 	v4_issued_layout.c v4_issued_layout_io.c v4_issued_layout_scan.c \
 	v4_ioerr_batch.c v4_ioerr_batch_io.c v4_grant_return_bind.c \
