@@ -318,6 +318,84 @@ int reffs_v4_grant_return_bind(const struct reffs_v4_issued_layout *grant,
 	return cursor.left ? -EBADMSG : 0;
 }
 
+int reffs_v4_grant_return_collect(
+	const uint8_t *raw_body, size_t raw_body_len,
+	struct reffs_v4_ioerr_batch *batch,
+	struct reffs_v4_ioerr_receipt *receipts_out, size_t receipt_capacity,
+	uint8_t *seals_out, size_t seal_capacity)
+{
+	struct reffs_v4_ioerr_receipt receipts[MAX_ISSUED_MEMBERS] = { 0 };
+	uint8_t seals[MAX_ISSUED_MEMBERS * SHA256_DIGEST_LENGTH];
+	uint8_t encoded[REFFS_V4_IOERR_RECEIPT_LEN];
+	uint8_t digest[SHA256_DIGEST_LENGTH];
+	struct cursor cursor = { raw_body, raw_body_len };
+	uint32_t errors, devices, stats, status, opnum;
+	uint64_t offset, length;
+	const uint8_t *stateid, *deviceid;
+	size_t count = 0;
+
+	if (!raw_body || !raw_body_len || !batch || !receipts_out ||
+	    !seals_out)
+		return -EINVAL;
+	if (!read_u32(&cursor, &errors) || !errors ||
+	    errors > MAX_ISSUED_MEMBERS)
+		return -EBADMSG;
+	for (uint32_t e = 0; e < errors; e++) {
+		if (!read_u64(&cursor, &offset) ||
+		    !read_u64(&cursor, &length) ||
+		    !range_contains(batch->offset, batch->length, offset,
+				    length))
+			return -EBADMSG;
+		stateid = take(&cursor, 16);
+		if (!stateid || !read_u32(&cursor, &devices) || !devices ||
+		    devices > MAX_ISSUED_MEMBERS - count)
+			return -EBADMSG;
+		for (uint32_t d = 0; d < devices; d++) {
+			struct reffs_v4_ioerr_receipt *receipt =
+				&receipts[count];
+
+			deviceid = take(&cursor, 16);
+			if (!deviceid || !read_u32(&cursor, &status) ||
+			    !read_u32(&cursor, &opnum))
+				return -EBADMSG;
+			memcpy(receipt->store_id, batch->store_id, 16);
+			memcpy(receipt->super_id, batch->super_id, 16);
+			memcpy(receipt->file_id, batch->file_id, 16);
+			receipt->inode_no = batch->inode_no;
+			memcpy(receipt->stateid, stateid, 16);
+			memcpy(receipt->deviceid, deviceid, 16);
+			receipt->offset = offset;
+			receipt->length = length;
+			receipt->status = status;
+			receipt->opnum = opnum;
+			if (reffs_v4_ioerr_receipt_encode(receipt, encoded,
+						     sizeof(encoded)))
+				return -EBADMSG;
+			memcpy(seals + count * SHA256_DIGEST_LENGTH,
+			       encoded + REFFS_V4_IOERR_RECEIPT_LEN -
+			       SHA256_DIGEST_LENGTH, SHA256_DIGEST_LENGTH);
+			count++;
+		}
+	}
+	if (!read_u32(&cursor, &stats))
+		return -EBADMSG;
+	if (stats)
+		return -EOPNOTSUPP;
+	if (cursor.left)
+		return -EBADMSG;
+	if (count > receipt_capacity ||
+	    count * SHA256_DIGEST_LENGTH > seal_capacity)
+		return -ENOSPC;
+	if (!SHA256(raw_body, raw_body_len, digest))
+		return -EIO;
+	memcpy(receipts_out, receipts, count * sizeof(*receipts));
+	memcpy(seals_out, seals, count * SHA256_DIGEST_LENGTH);
+	memcpy(batch->raw_body_digest, digest, sizeof(digest));
+	batch->receipt_count = count;
+	batch->receipt_seals = seals_out;
+	return 0;
+}
+
 int reffs_v4_grant_return_select(
 	const struct reffs_v4_issued_layout *grants, size_t grant_count,
 	const struct reffs_v4_ioerr_batch *batch,

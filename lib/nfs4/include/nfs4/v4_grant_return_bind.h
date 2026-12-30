@@ -20,6 +20,18 @@ int reffs_v4_grant_return_bind(const struct reffs_v4_issued_layout *grant,
 			       const struct reffs_v4_ioerr_receipt *receipts,
 			       size_t receipt_count, size_t receipt_seal_bytes);
 
+/* Offline conversion of a complete nonempty ffv2_layoutreturn4 body into
+ * ordered receipt tuples. batch supplies store/super/file/inode identity;
+ * success sets its body digest, count and receipt_seals pointer to seals_out.
+ * All caller outputs remain unchanged on refusal. The existing grant binder
+ * must still validate these tuples against a retained issued layout; this
+ * function neither publishes them nor authorizes an MDS ACK. */
+int reffs_v4_grant_return_collect(
+	const uint8_t *raw_body, size_t raw_body_len,
+	struct reffs_v4_ioerr_batch *batch,
+	struct reffs_v4_ioerr_receipt *receipts_out, size_t receipt_capacity,
+	uint8_t *seals_out, size_t seal_capacity);
+
 /* The wire FILE return has no grant serial. Select one retained issued grant
  * by its complete return identity, then validate its body and receipts. The
  * caller provides a batch with grant_serial == 0 and owns all inputs. Refuse

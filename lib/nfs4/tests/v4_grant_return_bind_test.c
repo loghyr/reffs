@@ -91,6 +91,9 @@ START_TEST(test_linux_layoutreturn_literal_body)
 		0x00, 0x00, 0x00, 0x53, 0x00, 0x00, 0x00, 0x00,
 	};
 	ffv2_layoutreturn4 returned = { 0 };
+	struct reffs_v4_ioerr_batch batch = { 0 };
+	struct reffs_v4_ioerr_receipt receipt = { 0 };
+	uint8_t seal[32];
 	uint8_t encoded[sizeof(wire) - 4] = { 0 };
 	ffv2_ioerr4 *error;
 	device_error4 *device;
@@ -120,6 +123,22 @@ START_TEST(test_linux_layoutreturn_literal_body)
 	ck_assert_int_eq(xdr_getpos(&xdr), sizeof(encoded));
 	xdr_destroy(&xdr);
 	ck_assert_int_eq(memcmp(encoded, wire + 4, sizeof(encoded)), 0);
+	memset(batch.store_id, 1, 16);
+	memset(batch.super_id, 2, 16);
+	memset(batch.file_id, 3, 16);
+	batch.inode_no = 4;
+	batch.length = UINT64_MAX;
+	ck_assert_int_eq(reffs_v4_grant_return_collect(
+		wire + 4, sizeof(wire) - 4, &batch, &receipt, 1,
+		seal, sizeof(seal)), 0);
+	ck_assert_uint_eq(batch.receipt_count, 1);
+	ck_assert_ptr_eq(batch.receipt_seals, seal);
+	ck_assert(receipt.offset == UINT64_C(0x0102030405060708));
+	ck_assert(receipt.length == UINT64_C(0x1112131415161718));
+	ck_assert_int_eq(memcmp(receipt.stateid, wire + 24, 16), 0);
+	ck_assert_int_eq(memcmp(receipt.deviceid, wire + 44, 16), 0);
+	ck_assert_uint_eq(receipt.status, NFS4ERR_IO);
+	ck_assert_uint_eq(receipt.opnum, OP_CHUNK_READ);
 	xdr_free((xdrproc_t)xdr_ffv2_layoutreturn4, (caddr_t)&returned);
 }
 END_TEST
@@ -286,6 +305,108 @@ static int select_fixture(const struct fixture *f,
 		f->receipts, f->batch.receipt_count,
 		f->batch.receipt_count * 32, serial);
 }
+
+START_TEST(test_collect_raw_return_receipts_bind)
+{
+	struct fixture f;
+	struct reffs_v4_ioerr_batch batch;
+	struct reffs_v4_ioerr_receipt receipts[32];
+	uint8_t seals[32 * 32];
+	const unsigned int counts[] = { 1, 2, 32 };
+
+	for (size_t c = 0; c < sizeof(counts) / sizeof(counts[0]); c++) {
+		unsigned int count = counts[c];
+		fixture_init(&f, count);
+		batch = f.batch;
+		memset(batch.raw_body_digest, 0, sizeof(batch.raw_body_digest));
+		batch.receipt_count = 0;
+		batch.receipt_seals = NULL;
+		memset(receipts, 0, sizeof(receipts));
+		memset(seals, 0, sizeof(seals));
+		ck_assert_int_eq(reffs_v4_grant_return_collect(
+			f.raw_body, f.raw_length, &batch, receipts,
+			32, seals, sizeof(seals)), 0);
+		ck_assert_uint_eq(batch.receipt_count, count);
+		ck_assert_ptr_eq(batch.receipt_seals, seals);
+		ck_assert_int_eq(memcmp(batch.raw_body_digest,
+					f.batch.raw_body_digest, 32), 0);
+		ck_assert_int_eq(memcmp(seals, f.seals, count * 32), 0);
+		for (unsigned int i = 0; i < count; i++)
+			ck_assert_int_eq(memcmp(&receipts[i], &f.receipts[i],
+						    sizeof(receipts[i])), 0);
+		ck_assert_int_eq(reffs_v4_grant_return_bind(
+			&f.grant, &batch, f.raw_body, f.raw_length,
+			receipts, count, count * 32), 0);
+	}
+}
+END_TEST
+
+static void assert_collect_refusal_unchanged(struct fixture *f,
+					      size_t raw_length,
+					      size_t receipt_capacity,
+					      size_t seal_capacity,
+					      int expected)
+{
+	struct reffs_v4_ioerr_batch batch = f->batch;
+	struct reffs_v4_ioerr_batch before;
+	struct reffs_v4_ioerr_receipt receipts[32];
+	uint8_t seals[32 * 32];
+	uint8_t receipt_bytes[sizeof(receipts)];
+	uint8_t seal_bytes[sizeof(seals)];
+
+	memset(batch.raw_body_digest, 0x44, sizeof(batch.raw_body_digest));
+	batch.receipt_count = 9;
+	before = batch;
+	memset(receipts, 0x55, sizeof(receipts));
+	memset(seals, 0x66, sizeof(seals));
+	memcpy(receipt_bytes, receipts, sizeof(receipts));
+	memcpy(seal_bytes, seals, sizeof(seals));
+	ck_assert_int_eq(reffs_v4_grant_return_collect(
+		f->raw_body, raw_length, &batch, receipts,
+		receipt_capacity, seals, seal_capacity), expected);
+	ck_assert_int_eq(memcmp(&batch, &before, sizeof(batch)), 0);
+	ck_assert_int_eq(memcmp(receipts, receipt_bytes,
+				    sizeof(receipts)), 0);
+	ck_assert_int_eq(memcmp(seals, seal_bytes, sizeof(seals)), 0);
+}
+
+START_TEST(test_collect_refusals_preserve_outputs)
+{
+	struct fixture f;
+	uint8_t saved;
+
+	fixture_init(&f, 2);
+	assert_collect_refusal_unchanged(&f, f.raw_length - 1, 32,
+					 sizeof(f.seals), -EBADMSG);
+	assert_collect_refusal_unchanged(&f, f.raw_length, 1,
+					 sizeof(f.seals), -ENOSPC);
+	assert_collect_refusal_unchanged(&f, f.raw_length, 32, 32,
+					 -ENOSPC);
+	f.raw_body[f.raw_length] = 0;
+	assert_collect_refusal_unchanged(&f, f.raw_length + 1, 32,
+					 sizeof(f.seals), -EBADMSG);
+	saved = f.raw_body[3];
+	f.raw_body[3] = 0;
+	assert_collect_refusal_unchanged(&f, f.raw_length, 32,
+					 sizeof(f.seals), -EBADMSG);
+	f.raw_body[3] = saved;
+	saved = f.raw_body[39];
+	f.raw_body[39] = 33; /* first error's device count exceeds the bound */
+	assert_collect_refusal_unchanged(&f, f.raw_length, 32,
+					 sizeof(f.seals), -EBADMSG);
+	f.raw_body[39] = saved;
+	saved = f.raw_body[59];
+	f.raw_body[59] = 0; /* first device status, now NFS4_OK */
+	assert_collect_refusal_unchanged(&f, f.raw_length, 32,
+					 sizeof(f.seals), -EBADMSG);
+	f.raw_body[59] = saved;
+	saved = f.raw_body[f.raw_length - 1];
+	f.raw_body[f.raw_length - 1] = 1; /* unsupported stats array */
+	assert_collect_refusal_unchanged(&f, f.raw_length, 32,
+					 sizeof(f.seals), -EOPNOTSUPP);
+	f.raw_body[f.raw_length - 1] = saved;
+}
+END_TEST
 
 START_TEST(test_select_unique_return_identity)
 {
@@ -1076,6 +1197,8 @@ int main(void)
 
 	tcase_add_test(cases, test_exact_one_and_two_member_returns);
 	tcase_add_test(cases, test_select_unique_return_identity);
+	tcase_add_test(cases, test_collect_raw_return_receipts_bind);
+	tcase_add_test(cases, test_collect_refusals_preserve_outputs);
 	tcase_add_test(cases, test_select_refuses_missing_ambiguous_and_bad_body);
 	tcase_add_test(cases, test_linux_layoutreturn_literal_body);
 	tcase_add_test(cases, test_cold_codec_records_bind);
