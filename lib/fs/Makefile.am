@@ -42,6 +42,7 @@ libreffs_fs_la_SOURCES = \
 	v2_registry_codec.c \
 	v2_registry_io.c \
 	v2_registry_publish_fixture.c \
+	v1_policy_transition.c \
 	v4_retained_root_codec.c \
 	v4_retained_root_join.c \
 	v4_retained_root_file.c \

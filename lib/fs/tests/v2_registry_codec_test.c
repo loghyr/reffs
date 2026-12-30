@@ -19,6 +19,7 @@
 
 #include "reffs/layout_segment.h"
 #include "reffs/super_block.h"
+#include "reffs/v1_policy_transition.h"
 #include "reffs/v2_policy_io.h"
 #include "reffs/v2_registry_codec.h"
 #include "reffs/v2_registry_io.h"
@@ -91,7 +92,8 @@ static void fixture_init(struct fixture *f)
 static void fixture_done(struct fixture *f)
 {
 	const char *names[] = { f->names[0], f->names[1],
-		"superblocks.registry", "stage-a", "stage-b" };
+		"superblocks.registry", "stage-a", "stage-b",
+		"sb_17.clients", "sb_18.clients" };
 
 	for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
 		if (unlinkat(f->dirfd, names[i], 0) < 0)
@@ -140,6 +142,29 @@ static void write_v1_registry(struct fixture *f, uint8_t digest[32])
 	ck_assert_int_ge(fd, 0);
 	ck_assert_int_eq(write(fd, bytes, sizeof(bytes)), sizeof(bytes));
 	ck_assert_int_eq(close(fd), 0);
+}
+
+static void write_v1_rules(struct fixture *f, uint32_t count,
+			   const struct sb_registry_client_rule *rule)
+{
+	int fd = openat(f->dirfd, "sb_17.clients",
+			O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+
+	ck_assert_int_ge(fd, 0);
+	ck_assert_int_eq(write(fd, &count, sizeof(count)), sizeof(count));
+	if (rule)
+		ck_assert_int_eq(write(fd, rule, sizeof(*rule)), sizeof(*rule));
+	ck_assert_int_eq(close(fd), 0);
+}
+
+static void assert_policy_unpublished(
+	const struct reffs_v2_policy_record *policy,
+	const struct reffs_v2_registry_policy_ref *ref)
+{
+	for (size_t i = 0; i < sizeof(*policy); i++)
+		ck_assert_uint_eq(((const uint8_t *)policy)[i], 0xa5);
+	for (size_t i = 0; i < sizeof(*ref); i++)
+		ck_assert_uint_eq(((const uint8_t *)ref)[i], 0xa5);
 }
 
 static bool fail_marker_dirsync;
@@ -455,6 +480,85 @@ START_TEST(test_marker_native_snapshot_mismatch_refused)
 }
 END_TEST
 
+START_TEST(test_v1_sidecar_policy_stage)
+{
+	struct fixture f;
+	struct reffs_v2_policy_record policy;
+	struct reffs_v2_registry_policy_ref ref;
+	struct sb_registry_client_rule old = { 0 };
+	uint8_t encoded[REFFS_V2_POLICY_MAX_LEN];
+	size_t written = 0;
+
+	fixture_init(&f);
+	strcpy(old.srcr_match, "*");
+	old.srcr_flags = SRCR_RW;
+	old.srcr_nflavors = 1;
+	old.srcr_flavors[0] = REFFS_AUTH_SYS;
+	write_v1_rules(&f, 1, &old);
+	ck_assert_int_eq(reffs_v1_policy_stage_at(f.dirfd, &f.entries[0],
+			f.policies[0].generation_id, &policy, &ref), 0);
+	ck_assert_uint_eq(policy.sb_id, 17);
+	ck_assert_uint_eq(policy.count, 1);
+	ck_assert_str_eq(policy.rules[0].match, "*");
+	ck_assert_uint_eq(policy.rules[0].flags, SRCR_RW);
+	ck_assert_uint_eq(ref.mode, REFFS_V2_POLICY_SIDECAR);
+	ck_assert_int_eq(reffs_v2_policy_encode(&policy, encoded,
+					  sizeof(encoded), &written), 0);
+	ck_assert_uint_eq(ref.sidecar_len, written);
+	ck_assert_mem_eq(ref.digest,
+			 encoded + written - REFFS_V2_POLICY_SEAL_LEN,
+			 REFFS_V2_POLICY_SEAL_LEN);
+	fixture_done(&f);
+}
+END_TEST
+
+START_TEST(test_v1_sidecar_absence_and_refusals)
+{
+	struct fixture f;
+	struct reffs_v2_policy_record policy;
+	struct reffs_v2_registry_policy_ref ref;
+	struct sb_registry_client_rule old = { 0 };
+
+	fixture_init(&f);
+	memset(&policy, 0xa5, sizeof(policy));
+	memset(&ref, 0xa5, sizeof(ref));
+	ck_assert_int_eq(reffs_v1_policy_stage_at(f.dirfd, &f.entries[0],
+			f.policies[0].generation_id, &policy, &ref), -ENODATA);
+	assert_policy_unpublished(&policy, &ref);
+	f.entries[0].sre_nflavors = 0;
+	f.entries[0].sre_flavors[0] = 0;
+	ck_assert_int_eq(reffs_v1_policy_stage_at(f.dirfd, &f.entries[0],
+			f.policies[0].generation_id, &policy, &ref), 0);
+	ck_assert_uint_eq(ref.mode, REFFS_V2_POLICY_EMPTY);
+	ck_assert_uint_eq(policy.count, 0);
+	f.entries[0].sre_nflavors = 1;
+	f.entries[0].sre_flavors[0] = REFFS_AUTH_SYS;
+	memset(&policy, 0xa5, sizeof(policy));
+	memset(&ref, 0xa5, sizeof(ref));
+	strcpy(old.srcr_match, "*");
+	old.srcr_nflavors = 1;
+	old.srcr_flavors[0] = REFFS_AUTH_SYS;
+	write_v1_rules(&f, 2, &old); /* Count exceeds exact file payload. */
+	ck_assert_int_eq(reffs_v1_policy_stage_at(f.dirfd, &f.entries[0],
+			f.policies[0].generation_id, &policy, &ref), -EBADMSG);
+	assert_policy_unpublished(&policy, &ref);
+	ck_assert_int_eq(unlinkat(f.dirfd, "sb_17.clients", 0), 0);
+	old.srcr_flags = 0x80000000U;
+	write_v1_rules(&f, 1, &old);
+	ck_assert_int_eq(reffs_v1_policy_stage_at(f.dirfd, &f.entries[0],
+			f.policies[0].generation_id, &policy, &ref), -EBADMSG);
+	assert_policy_unpublished(&policy, &ref);
+	ck_assert_int_eq(unlinkat(f.dirfd, "sb_17.clients", 0), 0);
+	old.srcr_flags = SRCR_RW;
+	old.srcr_flavors[0] = REFFS_AUTH_KRB5;
+	write_v1_rules(&f, 1, &old);
+	ck_assert_int_eq(reffs_v1_policy_stage_at(f.dirfd, &f.entries[0],
+			f.policies[0].generation_id, &policy, &ref), -EBADMSG);
+	assert_policy_unpublished(&policy, &ref);
+	fixture_done(&f);
+}
+END_TEST
+
 int main(void)
 {
 	Suite *suite = suite_create("v2_registry_codec");
@@ -471,6 +575,8 @@ int main(void)
 	tcase_add_test(tc, test_synthetic_v1_to_v2_marker_publication);
 	tcase_add_test(tc, test_marker_preflight_and_post_replace_uncertainty);
 	tcase_add_test(tc, test_marker_native_snapshot_mismatch_refused);
+	tcase_add_test(tc, test_v1_sidecar_policy_stage);
+	tcase_add_test(tc, test_v1_sidecar_absence_and_refusals);
 	suite_add_tcase(suite, tc);
 	runner = srunner_create(suite);
 	srunner_run_all(runner, CK_NORMAL);
