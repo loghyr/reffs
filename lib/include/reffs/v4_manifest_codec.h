@@ -40,6 +40,12 @@ struct reffs_v4_manifest {
 	struct reffs_v4_manifest_entry entries[];
 };
 
+/* Encode one experimental V4 root manifest without publishing it. The
+ * caller owns a fully allocated count-entry record. On refusal, bytes and
+ * *length remain unchanged. Production backend selection is separate. */
+int reffs_v4_manifest_encode(const struct reffs_v4_manifest *manifest,
+			     uint8_t *bytes, size_t capacity, size_t *length);
+
 /* On refusal, leave *result untouched. The caller frees a successful result. */
 int reffs_v4_manifest_decode(const uint8_t *bytes, size_t length,
 			     struct reffs_v4_manifest **result);

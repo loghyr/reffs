@@ -74,6 +74,46 @@ START_TEST(test_literal_success)
 }
 END_TEST
 
+static void encode_refuses_unchanged(const struct reffs_v4_manifest *manifest,
+				     size_t capacity, int expected)
+{
+	uint8_t bytes[384];
+	size_t length = 77;
+
+	memset(bytes, 0xa5, sizeof(bytes));
+	ck_assert_int_eq(reffs_v4_manifest_encode(manifest, bytes, capacity,
+						   &length), expected);
+	ck_assert_uint_eq(length, 77);
+	for (size_t i = 0; i < sizeof(bytes); i++)
+		ck_assert_uint_eq(bytes[i], 0xa5);
+}
+
+START_TEST(test_encode_matches_independent_manifest)
+{
+	uint8_t original[256], encoded[256];
+	struct reffs_v4_manifest *manifest = NULL;
+	size_t length = 0;
+
+	literal(original);
+	ck_assert_int_eq(reffs_v4_manifest_decode(original, sizeof(original),
+						    &manifest), 0);
+	ck_assert_int_eq(reffs_v4_manifest_encode(manifest, encoded,
+						    sizeof(encoded), &length), 0);
+	ck_assert_uint_eq(length, sizeof(original));
+	ck_assert_mem_eq(encoded, original, length);
+	encode_refuses_unchanged(manifest, sizeof(encoded) - 1, -ENOSPC);
+	memset(manifest->entries[0].committed.digest, 0, 32);
+	encode_refuses_unchanged(manifest, sizeof(encoded), -EINVAL);
+	manifest->entries[0].committed.generation_id = 0;
+	encode_refuses_unchanged(manifest, sizeof(encoded), -EINVAL);
+	manifest->entries[0].committed.generation_id = 7;
+	memcpy(manifest->entries[0].committed.digest, original + 112, 32);
+	manifest->high_water = 0;
+	encode_refuses_unchanged(manifest, sizeof(encoded), -EINVAL);
+	reffs_v4_manifest_free(manifest);
+}
+END_TEST
+
 START_TEST(test_length_header_and_seal_refusals)
 {
 	uint8_t bytes[257];
@@ -125,6 +165,12 @@ START_TEST(test_empty_and_two_entry_success)
 	reseal(bytes, 128);
 	ck_assert_int_eq(reffs_v4_manifest_decode(bytes, 128, &out), 0);
 	ck_assert_uint_eq(out->count, 0);
+	uint8_t encoded[384];
+	size_t length = 0;
+	ck_assert_int_eq(reffs_v4_manifest_encode(out, encoded,
+						    sizeof(encoded), &length), 0);
+	ck_assert_uint_eq(length, 128);
+	ck_assert_mem_eq(encoded, bytes, length);
 	reffs_v4_manifest_free(out);
 	out = NULL;
 	literal(bytes);
@@ -140,6 +186,12 @@ START_TEST(test_empty_and_two_entry_success)
 	ck_assert_uint_eq(out->entries[1].index, 1);
 	ck_assert_uint_eq(out->entries[1].committed.generation_id, 0);
 	ck_assert_uint_eq(out->entries[1].private_ref.generation_id, 8);
+	ck_assert_int_eq(reffs_v4_manifest_encode(out, encoded,
+						    sizeof(encoded), &length), 0);
+	ck_assert_uint_eq(length, sizeof(bytes));
+	ck_assert_mem_eq(encoded, bytes, length);
+	out->entries[1].index = out->entries[0].index;
+	encode_refuses_unchanged(out, sizeof(encoded), -EINVAL);
 	reffs_v4_manifest_free(out);
 }
 END_TEST
@@ -170,6 +222,7 @@ int main(void)
 	Suite *suite = suite_create("v4_manifest_codec");
 	TCase *tc = tcase_create("bounded syntax");
 	tcase_add_test(tc, test_literal_success);
+	tcase_add_test(tc, test_encode_matches_independent_manifest);
 	tcase_add_test(tc, test_length_header_and_seal_refusals);
 	tcase_add_test(tc, test_reference_and_order_refusals);
 	tcase_add_test(tc, test_empty_and_two_entry_success);
