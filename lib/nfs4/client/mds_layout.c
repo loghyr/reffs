@@ -27,6 +27,9 @@
 #include "ec_client.h"
 #include "nfs4/chunk_checksum.h"
 
+/* The requested LAYOUTGET maxcount also bounds its opaque FFv2 body. */
+#define EC_LAYOUT_REPLY_MAXCOUNT 65536U
+
 /* ------------------------------------------------------------------ */
 /* Helpers                                                             */
 /* ------------------------------------------------------------------ */
@@ -246,6 +249,31 @@ int ec_layout_decode_ffv2(const ffv2_layout4 *ffl, struct ec_layout *layout)
 	return 0;
 }
 
+/* Transfer allocations only after the entire bounded XDR body decodes. */
+int ec_layout_decode_ffv2_body(const void *body, size_t length,
+				ffv2_layout4 *decoded)
+{
+	ffv2_layout4 scratch = { 0 };
+	XDR xdrs;
+	bool valid;
+
+	if (!body || !decoded || !length ||
+	    length > EC_LAYOUT_REPLY_MAXCOUNT)
+		return -EINVAL;
+	xdrmem_create(&xdrs, (char *)body, (u_int)length, XDR_DECODE);
+	valid = xdr_ffv2_layout4(&xdrs, &scratch);
+	if (valid)
+		valid = xdr_getpos(&xdrs) == length;
+	xdr_destroy(&xdrs);
+	if (!valid) {
+		/* A partial decode may have allocated nested arrays. */
+		xdr_free((xdrproc_t)xdr_ffv2_layout4, (caddr_t)&scratch);
+		return -EIO;
+	}
+	*decoded = scratch;
+	return 0;
+}
+
 /* ------------------------------------------------------------------ */
 /* LAYOUTGET                                                           */
 /* ------------------------------------------------------------------ */
@@ -293,7 +321,7 @@ int mds_layout_get(struct mds_session *ms, struct mds_file *mf,
 	lg_args->loga_length = 0xFFFFFFFFFFFFFFFFULL; /* entire file */
 	lg_args->loga_minlength = 0;
 	memcpy(&lg_args->loga_stateid, &mf->mf_stateid, sizeof(stateid4));
-	lg_args->loga_maxcount = 65536;
+	lg_args->loga_maxcount = EC_LAYOUT_REPLY_MAXCOUNT;
 
 	ret = mds_compound_send_with_auth(&mc, ms, creds);
 	if (ret) {
@@ -330,14 +358,12 @@ int mds_layout_get(struct mds_session *ms, struct mds_file *mf,
 		ffv2_layout4 ffl;
 
 		memset(&ffl, 0, sizeof(ffl));
-		xdrmem_create(&xdrs, loc->loc_body.loc_body_val,
-			      loc->loc_body.loc_body_len, XDR_DECODE);
-		if (!xdr_ffv2_layout4(&xdrs, &ffl)) {
-			xdr_destroy(&xdrs);
+		ret = ec_layout_decode_ffv2_body(loc->loc_body.loc_body_val,
+					  loc->loc_body.loc_body_len, &ffl);
+		if (ret) {
 			mds_compound_fini(&mc);
-			return -EIO;
+			return ret;
 		}
-		xdr_destroy(&xdrs);
 
 		if (ffl.ffv2l_mirrors.ffv2l_mirrors_len < 1) {
 			xdr_free((xdrproc_t)xdr_ffv2_layout4, (caddr_t)&ffl);
