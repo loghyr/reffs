@@ -28,6 +28,7 @@
 #define BACKEND_MAGIC 0x52424944U /* RBID */
 #define ROOT_MAGIC 0x52524944U /* RRID */
 #define ID_VERSION 1U
+#define ID_CANDIDATE_VERSION 2U
 #define ID_LEN 44U
 
 /* Keep the directory sync as one operation so the identity test can fault
@@ -73,11 +74,14 @@ static void encode(unsigned char *data, size_t len, uint32_t magic,
 	put_u32(data + len - 4, record_crc(data, len - 4));
 }
 
-static int read_record(int dirfd, const char *name, unsigned char *data,
-		       size_t len, uint32_t magic)
+static int read_record_version(int dirfd, const char *name,
+			       unsigned char *data, size_t len,
+			       uint32_t magic, bool allow_v2,
+			       uint32_t *version)
 {
 	struct stat st;
 	unsigned char extra;
+	uint32_t decoded_version = 0;
 	ssize_t n;
 	int ret = 0;
 	int fd = openat(dirfd, name,
@@ -103,7 +107,11 @@ static int read_record(int dirfd, const char *name, unsigned char *data,
 		ret = n < 0 ? -errno : -EBADMSG;
 		goto out;
 	}
-	if (get_u32(data) != magic || get_u32(data + 4) != ID_VERSION ||
+	decoded_version = get_u32(data + 4);
+
+	if (get_u32(data) != magic ||
+	    (decoded_version != ID_VERSION &&
+	     (!allow_v2 || decoded_version != ID_CANDIDATE_VERSION)) ||
 	    get_u32(data + len - 4) != record_crc(data, len - 4))
 		ret = -EBADMSG;
 	else if (uuid_is_null(data + 8) || uuid_is_null(data + 24))
@@ -111,7 +119,15 @@ static int read_record(int dirfd, const char *name, unsigned char *data,
 out:
 	if (close(fd) && !ret)
 		ret = -errno;
+	if (!ret && version)
+		*version = decoded_version;
 	return ret;
+}
+
+static int read_record(int dirfd, const char *name, unsigned char *data,
+		       size_t len, uint32_t magic)
+{
+	return read_record_version(dirfd, name, data, len, magic, false, NULL);
 }
 
 /* Publish a fully synchronized immutable file. A hard link supplies
@@ -210,14 +226,16 @@ static int inventory_exists(const char *state_dir, bool *exists)
 	return ret;
 }
 
-int reffs_root_identity_probe(const char *backend_path, uuid_t backend_uuid,
-			      uuid_t root_uuid)
+static int probe_pair(const char *backend_path, uuid_t backend_uuid,
+		      uuid_t root_uuid, bool allow_v2, uint32_t *version)
 {
 	unsigned char backend[ID_LEN], root[ID_LEN];
 	struct stat marker;
+	uint32_t backend_version, root_version;
 	int parent = -1, dirfd = -1, ret;
 
-	if (!backend_path || !*backend_path || !backend_uuid || !root_uuid)
+	if (!backend_path || !*backend_path || !backend_uuid || !root_uuid ||
+	    (allow_v2 && !version))
 		return -EINVAL;
 	parent = open(backend_path,
 		      O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
@@ -236,7 +254,8 @@ int reffs_root_identity_probe(const char *backend_path, uuid_t backend_uuid,
 		ret = errno == EWOULDBLOCK ? -EBUSY : -errno;
 		goto out;
 	}
-	ret = read_record(dirfd, ROOT_ID, root, sizeof(root), ROOT_MAGIC);
+	ret = read_record_version(dirfd, ROOT_ID, root, sizeof(root), ROOT_MAGIC,
+				  allow_v2, &root_version);
 	if (ret == -ENOENT) {
 		if (fstatat(dirfd, BACKEND_ID, &marker, AT_SYMLINK_NOFOLLOW) ==
 		    0)
@@ -247,12 +266,16 @@ int reffs_root_identity_probe(const char *backend_path, uuid_t backend_uuid,
 	}
 	if (ret)
 		goto out;
-	ret = read_record(dirfd, BACKEND_ID, backend, sizeof(backend),
-			  BACKEND_MAGIC);
+	ret = read_record_version(dirfd, BACKEND_ID, backend, sizeof(backend),
+				  BACKEND_MAGIC, allow_v2, &backend_version);
 	if (ret == -ENOENT)
 		ret = -EBADMSG;
 	if (ret)
 		goto out;
+	if (root_version != backend_version) {
+		ret = -EBADMSG;
+		goto out;
+	}
 	if (memcmp(root + 8, backend + 8, 2 * sizeof(uuid_t))) {
 		ret = -EXDEV;
 		goto out;
@@ -265,8 +288,24 @@ out:
 	if (!ret) {
 		memcpy(backend_uuid, backend + 8, sizeof(uuid_t));
 		memcpy(root_uuid, root + 24, sizeof(uuid_t));
+		if (version)
+			*version = root_version;
 	}
 	return ret;
+}
+
+int reffs_root_identity_probe(const char *backend_path, uuid_t backend_uuid,
+			      uuid_t root_uuid)
+{
+	return probe_pair(backend_path, backend_uuid, root_uuid, false, NULL);
+}
+
+int reffs_root_identity_probe_version(const char *backend_path,
+				      uuid_t backend_uuid,
+				      uuid_t root_uuid,
+				      uint32_t *version)
+{
+	return probe_pair(backend_path, backend_uuid, root_uuid, true, version);
 }
 
 int reffs_root_identity_load_or_create(const char *backend_path,
