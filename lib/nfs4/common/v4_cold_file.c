@@ -19,6 +19,7 @@
 #include "nfs4/v4_cold_file.h"
 #include "nfs4/v4_generation_codec.h"
 #include "reffs/v4_inode_io.h"
+#include "reffs/v4_manifest_codec.h"
 
 static void object_name(const uint8_t digest[32], char name[69])
 {
@@ -333,4 +334,88 @@ out:
 	if (!ret)
 		memcpy(digest_out, digest, sizeof(digest));
 	return ret;
+}
+
+__attribute__((weak)) int reffs_v4_slot_sync_file(int fd)
+{
+	return fsync(fd);
+}
+
+__attribute__((weak)) int reffs_v4_slot_sync_directory(int dirfd)
+{
+	return fsync(dirfd);
+}
+
+int reffs_v4_cold_file_publish_initial_slot_at(int dirfd,
+					const char *temp_name,
+					const char *final_name,
+					const uint8_t *bytes,
+					size_t length, bool *linked)
+{
+	struct reffs_v4_manifest *manifest = NULL;
+	const uint8_t *stored = NULL;
+	struct stat existing;
+	size_t stored_len = 0, done = 0;
+	int fd, ret;
+
+	if (linked)
+		*linked = false;
+	if (dirfd < 0 || !basename_valid(temp_name) ||
+	    !basename_valid(final_name) || !strcmp(temp_name, final_name) ||
+	    !bytes || !linked)
+		return -EINVAL;
+	ret = reffs_v4_manifest_decode(bytes, length, &manifest);
+	if (ret)
+		return ret;
+	reffs_v4_manifest_free(manifest);
+	if (fstatat(dirfd, final_name, &existing, AT_SYMLINK_NOFOLLOW) == 0) {
+		ret = read_regular_at(dirfd, final_name, length, length,
+				      &stored, &stored_len);
+		if (ret)
+			return ret;
+		ret = stored_len == length && !memcmp(stored, bytes, length) ?
+			      0 : -EBADMSG;
+		free((void *)stored);
+		if (ret)
+			return ret;
+		fd = openat(dirfd, final_name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+		if (fd < 0)
+			return -errno;
+		ret = reffs_v4_slot_sync_file(fd) < 0 ? -errno : 0;
+		if (close(fd) < 0 && !ret)
+			ret = -errno;
+		if (ret)
+			return ret;
+		return reffs_v4_slot_sync_directory(dirfd) < 0 ? -errno : 0;
+	}
+	if (errno != ENOENT)
+		return -errno;
+	fd = openat(dirfd, temp_name,
+		    O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);
+	if (fd < 0)
+		return -errno;
+	while (done < length) {
+		ssize_t n = write(fd, bytes + done, length - done);
+
+		if (n > 0) {
+			done += (size_t)n;
+			continue;
+		}
+		if (n < 0 && errno == EINTR)
+			continue;
+		ret = n < 0 ? -errno : -EIO;
+		goto out;
+	}
+	ret = reffs_v4_slot_sync_file(fd) < 0 ? -errno : 0;
+out:
+	if (close(fd) < 0 && !ret)
+		ret = -errno;
+	if (ret)
+		return ret;
+	if (linkat(dirfd, temp_name, dirfd, final_name, 0) < 0)
+		return -errno;
+	*linked = true;
+	if (unlinkat(dirfd, temp_name, 0) < 0)
+		return -errno;
+	return reffs_v4_slot_sync_directory(dirfd) < 0 ? -errno : 0;
 }

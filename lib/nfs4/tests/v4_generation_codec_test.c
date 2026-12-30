@@ -27,6 +27,8 @@
 
 static bool fail_generation_file_sync;
 static bool fail_generation_directory_sync;
+static bool fail_slot_file_sync;
+static bool fail_slot_directory_sync;
 
 int reffs_v4_generation_sync_file(int fd)
 {
@@ -40,6 +42,24 @@ int reffs_v4_generation_sync_file(int fd)
 int reffs_v4_generation_sync_directory(int dirfd)
 {
 	if (fail_generation_directory_sync) {
+		errno = EIO;
+		return -1;
+	}
+	return fsync(dirfd);
+}
+
+int reffs_v4_slot_sync_file(int fd)
+{
+	if (fail_slot_file_sync) {
+		errno = EIO;
+		return -1;
+	}
+	return fsync(fd);
+}
+
+int reffs_v4_slot_sync_directory(int dirfd)
+{
+	if (fail_slot_directory_sync) {
 		errno = EIO;
 		return -1;
 	}
@@ -1045,6 +1065,137 @@ START_TEST(test_generation_publish_sync_cuts_and_bad_input)
 }
 END_TEST
 
+START_TEST(test_initial_slot_publish_and_preparing_reopen)
+{
+	char path[] = "/home/loghyr/obj/reffs-v4-slot-publish-XXXXXX";
+	char object_name[69];
+	uint8_t object[171], raw_manifest[256], digest[32];
+	struct reffs_v4_inode_record inode = decoded_inode();
+	struct reffs_v4_inode_record joined = { .inode_no = 99 };
+	struct reffs_v4_manifest *result = NULL;
+	unsigned int selected = 99;
+	bool linked = false;
+	int dirfd, fd;
+
+	ck_assert_ptr_nonnull(mkdtemp(path));
+	dirfd = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+	ck_assert_int_ge(dirfd, 0);
+	literal(object);
+	fixture_object_name(object, sizeof(object), object_name);
+	matching_manifest_bytes(object, sizeof(object), raw_manifest);
+	ck_assert_int_eq(reffs_v4_cold_file_publish_generation_at(
+				 dirfd, "stage-object", object, sizeof(object),
+				 digest, &linked), 0);
+	ck_assert(linked);
+	ck_assert_int_eq(reffs_v4_cold_file_publish_initial_slot_at(
+				 dirfd, "stage-slot", "slot0", raw_manifest,
+				 sizeof(raw_manifest), &linked), 0);
+	ck_assert(linked);
+	inode.phase = REFFS_V4_INODE_PREPARING;
+	ck_assert_int_eq(reffs_v4_inode_publish_preparing_at(
+				 dirfd, "stage-inode", "inode", &inode,
+				 &linked), 0);
+	ck_assert(linked);
+	ck_assert_int_eq(close(dirfd), 0);
+	dirfd = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+	ck_assert_int_ge(dirfd, 0);
+	ck_assert_int_eq(reffs_v4_cold_file_validate_preparing_at(
+				 dirfd, "inode", "slot0", "slot1", inode.store_id,
+				 inode.super_id, inode.inode_no, &joined,
+				 &result, &selected), 0);
+	ck_assert_uint_eq(joined.phase, REFFS_V4_INODE_PREPARING);
+	ck_assert_uint_eq(selected, 0);
+	reffs_v4_manifest_free(result);
+	result = (void *)0x1;
+	selected = 99;
+	ck_assert_int_eq(reffs_v4_cold_file_join_at(
+				 dirfd, "inode", "slot0", "slot1", inode.store_id,
+				 inode.super_id, inode.inode_no, &joined,
+				 &result, &selected), -EACCES);
+	ck_assert_ptr_eq(result, (void *)0x1);
+	linked = true;
+	ck_assert_int_eq(reffs_v4_cold_file_publish_initial_slot_at(
+				 dirfd, "stage-retry", "slot0", raw_manifest,
+				 sizeof(raw_manifest), &linked), 0);
+	ck_assert(!linked);
+	ck_assert_int_ne(faccessat(dirfd, "stage-retry", F_OK, 0), 0);
+	fd = openat(dirfd, "slot0", O_WRONLY | O_CLOEXEC | O_NOFOLLOW);
+	ck_assert_int_ge(fd, 0);
+	ck_assert_int_eq(pwrite(fd, "X", 1, 0), 1);
+	ck_assert_int_eq(close(fd), 0);
+	ck_assert_int_eq(reffs_v4_cold_file_publish_initial_slot_at(
+				 dirfd, "stage-conflict", "slot0", raw_manifest,
+				 sizeof(raw_manifest), &linked), -EBADMSG);
+	ck_assert(!linked);
+	ck_assert_int_ne(faccessat(dirfd, "stage-conflict", F_OK, 0), 0);
+	ck_assert_int_eq(unlinkat(dirfd, "inode", 0), 0);
+	ck_assert_int_eq(unlinkat(dirfd, "slot0", 0), 0);
+	ck_assert_int_eq(unlinkat(dirfd, object_name, 0), 0);
+	ck_assert_int_eq(close(dirfd), 0);
+	ck_assert_int_eq(rmdir(path), 0);
+}
+END_TEST
+
+START_TEST(test_initial_slot_publish_sync_cuts)
+{
+	char path[] = "/home/loghyr/obj/reffs-v4-slot-publish-XXXXXX";
+	uint8_t object[171], raw_manifest[256];
+	bool linked = true;
+	int dirfd;
+
+	ck_assert_ptr_nonnull(mkdtemp(path));
+	dirfd = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+	ck_assert_int_ge(dirfd, 0);
+	literal(object);
+	matching_manifest_bytes(object, sizeof(object), raw_manifest);
+	raw_manifest[0] ^= 1;
+	ck_assert_int_eq(reffs_v4_cold_file_publish_initial_slot_at(
+				 dirfd, "stage-bad", "slot0", raw_manifest,
+				 sizeof(raw_manifest), &linked), -EBADMSG);
+	ck_assert(!linked);
+	ck_assert_int_ne(faccessat(dirfd, "stage-bad", F_OK, 0), 0);
+	raw_manifest[0] ^= 1;
+	ck_assert_int_eq(symlinkat("missing-target", dirfd, "slot0"), 0);
+	ck_assert_int_eq(reffs_v4_cold_file_publish_initial_slot_at(
+				 dirfd, "stage-symlink", "slot0", raw_manifest,
+				 sizeof(raw_manifest), &linked), -ELOOP);
+	ck_assert(!linked);
+	ck_assert_int_ne(faccessat(dirfd, "stage-symlink", F_OK, 0), 0);
+	ck_assert_int_eq(unlinkat(dirfd, "slot0", 0), 0);
+	ck_assert_int_eq(symlinkat("missing-target", dirfd, "stage-existing"), 0);
+	ck_assert_int_eq(reffs_v4_cold_file_publish_initial_slot_at(
+				 dirfd, "stage-existing", "slot0", raw_manifest,
+				 sizeof(raw_manifest), &linked), -EEXIST);
+	ck_assert(!linked);
+	ck_assert_int_ne(faccessat(dirfd, "slot0", F_OK, 0), 0);
+	ck_assert_int_eq(unlinkat(dirfd, "stage-existing", 0), 0);
+	fail_slot_file_sync = true;
+	ck_assert_int_eq(reffs_v4_cold_file_publish_initial_slot_at(
+				 dirfd, "stage-file", "slot0", raw_manifest,
+				 sizeof(raw_manifest), &linked), -EIO);
+	fail_slot_file_sync = false;
+	ck_assert(!linked);
+	ck_assert_int_eq(faccessat(dirfd, "stage-file", F_OK, 0), 0);
+	ck_assert_int_ne(faccessat(dirfd, "slot0", F_OK, 0), 0);
+	ck_assert_int_eq(unlinkat(dirfd, "stage-file", 0), 0);
+	fail_slot_directory_sync = true;
+	ck_assert_int_eq(reffs_v4_cold_file_publish_initial_slot_at(
+				 dirfd, "stage-dir", "slot0", raw_manifest,
+				 sizeof(raw_manifest), &linked), -EIO);
+	fail_slot_directory_sync = false;
+	ck_assert(linked);
+	ck_assert_int_eq(faccessat(dirfd, "slot0", F_OK, 0), 0);
+	ck_assert_int_ne(faccessat(dirfd, "stage-dir", F_OK, 0), 0);
+	ck_assert_int_eq(reffs_v4_cold_file_publish_initial_slot_at(
+				 dirfd, "stage-retry", "slot0", raw_manifest,
+				 sizeof(raw_manifest), &linked), 0);
+	ck_assert(!linked);
+	ck_assert_int_eq(unlinkat(dirfd, "slot0", 0), 0);
+	ck_assert_int_eq(close(dirfd), 0);
+	ck_assert_int_eq(rmdir(path), 0);
+}
+END_TEST
+
 START_TEST(test_cold_file_provider_exact_and_changed_object)
 {
 	char path[] = "/tmp/reffs-v4-cold-XXXXXX", name[69];
@@ -1389,6 +1540,8 @@ int main(void)
 	tcase_add_test(tc, test_cold_file_provider_exact_and_changed_object);
 	tcase_add_test(tc, test_generation_publish_reopen_and_retry);
 	tcase_add_test(tc, test_generation_publish_sync_cuts_and_bad_input);
+	tcase_add_test(tc, test_initial_slot_publish_and_preparing_reopen);
+	tcase_add_test(tc, test_initial_slot_publish_sync_cuts);
 	tcase_add_test(tc, test_cold_file_provider_missing_short_and_symlink);
 	tcase_add_test(tc, test_cold_slot_file_reopen_and_phase_gate);
 	tcase_add_test(tc, test_cold_slot_file_missing_short_and_symlink);
