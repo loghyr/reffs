@@ -65,4 +65,19 @@ int reffs_v4_cold_file_publish_generation_at(int dirfd, const char *temp_name,
 int reffs_v4_generation_sync_file(int fd);
 int reffs_v4_generation_sync_directory(int dirfd);
 
+/* Publish one initial, immutable V4 manifest slot after syntax validation.
+ * The caller must cold-validate its roots before any later ENABLED decision.
+ * This does not replace an existing slot or implement subsequent updates.
+ * *linked reports final-name visibility after a post-link failure; retained
+ * temp names require caller disposition. */
+int reffs_v4_cold_file_publish_initial_slot_at(int dirfd,
+					const char *temp_name,
+					const char *final_name,
+					const uint8_t *bytes,
+					size_t length, bool *linked);
+
+/* Offline fault seams; normal definitions call fsync(2). */
+int reffs_v4_slot_sync_file(int fd);
+int reffs_v4_slot_sync_directory(int dirfd);
+
 #endif
