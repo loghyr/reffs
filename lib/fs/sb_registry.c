@@ -474,6 +474,11 @@ int sb_registry_load(const char *state_dir)
 			free(entries);
 			return -EINVAL;
 		}
+		if (entries[i].sre_state > SB_UNMOUNTED ||
+		    entries[i].sre_storage_type > REFFS_STORAGE_ROCKSDB) {
+			free(entries);
+			return -EINVAL;
+		}
 		struct super_block *existing =
 			super_block_find_for_listener(entries[i].sre_id, 0);
 
