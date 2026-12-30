@@ -16,6 +16,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <limits.h>
+#include <sys/stat.h>
 
 #include "reffs/log.h"
 #include "reffs/posix_shims.h"
@@ -26,6 +27,12 @@
 __attribute__((weak)) int reffs_server_persist_sync_directory(int dirfd)
 {
 	return fsync(dirfd);
+}
+
+__attribute__((weak)) ssize_t reffs_server_persist_read_record(int fd,
+						      void *buf, size_t len)
+{
+	return read(fd, buf, len);
 }
 
 static int make_state_path(char *buf, size_t bufsz, const char *dir,
@@ -40,19 +47,25 @@ static int make_state_path(char *buf, size_t bufsz, const char *dir,
 
 int server_persist_load(const char *dir, struct server_persistent_state *sps)
 {
+	struct server_persistent_state staged;
+	struct stat before, after;
 	char path[PATH_MAX];
+	uint8_t extra;
+	size_t done = 0;
 	int fd;
 	ssize_t n;
-	int ret;
+	int ret = 0;
 
 	if (!dir)
 		return -ENOENT;
+	if (!sps)
+		return -EINVAL;
 
 	ret = make_state_path(path, sizeof(path), dir, SERVER_STATE_FILE);
 	if (ret)
 		return ret;
 
-	fd = open(path, O_RDONLY);
+	fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
 	if (fd < 0) {
 		if (errno == ENOENT)
 			return -ENOENT;
@@ -60,31 +73,64 @@ int server_persist_load(const char *dir, struct server_persistent_state *sps)
 		return -errno;
 	}
 
-	n = read(fd, sps, sizeof(*sps));
-	close(fd);
-
-	if (n < 0) {
-		LOG("server_persist_load: read(%s): %m", path);
-		return -errno;
+	if (fstat(fd, &before)) {
+		ret = -errno;
+		goto out;
 	}
-	if ((size_t)n != sizeof(*sps)) {
-		LOG("server_persist_load: short read (%zd/%zu) from %s", n,
-		    sizeof(*sps), path);
-		return -EINVAL;
+	if (!S_ISREG(before.st_mode) ||
+	    before.st_size != (off_t)sizeof(staged)) {
+		ret = -EINVAL;
+		goto out;
 	}
-
-	if (sps->sps_magic != REFFS_SERVER_STATE_MAGIC) {
+	while (done < sizeof(staged)) {
+		n = reffs_server_persist_read_record(
+			fd, (uint8_t *)&staged + done, sizeof(staged) - done);
+		if (n < 0 && errno == EINTR)
+			continue;
+		if (n <= 0) {
+			ret = n < 0 ? -errno : -EINVAL;
+			goto out;
+		}
+		done += (size_t)n;
+	}
+	do {
+		n = reffs_server_persist_read_record(fd, &extra, 1);
+	} while (n < 0 && errno == EINTR);
+	if (n != 0) {
+		ret = n < 0 ? -errno : -EINVAL;
+		goto out;
+	}
+	if (fstat(fd, &after)) {
+		ret = -errno;
+		goto out;
+	}
+	if (before.st_dev != after.st_dev || before.st_ino != after.st_ino ||
+	    before.st_size != after.st_size ||
+	    before.st_mtim.tv_sec != after.st_mtim.tv_sec ||
+	    before.st_mtim.tv_nsec != after.st_mtim.tv_nsec ||
+	    before.st_ctim.tv_sec != after.st_ctim.tv_sec ||
+	    before.st_ctim.tv_nsec != after.st_ctim.tv_nsec) {
+		ret = -EINVAL;
+		goto out;
+	}
+	if (staged.sps_magic != REFFS_SERVER_STATE_MAGIC) {
 		LOG("server_persist_load: bad magic 0x%08x in %s",
-		    sps->sps_magic, path);
-		return -EINVAL;
+		    staged.sps_magic, path);
+		ret = -EINVAL;
+		goto out;
 	}
-	if (sps->sps_version != REFFS_SERVER_STATE_VERSION) {
+	if (staged.sps_version != REFFS_SERVER_STATE_VERSION) {
 		LOG("server_persist_load: unknown version %u in %s",
-		    sps->sps_version, path);
-		return -EINVAL;
+		    staged.sps_version, path);
+		ret = -EINVAL;
+		goto out;
 	}
-
-	return 0;
+out:
+	if (close(fd) && !ret)
+		ret = -errno;
+	if (!ret)
+		*sps = staged;
+	return ret;
 }
 
 int server_persist_save(const char *dir,
