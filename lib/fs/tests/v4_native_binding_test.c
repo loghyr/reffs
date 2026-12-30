@@ -237,7 +237,9 @@ static void remove_empty_root(struct fixture *f, const char *manifest_name)
 	ck_assert_int_eq(unlinkat(f->state_dirfd, manifest_name, 0), 0);
 }
 
-static void put_nonempty_root(struct fixture *f, const char *manifest_name)
+static void put_nonempty_root_roles(struct fixture *f,
+				    const char *manifest_name, bool successor,
+				    bool predecessor)
 {
 	struct reffs_v4_retained_manifest *manifest =
 		calloc(1, sizeof(*manifest) + sizeof(manifest->rows[0]));
@@ -261,6 +263,12 @@ static void put_nonempty_root(struct fixture *f, const char *manifest_name)
 	manifest->count = 1;
 	manifest->rows[0].visible_id[0] = 1;
 	manifest->rows[0].visible_phase = 3;
+	if (successor) {
+		manifest->rows[0].successor_id[0] = 2;
+		manifest->rows[0].successor_phase = 1;
+	}
+	if (predecessor)
+		manifest->rows[0].predecessor_id[0] = 3;
 	ck_assert_int_eq(reffs_v4_retained_manifest_encode(
 				 manifest, manifest_bytes,
 				 sizeof(manifest_bytes), &manifest_length),
@@ -278,6 +286,11 @@ static void put_nonempty_root(struct fixture *f, const char *manifest_name)
 	put_file_at(f->state_dirfd, "CURRENT", current_bytes,
 		    sizeof(current_bytes));
 	free(manifest);
+}
+
+static void put_nonempty_root(struct fixture *f, const char *manifest_name)
+{
+	put_nonempty_root_roles(f, manifest_name, false, false);
 }
 
 static void put_u16(uint8_t *p, uint16_t value)
@@ -728,6 +741,8 @@ START_TEST(native_binding_complete_retained_root_inspection)
 			       .co_id = 11 };
 	char manifest_name[REFFS_V4_RETAINED_MANIFEST_NAME_LEN];
 	char generation_name[REFFS_V4_RETAINED_GENERATION_NAME_LEN];
+	char successor_name[REFFS_V4_RETAINED_GENERATION_NAME_LEN];
+	char predecessor_name[REFFS_V4_RETAINED_GENERATION_NAME_LEN];
 	uint8_t binding_bytes[REFFS_V4_NATIVE_BINDING_LEN];
 	uint8_t object_bytes[256];
 	uint8_t handle_bytes[REFFS_FILEHANDLE_V2_LEN];
@@ -916,6 +931,75 @@ START_TEST(native_binding_complete_retained_root_inspection)
 	ck_assert_mem_eq(&binding, &saved_binding, sizeof(binding));
 	ck_assert_mem_eq(&inode, &saved_inode, sizeof(inode));
 	ck_assert_ptr_eq(manifest, (void *)1);
+	/* A later missing role must refuse even after the visible object has
+	 * independently passed the complete-root validation. */
+	generation.algorithm = CHECKSUM_ALG_CRC32;
+	memset(generation.checksum, 0, sizeof(generation.checksum));
+	ck_assert_int_eq(chunk_checksum_generation_digest(
+				 generation.algorithm, &guard, &owner,
+				 generation.payload_id, payload,
+				 sizeof(payload), generation.checksum,
+				 &generation.checksum_len),
+			 0);
+	ck_assert_int_eq(reffs_v4_retained_generation_encode(
+				 &generation, object_bytes,
+				 sizeof(object_bytes), &object_length),
+			 0);
+	put_file_at(f.state_dirfd, generation_name, object_bytes,
+		    object_length);
+	put_nonempty_root_roles(&f, manifest_name, true, true);
+	manifest = (void *)1;
+	ck_assert_int_eq(reffs_v4_retained_complete_inspect_at(
+				 f.backend, f.state_dirfd, f.state_dirfd,
+				 "inode", 17, 1, &binding, &inode, &manifest),
+			 -EBADMSG);
+	ck_assert_mem_eq(&binding, &saved_binding, sizeof(binding));
+	ck_assert_mem_eq(&inode, &saved_inode, sizeof(inode));
+	ck_assert_ptr_eq(manifest, (void *)1);
+	generation.generation_id[0] = 2;
+	generation.predecessor_id[0] = 1;
+	ck_assert_int_eq(reffs_v4_retained_generation_encode(
+				 &generation, object_bytes,
+				 sizeof(object_bytes), &object_length),
+			 0);
+	ck_assert_int_eq(reffs_v4_retained_generation_name(
+				 generation.generation_id, successor_name),
+			 0);
+	ck_assert_int_eq(reffs_v4_retained_generation_publish_at(
+				 f.state_dirfd, ".successor.tmp", object_bytes,
+				 object_length, &linked),
+			 0);
+	ck_assert(linked);
+	ck_assert_int_eq(reffs_v4_retained_complete_inspect_at(
+				 f.backend, f.state_dirfd, f.state_dirfd,
+				 "inode", 17, 1, &binding, &inode, &manifest),
+			 -EBADMSG);
+	ck_assert_mem_eq(&binding, &saved_binding, sizeof(binding));
+	ck_assert_mem_eq(&inode, &saved_inode, sizeof(inode));
+	ck_assert_ptr_eq(manifest, (void *)1);
+	generation.generation_id[0] = 3;
+	generation.predecessor_id[0] = 0;
+	ck_assert_int_eq(reffs_v4_retained_generation_encode(
+				 &generation, object_bytes,
+				 sizeof(object_bytes), &object_length),
+			 0);
+	ck_assert_int_eq(reffs_v4_retained_generation_name(
+				 generation.generation_id, predecessor_name),
+			 0);
+	ck_assert_int_eq(reffs_v4_retained_generation_publish_at(
+				 f.state_dirfd, ".predecessor.tmp",
+				 object_bytes, object_length, &linked),
+			 0);
+	ck_assert(linked);
+	ck_assert_int_eq(reffs_v4_retained_complete_inspect_at(
+				 f.backend, f.state_dirfd, f.state_dirfd,
+				 "inode", 17, 1, &binding, &inode, &manifest),
+			 0);
+	ck_assert_uint_eq(manifest->rows[0].successor_id[0], 2);
+	ck_assert_uint_eq(manifest->rows[0].predecessor_id[0], 3);
+	reffs_v4_retained_manifest_free(manifest);
+	ck_assert_int_eq(unlinkat(f.state_dirfd, successor_name, 0), 0);
+	ck_assert_int_eq(unlinkat(f.state_dirfd, predecessor_name, 0), 0);
 	ck_assert_int_eq(unlinkat(f.state_dirfd, generation_name, 0), 0);
 	remove_empty_root(&f, manifest_name);
 	fixture_fini(&f);
