@@ -36,7 +36,16 @@
 
 static char state_dir[] = "/tmp/reffs-sb-persist-XXXXXX";
 static bool fail_registry_directory_sync;
+static bool fail_client_rules_load;
 static unsigned int registry_directory_sync_calls;
+
+int sb_registry_load_client_rules(const char *directory, uint64_t id,
+				  struct super_block *sb)
+{
+	if (fail_client_rules_load)
+		return -EIO;
+	return sb_client_rules_load(directory, id, sb);
+}
 
 int sb_registry_sync_directory(int dirfd)
 {
@@ -51,6 +60,7 @@ int sb_registry_sync_directory(int dirfd)
 static void persist_setup(void)
 {
 	fail_registry_directory_sync = false;
+	fail_client_rules_load = false;
 	registry_directory_sync_calls = 0;
 	fs_test_setup();
 	ck_assert_ptr_nonnull(mkdtemp(state_dir));
@@ -170,6 +180,31 @@ START_TEST(test_client_rules_post_rename_sync_failure)
 	ck_assert_int_eq(sb_client_rules_save(state_dir, 42, &empty), 0);
 	ck_assert_uint_eq(registry_directory_sync_calls, 2);
 	ck_assert_int_eq(sb_client_rules_load(state_dir, 42, &empty), 0);
+}
+END_TEST
+
+START_TEST(test_registry_refuses_client_rules_load_error)
+{
+	struct sb_client_rule rule = { 0 };
+	struct super_block *child;
+
+	ck_assert_int_eq(reffs_fs_mkdir("/rules_load_error", 0755), 0);
+	child = super_block_alloc(32, (char *)"/rules_load_error",
+				  REFFS_STORAGE_RAM, NULL);
+	ck_assert_ptr_nonnull(child);
+	ck_assert_int_eq(super_block_dirent_create(child, NULL,
+						   reffs_life_action_birth),
+			 0);
+	ck_assert_int_eq(super_block_mount(child, "/rules_load_error"), 0);
+	strncpy(rule.scr_match, "*", sizeof(rule.scr_match) - 1);
+	super_block_set_client_rules(child, &rule, 1);
+	ck_assert_int_eq(sb_registry_save(state_dir), 0);
+	super_block_unmount(child);
+	super_block_destroy(child);
+	super_block_release_dirents(child);
+	super_block_put(child);
+	fail_client_rules_load = true;
+	ck_assert_int_eq(sb_registry_load(state_dir), -EIO);
 }
 END_TEST
 
@@ -835,6 +870,7 @@ static Suite *sb_persistence_suite(void)
 	tcase_add_test(tc, test_registry_empty_round_trip);
 	tcase_add_test(tc, test_registry_post_rename_sync_failure);
 	tcase_add_test(tc, test_client_rules_post_rename_sync_failure);
+	tcase_add_test(tc, test_registry_refuses_client_rules_load_error);
 	tcase_add_test(tc, test_registry_load_missing);
 	tcase_add_test(tc, test_registry_refuses_unusable_child_root_layout);
 	suite_add_tcase(s, tc);

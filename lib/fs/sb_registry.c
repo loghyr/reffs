@@ -34,6 +34,13 @@ __attribute__((weak)) int sb_registry_sync_directory(int dirfd)
 	return fsync(dirfd);
 }
 
+__attribute__((weak)) int sb_registry_load_client_rules(const char *state_dir,
+							uint64_t sb_id,
+							struct super_block *sb)
+{
+	return sb_client_rules_load(state_dir, sb_id, sb);
+}
+
 /* ------------------------------------------------------------------ */
 /* Save                                                                */
 /* ------------------------------------------------------------------ */
@@ -377,11 +384,15 @@ int sb_registry_load(const char *state_dir)
 
 		/* Restore per-sb client rules (absent file = no rules). */
 		{
-			int cr = sb_client_rules_load(state_dir, e->sre_id, sb);
+			int cr = sb_registry_load_client_rules(state_dir,
+							       e->sre_id, sb);
 
-			if (cr && cr != -ENOENT)
-				TRACE("sb_registry_load: client rules load failed for sb %lu: %d",
-				      (unsigned long)e->sre_id, cr);
+			if (cr && cr != -ENOENT) {
+				LOG("sb_registry_load: client rules load failed for sb %lu: %d",
+				    (unsigned long)e->sre_id, cr);
+				ret = cr;
+				break;
+			}
 		}
 
 		/* Restore lifecycle state. */
