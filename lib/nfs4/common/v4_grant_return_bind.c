@@ -212,36 +212,72 @@ static bool identities_match(const struct reffs_v4_issued_layout *grant,
 			      batch->length);
 }
 
+int reffs_v4_grant_receipts_bind(const struct reffs_v4_issued_layout *grant,
+				 const struct reffs_v4_ioerr_batch *batch,
+				 const struct reffs_v4_ioerr_receipt *receipts,
+				 size_t receipt_count,
+				 size_t receipt_seal_bytes)
+{
+	struct member members[MAX_ISSUED_MEMBERS];
+	uint8_t encoded[REFFS_V4_IOERR_RECEIPT_LEN];
+	size_t member_count;
+	int ret;
+
+	if (!grant || !batch || !receipts || !receipt_count ||
+	    receipt_count != batch->receipt_count ||
+	    receipt_count > MAX_ISSUED_MEMBERS ||
+	    receipt_seal_bytes != receipt_count * 32 || !batch->receipt_seals)
+		return -EINVAL;
+	if (!identities_match(grant, batch))
+		return -EBADMSG;
+	ret = issued_members(grant, members, &member_count);
+	if (ret)
+		return ret;
+	for (size_t i = 0; i < receipt_count; i++) {
+		const struct reffs_v4_ioerr_receipt *receipt = &receipts[i];
+
+		if (memcmp(receipt->store_id, grant->store_id, 16) ||
+		    memcmp(receipt->super_id, grant->super_id, 16) ||
+		    memcmp(receipt->file_id, grant->file_id, 16) ||
+		    receipt->inode_no != grant->inode_no ||
+		    !range_contains(batch->offset, batch->length,
+				    receipt->offset, receipt->length) ||
+		    !member_matches(members, member_count, receipt->deviceid,
+				    receipt->stateid))
+			return -EBADMSG;
+		ret = reffs_v4_ioerr_receipt_encode(receipt, encoded,
+						    sizeof(encoded));
+		if (ret || CRYPTO_memcmp(encoded + 128,
+					 batch->receipt_seals + i * 32, 32))
+			return -EBADMSG;
+	}
+	return 0;
+}
+
 int reffs_v4_grant_return_bind(const struct reffs_v4_issued_layout *grant,
 			       const struct reffs_v4_ioerr_batch *batch,
 			       const uint8_t *raw_body, size_t raw_body_len,
 			       const struct reffs_v4_ioerr_receipt *receipts,
 			       size_t receipt_count, size_t receipt_seal_bytes)
 {
-	struct member members[MAX_ISSUED_MEMBERS];
 	struct cursor cursor = { raw_body, raw_body_len };
 	uint8_t digest[SHA256_DIGEST_LENGTH];
-	uint8_t encoded[REFFS_V4_IOERR_RECEIPT_LEN];
 	uint32_t errors, devices, stats, status, opnum;
 	uint64_t offset, length;
 	const uint8_t *stateid, *deviceid;
-	size_t member_count, next = 0;
+	size_t next = 0;
 	int ret;
 
-	if (!grant || !batch || !raw_body || !raw_body_len || !receipts ||
-	    !receipt_count || receipt_count != batch->receipt_count ||
-	    receipt_count > SIZE_MAX / 32 ||
-	    receipt_seal_bytes != receipt_count * 32 || !batch->receipt_seals)
+	if (!raw_body || !raw_body_len)
 		return -EINVAL;
-	if (!identities_match(grant, batch))
-		return -EBADMSG;
+	ret = reffs_v4_grant_receipts_bind(grant, batch, receipts,
+					   receipt_count, receipt_seal_bytes);
+	if (ret)
+		return ret;
 	if (!SHA256(raw_body, raw_body_len, digest))
 		return -EIO;
 	if (CRYPTO_memcmp(digest, batch->raw_body_digest, sizeof(digest)))
 		return -EBADMSG;
-	ret = issued_members(grant, members, &member_count);
-	if (ret)
-		return ret;
 	if (!read_u32(&cursor, &errors) || !errors || errors > receipt_count)
 		return -EBADMSG;
 	for (uint32_t e = 0; e < errors; e++) {
@@ -261,8 +297,6 @@ int reffs_v4_grant_return_bind(const struct reffs_v4_issued_layout *grant,
 			deviceid = take(&cursor, 16);
 			if (!deviceid || !read_u32(&cursor, &status) ||
 			    !read_u32(&cursor, &opnum) ||
-			    !member_matches(members, member_count, deviceid,
-					    stateid) ||
 			    memcmp(receipt->store_id, grant->store_id, 16) ||
 			    memcmp(receipt->super_id, grant->super_id, 16) ||
 			    memcmp(receipt->file_id, grant->file_id, 16) ||
@@ -273,13 +307,6 @@ int reffs_v4_grant_return_bind(const struct reffs_v4_issued_layout *grant,
 			    receipt->length != length ||
 			    receipt->status != status ||
 			    receipt->opnum != opnum)
-				return -EBADMSG;
-			ret = reffs_v4_ioerr_receipt_encode(receipt, encoded,
-							    sizeof(encoded));
-			if (ret)
-				return -EBADMSG;
-			if (CRYPTO_memcmp(encoded + 128,
-					  batch->receipt_seals + next * 32, 32))
 				return -EBADMSG;
 			next++;
 		}

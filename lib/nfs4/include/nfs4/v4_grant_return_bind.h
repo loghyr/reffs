@@ -20,4 +20,13 @@ int reffs_v4_grant_return_bind(const struct reffs_v4_issued_layout *grant,
 			       const struct reffs_v4_ioerr_receipt *receipts,
 			       size_t receipt_count, size_t receipt_seal_bytes);
 
+/* Cold join after the raw body is gone: validate sealed receipt tuples and
+ * exact grant membership. This does not re-prove the original raw body digest
+ * or authorize repair; that was checked at batch publication. */
+int reffs_v4_grant_receipts_bind(const struct reffs_v4_issued_layout *grant,
+				 const struct reffs_v4_ioerr_batch *batch,
+				 const struct reffs_v4_ioerr_receipt *receipts,
+				 size_t receipt_count,
+				 size_t receipt_seal_bytes);
+
 #endif

@@ -39,6 +39,26 @@ static void name_from_bytes(const uint8_t bytes[REFFS_V4_IOERR_RECEIPT_LEN],
 	name[74] = '\0';
 }
 
+int reffs_v4_ioerr_receipt_name_from_seal(const uint8_t seal[32], char *name,
+					  size_t capacity)
+{
+	char computed[REFFS_V4_IOERR_RECEIPT_NAME_LEN];
+
+	if (!seal || !name)
+		return -EINVAL;
+	if (capacity < sizeof(computed))
+		return -ENOSPC;
+	memcpy(computed, "ioerr-", 6);
+	for (unsigned int i = 0; i < 32; i++) {
+		computed[6 + i * 2] = hex[seal[i] >> 4];
+		computed[7 + i * 2] = hex[seal[i] & 15];
+	}
+	memcpy(computed + 70, ".rec", 4);
+	computed[74] = '\0';
+	memcpy(name, computed, sizeof(computed));
+	return 0;
+}
+
 int reffs_v4_ioerr_receipt_name(const struct reffs_v4_ioerr_receipt *receipt,
 				char *name, size_t capacity)
 {
