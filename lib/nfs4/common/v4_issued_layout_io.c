@@ -40,6 +40,24 @@ static void name_from_fields(const uint8_t file_id[16], uint64_t serial,
 	name[59] = '\0';
 }
 
+int reffs_v4_issued_layout_name_for(const uint8_t file_id[16],
+				    uint64_t grant_serial, char *name,
+				    size_t capacity)
+{
+	uint8_t any = 0;
+
+	if (!file_id || !grant_serial || !name)
+		return -EINVAL;
+	if (capacity < REFFS_V4_ISSUED_LAYOUT_NAME_LEN)
+		return -ENOSPC;
+	for (size_t i = 0; i < 16; i++)
+		any |= file_id[i];
+	if (!any)
+		return -EINVAL;
+	name_from_fields(file_id, grant_serial, name);
+	return 0;
+}
+
 int reffs_v4_issued_layout_name(const struct reffs_v4_issued_layout *record,
 				char *name, size_t capacity)
 {
@@ -56,7 +74,11 @@ int reffs_v4_issued_layout_name(const struct reffs_v4_issued_layout *record,
 					    &written);
 	if (ret)
 		return ret;
-	name_from_fields(record->file_id, record->grant_serial, computed);
+	ret = reffs_v4_issued_layout_name_for(record->file_id,
+					      record->grant_serial, computed,
+					      sizeof(computed));
+	if (ret)
+		return ret;
 	memcpy(name, computed, sizeof(computed));
 	return 0;
 }

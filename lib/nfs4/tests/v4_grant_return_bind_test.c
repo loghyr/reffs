@@ -6,14 +6,62 @@
 #endif
 
 #include <errno.h>
+#include <dirent.h>
+#include <fcntl.h>
 #include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include <check.h>
 #include <openssl/sha.h>
 
 #include "nfsv42_xdr.h"
 #include "nfs4/v4_grant_return_bind.h"
+#include "nfs4/v4_grant_return_stage.h"
+#include "nfs4/v4_ioerr_batch_io.h"
+#include "nfs4/v4_ioerr_receipt_io.h"
+#include "nfs4/v4_issued_layout_io.h"
+
+static char stage_directory[] = "/home/loghyr/obj/reffs-v4-grant-stage-XXXXXX";
+static int stage_dirfd;
+static bool fail_batch_directory_sync;
+
+int reffs_v4_ioerr_batch_sync_directory(int dirfd)
+{
+	if (fail_batch_directory_sync) {
+		errno = EIO;
+		return -1;
+	}
+	return fsync(dirfd);
+}
+
+static void stage_setup(void)
+{
+	memcpy(stage_directory, "/home/loghyr/obj/reffs-v4-grant-stage-XXXXXX",
+	       sizeof(stage_directory));
+	ck_assert_ptr_nonnull(mkdtemp(stage_directory));
+	stage_dirfd = open(stage_directory, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	ck_assert_int_ge(stage_dirfd, 0);
+	fail_batch_directory_sync = false;
+}
+
+static void stage_teardown(void)
+{
+	DIR *directory = fdopendir(dup(stage_dirfd));
+	struct dirent *entry;
+
+	ck_assert_ptr_nonnull(directory);
+	while ((entry = readdir(directory))) {
+		if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, ".."))
+			continue;
+		ck_assert_int_eq(unlinkat(stage_dirfd, entry->d_name, 0), 0);
+	}
+	ck_assert_int_eq(closedir(directory), 0);
+	ck_assert_int_eq(close(stage_dirfd), 0);
+	ck_assert_int_eq(rmdir(stage_directory), 0);
+}
 
 struct fixture {
 	uint8_t issued_body[REFFS_V4_ISSUED_LAYOUT_MAX_BODY];
@@ -339,10 +387,202 @@ START_TEST(test_unsupported_stats_and_body_digest_refuse)
 }
 END_TEST
 
+static void publish_grant(const struct fixture *f)
+{
+	bool linked = false;
+
+	ck_assert_int_eq(reffs_v4_issued_layout_publish_at(stage_dirfd,
+							   "stage-grant",
+							   &f->grant, &linked),
+			 0);
+	ck_assert(linked);
+}
+
+static void assert_receipt_exists(const struct reffs_v4_ioerr_receipt *receipt)
+{
+	char name[REFFS_V4_IOERR_RECEIPT_NAME_LEN];
+	struct reffs_v4_ioerr_receipt readback = { 0 };
+
+	ck_assert_int_eq(
+		reffs_v4_ioerr_receipt_name(receipt, name, sizeof(name)), 0);
+	ck_assert_int_eq(reffs_v4_ioerr_receipt_read_at(
+				 stage_dirfd, name, receipt->store_id,
+				 receipt->super_id, receipt->file_id,
+				 receipt->inode_no, &readback),
+			 0);
+	ck_assert_uint_eq(readback.status, receipt->status);
+}
+
+START_TEST(test_stage_cold_one_two_and_exact_retry)
+{
+	struct fixture f;
+	struct reffs_v4_ioerr_batch readback;
+	uint8_t seals[32 * 32];
+	char name[REFFS_V4_IOERR_BATCH_NAME_LEN];
+	const unsigned int counts[] = { 1, 2, 32 };
+	bool linked;
+
+	for (size_t selected = 0; selected < 3; selected++) {
+		unsigned int count = counts[selected];
+		fixture_init(&f, count);
+		f.grant.grant_serial = count;
+		f.batch.grant_serial = count;
+		publish_grant(&f);
+		linked = false;
+		ck_assert_int_eq(reffs_v4_grant_return_stage_at(
+					 stage_dirfd, "stage-return", &f.batch,
+					 f.raw_body, f.raw_length, f.receipts,
+					 count, &linked),
+				 0);
+		ck_assert(linked);
+		for (unsigned int i = 0; i < count; i++)
+			assert_receipt_exists(&f.receipts[i]);
+		ck_assert_int_eq(reffs_v4_ioerr_batch_name(&f.batch, name,
+							   sizeof(name)),
+				 0);
+		ck_assert_int_eq(reffs_v4_ioerr_batch_read_at(
+					 stage_dirfd, name, f.batch.store_id,
+					 f.batch.super_id, f.batch.file_id,
+					 f.batch.inode_no, 4096, &readback,
+					 seals, count),
+				 0);
+		ck_assert_uint_eq(readback.grant_serial, count);
+		ck_assert_mem_eq(seals, f.seals, count * 32);
+		linked = true;
+		ck_assert_int_eq(reffs_v4_grant_return_stage_at(
+					 stage_dirfd, "stage-retry", &f.batch,
+					 f.raw_body, f.raw_length, f.receipts,
+					 count, &linked),
+				 0);
+		ck_assert(!linked);
+	}
+}
+END_TEST
+
+START_TEST(test_stage_refuses_before_publication)
+{
+	struct fixture f;
+	char name[REFFS_V4_IOERR_RECEIPT_NAME_LEN];
+	bool linked = true;
+
+	fixture_init(&f, 1);
+	publish_grant(&f);
+	f.batch.clientid++;
+	ck_assert_int_eq(reffs_v4_grant_return_stage_at(
+				 stage_dirfd, "stage-invalid", &f.batch,
+				 f.raw_body, f.raw_length, f.receipts, 1,
+				 &linked),
+			 -EBADMSG);
+	ck_assert(!linked);
+	f.batch.clientid--;
+	f.batch.grant_serial++;
+	ck_assert_int_eq(reffs_v4_grant_return_stage_at(
+				 stage_dirfd, "stage-invalid", &f.batch,
+				 f.raw_body, f.raw_length, f.receipts, 1,
+				 &linked),
+			 -ENOENT);
+	ck_assert(!linked);
+	f.batch.grant_serial--;
+	f.receipts[0].deviceid[0] ^= 1;
+	ck_assert_int_eq(reffs_v4_grant_return_stage_at(
+				 stage_dirfd, "stage-invalid", &f.batch,
+				 f.raw_body, f.raw_length, f.receipts, 1,
+				 &linked),
+			 -EBADMSG);
+	ck_assert(!linked);
+	f.receipts[0].deviceid[0] ^= 1;
+	f.raw_body[0] ^= 1;
+	ck_assert_int_eq(reffs_v4_grant_return_stage_at(
+				 stage_dirfd, "stage-invalid", &f.batch,
+				 f.raw_body, f.raw_length, f.receipts, 1,
+				 &linked),
+			 -EBADMSG);
+	ck_assert(!linked);
+	ck_assert_int_eq(reffs_v4_ioerr_receipt_name(&f.receipts[0], name,
+						     sizeof(name)),
+			 0);
+	ck_assert_int_eq(faccessat(stage_dirfd, name, F_OK, 0), -1);
+	ck_assert_int_eq(errno, ENOENT);
+}
+END_TEST
+
+START_TEST(test_stage_preserves_partial_files_and_sync_uncertainty)
+{
+	struct fixture f;
+	char name[REFFS_V4_IOERR_BATCH_NAME_LEN];
+	bool linked = true;
+	int fd;
+
+	fixture_init(&f, 2);
+	publish_grant(&f);
+	fd = openat(stage_dirfd, "stage-return-receipt-01",
+		    O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+	ck_assert_int_ge(fd, 0);
+	ck_assert_int_eq(close(fd), 0);
+	ck_assert_int_eq(reffs_v4_grant_return_stage_at(
+				 stage_dirfd, "stage-return", &f.batch,
+				 f.raw_body, f.raw_length, f.receipts, 2,
+				 &linked),
+			 -EEXIST);
+	ck_assert(!linked);
+	assert_receipt_exists(&f.receipts[0]);
+	ck_assert_int_eq(
+		reffs_v4_ioerr_batch_name(&f.batch, name, sizeof(name)), 0);
+	ck_assert_int_eq(faccessat(stage_dirfd, name, F_OK, 0), -1);
+	ck_assert_int_eq(errno, ENOENT);
+	ck_assert_int_eq(unlinkat(stage_dirfd, "stage-return-receipt-01", 0),
+			 0);
+	fail_batch_directory_sync = true;
+	ck_assert_int_eq(reffs_v4_grant_return_stage_at(
+				 stage_dirfd, "stage-retry", &f.batch,
+				 f.raw_body, f.raw_length, f.receipts, 2,
+				 &linked),
+			 -EIO);
+	ck_assert(linked); /* visible batch, durability is uncertain */
+	ck_assert_int_eq(faccessat(stage_dirfd, name, F_OK, 0), 0);
+	fail_batch_directory_sync = false;
+	linked = true;
+	ck_assert_int_eq(reffs_v4_grant_return_stage_at(
+				 stage_dirfd, "stage-final", &f.batch,
+				 f.raw_body, f.raw_length, f.receipts, 2,
+				 &linked),
+			 0);
+	ck_assert(!linked);
+}
+END_TEST
+
+START_TEST(test_stage_existing_batch_conflict)
+{
+	struct fixture f;
+	bool linked = false;
+
+	fixture_init(&f, 1);
+	publish_grant(&f);
+	ck_assert_int_eq(reffs_v4_grant_return_stage_at(
+				 stage_dirfd, "stage-first", &f.batch,
+				 f.raw_body, f.raw_length, f.receipts, 1,
+				 &linked),
+			 0);
+	ck_assert(linked);
+	f.receipts[0].status = NFS4ERR_NXIO;
+	f.device_errors[0].de_status = NFS4ERR_NXIO;
+	encode_return(&f, 1);
+	linked = true;
+	ck_assert_int_eq(reffs_v4_grant_return_stage_at(
+				 stage_dirfd, "stage-conflict", &f.batch,
+				 f.raw_body, f.raw_length, f.receipts, 1,
+				 &linked),
+			 -EBADMSG);
+	ck_assert(!linked);
+	assert_receipt_exists(&f.receipts[0]); /* retained orphan */
+}
+END_TEST
+
 int main(void)
 {
 	Suite *suite = suite_create("V4 FFv2 grant/return binding");
 	TCase *cases = tcase_create("offline join");
+	TCase *stage = tcase_create("cold custody stage");
 	SRunner *runner;
 	int failed;
 
@@ -353,6 +593,13 @@ int main(void)
 	tcase_add_test(cases, test_malformed_and_trailing_bodies_refuse);
 	tcase_add_test(cases, test_unsupported_stats_and_body_digest_refuse);
 	suite_add_tcase(suite, cases);
+	tcase_add_checked_fixture(stage, stage_setup, stage_teardown);
+	tcase_add_test(stage, test_stage_cold_one_two_and_exact_retry);
+	tcase_add_test(stage, test_stage_refuses_before_publication);
+	tcase_add_test(stage,
+		       test_stage_preserves_partial_files_and_sync_uncertainty);
+	tcase_add_test(stage, test_stage_existing_batch_conflict);
+	suite_add_tcase(suite, stage);
 	runner = srunner_create(suite);
 	srunner_run_all(runner, CK_NORMAL);
 	failed = srunner_ntests_failed(runner);
