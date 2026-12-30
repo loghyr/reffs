@@ -22,5 +22,5 @@ libreffs_nfs4_common_la_LIBADD = \
 # dependency out of common: PS clients deliberately link without FS.
 libreffs_nfs4_cold_la_SOURCES = v4_cold_select.c v4_cold_file.c
 libreffs_nfs4_cold_la_LIBADD = \
-	$(top_builddir)/lib/nfs4/common/libreffs_nfs4_common.la \
+	libreffs_nfs4_common.la \
 	$(top_builddir)/lib/fs/libreffs_fs.la
