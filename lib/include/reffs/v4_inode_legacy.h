@@ -1,0 +1,22 @@
+/* SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> */
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+
+#ifndef _REFFS_V4_INODE_LEGACY_H
+#define _REFFS_V4_INODE_LEGACY_H
+
+#include <stdint.h>
+
+#include "reffs/v4_inode_codec.h"
+
+/* Read-only preview of this host ABI's exact V1 POSIX regular-file metadata.
+ * The caller owns and serializes the superblock directory and supplies
+ * authoritative identities, including a newly allocated file-birth UUID.
+ * This neither writes a V4 record nor authorizes migration or I/O. On
+ * refusal, *result remains unchanged. */
+int reffs_v4_inode_legacy_preview_at(int sb_dirfd, uint64_t inode_no,
+				     const uint8_t store_id[16],
+				     const uint8_t super_id[16],
+				     const uint8_t file_id[16],
+				     struct reffs_v4_inode_record *result);
+
+#endif
