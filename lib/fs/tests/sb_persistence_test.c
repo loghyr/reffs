@@ -304,6 +304,60 @@ START_TEST(test_registry_refuses_duplicate_saved_native_ids)
 }
 END_TEST
 
+START_TEST(test_registry_refuses_reserved_saved_native_ids)
+{
+	const uint64_t saved_id = 42;
+	const uint64_t reserved[] = { 0, SUPER_BLOCK_ROOT_ID,
+				      SB_REGISTRY_FIRST_ID - 1 };
+	struct sb_registry_header hdr;
+	struct sb_registry_entry entry, changed;
+	struct super_block *child, *loaded;
+	char path[512];
+	int fd;
+
+	ck_assert_int_eq(reffs_fs_mkdir("/reserved_id", 0755), 0);
+	child = super_block_alloc(saved_id, (char *)"/reserved_id",
+				  REFFS_STORAGE_RAM, NULL);
+	ck_assert_ptr_nonnull(child);
+	ck_assert_int_eq(super_block_dirent_create(child, NULL,
+						   reffs_life_action_birth), 0);
+	ck_assert_int_eq(super_block_mount(child, "/reserved_id"), 0);
+	ck_assert_int_eq(sb_registry_save(state_dir), 0);
+	ck_assert_int_lt(snprintf(path, sizeof(path), "%s/%s", state_dir,
+					  SB_REGISTRY_FILE), (int)sizeof(path));
+	fd = open(path, O_RDWR);
+	ck_assert_int_ge(fd, 0);
+	ck_assert_int_eq(read(fd, &hdr, sizeof(hdr)), sizeof(hdr));
+	ck_assert_uint_eq(hdr.srh_count, 1);
+	ck_assert_int_eq(read(fd, &entry, sizeof(entry)), sizeof(entry));
+	ck_assert_uint_eq(entry.sre_id, saved_id);
+	ck_assert_int_eq(super_block_unmount(child), 0);
+	ck_assert_int_eq(super_block_destroy(child), 0);
+	super_block_release_dirents(child);
+	super_block_put(child);
+
+	for (size_t i = 0; i < sizeof(reserved) / sizeof(reserved[0]); i++) {
+		changed = entry;
+		changed.sre_id = reserved[i];
+		ck_assert_int_eq(pwrite(fd, &changed, sizeof(changed),
+					   sizeof(hdr)), sizeof(changed));
+		ck_assert_int_eq(sb_registry_load(state_dir), -EINVAL);
+		ck_assert_ptr_null(super_block_find_for_listener(saved_id, 0));
+	}
+	ck_assert_int_eq(pwrite(fd, &entry, sizeof(entry), sizeof(hdr)),
+			 sizeof(entry));
+	ck_assert_int_eq(close(fd), 0);
+	ck_assert_int_eq(sb_registry_load(state_dir), 0);
+	loaded = super_block_find_for_listener(saved_id, 0);
+	ck_assert_ptr_nonnull(loaded);
+	ck_assert_int_eq(super_block_unmount(loaded), 0);
+	ck_assert_int_eq(super_block_destroy(loaded), 0);
+	super_block_release_dirents(loaded);
+	super_block_put(loaded);
+	ck_assert_int_eq(reffs_fs_rmdir("/reserved_id"), 0);
+}
+END_TEST
+
 START_TEST(test_registry_save_refuses_duplicate_live_native_ids)
 {
 	struct sb_registry_header before, after;
@@ -1607,6 +1661,7 @@ static Suite *sb_persistence_suite(void)
 	tcase_add_test(tc, test_registry_persist_load);
 	tcase_add_test(tc, test_registry_counter_covers_saved_native_ids);
 	tcase_add_test(tc, test_registry_refuses_duplicate_saved_native_ids);
+	tcase_add_test(tc, test_registry_refuses_reserved_saved_native_ids);
 	tcase_add_test(tc, test_registry_save_refuses_duplicate_live_native_ids);
 	tcase_add_test(tc, test_registry_ignores_proxy_id_overlap);
 	tcase_add_test(tc, test_registry_empty_round_trip);

@@ -417,7 +417,8 @@ int sb_registry_load(const char *state_dir)
 		return -EINVAL;
 	}
 	for (uint32_t i = 0; i < hdr.srh_count; i++) {
-		if (entries[i].sre_id >= hdr.srh_next_id) {
+		if (entries[i].sre_id < SB_REGISTRY_FIRST_ID ||
+		    entries[i].sre_id >= hdr.srh_next_id) {
 			free(entries);
 			return -EINVAL;
 		}
