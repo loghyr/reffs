@@ -348,6 +348,37 @@ START_TEST(test_client_rules_load_requires_exact_file)
 }
 END_TEST
 
+START_TEST(test_client_rules_persist_before_live_apply)
+{
+	struct super_block live = { 0 };
+	struct super_block reloaded = { 0 };
+	struct sb_client_rule old_rule = { 0 };
+	struct sb_client_rule next_rule = { 0 };
+	char path[512];
+
+	strncpy(old_rule.scr_match, "old", sizeof(old_rule.scr_match) - 1);
+	strncpy(next_rule.scr_match, "next", sizeof(next_rule.scr_match) - 1);
+	super_block_set_client_rules(&live, &old_rule, 1);
+	ck_assert_int_lt(snprintf(path, sizeof(path), "%s/sb_42.clients",
+					  state_dir), (int)sizeof(path));
+
+	fail_registry_directory_sync = true;
+	ck_assert_int_eq(sb_client_rules_persist_and_apply(state_dir, 42,
+							  &live, &next_rule, 1),
+			 -EIO);
+	ck_assert_str_eq(live.sb_client_rules[0].scr_match, "old");
+	ck_assert_int_eq(access(path, F_OK), 0);
+
+	fail_registry_directory_sync = false;
+	ck_assert_int_eq(sb_client_rules_persist_and_apply(state_dir, 42,
+							  &live, &next_rule, 1),
+			 0);
+	ck_assert_str_eq(live.sb_client_rules[0].scr_match, "next");
+	ck_assert_int_eq(sb_client_rules_load(state_dir, 42, &reloaded), 0);
+	ck_assert_str_eq(reloaded.sb_client_rules[0].scr_match, "next");
+}
+END_TEST
+
 START_TEST(test_registry_propagates_client_rules_save_failure)
 {
 	struct sb_client_rule rule = { 0 };
@@ -1140,6 +1171,7 @@ static Suite *sb_persistence_suite(void)
 	tcase_add_test(tc, test_registry_post_rename_sync_failure);
 	tcase_add_test(tc, test_client_rules_post_rename_sync_failure);
 	tcase_add_test(tc, test_client_rules_load_requires_exact_file);
+	tcase_add_test(tc, test_client_rules_persist_before_live_apply);
 	tcase_add_test(tc, test_registry_propagates_client_rules_save_failure);
 	tcase_add_test(tc, test_registry_saves_more_than_256_client_rule_files);
 	tcase_add_test(tc, test_registry_refuses_client_rules_load_error);

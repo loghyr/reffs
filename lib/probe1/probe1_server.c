@@ -1987,6 +1987,7 @@ static int probe1_op_sb_set_client_rules(struct rpc_trans *rt)
 		*res = PROBE1ERR_NOENT;
 		return *res;
 	}
+	*res = PROBE1_OK;
 
 	unsigned int n = args->scra_rules.scra_rules_len;
 
@@ -2020,26 +2021,30 @@ static int probe1_op_sb_set_client_rules(struct rpc_trans *rt)
 					pr->pcr_flavors.pcr_flavors_val[j];
 	}
 
-	super_block_set_client_rules(sb, rules, n);
-
 	/*
-	 * Persist immediately: the client rules file is separate from
-	 * the main registry, so registry_save alone does not capture it
-	 * unless triggered by a lifecycle op.
+	 * Persist the proposed rules before publishing them in memory.  A
+	 * failed save can leave uncertain linked bytes, but it must not make
+	 * this RPC acknowledge a live rule change.
 	 */
 	struct server_state *ss = server_state_find();
 
-	if (ss) {
-		int cr = sb_client_rules_save(ss->ss_state_dir, sb->sb_id, sb);
+	if (ss && ss->ss_state_dir) {
+		int cr = sb_client_rules_persist_and_apply(
+			ss->ss_state_dir, sb->sb_id, sb, rules, n);
 
-		if (cr)
+		if (cr) {
 			TRACE("probe: client rules save failed for sb %lu: %d",
 			      (unsigned long)sb->sb_id, cr);
-		server_state_put(ss);
+			*res = PROBE1ERR_IO;
+		}
+	} else {
+		/* A server without a state directory has transient rules. */
+		super_block_set_client_rules(sb, rules, n);
 	}
+	server_state_put(ss);
 
 	super_block_put(sb);
-	return 0;
+	return *res;
 }
 
 /*
