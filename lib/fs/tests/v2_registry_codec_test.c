@@ -181,12 +181,18 @@ static void assert_policy_unpublished(
 }
 
 static bool fail_marker_dirsync;
+static bool fail_marker_filesync;
+static bool fail_marker_replace;
 static bool corrupt_marker_temp;
 
 int reffs_v2_registry_marker_sync_file(int fd)
 {
 	uint8_t damage = 0xff;
 
+	if (fail_marker_filesync) {
+		errno = EIO;
+		return -1;
+	}
 	if (fsync(fd) < 0)
 		return -1;
 	if (!corrupt_marker_temp)
@@ -203,6 +209,15 @@ int reffs_v2_registry_marker_sync_directory(int dirfd)
 		return -1;
 	}
 	return fsync(dirfd);
+}
+
+int reffs_v2_registry_marker_replace(int dirfd, const char *temp_name)
+{
+	if (fail_marker_replace) {
+		errno = EIO;
+		return -1;
+	}
+	return renameat(dirfd, temp_name, dirfd, "superblocks.registry");
 }
 
 static void assert_unpublished(const struct sb_registry_entry *entries,
@@ -559,6 +574,42 @@ START_TEST(test_marker_preflight_and_post_replace_uncertainty)
 }
 END_TEST
 
+START_TEST(test_marker_pre_replace_failures_preserve_v1)
+{
+	for (unsigned int stage = 0; stage < 2; stage++) {
+		struct fixture f;
+		uint8_t old_digest[32], actual_digest[32];
+		uint8_t old_bytes[sizeof(struct sb_registry_header) +
+				  sizeof(f.entries)];
+		bool replaced = true;
+		int fd;
+
+		fixture_init(&f);
+		publish_policy(&f, 0);
+		publish_policy(&f, 1);
+		write_v1_registry(&f, old_digest);
+		fail_marker_filesync = stage == 0;
+		fail_marker_replace = stage == 1;
+		ck_assert_int_eq(reffs_v2_registry_publish_fixture_at(f.dirfd,
+				"registry-stage", old_digest,
+				f.bytes, f.length, &replaced), -EIO);
+		fail_marker_filesync = false;
+		fail_marker_replace = false;
+		ck_assert(!replaced);
+		ck_assert_int_eq(faccessat(f.dirfd, "registry-stage", F_OK, 0), 0);
+		fd = openat(f.dirfd, "superblocks.registry", O_RDONLY | O_CLOEXEC);
+		ck_assert_int_ge(fd, 0);
+		ck_assert_int_eq(read(fd, old_bytes, sizeof(old_bytes)),
+				 sizeof(old_bytes));
+		ck_assert_int_eq(close(fd), 0);
+		ck_assert_ptr_nonnull(SHA256(old_bytes, sizeof(old_bytes),
+					     actual_digest));
+		ck_assert_mem_eq(actual_digest, old_digest, sizeof(old_digest));
+		fixture_done(&f);
+	}
+}
+END_TEST
+
 START_TEST(test_marker_native_snapshot_mismatch_refused)
 {
 	struct fixture f;
@@ -796,6 +847,7 @@ int main(void)
 	tcase_add_test(tc, test_cold_file_refusals_do_not_publish);
 	tcase_add_test(tc, test_synthetic_v1_to_v2_marker_publication);
 	tcase_add_test(tc, test_marker_preflight_and_post_replace_uncertainty);
+	tcase_add_test(tc, test_marker_pre_replace_failures_preserve_v1);
 	tcase_add_test(tc, test_marker_native_snapshot_mismatch_refused);
 	tcase_add_test(tc, test_marker_staged_byte_mismatch_preserves_v1);
 	tcase_add_test(tc, test_v1_sidecar_policy_stage);
