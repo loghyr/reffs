@@ -1,0 +1,375 @@
+/* SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> */
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+
+#ifdef HAVE_CONFIG_H
+#include "config.h" /* IWYU pragma: keep */
+#endif
+
+#include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include <openssl/crypto.h>
+#include <openssl/sha.h>
+
+#include "reffs/root_identity.h"
+#include "reffs/v4_native_binding.h"
+
+static const uint8_t binding_magic[8] = {
+	'R', 'F', 'B', 'I', 'N', 'D', 'V', '4'
+};
+static const uint8_t binding_domain[] = "REFFS-V4-NATIVE-BINDING";
+
+__attribute__((weak)) int reffs_v4_native_binding_sync_file(int fd)
+{
+	return fsync(fd);
+}
+
+__attribute__((weak)) int reffs_v4_native_binding_sync_directory(int dirfd)
+{
+	return fsync(dirfd);
+}
+
+static bool nonzero_id(const uint8_t id[16])
+{
+	uint8_t any = 0;
+
+	for (unsigned int i = 0; i < 16; i++)
+		any |= id[i];
+	return any != 0;
+}
+
+static void put_u16(uint8_t *p, uint16_t value)
+{
+	p[0] = value >> 8;
+	p[1] = value;
+}
+
+static void put_u32(uint8_t *p, uint32_t value)
+{
+	for (unsigned int i = 0; i < 4; i++)
+		p[i] = value >> (24 - i * 8);
+}
+
+static void put_u64(uint8_t *p, uint64_t value)
+{
+	for (unsigned int i = 0; i < 8; i++)
+		p[i] = value >> (56 - i * 8);
+}
+
+static uint16_t get_u16(const uint8_t *p)
+{
+	return (uint16_t)p[0] << 8 | p[1];
+}
+
+static uint32_t get_u32(const uint8_t *p)
+{
+	uint32_t value = 0;
+
+	for (unsigned int i = 0; i < 4; i++)
+		value = value << 8 | p[i];
+	return value;
+}
+
+static uint64_t get_u64(const uint8_t *p)
+{
+	uint64_t value = 0;
+
+	for (unsigned int i = 0; i < 8; i++)
+		value = value << 8 | p[i];
+	return value;
+}
+
+static bool binding_valid(const struct reffs_v4_native_binding *record)
+{
+	return nonzero_id(record->store_id) && nonzero_id(record->super_id) &&
+	       nonzero_id(record->state_id) && record->revision &&
+	       (record->phase == REFFS_V4_NATIVE_PREPARING ||
+		record->phase == REFFS_V4_NATIVE_ENABLED);
+}
+
+static int seal(const uint8_t bytes[80], uint8_t digest[32])
+{
+	uint8_t input[sizeof(binding_domain) + 80];
+
+	memcpy(input, binding_domain, sizeof(binding_domain));
+	memcpy(input + sizeof(binding_domain), bytes, 80);
+	return SHA256(input, sizeof(input), digest) ? 0 : -EIO;
+}
+
+int reffs_v4_native_binding_encode(const struct reffs_v4_native_binding *record,
+				   uint8_t out[REFFS_V4_NATIVE_BINDING_LEN])
+{
+	uint8_t bytes[REFFS_V4_NATIVE_BINDING_LEN] = { 0 };
+	int ret;
+
+	if (!record || !out || !binding_valid(record))
+		return -EINVAL;
+	memcpy(bytes, binding_magic, sizeof(binding_magic));
+	put_u16(bytes + 8, 4);
+	put_u16(bytes + 10, record->phase);
+	put_u32(bytes + 12, REFFS_V4_NATIVE_BINDING_LEN);
+	memcpy(bytes + 16, record->store_id, 16);
+	memcpy(bytes + 32, record->super_id, 16);
+	memcpy(bytes + 48, record->state_id, 16);
+	put_u64(bytes + 64, record->revision);
+	ret = seal(bytes, bytes + 80);
+	if (ret)
+		return ret;
+	memcpy(out, bytes, sizeof(bytes));
+	return 0;
+}
+
+int reffs_v4_native_binding_decode(const uint8_t *bytes, size_t length,
+				   struct reffs_v4_native_binding *record)
+{
+	struct reffs_v4_native_binding decoded = { 0 };
+	uint8_t digest[SHA256_DIGEST_LENGTH];
+
+	if (!bytes || !record || length != REFFS_V4_NATIVE_BINDING_LEN)
+		return -EINVAL;
+	if (memcmp(bytes, binding_magic, sizeof(binding_magic)) ||
+	    get_u16(bytes + 8) != 4 ||
+	    get_u32(bytes + 12) != REFFS_V4_NATIVE_BINDING_LEN ||
+	    get_u64(bytes + 72))
+		return -EBADMSG;
+	if (seal(bytes, digest) ||
+	    CRYPTO_memcmp(digest, bytes + 80, sizeof(digest)))
+		return -EBADMSG;
+	memcpy(decoded.store_id, bytes + 16, 16);
+	memcpy(decoded.super_id, bytes + 32, 16);
+	memcpy(decoded.state_id, bytes + 48, 16);
+	decoded.revision = get_u64(bytes + 64);
+	decoded.phase = get_u16(bytes + 10);
+	if (!binding_valid(&decoded))
+		return -EBADMSG;
+	*record = decoded;
+	return 0;
+}
+
+static int checked_root_ids(const char *backend_path, uint8_t store_id[16],
+			    uint8_t super_id[16])
+{
+	enum reffs_root_identity_transition transition;
+	uuid_t backend, root;
+	int ret;
+
+	ret = reffs_root_identity_probe_transition(backend_path, backend, root,
+						   &transition);
+	if (ret)
+		return ret;
+	if (transition != REFFS_ROOT_IDENTITY_V2_PAIR)
+		return -EBADMSG;
+	memcpy(store_id, backend, 16);
+	memcpy(super_id, root, 16);
+	return 0;
+}
+
+static int read_exact_at(int dirfd, uint8_t bytes[REFFS_V4_NATIVE_BINDING_LEN])
+{
+	struct stat before, after;
+	uint8_t extra;
+	size_t done = 0;
+	int fd, ret = 0;
+
+	fd = openat(dirfd, REFFS_V4_NATIVE_BINDING_NAME,
+		    O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+	if (fd < 0)
+		return -errno;
+	if (fstat(fd, &before)) {
+		ret = -errno;
+		goto out;
+	}
+	if (!S_ISREG(before.st_mode) ||
+	    before.st_size != REFFS_V4_NATIVE_BINDING_LEN) {
+		ret = -EBADMSG;
+		goto out;
+	}
+	while (done < REFFS_V4_NATIVE_BINDING_LEN) {
+		ssize_t n = read(fd, bytes + done,
+				 REFFS_V4_NATIVE_BINDING_LEN - done);
+
+		if (n > 0) {
+			done += (size_t)n;
+			continue;
+		}
+		if (n < 0 && errno == EINTR)
+			continue;
+		ret = n < 0 ? -errno : -EBADMSG;
+		goto out;
+	}
+	ssize_t n;
+	do {
+		n = read(fd, &extra, 1);
+	} while (n < 0 && errno == EINTR);
+	if (n != 0) {
+		ret = n < 0 ? -errno : -EBADMSG;
+		goto out;
+	}
+	if (fstat(fd, &after)) {
+		ret = -errno;
+		goto out;
+	}
+	if (before.st_dev != after.st_dev || before.st_ino != after.st_ino ||
+	    before.st_size != after.st_size ||
+	    before.st_mtim.tv_sec != after.st_mtim.tv_sec ||
+	    before.st_mtim.tv_nsec != after.st_mtim.tv_nsec ||
+	    before.st_ctim.tv_sec != after.st_ctim.tv_sec ||
+	    before.st_ctim.tv_nsec != after.st_ctim.tv_nsec)
+		ret = -EBADMSG;
+out:
+	if (close(fd) && !ret)
+		ret = -errno;
+	return ret;
+}
+
+int reffs_v4_native_binding_read_at(const char *backend_path, int state_dirfd,
+				    struct reffs_v4_native_binding *record)
+{
+	struct reffs_v4_native_binding decoded;
+	uint8_t store_id[16], super_id[16];
+	uint8_t bytes[REFFS_V4_NATIVE_BINDING_LEN];
+	struct stat st;
+	int ret;
+
+	if (!backend_path || !*backend_path || state_dirfd < 0 || !record)
+		return -EINVAL;
+	if (fstat(state_dirfd, &st))
+		return -errno;
+	if (!S_ISDIR(st.st_mode))
+		return -ENOTDIR;
+	ret = checked_root_ids(backend_path, store_id, super_id);
+	if (ret)
+		return ret;
+	ret = read_exact_at(state_dirfd, bytes);
+	if (ret)
+		return ret;
+	ret = reffs_v4_native_binding_decode(bytes, sizeof(bytes), &decoded);
+	if (ret)
+		return ret;
+	if (memcmp(decoded.store_id, store_id, 16) ||
+	    memcmp(decoded.super_id, super_id, 16))
+		return -EXDEV;
+	*record = decoded;
+	return 0;
+}
+
+static bool basename_valid(const char *name)
+{
+	return name && *name && strcmp(name, ".") && strcmp(name, "..") &&
+	       strnlen(name, NAME_MAX + 1) <= NAME_MAX && !strchr(name, '/');
+}
+
+static int write_full(int fd, const uint8_t *bytes, size_t length)
+{
+	size_t done = 0;
+
+	while (done < length) {
+		ssize_t n = write(fd, bytes + done, length - done);
+
+		if (n > 0) {
+			done += (size_t)n;
+			continue;
+		}
+		if (n < 0 && errno == EINTR)
+			continue;
+		return n < 0 ? -errno : -EIO;
+	}
+	return 0;
+}
+
+int reffs_v4_native_binding_publish_preparing_at(
+	const char *backend_path, int state_dirfd, const char *temp_name,
+	const struct reffs_v4_native_binding *record, bool *linked)
+{
+	struct reffs_v4_native_binding existing;
+	uint8_t store_id[16], super_id[16];
+	uint8_t bytes[REFFS_V4_NATIVE_BINDING_LEN];
+	struct stat st;
+	int fd = -1, ret;
+
+	if (!backend_path || !*backend_path || state_dirfd < 0 ||
+	    !basename_valid(temp_name) ||
+	    !strcmp(temp_name, REFFS_V4_NATIVE_BINDING_NAME) || !record ||
+	    !linked || record->phase != REFFS_V4_NATIVE_PREPARING ||
+	    record->revision != 1)
+		return -EINVAL;
+	*linked = false;
+	ret = reffs_v4_native_binding_encode(record, bytes);
+	if (ret)
+		return ret;
+	ret = checked_root_ids(backend_path, store_id, super_id);
+	if (ret)
+		return ret;
+	if (memcmp(record->store_id, store_id, 16) ||
+	    memcmp(record->super_id, super_id, 16))
+		return -EXDEV;
+	if (fstatat(state_dirfd, temp_name, &st, AT_SYMLINK_NOFOLLOW) == 0)
+		return -EEXIST;
+	if (errno != ENOENT)
+		return -errno;
+	ret = reffs_v4_native_binding_read_at(backend_path, state_dirfd,
+					      &existing);
+	if (!ret) {
+		uint8_t existing_bytes[REFFS_V4_NATIVE_BINDING_LEN];
+
+		ret = reffs_v4_native_binding_encode(&existing, existing_bytes);
+		if (ret)
+			return ret;
+		if (memcmp(existing_bytes, bytes, sizeof(bytes)))
+			return -EEXIST;
+		*linked = true;
+		fd = openat(state_dirfd, REFFS_V4_NATIVE_BINDING_NAME,
+			    O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+		if (fd < 0)
+			return -errno;
+		ret = reffs_v4_native_binding_sync_file(fd) ? -errno : 0;
+		if (close(fd) && !ret)
+			ret = -errno;
+		if (!ret && reffs_v4_native_binding_sync_directory(state_dirfd))
+			ret = -errno;
+		return ret;
+	}
+	if (ret != -ENOENT)
+		return ret;
+	fd = openat(state_dirfd, temp_name,
+		    O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);
+	if (fd < 0)
+		return -errno;
+	ret = write_full(fd, bytes, sizeof(bytes));
+	if (!ret && reffs_v4_native_binding_sync_file(fd))
+		ret = -errno;
+	if (close(fd) && !ret)
+		ret = -errno;
+	if (ret)
+		goto remove_temp;
+	if (linkat(state_dirfd, temp_name, state_dirfd,
+		   REFFS_V4_NATIVE_BINDING_NAME, 0)) {
+		ret = -errno;
+		goto remove_temp;
+	}
+	*linked = true;
+	if (unlinkat(state_dirfd, temp_name, 0))
+		return -errno;
+	if (reffs_v4_native_binding_sync_directory(state_dirfd))
+		return -errno;
+	ret = reffs_v4_native_binding_read_at(backend_path, state_dirfd,
+					      &existing);
+	if (ret)
+		return ret;
+	uint8_t existing_bytes[REFFS_V4_NATIVE_BINDING_LEN];
+
+	ret = reffs_v4_native_binding_encode(&existing, existing_bytes);
+	if (ret)
+		return ret;
+	return memcmp(existing_bytes, bytes, sizeof(bytes)) ? -EBADMSG : 0;
+remove_temp:
+	if (unlinkat(state_dirfd, temp_name, 0) && errno != ENOENT)
+		return -errno;
+	return ret;
+}

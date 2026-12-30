@@ -139,6 +139,7 @@ TESTS = \
 	v4_inode_codec_test \
 	v4_inode_io_test \
 	v4_manifest_codec_test \
+	v4_native_binding_test \
 	v4_retained_root_codec_test \
 	v4_retained_root_file_test \
 	fs_usage_ram \
@@ -172,6 +173,9 @@ v4_inode_io_test_LDADD = $(LDADD)
 
 v4_manifest_codec_test_SOURCES = v4_manifest_codec_test.c
 v4_manifest_codec_test_LDADD = $(LDADD)
+
+v4_native_binding_test_SOURCES = v4_native_binding_test.c
+v4_native_binding_test_LDADD = $(LDADD)
 
 v4_retained_root_codec_test_SOURCES = v4_retained_root_codec_test.c
 v4_retained_root_codec_test_LDADD = $(LDADD)
