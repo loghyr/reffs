@@ -30,5 +30,6 @@ int reffs_v2_registry_publish_fixture_at(
 
 int reffs_v2_registry_marker_sync_file(int fd);
 int reffs_v2_registry_marker_sync_directory(int dirfd);
+int reffs_v2_registry_marker_replace(int dirfd, const char *temp_name);
 
 #endif

@@ -36,6 +36,12 @@ __attribute__((weak)) int reffs_v2_registry_marker_sync_directory(int dirfd)
 	return fsync(dirfd);
 }
 
+__attribute__((weak)) int reffs_v2_registry_marker_replace(int dirfd,
+						    const char *temp_name)
+{
+	return renameat(dirfd, temp_name, dirfd, REGISTRY_NAME);
+}
+
 static bool basename_valid(const char *name)
 {
 	return name && *name && strcmp(name, ".") && strcmp(name, "..") &&
@@ -300,7 +306,7 @@ int reffs_v2_registry_publish_fixture_at(
 			       candidate, length);
 	if (ret)
 		return ret;
-	if (renameat(dirfd, temp_name, dirfd, REGISTRY_NAME) < 0)
+	if (reffs_v2_registry_marker_replace(dirfd, temp_name) < 0)
 		return -errno;
 	*replaced = true;
 	if (reffs_v2_registry_marker_sync_directory(dirfd) < 0)
