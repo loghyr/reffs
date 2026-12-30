@@ -190,6 +190,7 @@ START_TEST(test_registry_propagates_client_rules_save_failure)
 {
 	struct sb_client_rule rule = { 0 };
 	struct super_block *child;
+	struct super_block loaded = { 0 };
 	char path[512];
 
 	ck_assert_int_eq(reffs_fs_mkdir("/rules_save_error", 0755), 0);
@@ -219,8 +220,9 @@ START_TEST(test_registry_propagates_client_rules_save_failure)
 	fail_directory_sync_on_call = 0;
 	ck_assert_int_eq(sb_registry_save(state_dir), 0);
 	ck_assert_uint_eq(registry_directory_sync_calls, 4);
-	ck_assert_int_eq(sb_client_rules_load(state_dir, 33, child), 0);
-	ck_assert_uint_eq(child->sb_nclient_rules, 1);
+	ck_assert_int_eq(sb_client_rules_load(state_dir, 33, &loaded), 0);
+	ck_assert_uint_eq(loaded.sb_nclient_rules, 1);
+	ck_assert_str_eq(loaded.sb_client_rules[0].scr_match, "*");
 
 	super_block_unmount(child);
 	super_block_destroy(child);
