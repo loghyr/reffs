@@ -277,6 +277,75 @@ static int bind_fixture(const struct fixture *f, unsigned int count)
 					  count * 32);
 }
 
+static int select_fixture(const struct fixture *f,
+			  const struct reffs_v4_issued_layout *grants,
+			  size_t grant_count, uint64_t *serial)
+{
+	return reffs_v4_grant_return_select(
+		grants, grant_count, &f->batch, f->raw_body, f->raw_length,
+		f->receipts, f->batch.receipt_count,
+		f->batch.receipt_count * 32, serial);
+}
+
+START_TEST(test_select_unique_return_identity)
+{
+	struct fixture f;
+	struct reffs_v4_issued_layout grants[2];
+	uint64_t serial = 99;
+
+	fixture_init(&f, 2);
+	f.batch.grant_serial = 0; /* This field is absent from the wire return. */
+	grants[0] = f.grant;
+	grants[0].clientid++;
+	grants[0].grant_serial = 7;
+	grants[1] = f.grant;
+	ck_assert_int_eq(select_fixture(&f, grants, 2, &serial), 0);
+	ck_assert_uint_eq(serial, f.grant.grant_serial);
+	ck_assert_uint_eq(f.batch.grant_serial, 0);
+	ck_assert_int_eq(select_fixture(&f, grants, 0, &serial), -EINVAL);
+	ck_assert_uint_eq(serial, f.grant.grant_serial);
+}
+END_TEST
+
+START_TEST(test_select_refuses_missing_ambiguous_and_bad_body)
+{
+	struct fixture f;
+	struct reffs_v4_issued_layout grants[2];
+	uint64_t serial = 99;
+
+	fixture_init(&f, 1);
+	f.batch.grant_serial = 0;
+	grants[0] = f.grant;
+	grants[1] = f.grant;
+	grants[1].grant_serial++;
+	ck_assert_int_eq(select_fixture(&f, grants, 2, &serial), -EEXIST);
+	ck_assert_uint_eq(serial, 99);
+	grants[0].clientid++;
+	ck_assert_int_eq(select_fixture(&f, grants, 2, &serial), 0);
+	ck_assert_uint_eq(serial, grants[1].grant_serial);
+	serial = 99;
+	grants[1].clientid++;
+	ck_assert_int_eq(select_fixture(&f, grants, 2, &serial), -ENOENT);
+	ck_assert_uint_eq(serial, 99);
+	grants[0] = f.grant;
+	grants[0].body_len++;
+	ck_assert_int_eq(select_fixture(&f, grants, 1, &serial), -EBADMSG);
+	ck_assert_uint_eq(serial, 99);
+	grants[0] = f.grant;
+	grants[0].encoding = FFV2_ENCODING_XOR_PARITY;
+	ck_assert_int_eq(select_fixture(&f, grants, 1, &serial), -EOPNOTSUPP);
+	ck_assert_uint_eq(serial, 99);
+	grants[0] = f.grant;
+	f.batch.raw_body_digest[0] ^= 1;
+	ck_assert_int_eq(select_fixture(&f, grants, 1, &serial), -EBADMSG);
+	ck_assert_uint_eq(serial, 99);
+	f.batch.raw_body_digest[0] ^= 1;
+	f.batch.grant_serial = f.grant.grant_serial;
+	ck_assert_int_eq(select_fixture(&f, grants, 1, &serial), -EINVAL);
+	ck_assert_uint_eq(serial, 99);
+}
+END_TEST
+
 START_TEST(test_exact_one_and_two_member_returns)
 {
 	struct fixture f;
@@ -446,6 +515,31 @@ static void publish_grant(const struct fixture *f)
 			 0);
 	ck_assert(linked);
 }
+
+START_TEST(test_select_from_sealed_grant_inventory)
+{
+	struct fixture f;
+	struct reffs_v4_issued_layout grants[2] = { 0 };
+	uint8_t bodies[2 * REFFS_V4_ISSUED_LAYOUT_MAX_BODY];
+	size_t count = 99;
+	uint64_t serial = 99;
+
+	fixture_init(&f, 1);
+	f.grant.clientid++;
+	publish_grant(&f);
+	f.grant.clientid--;
+	f.grant.grant_serial++;
+	publish_grant(&f);
+	f.batch.grant_serial = 0;
+	ck_assert_int_eq(reffs_v4_issued_layout_scan_at(
+			 stage_dirfd, f.grant.store_id, f.grant.super_id,
+			 f.grant.file_id, f.grant.inode_no, grants, 2, bodies,
+			 sizeof(bodies), &count), 0);
+	ck_assert_uint_eq(count, 2);
+	ck_assert_int_eq(select_fixture(&f, grants, count, &serial), 0);
+	ck_assert_uint_eq(serial, f.grant.grant_serial);
+}
+END_TEST
 
 static void assert_receipt_exists(const struct reffs_v4_ioerr_receipt *receipt)
 {
@@ -981,6 +1075,8 @@ int main(void)
 	int failed;
 
 	tcase_add_test(cases, test_exact_one_and_two_member_returns);
+	tcase_add_test(cases, test_select_unique_return_identity);
+	tcase_add_test(cases, test_select_refuses_missing_ambiguous_and_bad_body);
 	tcase_add_test(cases, test_linux_layoutreturn_literal_body);
 	tcase_add_test(cases, test_cold_codec_records_bind);
 	tcase_add_test(cases, test_identity_and_range_refusals);
@@ -990,6 +1086,7 @@ int main(void)
 	suite_add_tcase(suite, cases);
 	tcase_add_checked_fixture(stage, stage_setup, stage_teardown);
 	tcase_add_test(stage, test_stage_cold_one_two_and_exact_retry);
+	tcase_add_test(stage, test_select_from_sealed_grant_inventory);
 	tcase_add_test(stage, test_stage_refuses_before_publication);
 	tcase_add_test(stage,
 		       test_stage_preserves_partial_files_and_sync_uncertainty);
