@@ -154,6 +154,25 @@ START_TEST(test_registry_post_rename_sync_failure)
 }
 END_TEST
 
+START_TEST(test_client_rules_post_rename_sync_failure)
+{
+	struct super_block empty = { 0 };
+	char path[512];
+
+	ck_assert_int_lt(snprintf(path, sizeof(path), "%s/sb_42.clients",
+				  state_dir),
+			 (int)sizeof(path));
+	fail_registry_directory_sync = true;
+	ck_assert_int_eq(sb_client_rules_save(state_dir, 42, &empty), -EIO);
+	ck_assert_uint_eq(registry_directory_sync_calls, 1);
+	ck_assert_int_eq(access(path, F_OK), 0);
+	fail_registry_directory_sync = false;
+	ck_assert_int_eq(sb_client_rules_save(state_dir, 42, &empty), 0);
+	ck_assert_uint_eq(registry_directory_sync_calls, 2);
+	ck_assert_int_eq(sb_client_rules_load(state_dir, 42, &empty), 0);
+}
+END_TEST
+
 /*
  * Intent: load with no registry file returns -ENOENT (fresh start).
  */
@@ -815,6 +834,7 @@ static Suite *sb_persistence_suite(void)
 	tcase_add_test(tc, test_registry_persist_load);
 	tcase_add_test(tc, test_registry_empty_round_trip);
 	tcase_add_test(tc, test_registry_post_rename_sync_failure);
+	tcase_add_test(tc, test_client_rules_post_rename_sync_failure);
 	tcase_add_test(tc, test_registry_load_missing);
 	tcase_add_test(tc, test_registry_refuses_unusable_child_root_layout);
 	suite_add_tcase(s, tc);

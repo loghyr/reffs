@@ -411,7 +411,7 @@ int sb_client_rules_save(const char *state_dir, uint64_t sb_id,
 {
 	char path[PATH_MAX];
 	char tmp[PATH_MAX];
-	int fd = -1;
+	int fd = -1, dirfd;
 	int ret = 0;
 	ssize_t n;
 	unsigned int nrules = sb->sb_nclient_rules;
@@ -466,13 +466,26 @@ int sb_client_rules_save(const char *state_dir, uint64_t sb_id,
 		ret = -errno;
 		goto err_close;
 	}
-	close(fd);
+	if (close(fd)) {
+		ret = -errno;
+		fd = -1;
+		unlink(tmp);
+		return ret;
+	}
 	fd = -1;
 
 	if (rename(tmp, path)) {
 		ret = -errno;
 		unlink(tmp);
+		return ret;
 	}
+	dirfd = open(state_dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	if (dirfd < 0)
+		return -errno; /* rename succeeded; durability is uncertain */
+	if (sb_registry_sync_directory(dirfd))
+		ret = -errno;
+	if (close(dirfd) && !ret)
+		ret = -errno;
 	return ret;
 
 err_close:

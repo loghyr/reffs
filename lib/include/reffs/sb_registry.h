@@ -43,7 +43,7 @@
  * Per-sb client rule file: <state_dir>/sb_<id>.clients
  *
  * Format: 4-byte rule count followed by N fixed-size records.
- * Written with write-temp/fdatasync/rename.  Absent file means
+ * Written with write-temp/fdatasync/rename/directory-fsync.  Absent file means
  * no client rules are configured for that export.
  */
 #define SB_REGISTRY_CLIENT_MATCH_MAX 128
