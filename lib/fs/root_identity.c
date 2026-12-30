@@ -198,6 +198,65 @@ static int inventory_exists(const char *state_dir, bool *exists)
 	return ret;
 }
 
+int reffs_root_identity_probe(const char *backend_path, uuid_t backend_uuid,
+			      uuid_t root_uuid)
+{
+	unsigned char backend[ID_LEN], root[ID_LEN];
+	struct stat marker;
+	int parent = -1, dirfd = -1, ret;
+
+	if (!backend_path || !*backend_path || !backend_uuid || !root_uuid)
+		return -EINVAL;
+	parent = open(backend_path,
+		      O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+	if (parent < 0)
+		return -errno;
+	dirfd = openat(parent, ROOT_DIR,
+		       O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+	if (dirfd < 0) {
+		ret = -errno;
+		goto out;
+	}
+	/* The existing publisher holds LOCK_EX on this same directory. A
+	 * migration inventory cannot wait indefinitely for another owner.
+	 */
+	if (flock(dirfd, LOCK_SH | LOCK_NB)) {
+		ret = errno == EWOULDBLOCK ? -EBUSY : -errno;
+		goto out;
+	}
+	ret = read_record(dirfd, ROOT_ID, root, sizeof(root), ROOT_MAGIC);
+	if (ret == -ENOENT) {
+		if (fstatat(dirfd, BACKEND_ID, &marker, AT_SYMLINK_NOFOLLOW) ==
+		    0)
+			ret = -EBADMSG;
+		else if (errno != ENOENT)
+			ret = -errno;
+		goto out;
+	}
+	if (ret)
+		goto out;
+	ret = read_record(dirfd, BACKEND_ID, backend, sizeof(backend),
+			  BACKEND_MAGIC);
+	if (ret == -ENOENT)
+		ret = -EBADMSG;
+	if (ret)
+		goto out;
+	if (memcmp(root + 8, backend + 8, 2 * sizeof(uuid_t))) {
+		ret = -EXDEV;
+		goto out;
+	}
+out:
+	if (dirfd >= 0 && close(dirfd) && !ret)
+		ret = -errno;
+	if (close(parent) && !ret)
+		ret = -errno;
+	if (!ret) {
+		memcpy(backend_uuid, backend + 8, sizeof(uuid_t));
+		memcpy(root_uuid, root + 24, sizeof(uuid_t));
+	}
+	return ret;
+}
+
 int reffs_root_identity_load_or_create(const char *backend_path,
 				       const char *state_dir, uuid_t root_uuid)
 {
