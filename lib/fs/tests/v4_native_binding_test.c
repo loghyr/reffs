@@ -18,6 +18,9 @@
 
 #include <openssl/sha.h>
 
+#include "nfs4/chunk_checksum.h"
+#include "nfs4/v4_retained_complete.h"
+#include "nfs4/v4_retained_generation_file.h"
 #include "reffs/root_identity.h"
 #include "reffs/v4_inode_io.h"
 #include "reffs/v4_native_binding.h"
@@ -709,6 +712,122 @@ START_TEST(native_binding_empty_root_cold_inspection)
 }
 END_TEST
 
+START_TEST(native_binding_complete_retained_root_inspection)
+{
+	static const uint8_t payload[] = { 0x41, 0x42, 0x43 };
+	struct reffs_v4_retained_generation generation = { 0 };
+	struct reffs_v4_retained_manifest *manifest = (void *)1;
+	struct reffs_v4_native_binding binding, saved_binding;
+	struct reffs_v4_inode_record inode, saved_inode;
+	chunk_guard4 guard = { .cg_gen_id = 7, .cg_client_id = 8 };
+	chunk_owner4 owner = { .co_cohort_id = 9,
+			       .co_client_id = 10,
+			       .co_id = 11 };
+	char manifest_name[REFFS_V4_RETAINED_MANIFEST_NAME_LEN];
+	char generation_name[REFFS_V4_RETAINED_GENERATION_NAME_LEN];
+	uint8_t binding_bytes[REFFS_V4_NATIVE_BINDING_LEN];
+	uint8_t object_bytes[256];
+	size_t object_length = 0;
+	struct fixture f;
+	bool linked = false;
+	int fd;
+
+	fixture_init(&f, true);
+	put_empty_root(&f, REFFS_V4_INODE_ENABLED, manifest_name);
+	f.record.phase = REFFS_V4_NATIVE_ENABLED;
+	f.record.revision = 2;
+	ck_assert_int_eq(
+		reffs_v4_native_binding_encode(&f.record, binding_bytes), 0);
+	put_file_at(f.state_dirfd, REFFS_V4_NATIVE_BINDING_NAME, binding_bytes,
+		    sizeof(binding_bytes));
+	memset(&binding, 0xa5, sizeof(binding));
+	memset(&inode, 0x5a, sizeof(inode));
+	ck_assert_int_eq(reffs_v4_retained_complete_inspect_at(
+				 f.backend, f.state_dirfd, f.state_dirfd,
+				 "inode", 17, 1, &binding, &inode, &manifest),
+			 0);
+	ck_assert_uint_eq(manifest->count, 0);
+	ck_assert_uint_eq(binding.phase, REFFS_V4_NATIVE_ENABLED);
+	reffs_v4_retained_manifest_free(manifest);
+
+	put_nonempty_root(&f, manifest_name);
+	saved_binding = binding;
+	saved_inode = inode;
+	manifest = (void *)1;
+	ck_assert_int_eq(reffs_v4_retained_complete_inspect_at(
+				 f.backend, f.state_dirfd, f.state_dirfd,
+				 "inode", 17, 0, &binding, &inode, &manifest),
+			 -EBADMSG);
+	ck_assert_int_eq(reffs_v4_retained_complete_inspect_at(
+				 f.backend, f.state_dirfd, f.state_dirfd,
+				 "inode", 17, 1, &binding, &inode, &manifest),
+			 -EBADMSG);
+	ck_assert_mem_eq(&binding, &saved_binding, sizeof(binding));
+	ck_assert_mem_eq(&inode, &saved_inode, sizeof(inode));
+	ck_assert_ptr_eq(manifest, (void *)1);
+
+	memcpy(generation.store_id, f.record.store_id, 16);
+	memcpy(generation.super_id, f.record.super_id, 16);
+	generation.file_id[0] = 0x51;
+	generation.generation_id[0] = 1;
+	generation.inode_no = 17;
+	generation.guard_gen = guard.cg_gen_id;
+	generation.guard_client = guard.cg_client_id;
+	generation.owner_cohort = owner.co_cohort_id;
+	generation.owner_client = owner.co_client_id;
+	generation.owner_id = owner.co_id;
+	generation.payload_id = 12;
+	generation.algorithm = CHECKSUM_ALG_CRC32;
+	generation.payload = payload;
+	generation.payload_len = sizeof(payload);
+	ck_assert_int_eq(chunk_checksum_generation_digest(
+				 generation.algorithm, &guard, &owner,
+				 generation.payload_id, payload,
+				 sizeof(payload), generation.checksum,
+				 &generation.checksum_len),
+			 0);
+	ck_assert_int_eq(reffs_v4_retained_generation_encode(
+				 &generation, object_bytes,
+				 sizeof(object_bytes), &object_length),
+			 0);
+	ck_assert_int_eq(reffs_v4_retained_generation_name(
+				 generation.generation_id, generation_name),
+			 0);
+	ck_assert_int_eq(reffs_v4_retained_generation_publish_at(
+				 f.state_dirfd, ".generation.tmp", object_bytes,
+				 object_length, &linked),
+			 0);
+	ck_assert(linked);
+	ck_assert_int_eq(reffs_v4_retained_complete_inspect_at(
+				 f.backend, f.state_dirfd, f.state_dirfd,
+				 "inode", 17, 1, &binding, &inode, &manifest),
+			 0);
+	ck_assert_uint_eq(manifest->count, 1);
+	ck_assert_uint_eq(manifest->rows[0].visible_id[0], 1);
+	reffs_v4_retained_manifest_free(manifest);
+
+	fd = openat(f.state_dirfd, generation_name, O_RDWR | O_CLOEXEC);
+	ck_assert_int_ge(fd, 0);
+	uint8_t damaged = object_bytes[object_length - 1] ^ 1;
+
+	ck_assert_int_eq(pwrite(fd, &damaged, 1, object_length - 1), 1);
+	ck_assert_int_eq(close(fd), 0);
+	saved_binding = binding;
+	saved_inode = inode;
+	manifest = (void *)1;
+	ck_assert_int_eq(reffs_v4_retained_complete_inspect_at(
+				 f.backend, f.state_dirfd, f.state_dirfd,
+				 "inode", 17, 1, &binding, &inode, &manifest),
+			 -EBADMSG);
+	ck_assert_mem_eq(&binding, &saved_binding, sizeof(binding));
+	ck_assert_mem_eq(&inode, &saved_inode, sizeof(inode));
+	ck_assert_ptr_eq(manifest, (void *)1);
+	ck_assert_int_eq(unlinkat(f.state_dirfd, generation_name, 0), 0);
+	remove_empty_root(&f, manifest_name);
+	fixture_fini(&f);
+}
+END_TEST
+
 START_TEST(native_binding_enable_empty_and_exact_retry)
 {
 	struct reffs_v4_native_binding binding;
@@ -1052,6 +1171,7 @@ static Suite *suite(void)
 	tcase_add_test(core, native_binding_publish_rejects_enabled_phase);
 	tcase_add_test(core, native_binding_cold_read_bounds_and_file_type);
 	tcase_add_test(core, native_binding_empty_root_cold_inspection);
+	tcase_add_test(core, native_binding_complete_retained_root_inspection);
 	tcase_add_test(core, native_binding_enable_empty_and_exact_retry);
 	tcase_add_test(core, native_binding_enable_refusals_before_visibility);
 	tcase_add_test(core, native_binding_enable_sync_and_replace_cuts);

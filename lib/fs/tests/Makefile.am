@@ -1,7 +1,8 @@
 # SPDX-FileCopyrightText: 2023 Tom Haynes <loghyr@gmail.com>
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
-AM_CFLAGS = -Im4 -I$(top_srcdir)/lib/fs @CHECK_CFLAGS@		\
+AM_CFLAGS = -Im4 -I$(top_srcdir)/lib/fs \
+	-I$(top_srcdir)/lib/nfs4/include @CHECK_CFLAGS@		\
 	$(URCU_CFLAGS) $(URCU_CDS_CFLAGS) $(FUSE_CFLAGS)	\
 	$(UUID_CFLAGS)						\
 	$(TIRPC_CFLAGS)						\
@@ -175,7 +176,8 @@ v4_manifest_codec_test_SOURCES = v4_manifest_codec_test.c
 v4_manifest_codec_test_LDADD = $(LDADD)
 
 v4_native_binding_test_SOURCES = v4_native_binding_test.c
-v4_native_binding_test_LDADD = $(LDADD)
+v4_native_binding_test_LDADD = \
+	$(top_builddir)/lib/nfs4/common/libreffs_nfs4_cold.la $(LDADD)
 
 v4_retained_root_codec_test_SOURCES = v4_retained_root_codec_test.c
 v4_retained_root_codec_test_LDADD = $(LDADD)
