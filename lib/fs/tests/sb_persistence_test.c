@@ -16,10 +16,12 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <check.h>
@@ -44,6 +46,10 @@ static unsigned int registry_directory_sync_calls;
 static unsigned int registry_write_calls;
 static unsigned int short_write_call, interrupted_write_call;
 static unsigned int failed_write_call, zero_write_call;
+static pthread_mutex_t save_gate_mutex = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t save_gate_cond = PTHREAD_COND_INITIALIZER;
+static bool pause_first_save, release_first_save, second_save_attempting;
+static unsigned int save_gate_entries;
 
 ssize_t sb_registry_write(int fd, const void *bytes, size_t length)
 {
@@ -65,6 +71,14 @@ ssize_t sb_registry_write(int fd, const void *bytes, size_t length)
 
 void sb_registry_after_count(void)
 {
+	pthread_mutex_lock(&save_gate_mutex);
+	if (pause_first_save) {
+		save_gate_entries++;
+		pthread_cond_broadcast(&save_gate_cond);
+		while (save_gate_entries == 1 && !release_first_save)
+			pthread_cond_wait(&save_gate_cond, &save_gate_mutex);
+	}
+	pthread_mutex_unlock(&save_gate_mutex);
 	if (!grow_registry_after_count)
 		return;
 	grow_registry_after_count = false;
@@ -102,6 +116,8 @@ static void persist_setup(void)
 	registry_write_calls = 0;
 	short_write_call = interrupted_write_call = 0;
 	failed_write_call = zero_write_call = 0;
+	pause_first_save = release_first_save = second_save_attempting = false;
+	save_gate_entries = 0;
 	fs_test_setup();
 	ck_assert_ptr_nonnull(mkdtemp(state_dir));
 }
@@ -1047,6 +1063,105 @@ START_TEST(test_alloc_id_monotonic)
 }
 END_TEST
 
+static void *allocate_persistent_id(void *arg)
+{
+	uint64_t *id = arg;
+
+	*id = sb_registry_alloc_id(state_dir);
+	return NULL;
+}
+
+START_TEST(test_alloc_id_concurrent_unique_and_persistent)
+{
+	pthread_t threads[16];
+	uint64_t ids[16] = { 0 };
+	uint64_t highest = 0;
+
+	for (size_t i = 0; i < 16; i++)
+		ck_assert_int_eq(pthread_create(&threads[i], NULL,
+						allocate_persistent_id,
+						&ids[i]),
+				 0);
+	for (size_t i = 0; i < 16; i++)
+		ck_assert_int_eq(pthread_join(threads[i], NULL), 0);
+	for (size_t i = 0; i < 16; i++) {
+		ck_assert_uint_ne(ids[i], 0);
+		if (ids[i] > highest)
+			highest = ids[i];
+		for (size_t j = 0; j < i; j++)
+			ck_assert_uint_ne(ids[i], ids[j]);
+	}
+	ck_assert_int_eq(sb_registry_load(state_dir), 0);
+	ck_assert_uint_gt(sb_registry_alloc_id(NULL), highest);
+}
+END_TEST
+
+struct concurrent_save_result {
+	int result;
+	bool second;
+};
+
+static void *save_registry_in_thread(void *arg)
+{
+	struct concurrent_save_result *result = arg;
+
+	if (result->second) {
+		pthread_mutex_lock(&save_gate_mutex);
+		second_save_attempting = true;
+		pthread_cond_broadcast(&save_gate_cond);
+		pthread_mutex_unlock(&save_gate_mutex);
+	}
+	result->result = sb_registry_save(state_dir);
+	return NULL;
+}
+
+START_TEST(test_registry_concurrent_save_does_not_clobber_temp)
+{
+	pthread_t first, second;
+	struct concurrent_save_result first_result = { 0 };
+	struct concurrent_save_result second_result = { .second = true };
+	struct timespec deadline;
+	int wait_result = 0;
+	unsigned int entries_before_release;
+
+	pause_first_save = true;
+	fail_directory_sync_on_call = 1;
+	ck_assert_int_eq(pthread_create(&first, NULL, save_registry_in_thread,
+					&first_result),
+			 0);
+	pthread_mutex_lock(&save_gate_mutex);
+	while (save_gate_entries == 0)
+		pthread_cond_wait(&save_gate_cond, &save_gate_mutex);
+	pthread_mutex_unlock(&save_gate_mutex);
+	ck_assert_int_eq(pthread_create(&second, NULL, save_registry_in_thread,
+					&second_result),
+			 0);
+	pthread_mutex_lock(&save_gate_mutex);
+	while (!second_save_attempting)
+		pthread_cond_wait(&save_gate_cond, &save_gate_mutex);
+	clock_gettime(CLOCK_REALTIME, &deadline);
+	deadline.tv_nsec += 100000000;
+	if (deadline.tv_nsec >= 1000000000) {
+		deadline.tv_sec++;
+		deadline.tv_nsec -= 1000000000;
+	}
+	while (save_gate_entries == 1 && wait_result == 0)
+		wait_result = pthread_cond_timedwait(
+			&save_gate_cond, &save_gate_mutex, &deadline);
+	entries_before_release = save_gate_entries;
+	release_first_save = true;
+	pthread_cond_broadcast(&save_gate_cond);
+	pthread_mutex_unlock(&save_gate_mutex);
+	ck_assert_int_eq(pthread_join(first, NULL), 0);
+	ck_assert_int_eq(pthread_join(second, NULL), 0);
+	ck_assert_uint_eq(entries_before_release, 1);
+	ck_assert_uint_eq(save_gate_entries, 2);
+	ck_assert_int_eq(first_result.result, -EIO);
+	ck_assert_int_eq(second_result.result, 0);
+	ck_assert_int_eq(sb_registry_load(state_dir), 0);
+}
+END_TEST
+
 START_TEST(test_alloc_id_refuses_failed_persistent_save)
 {
 	uint64_t before = sb_registry_alloc_id(NULL);
@@ -1276,6 +1391,7 @@ static Suite *sb_persistence_suite(void)
 	tcase_add_test(tc, test_registry_empty_file_refuses_trailing_bytes);
 	tcase_add_test(tc, test_registry_entries_refuse_trailing_bytes);
 	tcase_add_test(tc, test_registry_post_rename_sync_failure);
+	tcase_add_test(tc, test_registry_concurrent_save_does_not_clobber_temp);
 	tcase_add_test(tc, test_client_rules_post_rename_sync_failure);
 	tcase_add_test(tc, test_registry_short_write_completion_and_refusal);
 	tcase_add_test(tc,
@@ -1315,6 +1431,7 @@ static Suite *sb_persistence_suite(void)
 	tc = tcase_create("alloc_id");
 	tcase_add_checked_fixture(tc, persist_setup, persist_teardown);
 	tcase_add_test(tc, test_alloc_id_monotonic);
+	tcase_add_test(tc, test_alloc_id_concurrent_unique_and_persistent);
 	tcase_add_test(tc, test_alloc_id_refuses_failed_persistent_save);
 	tcase_add_test(tc, test_alloc_id_persists_across_restart);
 	tcase_add_test(tc, test_alloc_id_never_reuses);
