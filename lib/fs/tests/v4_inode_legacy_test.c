@@ -16,6 +16,7 @@
 
 #include "reffs/backend.h"
 #include "reffs/inode.h"
+#include "reffs/v4_inode_io.h"
 #include "reffs/v4_inode_legacy.h"
 
 static const uint8_t store_id[16] = { 1 };
@@ -141,6 +142,59 @@ START_TEST(test_exact_preview_preserves_v1_file)
 }
 END_TEST
 
+START_TEST(test_preview_stages_separate_preparing_root)
+{
+	struct reffs_v4_inode_record preview, cold;
+	uint8_t source_before[sizeof(((struct fixture *)0)->legacy)];
+	uint8_t source_after[sizeof(source_before)];
+	char stage_path[64] = "/tmp/reffs-v4-stage-XXXXXX";
+	struct fixture f;
+	bool linked = false;
+	int fd, stage_dirfd;
+
+	fixture_init(&f);
+	put_legacy(&f, sizeof(f.legacy));
+	fd = openat(f.dirfd, "ino_17.meta", O_RDONLY | O_CLOEXEC);
+	ck_assert_int_ge(fd, 0);
+	ck_assert_int_eq(read(fd, source_before, sizeof(source_before)),
+			 sizeof(source_before));
+	ck_assert_int_eq(close(fd), 0);
+	ck_assert_int_eq(reffs_v4_inode_legacy_preview_at(f.dirfd, 17, store_id,
+							  super_id, file_id,
+							  &preview),
+			 0);
+	ck_assert_ptr_nonnull(mkdtemp(stage_path));
+	stage_dirfd = open(stage_path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	ck_assert_int_ge(stage_dirfd, 0);
+	ck_assert_int_eq(reffs_v4_inode_publish_preparing_at(
+				 stage_dirfd, ".inode.tmp", "ino_17.meta",
+				 &preview, &linked),
+			 0);
+	ck_assert(linked);
+	ck_assert_int_eq(faccessat(stage_dirfd, ".inode.tmp", F_OK, 0), -1);
+	ck_assert_int_eq(errno, ENOENT);
+	ck_assert_int_eq(close(stage_dirfd), 0);
+	stage_dirfd = open(stage_path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	ck_assert_int_ge(stage_dirfd, 0);
+	ck_assert_int_eq(reffs_v4_inode_read_at(stage_dirfd, "ino_17.meta",
+						store_id, super_id, 17, &cold),
+			 0);
+	ck_assert_uint_eq(cold.phase, REFFS_V4_INODE_PREPARING);
+	ck_assert_mem_eq(cold.file_id, file_id, sizeof(file_id));
+	ck_assert_mem_eq(&preview, &cold, sizeof(preview));
+	fd = openat(f.dirfd, "ino_17.meta", O_RDONLY | O_CLOEXEC);
+	ck_assert_int_ge(fd, 0);
+	ck_assert_int_eq(read(fd, source_after, sizeof(source_after)),
+			 sizeof(source_after));
+	ck_assert_int_eq(close(fd), 0);
+	ck_assert_mem_eq(source_before, source_after, sizeof(source_before));
+	ck_assert_int_eq(unlinkat(stage_dirfd, "ino_17.meta", 0), 0);
+	ck_assert_int_eq(close(stage_dirfd), 0);
+	ck_assert_int_eq(rmdir(stage_path), 0);
+	fixture_fini(&f);
+}
+END_TEST
+
 START_TEST(test_invalid_legacy_bytes_refuse_without_output)
 {
 	struct fixture f;
@@ -202,6 +256,7 @@ int main(void)
 	int failed;
 
 	tcase_add_test(core, test_exact_preview_preserves_v1_file);
+	tcase_add_test(core, test_preview_stages_separate_preparing_root);
 	tcase_add_test(core, test_invalid_legacy_bytes_refuse_without_output);
 	tcase_add_test(core, test_missing_and_symlink_refuse);
 	suite_add_tcase(suite, core);
