@@ -423,6 +423,65 @@ START_TEST(test_registry_refuses_unbounded_saved_paths)
 }
 END_TEST
 
+START_TEST(test_registry_refuses_live_native_identity_collision)
+{
+	const uint64_t saved_id = 44;
+	struct super_block *saved, *other, *found;
+	uuid_t saved_uuid;
+
+	ck_assert_int_eq(reffs_fs_mkdir("/saved_identity", 0755), 0);
+	saved = super_block_alloc(saved_id, (char *)"/saved_identity",
+				  REFFS_STORAGE_RAM, NULL);
+	ck_assert_ptr_nonnull(saved);
+	uuid_generate(saved->sb_uuid);
+	uuid_copy(saved_uuid, saved->sb_uuid);
+	ck_assert_int_eq(super_block_dirent_create(saved, NULL,
+						   reffs_life_action_birth), 0);
+	ck_assert_int_eq(super_block_mount(saved, "/saved_identity"), 0);
+	ck_assert_int_eq(sb_registry_save(state_dir), 0);
+	/* A repeated load of the same live identity remains idempotent. */
+	ck_assert_int_eq(sb_registry_load(state_dir), 0);
+	ck_assert_int_eq(super_block_unmount(saved), 0);
+	ck_assert_int_eq(super_block_destroy(saved), 0);
+	super_block_release_dirents(saved);
+	super_block_put(saved);
+
+	other = super_block_alloc(saved_id, (char *)"/other_identity",
+				  REFFS_STORAGE_RAM, NULL);
+	ck_assert_ptr_nonnull(other);
+	uuid_copy(other->sb_uuid, saved_uuid);
+	ck_assert_int_eq(sb_registry_load(state_dir), -EEXIST);
+	found = super_block_find_for_listener(saved_id, 0);
+	ck_assert_ptr_eq(found, other);
+	super_block_put(found);
+	ck_assert_int_eq(super_block_destroy(other), 0);
+	super_block_put(other);
+
+	other = super_block_alloc(saved_id, (char *)"/saved_identity",
+				  REFFS_STORAGE_RAM, NULL);
+	ck_assert_ptr_nonnull(other);
+	uuid_copy(other->sb_uuid, saved_uuid);
+	other->sb_uuid[0] ^= 1;
+	ck_assert_int_ne(uuid_compare(other->sb_uuid, saved_uuid), 0);
+	ck_assert_int_eq(sb_registry_load(state_dir), -EEXIST);
+	found = super_block_find_for_listener(saved_id, 0);
+	ck_assert_ptr_eq(found, other);
+	super_block_put(found);
+	ck_assert_int_eq(super_block_destroy(other), 0);
+	super_block_put(other);
+
+	ck_assert_int_eq(sb_registry_load(state_dir), 0);
+	found = super_block_find_for_listener(saved_id, 0);
+	ck_assert_ptr_nonnull(found);
+	ck_assert_int_eq(uuid_compare(found->sb_uuid, saved_uuid), 0);
+	ck_assert_int_eq(super_block_unmount(found), 0);
+	ck_assert_int_eq(super_block_destroy(found), 0);
+	super_block_release_dirents(found);
+	super_block_put(found);
+	ck_assert_int_eq(reffs_fs_rmdir("/saved_identity"), 0);
+}
+END_TEST
+
 START_TEST(test_registry_save_refuses_duplicate_live_native_ids)
 {
 	struct sb_registry_header before, after;
@@ -1728,6 +1787,7 @@ static Suite *sb_persistence_suite(void)
 	tcase_add_test(tc, test_registry_refuses_duplicate_saved_native_ids);
 	tcase_add_test(tc, test_registry_refuses_reserved_saved_native_ids);
 	tcase_add_test(tc, test_registry_refuses_unbounded_saved_paths);
+	tcase_add_test(tc, test_registry_refuses_live_native_identity_collision);
 	tcase_add_test(tc, test_registry_save_refuses_duplicate_live_native_ids);
 	tcase_add_test(tc, test_registry_ignores_proxy_id_overlap);
 	tcase_add_test(tc, test_registry_empty_round_trip);
