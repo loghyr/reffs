@@ -209,7 +209,8 @@ out:
 	 * Save per-sb client rules after the main registry file.
 	 * Snapshot sb_ids under rcu_read_lock (no blocking inside),
 	 * then do file I/O outside the lock via super_block_find().
-	 * Failures are logged but do not fail the overall save.
+	 * A child-file failure leaves the main registry visible, but the
+	 * caller must not mistake the incomplete snapshot for a successful save.
 	 */
 	if (ret == 0) {
 		/* Snapshot ids under rcu_read_lock; no I/O inside the lock. */
@@ -237,6 +238,8 @@ out:
 			if (cr)
 				TRACE("sb_registry_save: client rules save failed for sb %lu: %d",
 				      (unsigned long)found->sb_id, cr);
+			if (cr && !ret)
+				ret = cr;
 			super_block_put(found);
 		}
 	}

@@ -36,6 +36,7 @@
 
 static char state_dir[] = "/tmp/reffs-sb-persist-XXXXXX";
 static bool fail_registry_directory_sync;
+static unsigned int fail_directory_sync_on_call;
 static bool fail_client_rules_load;
 static unsigned int registry_directory_sync_calls;
 
@@ -50,7 +51,8 @@ int sb_registry_load_client_rules(const char *directory, uint64_t id,
 int sb_registry_sync_directory(int dirfd)
 {
 	registry_directory_sync_calls++;
-	if (fail_registry_directory_sync) {
+	if (fail_registry_directory_sync ||
+	    registry_directory_sync_calls == fail_directory_sync_on_call) {
 		errno = EIO;
 		return -1;
 	}
@@ -60,6 +62,7 @@ int sb_registry_sync_directory(int dirfd)
 static void persist_setup(void)
 {
 	fail_registry_directory_sync = false;
+	fail_directory_sync_on_call = 0;
 	fail_client_rules_load = false;
 	registry_directory_sync_calls = 0;
 	fs_test_setup();
@@ -180,6 +183,50 @@ START_TEST(test_client_rules_post_rename_sync_failure)
 	ck_assert_int_eq(sb_client_rules_save(state_dir, 42, &empty), 0);
 	ck_assert_uint_eq(registry_directory_sync_calls, 2);
 	ck_assert_int_eq(sb_client_rules_load(state_dir, 42, &empty), 0);
+}
+END_TEST
+
+START_TEST(test_registry_propagates_client_rules_save_failure)
+{
+	struct sb_client_rule rule = { 0 };
+	struct super_block *child;
+	char path[512];
+
+	ck_assert_int_eq(reffs_fs_mkdir("/rules_save_error", 0755), 0);
+	child = super_block_alloc(33, (char *)"/rules_save_error",
+				  REFFS_STORAGE_RAM, NULL);
+	ck_assert_ptr_nonnull(child);
+	ck_assert_int_eq(super_block_dirent_create(child, NULL,
+					   reffs_life_action_birth), 0);
+	ck_assert_int_eq(super_block_mount(child, "/rules_save_error"), 0);
+	strncpy(rule.scr_match, "*", sizeof(rule.scr_match) - 1);
+	super_block_set_client_rules(child, &rule, 1);
+	ck_assert_uint_eq(child->sb_nclient_rules, 1);
+	ck_assert_uint_eq(registry_directory_sync_calls, 0);
+
+	/* The registry sync succeeds; the .clients directory sync fails. */
+	fail_directory_sync_on_call = 2;
+	int save_rc = sb_registry_save(state_dir);
+
+	ck_assert_msg(save_rc == -EIO, "save=%d sync_calls=%u rules=%u",
+		      save_rc, registry_directory_sync_calls,
+		      child->sb_nclient_rules);
+	ck_assert_uint_eq(registry_directory_sync_calls, 2);
+	ck_assert_int_lt(snprintf(path, sizeof(path), "%s/sb_33.clients",
+					  state_dir), (int)sizeof(path));
+	ck_assert_int_eq(access(path, F_OK), 0);
+
+	fail_directory_sync_on_call = 0;
+	ck_assert_int_eq(sb_registry_save(state_dir), 0);
+	ck_assert_uint_eq(registry_directory_sync_calls, 4);
+	ck_assert_int_eq(sb_client_rules_load(state_dir, 33, child), 0);
+	ck_assert_uint_eq(child->sb_nclient_rules, 1);
+
+	super_block_unmount(child);
+	super_block_destroy(child);
+	super_block_release_dirents(child);
+	super_block_put(child);
+	ck_assert_int_eq(reffs_fs_rmdir("/rules_save_error"), 0);
 }
 END_TEST
 
@@ -870,6 +917,7 @@ static Suite *sb_persistence_suite(void)
 	tcase_add_test(tc, test_registry_empty_round_trip);
 	tcase_add_test(tc, test_registry_post_rename_sync_failure);
 	tcase_add_test(tc, test_client_rules_post_rename_sync_failure);
+	tcase_add_test(tc, test_registry_propagates_client_rules_save_failure);
 	tcase_add_test(tc, test_registry_refuses_client_rules_load_error);
 	tcase_add_test(tc, test_registry_load_missing);
 	tcase_add_test(tc, test_registry_refuses_unusable_child_root_layout);
