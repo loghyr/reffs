@@ -1,0 +1,228 @@
+/* SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> */
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+
+#ifdef HAVE_CONFIG_H
+#include "config.h" /* IWYU pragma: keep */
+#endif
+
+#include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include <openssl/sha.h>
+
+#include "reffs/v4_inode_io.h"
+#include "reffs/v4_retained_root_file.h"
+
+#define INITIAL_MANIFEST_LEN \
+	(REFFS_V4_RETAINED_MANIFEST_HEADER + REFFS_V4_RETAINED_MANIFEST_SEAL)
+
+__attribute__((weak)) int reffs_v4_retained_sync_file(int fd)
+{
+	return fsync(fd);
+}
+
+__attribute__((weak)) int reffs_v4_retained_sync_directory(int dirfd)
+{
+	return fsync(dirfd);
+}
+
+static bool basename_valid(const char *name)
+{
+	return name && *name && strcmp(name, ".") && strcmp(name, "..") &&
+	       strnlen(name, NAME_MAX + 1) <= NAME_MAX && !strchr(name, '/');
+}
+
+static int verify_exact_at(int dirfd, const char *name, const uint8_t *expected,
+			   size_t length)
+{
+	struct stat before, after;
+	uint8_t bytes[INITIAL_MANIFEST_LEN], extra;
+	size_t done = 0;
+	ssize_t n;
+	int fd, ret = 0;
+
+	if (length > sizeof(bytes))
+		return -EINVAL;
+	fd = openat(dirfd, name,
+		    O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+	if (fd < 0)
+		return -errno;
+	if (fstat(fd, &before) < 0) {
+		ret = -errno;
+		goto out;
+	}
+	if (!S_ISREG(before.st_mode) || before.st_size != (off_t)length) {
+		ret = -EBADMSG;
+		goto out;
+	}
+	while (done < length) {
+		n = read(fd, bytes + done, length - done);
+		if (n > 0) {
+			done += (size_t)n;
+			continue;
+		}
+		if (n < 0 && errno == EINTR)
+			continue;
+		ret = n < 0 ? -errno : -EBADMSG;
+		goto out;
+	}
+	do {
+		n = read(fd, &extra, 1);
+	} while (n < 0 && errno == EINTR);
+	if (n != 0) {
+		ret = n < 0 ? -errno : -EBADMSG;
+		goto out;
+	}
+	if (fstat(fd, &after) < 0) {
+		ret = -errno;
+		goto out;
+	}
+	if (before.st_dev != after.st_dev || before.st_ino != after.st_ino ||
+	    before.st_size != after.st_size ||
+	    before.st_mtim.tv_sec != after.st_mtim.tv_sec ||
+	    before.st_mtim.tv_nsec != after.st_mtim.tv_nsec ||
+	    before.st_ctim.tv_sec != after.st_ctim.tv_sec ||
+	    before.st_ctim.tv_nsec != after.st_ctim.tv_nsec ||
+	    memcmp(bytes, expected, length))
+		ret = -EBADMSG;
+	if (!ret && reffs_v4_retained_sync_file(fd) < 0)
+		ret = -errno;
+out:
+	if (close(fd) < 0 && !ret)
+		ret = -errno;
+	return ret;
+}
+
+static int publish_one_at(int dirfd, const char *temp_name,
+			  const char *final_name, const uint8_t *bytes,
+			  size_t length, bool *linked)
+{
+	struct stat existing;
+	size_t done = 0;
+	int fd, ret = 0;
+
+	if (fstatat(dirfd, final_name, &existing, AT_SYMLINK_NOFOLLOW) == 0) {
+		ret = verify_exact_at(dirfd, final_name, bytes, length);
+		if (ret)
+			return ret;
+		return reffs_v4_retained_sync_directory(dirfd) < 0 ? -errno : 0;
+	}
+	if (errno != ENOENT)
+		return -errno;
+	fd = openat(dirfd, temp_name,
+		    O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);
+	if (fd < 0)
+		return -errno;
+	while (done < length) {
+		ssize_t n = write(fd, bytes + done, length - done);
+
+		if (n > 0) {
+			done += (size_t)n;
+			continue;
+		}
+		if (n < 0 && errno == EINTR)
+			continue;
+		ret = n < 0 ? -errno : -EIO;
+		break;
+	}
+	if (!ret && reffs_v4_retained_sync_file(fd) < 0)
+		ret = -errno;
+	if (close(fd) < 0 && !ret)
+		ret = -errno;
+	if (ret)
+		return ret; /* Retain temporary file for explicit disposition. */
+	if (linkat(dirfd, temp_name, dirfd, final_name, 0) < 0)
+		return -errno;
+	*linked = true;
+	if (unlinkat(dirfd, temp_name, 0) < 0)
+		return -errno;
+	if (reffs_v4_retained_sync_directory(dirfd) < 0)
+		return -errno;
+	return verify_exact_at(dirfd, final_name, bytes, length);
+}
+
+int reffs_v4_retained_root_publish_initial_at(
+	int dirfd, const char *inode_name, const char *manifest_temp_name,
+	const char *current_temp_name, const uint8_t store_id[16],
+	const uint8_t super_id[16], uint64_t inode_no,
+	const uint8_t *manifest_bytes, size_t manifest_length,
+	bool *manifest_linked, bool *current_linked)
+{
+	struct reffs_v4_retained_manifest *manifest = NULL;
+	struct reffs_v4_retained_current current = { 0 };
+	struct reffs_v4_inode_record inode;
+	char manifest_name[REFFS_V4_RETAINED_MANIFEST_NAME_LEN];
+	uint8_t current_bytes[REFFS_V4_RETAINED_CURRENT_LEN];
+	int ret;
+
+	if (dirfd < 0 || !basename_valid(inode_name) ||
+	    !basename_valid(manifest_temp_name) ||
+	    !basename_valid(current_temp_name) ||
+	    !strcmp(inode_name, "CURRENT") ||
+	    !strcmp(inode_name, manifest_temp_name) ||
+	    !strcmp(inode_name, current_temp_name) ||
+	    !strcmp(manifest_temp_name, current_temp_name) ||
+	    !strcmp(manifest_temp_name, "CURRENT") ||
+	    !strcmp(current_temp_name, "CURRENT") || !store_id || !super_id ||
+	    !inode_no || !manifest_bytes || !manifest_linked ||
+	    !current_linked || manifest_linked == current_linked ||
+	    manifest_length != INITIAL_MANIFEST_LEN)
+		return -EINVAL;
+	*manifest_linked = false;
+	*current_linked = false;
+	ret = reffs_v4_inode_read_at(dirfd, inode_name, store_id, super_id,
+				     inode_no, &inode);
+	if (ret)
+		return ret;
+	if (inode.phase != REFFS_V4_INODE_PREPARING)
+		return -EALREADY;
+	ret = reffs_v4_retained_manifest_decode(manifest_bytes, manifest_length,
+						0, &manifest);
+	if (ret)
+		return ret;
+	if (manifest->count || manifest->high_water ||
+	    memcmp(manifest->store_id, inode.store_id, 16) ||
+	    memcmp(manifest->super_id, inode.super_id, 16) ||
+	    memcmp(manifest->file_id, inode.file_id, 16) ||
+	    manifest->inode_no != inode.inode_no) {
+		ret = -EBADMSG;
+		goto out;
+	}
+	ret = reffs_v4_retained_manifest_name(manifest->manifest_id,
+					      manifest_name);
+	if (ret)
+		goto out;
+	if (!strcmp(inode_name, manifest_name) ||
+	    !strcmp(manifest_temp_name, manifest_name) ||
+	    !strcmp(current_temp_name, manifest_name)) {
+		ret = -EINVAL;
+		goto out;
+	}
+	memcpy(current.store_id, manifest->store_id, 16);
+	memcpy(current.file_id, manifest->file_id, 16);
+	memcpy(current.manifest_id, manifest->manifest_id, 16);
+	current.sequence = manifest->sequence;
+	if (!SHA256(manifest_bytes, manifest_length, current.manifest_digest)) {
+		ret = -EIO;
+		goto out;
+	}
+	ret = reffs_v4_retained_current_encode(&current, current_bytes);
+	if (ret)
+		goto out;
+	ret = publish_one_at(dirfd, manifest_temp_name, manifest_name,
+			     manifest_bytes, manifest_length, manifest_linked);
+	if (ret)
+		goto out;
+	ret = publish_one_at(dirfd, current_temp_name, "CURRENT", current_bytes,
+			     sizeof(current_bytes), current_linked);
+out:
+	reffs_v4_retained_manifest_free(manifest);
+	return ret;
+}

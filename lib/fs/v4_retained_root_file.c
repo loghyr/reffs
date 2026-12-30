@@ -24,6 +24,27 @@ static bool basename_valid(const char *name)
 	       strnlen(name, NAME_MAX + 1) <= NAME_MAX && !strchr(name, '/');
 }
 
+int reffs_v4_retained_manifest_name(
+	const uint8_t manifest_id[16],
+	char name[REFFS_V4_RETAINED_MANIFEST_NAME_LEN])
+{
+	static const char hex[] = "0123456789abcdef";
+	uint8_t any = 0;
+
+	if (!manifest_id || !name)
+		return -EINVAL;
+	memcpy(name, "manifest-", sizeof("manifest-") - 1);
+	for (size_t i = 0; i < 16; i++) {
+		any |= manifest_id[i];
+		name[9 + 2 * i] = hex[manifest_id[i] >> 4];
+		name[10 + 2 * i] = hex[manifest_id[i] & 15];
+	}
+	if (!any)
+		return -EINVAL;
+	name[41] = '\0';
+	return 0;
+}
+
 static int read_regular_at(int dirfd, const char *name, size_t minimum,
 			   size_t maximum, uint8_t **bytes, size_t *length)
 {
@@ -105,7 +126,7 @@ static int root_read_at(int dirfd, const char *inode_name,
 	struct reffs_v4_retained_current current;
 	uint8_t *current_bytes = NULL, *manifest_bytes = NULL;
 	size_t current_length = 0, manifest_length = 0;
-	char selected_name[sizeof("manifest-") + 32];
+	char selected_name[REFFS_V4_RETAINED_MANIFEST_NAME_LEN];
 	size_t maximum;
 	int ret;
 
@@ -130,20 +151,14 @@ static int root_read_at(int dirfd, const char *inode_name,
 	if (ret)
 		goto out;
 	if (!manifest_name) {
-		static const char hex[] = "0123456789abcdef";
-
 		ret = reffs_v4_retained_current_decode(
 			current_bytes, current_length, &current);
 		if (ret)
 			goto out;
-		memcpy(selected_name, "manifest-", sizeof("manifest-") - 1);
-		for (size_t i = 0; i < sizeof(current.manifest_id); i++) {
-			selected_name[9 + 2 * i] =
-				hex[current.manifest_id[i] >> 4];
-			selected_name[10 + 2 * i] =
-				hex[current.manifest_id[i] & 15];
-		}
-		selected_name[41] = '\0';
+		ret = reffs_v4_retained_manifest_name(current.manifest_id,
+						      selected_name);
+		if (ret)
+			goto out;
 		manifest_name = selected_name;
 		if (!strcmp(inode_name, manifest_name)) {
 			ret = -EINVAL;
