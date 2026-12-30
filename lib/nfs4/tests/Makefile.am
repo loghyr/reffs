@@ -88,6 +88,10 @@ v4_ioerr_receipt_test_LDADD = \
 	@CHECK_LIBS@ $(top_builddir)/lib/nfs4/common/libreffs_nfs4_common.la \
 	$(OPENSSL_LIBS)
 
+v4_ioerr_receipt_io_test_LDADD = \
+	@CHECK_LIBS@ $(top_builddir)/lib/nfs4/common/libreffs_nfs4_common.la \
+	$(OPENSSL_LIBS)
+
 proxy_registration_test_LDADD = \
 	@CHECK_LIBS@					\
 	$(top_builddir)/lib/tests/libreffs_test.la	\
@@ -208,6 +212,7 @@ TESTS = \
 	chunk_checksum_test \
 	v4_generation_codec_test \
 	v4_ioerr_receipt_test \
+	v4_ioerr_receipt_io_test \
 	chunk_test \
 	chunk_repair_test \
 	compound_async \
