@@ -317,3 +317,39 @@ int reffs_v4_grant_return_bind(const struct reffs_v4_issued_layout *grant,
 		return -EOPNOTSUPP; /* no stats-retention contract yet */
 	return cursor.left ? -EBADMSG : 0;
 }
+
+int reffs_v4_grant_return_select(
+	const struct reffs_v4_issued_layout *grants, size_t grant_count,
+	const struct reffs_v4_ioerr_batch *batch,
+	const uint8_t *raw_body, size_t raw_body_len,
+	const struct reffs_v4_ioerr_receipt *receipts,
+	size_t receipt_count, size_t receipt_seal_bytes,
+	uint64_t *selected_serial)
+{
+	struct reffs_v4_ioerr_batch candidate;
+	const struct reffs_v4_issued_layout *selected = NULL;
+	int ret;
+
+	if (!grants || !grant_count || !batch || batch->grant_serial ||
+	    !selected_serial)
+		return -EINVAL;
+	candidate = *batch;
+	for (size_t i = 0; i < grant_count; i++) {
+		candidate.grant_serial = grants[i].grant_serial;
+		if (!identities_match(&grants[i], &candidate))
+			continue;
+		if (selected)
+			return -EEXIST;
+		selected = &grants[i];
+	}
+	if (!selected)
+		return -ENOENT;
+	candidate.grant_serial = selected->grant_serial;
+	ret = reffs_v4_grant_return_bind(selected, &candidate, raw_body,
+					 raw_body_len, receipts, receipt_count,
+					 receipt_seal_bytes);
+	if (ret)
+		return ret;
+	*selected_serial = selected->grant_serial;
+	return 0;
+}
