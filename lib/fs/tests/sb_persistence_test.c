@@ -147,6 +147,80 @@ START_TEST(test_registry_empty_round_trip)
 }
 END_TEST
 
+START_TEST(test_registry_empty_file_refuses_trailing_bytes)
+{
+	char path[512];
+	const char extra = 'x';
+
+	ck_assert_int_eq(sb_registry_save(state_dir), 0);
+	ck_assert_int_lt(snprintf(path, sizeof(path), "%s/%s", state_dir,
+					  SB_REGISTRY_FILE), (int)sizeof(path));
+	int fd = open(path, O_RDWR);
+
+	ck_assert_int_ge(fd, 0);
+	off_t exact_size = lseek(fd, 0, SEEK_END);
+
+	ck_assert_int_ge(exact_size, 0);
+	ck_assert_int_eq(write(fd, &extra, sizeof(extra)), sizeof(extra));
+	ck_assert_int_eq(close(fd), 0);
+	ck_assert_int_eq(sb_registry_load(state_dir), -EINVAL);
+
+	fd = open(path, O_RDWR);
+	ck_assert_int_ge(fd, 0);
+	ck_assert_int_eq(ftruncate(fd, exact_size), 0);
+	ck_assert_int_eq(close(fd), 0);
+	ck_assert_int_eq(sb_registry_load(state_dir), 0);
+}
+END_TEST
+
+START_TEST(test_registry_entries_refuse_trailing_bytes)
+{
+	char path[512];
+	const char extra = 'x';
+	struct super_block *child;
+
+	ck_assert_int_eq(reffs_fs_mkdir("/registry_extra", 0755), 0);
+	child = super_block_alloc(34, (char *)"/registry_extra",
+				  REFFS_STORAGE_RAM, NULL);
+	ck_assert_ptr_nonnull(child);
+	ck_assert_int_eq(super_block_dirent_create(child, NULL,
+					   reffs_life_action_birth), 0);
+	ck_assert_int_eq(super_block_mount(child, "/registry_extra"), 0);
+	ck_assert_int_eq(sb_registry_save(state_dir), 0);
+	super_block_unmount(child);
+	super_block_destroy(child);
+	super_block_release_dirents(child);
+	super_block_put(child);
+	rcu_barrier();
+
+	ck_assert_int_lt(snprintf(path, sizeof(path), "%s/%s", state_dir,
+					  SB_REGISTRY_FILE), (int)sizeof(path));
+	int fd = open(path, O_RDWR);
+
+	ck_assert_int_ge(fd, 0);
+	off_t exact_size = lseek(fd, 0, SEEK_END);
+
+	ck_assert_int_ge(exact_size, 0);
+	ck_assert_int_eq(write(fd, &extra, sizeof(extra)), sizeof(extra));
+	ck_assert_int_eq(close(fd), 0);
+	ck_assert_int_eq(sb_registry_load(state_dir), -EINVAL);
+	ck_assert_ptr_null(super_block_find(34));
+
+	fd = open(path, O_RDWR);
+	ck_assert_int_ge(fd, 0);
+	ck_assert_int_eq(ftruncate(fd, exact_size), 0);
+	ck_assert_int_eq(close(fd), 0);
+	ck_assert_int_eq(sb_registry_load(state_dir), 0);
+	child = super_block_find(34);
+	ck_assert_ptr_nonnull(child);
+	super_block_unmount(child);
+	super_block_destroy(child);
+	super_block_release_dirents(child);
+	super_block_put(child);
+	ck_assert_int_eq(reffs_fs_rmdir("/registry_extra"), 0);
+}
+END_TEST
+
 START_TEST(test_registry_post_rename_sync_failure)
 {
 	char path[512];
@@ -1001,6 +1075,8 @@ static Suite *sb_persistence_suite(void)
 	tcase_add_checked_fixture(tc, persist_setup, persist_teardown);
 	tcase_add_test(tc, test_registry_persist_load);
 	tcase_add_test(tc, test_registry_empty_round_trip);
+	tcase_add_test(tc, test_registry_empty_file_refuses_trailing_bytes);
+	tcase_add_test(tc, test_registry_entries_refuse_trailing_bytes);
 	tcase_add_test(tc, test_registry_post_rename_sync_failure);
 	tcase_add_test(tc, test_client_rules_post_rename_sync_failure);
 	tcase_add_test(tc, test_client_rules_load_requires_exact_file);

@@ -287,8 +287,10 @@ int sb_registry_load(const char *state_dir)
 
 	n = read(fd, &hdr, sizeof(hdr));
 	if (n != (ssize_t)sizeof(hdr)) {
+		int read_error = (n < 0) ? -errno : -EINVAL;
+
 		close(fd);
-		return (n < 0) ? -errno : -EINVAL;
+		return read_error;
 	}
 
 	if (hdr.srh_magic != SB_REGISTRY_MAGIC) {
@@ -302,15 +304,6 @@ int sb_registry_load(const char *state_dir)
 		return -EINVAL;
 	}
 
-	/* Restore the persistent id counter. */
-	if (hdr.srh_next_id >= SB_REGISTRY_FIRST_ID)
-		sb_next_id = hdr.srh_next_id;
-
-	if (hdr.srh_count == 0) {
-		close(fd);
-		return 0;
-	}
-
 	/* Sanity cap -- no deployment has thousands of exports. */
 	if (hdr.srh_count > 4096) {
 		LOG("sb_registry_load: unreasonable count %u", hdr.srh_count);
@@ -319,23 +312,43 @@ int sb_registry_load(const char *state_dir)
 	}
 
 	size_t entries_sz = hdr.srh_count * sizeof(struct sb_registry_entry);
-	struct sb_registry_entry *entries =
-		calloc(hdr.srh_count, sizeof(*entries));
+	struct sb_registry_entry *entries = hdr.srh_count ?
+		calloc(hdr.srh_count, sizeof(*entries)) : NULL;
 
-	if (!entries) {
+	if (hdr.srh_count && !entries) {
 		close(fd);
 		return -ENOMEM;
 	}
 
-	n = read(fd, entries, entries_sz);
-	int saved_errno = errno;
+	if (entries_sz) {
+		n = read(fd, entries, entries_sz);
+		if (n != (ssize_t)entries_sz) {
+			int read_error = (n < 0) ? -errno : -EINVAL;
 
-	close(fd);
-
-	if (n != (ssize_t)entries_sz) {
-		free(entries);
-		return (n < 0) ? -saved_errno : -EINVAL;
+			close(fd);
+			free(entries);
+			return read_error;
+		}
 	}
+	char trailing;
+
+	n = read(fd, &trailing, sizeof(trailing));
+	if (n != 0) {
+		int read_error = (n < 0) ? -errno : -EINVAL;
+
+		close(fd);
+		free(entries);
+		return read_error;
+	}
+	if (close(fd)) {
+		ret = -errno;
+		free(entries);
+		return ret;
+	}
+
+	/* Publish the persistent id counter only after the whole file validates. */
+	if (hdr.srh_next_id >= SB_REGISTRY_FIRST_ID)
+		sb_next_id = hdr.srh_next_id;
 
 	/* Recreate each superblock. */
 	for (uint32_t i = 0; i < hdr.srh_count; i++) {
