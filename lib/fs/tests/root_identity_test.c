@@ -352,6 +352,57 @@ START_TEST(root_identity_v2_offline_publish_sync_stop_is_closed)
 }
 END_TEST
 
+START_TEST(root_identity_namespace_holds_v1_exclusion)
+{
+	struct fixture f;
+	struct reffs_root_identity_v2_plan plan;
+	struct reffs_context ctx = { .uid = getuid(), .gid = getgid() };
+	uuid_t published;
+
+	fixture_init(&f);
+	ck_assert_int_eq(reffs_root_identity_load_or_create(f.backend, f.state,
+						    published), 0);
+	ck_assert_int_eq(reffs_root_identity_plan_v2(f.backend, &plan), 0);
+	reffs_set_context(&ctx);
+	reffs_fs_set_storage(REFFS_STORAGE_POSIX, f.backend);
+	ck_assert_int_eq(reffs_ns_init_with_state(f.state), 0);
+	ck_assert_int_eq(reffs_root_identity_publish_v2_offline(f.backend,
+							    &plan), -EBUSY);
+	ck_assert_int_eq(reffs_ns_fini(), 0);
+	rcu_barrier();
+	ck_assert_int_eq(reffs_root_identity_publish_v2_offline(f.backend,
+							    &plan), 0);
+	ck_assert_int_eq(reffs_ns_init_with_state(f.state), -EBADMSG);
+	fixture_fini(&f);
+}
+END_TEST
+
+START_TEST(root_identity_failed_namespace_load_releases_exclusion)
+{
+	struct fixture f;
+	struct reffs_root_identity_v2_plan plan;
+	struct reffs_context ctx = { .uid = getuid(), .gid = getgid() };
+	uuid_t published;
+	char name[128];
+	unsigned char original;
+
+	fixture_init(&f);
+	ck_assert_int_eq(reffs_root_identity_load_or_create(f.backend, f.state,
+						    published), 0);
+	ck_assert_int_eq(reffs_root_identity_plan_v2(f.backend, &plan), 0);
+	path(name, sizeof(name), &f, "root-identity");
+	original = read_byte(name, 16);
+	replace_byte(name, 16, original ^ 1);
+	reffs_set_context(&ctx);
+	reffs_fs_set_storage(REFFS_STORAGE_POSIX, f.backend);
+	ck_assert_int_eq(reffs_ns_init_with_state(f.state), -EBADMSG);
+	replace_byte(name, 16, original);
+	ck_assert_int_eq(reffs_root_identity_publish_v2_offline(f.backend,
+							    &plan), 0);
+	fixture_fini(&f);
+}
+END_TEST
+
 START_TEST(root_identity_offline_version_probe_is_read_only)
 {
 	struct fixture f;
@@ -1019,6 +1070,9 @@ static Suite *root_identity_suite(void)
 	tcase_add_test(core,
 		       root_identity_v2_offline_publish_refuses_stale_plan_and_lock);
 	tcase_add_test(core, root_identity_v2_offline_publish_sync_stop_is_closed);
+	tcase_add_test(core, root_identity_namespace_holds_v1_exclusion);
+	tcase_add_test(core,
+		       root_identity_failed_namespace_load_releases_exclusion);
 	tcase_add_test(core, root_identity_probe_refuses_partial_and_version);
 	tcase_add_test(core, root_identity_refuses_nonregular_record_promptly);
 	tcase_add_test(core, root_identity_probe_refuses_locked_pair);

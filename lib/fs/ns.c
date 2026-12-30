@@ -12,6 +12,7 @@
 #include <signal.h>
 #include <sys/stat.h>
 #include <time.h>
+#include <unistd.h>
 #include <urcu/list.h>
 #include <uuid/uuid.h>
 
@@ -42,6 +43,7 @@
 volatile sig_atomic_t reffs_namespace_initialized = 0;
 static struct super_block *reffs_root_sb = NULL;
 static struct reffs_dirent *reffs_root_de = NULL;
+static int reffs_root_identity_dirfd = -1;
 
 int reffs_ns_init_with_state(const char *state_dir)
 {
@@ -54,8 +56,9 @@ int reffs_ns_init_with_state(const char *state_dir)
 
 	/* Resolve durable identity before creating even the root inode. */
 	if (reffs_fs_get_storage_type() == REFFS_STORAGE_POSIX) {
-		ret = reffs_root_identity_load_or_create(
-			reffs_fs_get_backend_path(), state_dir, root_uuid);
+		ret = reffs_root_identity_load_or_create_held(
+			reffs_fs_get_backend_path(), state_dir, root_uuid,
+			&reffs_root_identity_dirfd);
 		if (ret)
 			return ret;
 	} else {
@@ -242,6 +245,13 @@ int reffs_ns_fini(void)
 		 */
 		dirent_put(reffs_root_de);
 		reffs_root_de = NULL;
+	}
+	if (reffs_root_identity_dirfd >= 0) {
+		int dirfd = reffs_root_identity_dirfd;
+
+		reffs_root_identity_dirfd = -1;
+		if (close(dirfd))
+			return -errno;
 	}
 
 	return 0;

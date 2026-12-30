@@ -465,8 +465,9 @@ out:
 	return ret;
 }
 
-int reffs_root_identity_load_or_create(const char *backend_path,
-				       const char *state_dir, uuid_t root_uuid)
+static int root_identity_load_or_create(const char *backend_path,
+				const char *state_dir, uuid_t root_uuid,
+				int *held_dirfd)
 {
 	unsigned char backend[ID_LEN], root[ID_LEN];
 	uuid_t backend_uuid, new_root;
@@ -496,8 +497,8 @@ int reffs_root_identity_load_or_create(const char *backend_path,
 		ret = -errno;
 		goto out;
 	}
-	if (flock(dirfd, LOCK_EX)) {
-		ret = -errno;
+	if (flock(dirfd, LOCK_EX | (held_dirfd ? LOCK_NB : 0))) {
+		ret = errno == EWOULDBLOCK ? -EBUSY : -errno;
 		goto out;
 	}
 	ret = read_record(dirfd, ROOT_ID, root, sizeof(root), ROOT_MAGIC);
@@ -557,9 +558,30 @@ out:
 		uuid_unparse(root_uuid, uuid_text);
 		LOG("Native POSIX root identity: %s", uuid_text);
 	}
+	if (parent >= 0 && close(parent) && !ret)
+		ret = -errno;
+	if (!ret && held_dirfd) {
+		*held_dirfd = dirfd;
+		dirfd = -1;
+	}
 	if (dirfd >= 0)
 		close(dirfd);
-	if (parent >= 0)
-		close(parent);
 	return ret;
+}
+
+int reffs_root_identity_load_or_create(const char *backend_path,
+				       const char *state_dir, uuid_t root_uuid)
+{
+	return root_identity_load_or_create(backend_path, state_dir, root_uuid,
+					    NULL);
+}
+
+int reffs_root_identity_load_or_create_held(const char *backend_path,
+					    const char *state_dir,
+					    uuid_t root_uuid, int *held_dirfd)
+{
+	if (!held_dirfd)
+		return -EINVAL;
+	return root_identity_load_or_create(backend_path, state_dir, root_uuid,
+					    held_dirfd);
 }

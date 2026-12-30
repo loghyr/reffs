@@ -13,6 +13,15 @@
 int reffs_root_identity_load_or_create(const char *backend_path,
 				       const char *state_dir, uuid_t root_uuid);
 
+/* Native POSIX namespace variant. On success, return the locked directory fd
+ * for the entire namespace lifetime; the caller closes it only after all
+ * namespace users have joined. Concurrent held open returns -EBUSY. This
+ * excludes cooperating builds of this lineage, not older deployed binaries
+ * that do not retain the lock. *held_dirfd is unchanged on refusal. */
+int reffs_root_identity_load_or_create_held(const char *backend_path,
+					    const char *state_dir,
+					    uuid_t root_uuid, int *held_dirfd);
+
 /* Read the paired native POSIX root identities without creating or syncing
  * anything. Outputs stay unchanged on refusal. A caller must provide its own
  * service-lifetime exclusion before using this for a V4 migration.
