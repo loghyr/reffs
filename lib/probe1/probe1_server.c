@@ -1023,7 +1023,8 @@ static int probe1_op_sb_list(struct rpc_trans *rt)
 
 	rcu_read_lock();
 	cds_list_for_each_entry_rcu(sb, sb_list, sb_link)
-		count++;
+		if (sb->sb_listener_id == 0)
+			count++;
 	rcu_read_unlock();
 
 	if (count == 0)
@@ -1041,6 +1042,8 @@ static int probe1_op_sb_list(struct rpc_trans *rt)
 
 	rcu_read_lock();
 	cds_list_for_each_entry_rcu(sb, sb_list, sb_link) {
+		if (sb->sb_listener_id != 0)
+			continue;
 		if (i >= count)
 			break;
 		sbs[i] = super_block_get(sb);
@@ -1182,7 +1185,7 @@ static int probe1_op_sb_mount(struct rpc_trans *rt)
 		return *res;
 	}
 
-	struct super_block *sb = super_block_find(args->sma_id);
+	struct super_block *sb = super_block_find_for_listener(args->sma_id, 0);
 
 	if (!sb) {
 		*res = PROBE1ERR_NOENT;
@@ -1225,7 +1228,7 @@ static int probe1_op_sb_unmount(struct rpc_trans *rt)
 	SB_UNMOUNT1args *args = ph->ph_args;
 	probe_stat1 *res = ph->ph_res;
 
-	struct super_block *sb = super_block_find(args->sua_id);
+	struct super_block *sb = super_block_find_for_listener(args->sua_id, 0);
 
 	if (!sb) {
 		*res = PROBE1ERR_NOENT;
@@ -1257,7 +1260,7 @@ static int probe1_op_sb_destroy(struct rpc_trans *rt)
 	SB_DESTROY1args *args = ph->ph_args;
 	probe_stat1 *res = ph->ph_res;
 
-	struct super_block *sb = super_block_find(args->sda_id);
+	struct super_block *sb = super_block_find_for_listener(args->sda_id, 0);
 
 	if (!sb) {
 		*res = PROBE1ERR_NOENT;
@@ -1292,7 +1295,7 @@ static int probe1_op_sb_get(struct rpc_trans *rt)
 	SB_GET1res *res = ph->ph_res;
 	probe_sb_info1 *resok = &res->SB_GET1res_u.sgr_resok;
 
-	struct super_block *sb = super_block_find(args->sga_id);
+	struct super_block *sb = super_block_find_for_listener(args->sga_id, 0);
 
 	if (!sb) {
 		res->sgr_status = PROBE1ERR_NOENT;
@@ -1321,7 +1324,8 @@ static int probe1_op_inode_layout_list(struct rpc_trans *rt)
 	INODE_LAYOUT_LIST1resok *resok =
 		&res->INODE_LAYOUT_LIST1res_u.ill_resok;
 
-	struct super_block *sb = super_block_find(args->ill_sb_id);
+	struct super_block *sb =
+		super_block_find_for_listener(args->ill_sb_id, 0);
 
 	if (!sb) {
 		res->ill_status = PROBE1ERR_NOENT;
@@ -1877,7 +1881,7 @@ static int probe1_op_sb_set_flavors(struct rpc_trans *rt)
 	SB_SET_FLAVORS1args *args = ph->ph_args;
 	probe_stat1 *res = ph->ph_res;
 
-	struct super_block *sb = super_block_find(args->sfa_id);
+	struct super_block *sb = super_block_find_for_listener(args->sfa_id, 0);
 
 	if (!sb) {
 		*res = PROBE1ERR_NOENT;
@@ -1911,7 +1915,7 @@ static int probe1_op_sb_set_layout_types(struct rpc_trans *rt)
 	SB_SET_LAYOUT_TYPES1args *args = ph->ph_args;
 	probe_stat1 *res = ph->ph_res;
 
-	struct super_block *sb = super_block_find(args->sla_id);
+	struct super_block *sb = super_block_find_for_listener(args->sla_id, 0);
 
 	if (!sb) {
 		*res = PROBE1ERR_NOENT;
@@ -1935,7 +1939,7 @@ static int probe1_op_sb_set_dstores(struct rpc_trans *rt)
 	SB_SET_DSTORES1args *args = ph->ph_args;
 	probe_stat1 *res = ph->ph_res;
 
-	struct super_block *sb = super_block_find(args->sda_id);
+	struct super_block *sb = super_block_find_for_listener(args->sda_id, 0);
 
 	if (!sb) {
 		*res = PROBE1ERR_NOENT;
@@ -2001,7 +2005,8 @@ static int probe1_op_sb_set_client_rules(struct rpc_trans *rt)
 	SB_SET_CLIENT_RULES1args *args = ph->ph_args;
 	probe_stat1 *res = ph->ph_res;
 
-	struct super_block *sb = super_block_find(args->scra_id);
+	struct super_block *sb =
+		super_block_find_for_listener(args->scra_id, 0);
 
 	if (!sb) {
 		*res = PROBE1ERR_NOENT;
@@ -2083,7 +2088,8 @@ static int probe1_op_sb_get_client_rules(struct rpc_trans *rt)
 	SB_GET_CLIENT_RULES1args *args = ph->ph_args;
 	SB_GET_CLIENT_RULES1res *res = ph->ph_res;
 
-	struct super_block *sb = super_block_find(args->sgcra_id);
+	struct super_block *sb =
+		super_block_find_for_listener(args->sgcra_id, 0);
 
 	if (!sb) {
 		res->sgcrr_status = PROBE1ERR_NOENT;
@@ -2165,7 +2171,7 @@ static int probe1_op_sb_set_stripe_unit(struct rpc_trans *rt)
 	SB_SET_STRIPE_UNIT1args *args = ph->ph_args;
 	probe_stat1 *res = ph->ph_res;
 
-	struct super_block *sb = super_block_find(args->ssu_id);
+	struct super_block *sb = super_block_find_for_listener(args->ssu_id, 0);
 
 	if (!sb) {
 		*res = PROBE1ERR_NOENT;
@@ -2218,7 +2224,7 @@ static int probe1_op_sb_set_checksum_algorithm(struct rpc_trans *rt)
 		return *res;
 	}
 
-	struct super_block *sb = super_block_find(args->sca_id);
+	struct super_block *sb = super_block_find_for_listener(args->sca_id, 0);
 
 	if (!sb) {
 		*res = PROBE1ERR_NOENT;
@@ -2262,7 +2268,8 @@ static int probe1_op_sb_set_default_coding(struct rpc_trans *rt)
 	SB_SET_DEFAULT_CODING1args *args = ph->ph_args;
 	probe_stat1 *res = ph->ph_res;
 
-	struct super_block *sb = super_block_find(args->scda_id);
+	struct super_block *sb =
+		super_block_find_for_listener(args->scda_id, 0);
 
 	if (!sb) {
 		*res = PROBE1ERR_NOENT;
@@ -2331,7 +2338,8 @@ static int probe1_op_sb_get_default_coding(struct rpc_trans *rt)
 	SB_GET_DEFAULT_CODING1args *args = ph->ph_args;
 	SB_GET_DEFAULT_CODING1res *res = ph->ph_res;
 
-	struct super_block *sb = super_block_find(args->sgda_id);
+	struct super_block *sb =
+		super_block_find_for_listener(args->sgda_id, 0);
 
 	if (!sb) {
 		res->sgda_status = PROBE1ERR_NOENT;
@@ -2707,6 +2715,9 @@ struct rpc_operations_handler probe1_operations_handler[] = {
 			   probe1_op_notify_deviceid),
 };
 
+const size_t probe1_operations_handler_count =
+	sizeof(probe1_operations_handler) / sizeof(*probe1_operations_handler);
+
 static struct rpc_program_handler *probe1_handler;
 
 volatile sig_atomic_t probev1_registered = 0;
@@ -2782,8 +2793,7 @@ int probe1_protocol_register(void)
 
 	probe1_handler = rpc_program_handler_alloc(
 		PROBE_PROGRAM, PROBE_V1, probe1_operations_handler,
-		sizeof(probe1_operations_handler) /
-			sizeof(*probe1_operations_handler));
+		probe1_operations_handler_count);
 	if (!probe1_handler) {
 		probev1_registered = 0;
 		return ENOMEM;

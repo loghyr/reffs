@@ -77,6 +77,16 @@ reffs_probe1_clnt_LDADD = $(LDADD)
 reffs_registry_tool_SOURCES = reffs_registry_tool.c
 reffs_registry_tool_LDADD = $(LDADD)
 
+check_PROGRAMS = probe1_native_scope_test
+TESTS = probe1_native_scope_test
+probe1_native_scope_test_SOURCES = probe1_native_scope_test.c
+probe1_native_scope_test_CFLAGS = $(AM_CFLAGS) \
+	-I$(top_srcdir)/lib/fs/tests -I$(top_srcdir)/lib/tests
+probe1_native_scope_test_LDADD = \
+	$(top_builddir)/lib/fs/tests/libreffs_fs_test.la \
+	$(top_builddir)/lib/tests/libreffs_test.la \
+	$(LDADD) $(CHECK_LIBS)
+
 bin_PROGRAMS = \
 	reffsd \
 	reffs_probe1_clnt \
