@@ -18,6 +18,7 @@
 #include "reffs/backend.h"
 #include "reffs/inode.h"
 #include "reffs/root_identity.h"
+#include "reffs/v4_inode_io.h"
 #include "reffs/v4_inode_legacy.h"
 
 static bool nonzero_id(const uint8_t id[16])
@@ -205,4 +206,51 @@ close_backend:
 		return ret;
 	return reffs_v4_inode_legacy_preview_at(sb_dirfd, inode_no, store_id,
 						super_id, file_id, result);
+}
+
+int reffs_v4_inode_legacy_match_preparing_at(
+	const char *backend_path, int sb_dirfd, int staged_dirfd,
+	const char *staged_name, uint64_t inode_no,
+	struct reffs_v4_inode_record *result)
+{
+	struct reffs_v4_inode_record staged, preview;
+	uint8_t staged_bytes[REFFS_V4_INODE_MAX_LEN];
+	uint8_t preview_bytes[REFFS_V4_INODE_MAX_LEN];
+	uuid_t store_id, super_id;
+	size_t staged_len = 0, preview_len = 0;
+	uint32_t version;
+	int ret;
+
+	if (!backend_path || sb_dirfd < 0 || staged_dirfd < 0 || !staged_name ||
+	    !inode_no || !result)
+		return -EINVAL;
+	ret = reffs_root_identity_probe_version(backend_path, store_id,
+						super_id, &version);
+	if (ret)
+		return ret;
+	if (version != REFFS_DISK_VERSION_2)
+		return -EAGAIN;
+	ret = reffs_v4_inode_read_at(staged_dirfd, staged_name, store_id,
+				     super_id, inode_no, &staged);
+	if (ret)
+		return ret;
+	if (staged.phase != REFFS_V4_INODE_PREPARING)
+		return -ESTALE;
+	ret = reffs_v4_inode_legacy_preview_bound_at(
+		backend_path, sb_dirfd, inode_no, staged.file_id, &preview);
+	if (ret)
+		return ret;
+	ret = reffs_v4_inode_encode(&staged, staged_bytes, sizeof(staged_bytes),
+				    &staged_len);
+	if (ret)
+		return ret;
+	ret = reffs_v4_inode_encode(&preview, preview_bytes,
+				    sizeof(preview_bytes), &preview_len);
+	if (ret)
+		return ret;
+	if (staged_len != preview_len ||
+	    memcmp(staged_bytes, preview_bytes, staged_len))
+		return -ESTALE;
+	*result = staged;
+	return 0;
 }
