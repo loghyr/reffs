@@ -3842,9 +3842,9 @@ uint32_t nfs4_op_layoutreturn(struct compound *compound)
 
 			memset(&_fflr, 0, sizeof(_fflr));
 			_ok = xdr_ff_layoutreturn4(&_xdrs, &_fflr);
-			if (_ok)
-				xdr_free((xdrproc_t)xdr_ff_layoutreturn4,
-					 (caddr_t)&_fflr);
+			/* A failed decode may still own an earlier array. */
+			xdr_free((xdrproc_t)xdr_ff_layoutreturn4,
+				 (caddr_t)&_fflr);
 		} else if (args->lora_layout_type == LAYOUT4_FLEX_FILES_V2) {
 			ffv2_layoutreturn4 _fflr;
 
@@ -3857,10 +3857,11 @@ uint32_t nfs4_op_layoutreturn(struct compound *compound)
 						_lrf->lrf_body.lrf_body_len;
 
 				has_ffv2_ioerr = complete && errors != 0;
-				xdr_free((xdrproc_t)xdr_ffv2_layoutreturn4,
-					 (caddr_t)&_fflr);
 				_ok = complete;
 			}
+			/* Release arrays allocated before a later decode failure. */
+			xdr_free((xdrproc_t)xdr_ffv2_layoutreturn4,
+				 (caddr_t)&_fflr);
 		}
 		xdr_destroy(&_xdrs);
 		if (!_ok) {
