@@ -213,6 +213,10 @@ START_TEST(test_format_and_reference_refusal)
 				refs, 2, &count, &next_id), -EBADMSG);
 	ck_assert_int_eq(reffs_v2_registry_decode(f.bytes, f.length - 1,
 				entries, refs, 2, &count, &next_id), -EBADMSG);
+	memcpy(changed, f.bytes, f.length);
+	changed[REFFS_V2_REGISTRY_HEADER_LEN + 7] ^= 1;
+	ck_assert_int_eq(reffs_v2_registry_decode(changed, f.length,
+				entries, refs, 2, &count, &next_id), -EBADMSG);
 	assert_unpublished(entries, refs, count, next_id);
 	f.refs[1].sidecar_len++;
 	ck_assert_int_eq(reffs_v2_registry_encode(f.entries, f.refs, 2, 19,
@@ -227,6 +231,31 @@ START_TEST(test_format_and_reference_refusal)
 }
 END_TEST
 
+START_TEST(test_empty_policy_needs_no_sidecar)
+{
+	struct fixture f;
+	struct sb_registry_entry entries[2] = { 0 };
+	struct reffs_v2_registry_policy_ref refs[2] = { 0 };
+	uint32_t count = 0, next_id = 0;
+
+	fixture_init(&f);
+	f.entries[1].sre_nflavors = 0;
+	f.entries[1].sre_flavors[0] = 0;
+	memset(&f.refs[1], 0, sizeof(f.refs[1]));
+	ck_assert_int_eq(reffs_v2_registry_encode(f.entries, f.refs, 2, 19,
+					f.bytes, sizeof(f.bytes), &f.length), 0);
+	publish_policy(&f, 0);
+	ck_assert_int_eq(reffs_v2_registry_join_policies_at(f.dirfd,
+				f.bytes, f.length, entries, refs, 2,
+				&count, &next_id), 0);
+	ck_assert_uint_eq(count, 2);
+	ck_assert_uint_eq(next_id, 19);
+	ck_assert_uint_eq(entries[1].sre_nflavors, 0);
+	ck_assert_uint_eq(refs[1].mode, REFFS_V2_POLICY_EMPTY);
+	fixture_done(&f);
+}
+END_TEST
+
 int main(void)
 {
 	Suite *suite = suite_create("v2_registry_codec");
@@ -237,6 +266,7 @@ int main(void)
 	tcase_add_test(tc, test_full_join_and_old_reader_refusal);
 	tcase_add_test(tc, test_all_sidecars_required_before_publication);
 	tcase_add_test(tc, test_format_and_reference_refusal);
+	tcase_add_test(tc, test_empty_policy_needs_no_sidecar);
 	suite_add_tcase(suite, tc);
 	runner = srunner_create(suite);
 	srunner_run_all(runner, CK_NORMAL);
