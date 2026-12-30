@@ -728,6 +728,10 @@ struct ec_device {
 /* This client supports only one v2 NFSv4.2 tuple and its file-info[0]. */
 int ec_v2_single_tuple_coupling(const ffv2_device_addr4 *addr,
 				bool *trusted_stateid);
+/* On failure the selected output stays unchanged; on success the caller
+ * releases its nested allocations with the corresponding XDR free. */
+int ec_device_addr_decode_body(const void *body, size_t length, bool is_v2,
+			       ff_device_addr4 *v1, ffv2_device_addr4 *v2);
 
 int mds_getdeviceinfo(struct mds_session *ms, const deviceid4 devid,
 		      layouttype4 layout_type, struct ec_device *dev);
