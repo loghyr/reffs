@@ -1,0 +1,292 @@
+/* SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> */
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+
+#ifdef HAVE_CONFIG_H
+#include "config.h" /* IWYU pragma: keep */
+#endif
+
+#include <errno.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <string.h>
+
+#include <openssl/crypto.h>
+#include <openssl/sha.h>
+
+#include "nfsv42_xdr.h"
+#include "nfs4/v4_grant_return_bind.h"
+
+#define MAX_ISSUED_MEMBERS 32U
+#define MAX_ISSUED_FH 128U
+#define MAX_ISSUED_NAME 128U
+
+struct cursor {
+	const uint8_t *next;
+	size_t left;
+};
+
+struct member {
+	uint8_t deviceid[16];
+	uint8_t stateid[16];
+};
+
+static const uint8_t *take(struct cursor *cursor, size_t length)
+{
+	const uint8_t *bytes;
+
+	if (length > cursor->left)
+		return NULL;
+	bytes = cursor->next;
+	cursor->next += length;
+	cursor->left -= length;
+	return bytes;
+}
+
+static bool read_u32(struct cursor *cursor, uint32_t *value)
+{
+	const uint8_t *bytes = take(cursor, 4);
+
+	if (!bytes)
+		return false;
+	*value = ((uint32_t)bytes[0] << 24) | ((uint32_t)bytes[1] << 16) |
+		 ((uint32_t)bytes[2] << 8) | bytes[3];
+	return true;
+}
+
+static bool read_u64(struct cursor *cursor, uint64_t *value)
+{
+	uint32_t high, low;
+
+	if (!read_u32(cursor, &high) || !read_u32(cursor, &low))
+		return false;
+	*value = ((uint64_t)high << 32) | low;
+	return true;
+}
+
+static bool skip_opaque(struct cursor *cursor, uint32_t minimum,
+			uint32_t maximum)
+{
+	uint32_t length;
+	size_t padded;
+	const uint8_t *bytes;
+
+	if (!read_u32(cursor, &length) || length < minimum || length > maximum)
+		return false;
+	padded = (size_t)length + ((4 - length % 4) % 4);
+	bytes = take(cursor, padded);
+	if (!bytes)
+		return false;
+	for (size_t i = length; i < padded; i++)
+		if (bytes[i])
+			return false;
+	return true;
+}
+
+static bool range_contains(uint64_t outer_offset, uint64_t outer_length,
+			   uint64_t inner_offset, uint64_t inner_length)
+{
+	if (!outer_length || !inner_length ||
+	    (outer_length == UINT64_MAX && outer_offset) ||
+	    (inner_length == UINT64_MAX && inner_offset))
+		return false;
+	if (outer_length == UINT64_MAX)
+		return inner_length == UINT64_MAX ||
+		       inner_offset <= UINT64_MAX - inner_length;
+	if (inner_length == UINT64_MAX ||
+	    outer_offset > UINT64_MAX - outer_length ||
+	    inner_offset > UINT64_MAX - inner_length)
+		return false;
+	return inner_offset >= outer_offset &&
+	       inner_offset + inner_length <= outer_offset + outer_length;
+}
+
+/* The current issuer emits at most 32 files: one stripe per mirror and
+ * one file-info version per DS. Refuse a different shape until it is
+ * assigned an explicit membership rule. No rpcgen allocation is needed. */
+static int issued_members(const struct reffs_v4_issued_layout *grant,
+			  struct member members[MAX_ISSUED_MEMBERS],
+			  size_t *member_count)
+{
+	struct cursor cursor = { grant->body, grant->body_len };
+	uint32_t mirrors, stripes, servers, infos, value;
+	uint32_t coding, data, parity, striping, unit, client_id, checksum;
+	const uint8_t *deviceid, *stateid;
+	size_t count = 0;
+
+	if (grant->encoding != FFV2_ENCODING_PASSTHROUGH &&
+	    grant->encoding != FFV2_ENCODING_REPLICATED)
+		return -EOPNOTSUPP; /* parity range policy is not assigned */
+	if (!grant->body || !grant->body_len ||
+	    grant->body_len > REFFS_V4_ISSUED_LAYOUT_MAX_BODY ||
+	    !read_u32(&cursor, &mirrors) || !mirrors ||
+	    mirrors > MAX_ISSUED_MEMBERS)
+		return -EBADMSG;
+	for (uint32_t m = 0; m < mirrors; m++) {
+		if (!read_u32(&cursor, &coding) || !read_u32(&cursor, &data) ||
+		    !read_u32(&cursor, &parity) ||
+		    !read_u32(&cursor, &striping) ||
+		    !read_u32(&cursor, &unit) ||
+		    !read_u32(&cursor, &client_id) ||
+		    !read_u32(&cursor, &checksum) ||
+		    !read_u32(&cursor, &stripes) || stripes != 1 ||
+		    !read_u32(&cursor, &servers) || !servers ||
+		    servers > MAX_ISSUED_MEMBERS - count ||
+		    coding != grant->encoding ||
+		    striping != FFV2_STRIPING_DENSE || unit < 64 ||
+		    !client_id || !checksum || servers != 1 ||
+		    (coding == FFV2_ENCODING_PASSTHROUGH &&
+		     (data != 1 || parity != mirrors - 1)) ||
+		    (coding == FFV2_ENCODING_REPLICATED &&
+		     (data != mirrors || parity)))
+			return -EBADMSG;
+		for (uint32_t s = 0; s < servers; s++) {
+			deviceid = take(&cursor, 16);
+			if (!deviceid || !read_u32(&cursor, &value) ||
+			    !read_u32(&cursor, &infos) || infos != 1)
+				return -EBADMSG;
+			stateid = take(&cursor, 16);
+			if (!stateid ||
+			    !skip_opaque(&cursor, 1, MAX_ISSUED_FH) ||
+			    !skip_opaque(&cursor, 0, MAX_ISSUED_NAME) ||
+			    !skip_opaque(&cursor, 0, MAX_ISSUED_NAME) ||
+			    !read_u32(&cursor, &value))
+				return -EBADMSG;
+			for (size_t i = 0; i < count; i++)
+				if (!memcmp(members[i].deviceid, deviceid,
+					    16) &&
+				    !memcmp(members[i].stateid, stateid, 16))
+					return -EBADMSG;
+			memcpy(members[count].deviceid, deviceid, 16);
+			memcpy(members[count].stateid, stateid, 16);
+			count++;
+		}
+	}
+	if (!read_u32(&cursor, &value) || !read_u32(&cursor, &value) ||
+	    cursor.left)
+		return -EBADMSG;
+	*member_count = count;
+	return 0;
+}
+
+static bool member_matches(const struct member *members, size_t count,
+			   const uint8_t deviceid[16],
+			   const uint8_t stateid[16])
+{
+	for (size_t i = 0; i < count; i++)
+		if (!memcmp(members[i].deviceid, deviceid, 16) &&
+		    !memcmp(members[i].stateid, stateid, 16))
+			return true;
+	return false;
+}
+
+static bool nonzero(const uint8_t *bytes, size_t length)
+{
+	uint8_t any = 0;
+
+	for (size_t i = 0; i < length; i++)
+		any |= bytes[i];
+	return any != 0;
+}
+
+static bool identities_match(const struct reffs_v4_issued_layout *grant,
+			     const struct reffs_v4_ioerr_batch *batch)
+{
+	return nonzero(grant->store_id, 16) && nonzero(grant->super_id, 16) &&
+	       nonzero(grant->file_id, 16) && nonzero(grant->stateid, 16) &&
+	       grant->inode_no && grant->grant_serial && grant->clientid &&
+	       batch->reclaim <= 1 &&
+	       (grant->iomode == LAYOUTIOMODE4_READ ||
+		grant->iomode == LAYOUTIOMODE4_RW) &&
+	       !memcmp(grant->store_id, batch->store_id, 16) &&
+	       !memcmp(grant->super_id, batch->super_id, 16) &&
+	       !memcmp(grant->file_id, batch->file_id, 16) &&
+	       grant->inode_no == batch->inode_no &&
+	       grant->grant_serial == batch->grant_serial &&
+	       grant->clientid == batch->clientid &&
+	       !memcmp(grant->client_verifier, batch->client_verifier, 8) &&
+	       !memcmp(grant->stateid, batch->stateid, 16) &&
+	       batch->layout_type == LAYOUT4_FLEX_FILES_V2 &&
+	       (batch->iomode == grant->iomode ||
+		batch->iomode == LAYOUTIOMODE4_ANY) &&
+	       range_contains(grant->offset, grant->length, batch->offset,
+			      batch->length);
+}
+
+int reffs_v4_grant_return_bind(const struct reffs_v4_issued_layout *grant,
+			       const struct reffs_v4_ioerr_batch *batch,
+			       const uint8_t *raw_body, size_t raw_body_len,
+			       const struct reffs_v4_ioerr_receipt *receipts,
+			       size_t receipt_count, size_t receipt_seal_bytes)
+{
+	struct member members[MAX_ISSUED_MEMBERS];
+	struct cursor cursor = { raw_body, raw_body_len };
+	uint8_t digest[SHA256_DIGEST_LENGTH];
+	uint8_t encoded[REFFS_V4_IOERR_RECEIPT_LEN];
+	uint32_t errors, devices, stats, status, opnum;
+	uint64_t offset, length;
+	const uint8_t *stateid, *deviceid;
+	size_t member_count, next = 0;
+	int ret;
+
+	if (!grant || !batch || !raw_body || !raw_body_len || !receipts ||
+	    !receipt_count || receipt_count != batch->receipt_count ||
+	    receipt_count > SIZE_MAX / 32 ||
+	    receipt_seal_bytes != receipt_count * 32 || !batch->receipt_seals)
+		return -EINVAL;
+	if (!identities_match(grant, batch))
+		return -EBADMSG;
+	if (!SHA256(raw_body, raw_body_len, digest))
+		return -EIO;
+	if (CRYPTO_memcmp(digest, batch->raw_body_digest, sizeof(digest)))
+		return -EBADMSG;
+	ret = issued_members(grant, members, &member_count);
+	if (ret)
+		return ret;
+	if (!read_u32(&cursor, &errors) || !errors || errors > receipt_count)
+		return -EBADMSG;
+	for (uint32_t e = 0; e < errors; e++) {
+		if (!read_u64(&cursor, &offset) ||
+		    !read_u64(&cursor, &length) ||
+		    !range_contains(batch->offset, batch->length, offset,
+				    length))
+			return -EBADMSG;
+		stateid = take(&cursor, 16);
+		if (!stateid || !read_u32(&cursor, &devices) || !devices ||
+		    devices > receipt_count - next)
+			return -EBADMSG;
+		for (uint32_t d = 0; d < devices; d++) {
+			const struct reffs_v4_ioerr_receipt *receipt =
+				&receipts[next];
+
+			deviceid = take(&cursor, 16);
+			if (!deviceid || !read_u32(&cursor, &status) ||
+			    !read_u32(&cursor, &opnum) ||
+			    !member_matches(members, member_count, deviceid,
+					    stateid) ||
+			    memcmp(receipt->store_id, grant->store_id, 16) ||
+			    memcmp(receipt->super_id, grant->super_id, 16) ||
+			    memcmp(receipt->file_id, grant->file_id, 16) ||
+			    receipt->inode_no != grant->inode_no ||
+			    memcmp(receipt->stateid, stateid, 16) ||
+			    memcmp(receipt->deviceid, deviceid, 16) ||
+			    receipt->offset != offset ||
+			    receipt->length != length ||
+			    receipt->status != status ||
+			    receipt->opnum != opnum)
+				return -EBADMSG;
+			ret = reffs_v4_ioerr_receipt_encode(receipt, encoded,
+							    sizeof(encoded));
+			if (ret)
+				return -EBADMSG;
+			if (CRYPTO_memcmp(encoded + 128,
+					  batch->receipt_seals + next * 32, 32))
+				return -EBADMSG;
+			next++;
+		}
+	}
+	if (next != receipt_count || !read_u32(&cursor, &stats))
+		return -EBADMSG;
+	if (stats)
+		return -EOPNOTSUPP; /* no stats-retention contract yet */
+	return cursor.left ? -EBADMSG : 0;
+}
