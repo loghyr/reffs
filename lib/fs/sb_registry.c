@@ -22,6 +22,7 @@
 #include "reffs/fs.h"
 #include "reffs/rcu.h"
 #include "reffs/log.h"
+#include "reffs/layout_segment.h"
 #include "reffs/posix_shims.h"
 #include "reffs/sb_registry.h"
 #include "reffs/super_block.h"
@@ -75,6 +76,17 @@ __attribute__((weak)) int sb_registry_load_client_rules(const char *state_dir,
 	return sb_client_rules_load(state_dir, sb_id, sb);
 }
 
+static bool registry_layout_policy_valid(uint32_t types, uint32_t checksum,
+					const struct reffs_coding_spec *coding)
+{
+	const uint32_t known_types = SB_LAYOUT_FILE | SB_LAYOUT_FLEX_FILES |
+				     SB_LAYOUT_FLEX_FILES_V2;
+
+	return !(types & ~known_types) &&
+	       checksum <= LAYOUT_CHECKSUM_ALG_BLAKE3 &&
+	       super_block_default_coding_valid(coding);
+}
+
 /* ------------------------------------------------------------------ */
 /* Save                                                                */
 /* ------------------------------------------------------------------ */
@@ -121,6 +133,7 @@ static int sb_registry_save_locked(const char *state_dir)
 	bool invalid_counts = false;
 	bool invalid_path = false;
 	bool invalid_id = false;
+	bool invalid_policy = false;
 
 	if (count > 0) {
 		entries = calloc(count, sizeof(*entries));
@@ -136,6 +149,12 @@ static int sb_registry_save_locked(const char *state_dir)
 			continue;
 		if (sb->sb_id < SB_REGISTRY_FIRST_ID) {
 			invalid_id = true;
+			break;
+		}
+		if (!registry_layout_policy_valid(sb->sb_layout_types,
+						  sb->sb_checksum_algorithm,
+						  &sb->sb_default_coding)) {
+			invalid_policy = true;
 			break;
 		}
 		if (sb->sb_nall_flavors > SB_REGISTRY_MAX_FLAVORS ||
@@ -197,6 +216,10 @@ static int sb_registry_save_locked(const char *state_dir)
 		i++;
 	}
 	rcu_read_unlock();
+	if (invalid_policy) {
+		free(entries);
+		return -EINVAL;
+	}
 	if (invalid_id) {
 		free(entries);
 		return -EINVAL;
@@ -485,6 +508,13 @@ int sb_registry_load(const char *state_dir)
 		}
 		if (entries[i].sre_state > SB_UNMOUNTED ||
 		    entries[i].sre_storage_type > REFFS_STORAGE_ROCKSDB) {
+			free(entries);
+			return -EINVAL;
+		}
+		if (!registry_layout_policy_valid(
+				entries[i].sre_layout_types,
+				entries[i].sre_checksum_algorithm,
+				&entries[i].sre_default_coding)) {
 			free(entries);
 			return -EINVAL;
 		}

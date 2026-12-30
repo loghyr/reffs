@@ -31,6 +31,7 @@
 #include "reffs/dirent.h"
 #include "reffs/fs.h"
 #include "reffs/inode.h"
+#include "reffs/layout_segment.h"
 #include "reffs/sb_registry.h"
 #include "reffs/super_block.h"
 #include "reffs/settings.h"
@@ -742,6 +743,97 @@ START_TEST(test_registry_save_refuses_reserved_native_ids)
 	ck_assert_int_eq(close(fd), 0);
 	ck_assert_int_eq(super_block_destroy(child), 0);
 	super_block_put(child);
+}
+END_TEST
+
+START_TEST(test_registry_preflights_layout_policy)
+{
+	const uint64_t saved_id = 61;
+	const struct reffs_coding_spec coding = {
+		.cs_encoding_type = REFFS_ENCODING_REPLICATED,
+		.cs_k = 2,
+	};
+	struct sb_registry_header hdr;
+	struct sb_registry_entry entry, changed;
+	struct super_block *child, *loaded;
+	struct stat before, after;
+	char path[512];
+	int fd;
+
+	ck_assert_int_eq(reffs_fs_mkdir("/policy_saved", 0755), 0);
+	child = super_block_alloc(saved_id, (char *)"/policy_saved",
+				  REFFS_STORAGE_RAM, NULL);
+	ck_assert_ptr_nonnull(child);
+	child->sb_layout_types = SB_LAYOUT_FLEX_FILES_V2;
+	child->sb_checksum_algorithm = LAYOUT_CHECKSUM_ALG_CRC32;
+	ck_assert_int_eq(super_block_set_default_coding(child, &coding), 0);
+	ck_assert_int_eq(super_block_dirent_create(child, NULL,
+						   reffs_life_action_birth), 0);
+	ck_assert_int_eq(super_block_mount(child, "/policy_saved"), 0);
+	ck_assert_int_eq(sb_registry_save(state_dir), 0);
+	ck_assert_int_lt(snprintf(path, sizeof(path), "%s/%s", state_dir,
+					  SB_REGISTRY_FILE), (int)sizeof(path));
+	ck_assert_int_eq(stat(path, &before), 0);
+
+	child->sb_layout_types |= 1U << 31;
+	ck_assert_int_eq(sb_registry_save(state_dir), -EINVAL);
+	child->sb_layout_types = SB_LAYOUT_FLEX_FILES_V2;
+	child->sb_checksum_algorithm = LAYOUT_CHECKSUM_ALG_BLAKE3 + 1;
+	ck_assert_int_eq(sb_registry_save(state_dir), -EINVAL);
+	child->sb_checksum_algorithm = LAYOUT_CHECKSUM_ALG_CRC32;
+	child->sb_default_coding.cs_m = 1;
+	ck_assert_int_eq(sb_registry_save(state_dir), -EINVAL);
+	child->sb_default_coding = coding;
+	ck_assert_int_eq(stat(path, &after), 0);
+	ck_assert_uint_eq(after.st_ino, before.st_ino);
+
+	fd = open(path, O_RDWR);
+	ck_assert_int_ge(fd, 0);
+	ck_assert_int_eq(read(fd, &hdr, sizeof(hdr)), sizeof(hdr));
+	ck_assert_uint_eq(hdr.srh_count, 1);
+	ck_assert_int_eq(read(fd, &entry, sizeof(entry)), sizeof(entry));
+	ck_assert_int_eq(super_block_unmount(child), 0);
+	ck_assert_int_eq(super_block_destroy(child), 0);
+	super_block_release_dirents(child);
+	super_block_put(child);
+
+	changed = entry;
+	changed.sre_layout_types |= 1U << 31;
+	ck_assert_int_eq(pwrite(fd, &changed, sizeof(changed), sizeof(hdr)),
+			 sizeof(changed));
+	ck_assert_int_eq(sb_registry_load(state_dir), -EINVAL);
+	ck_assert_ptr_null(super_block_find_for_listener(saved_id, 0));
+	changed = entry;
+	changed.sre_checksum_algorithm = LAYOUT_CHECKSUM_ALG_BLAKE3 + 1;
+	ck_assert_int_eq(pwrite(fd, &changed, sizeof(changed), sizeof(hdr)),
+			 sizeof(changed));
+	ck_assert_int_eq(sb_registry_load(state_dir), -EINVAL);
+	ck_assert_ptr_null(super_block_find_for_listener(saved_id, 0));
+	changed = entry;
+	changed.sre_default_coding.cs_m = 1;
+	ck_assert_int_eq(pwrite(fd, &changed, sizeof(changed), sizeof(hdr)),
+			 sizeof(changed));
+	ck_assert_int_eq(sb_registry_load(state_dir), -EINVAL);
+	ck_assert_ptr_null(super_block_find_for_listener(saved_id, 0));
+
+	ck_assert_int_eq(pwrite(fd, &entry, sizeof(entry), sizeof(hdr)),
+			 sizeof(entry));
+	ck_assert_int_eq(close(fd), 0);
+	ck_assert_int_eq(sb_registry_load(state_dir), 0);
+	loaded = super_block_find_for_listener(saved_id, 0);
+	ck_assert_ptr_nonnull(loaded);
+	ck_assert_uint_eq(loaded->sb_layout_types, SB_LAYOUT_FLEX_FILES_V2);
+	ck_assert_uint_eq(loaded->sb_checksum_algorithm,
+			  LAYOUT_CHECKSUM_ALG_CRC32);
+	ck_assert_int_eq(loaded->sb_default_coding.cs_encoding_type,
+			 REFFS_ENCODING_REPLICATED);
+	ck_assert_uint_eq(loaded->sb_default_coding.cs_k, 2);
+	ck_assert_uint_eq(loaded->sb_default_coding.cs_m, 0);
+	ck_assert_int_eq(super_block_unmount(loaded), 0);
+	ck_assert_int_eq(super_block_destroy(loaded), 0);
+	super_block_release_dirents(loaded);
+	super_block_put(loaded);
+	ck_assert_int_eq(reffs_fs_rmdir("/policy_saved"), 0);
 }
 END_TEST
 
@@ -2055,6 +2147,7 @@ static Suite *sb_persistence_suite(void)
 	tcase_add_test(tc, test_registry_save_refuses_truncated_paths);
 	tcase_add_test(tc, test_registry_preflights_saved_state_and_storage);
 	tcase_add_test(tc, test_registry_save_refuses_reserved_native_ids);
+	tcase_add_test(tc, test_registry_preflights_layout_policy);
 	tcase_add_test(tc, test_registry_save_refuses_duplicate_live_native_ids);
 	tcase_add_test(tc, test_registry_ignores_proxy_id_overlap);
 	tcase_add_test(tc, test_registry_empty_round_trip);
