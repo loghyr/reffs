@@ -190,6 +190,71 @@ START_TEST(test_registry_persist_load)
 }
 END_TEST
 
+START_TEST(test_registry_ignores_proxy_id_overlap)
+{
+	struct sb_client_rule native_rule = { 0 }, proxy_rule = { 0 };
+	struct super_block loaded_rules = { 0 };
+	struct sb_registry_header hdr;
+	struct sb_registry_entry entry;
+	char path[512];
+
+	/* Put the proxy first so an unscoped ID lookup selects it. */
+	struct super_block *proxy = super_block_alloc(
+		10, (char *)"/proxy_overlap", REFFS_STORAGE_RAM, NULL);
+	ck_assert_ptr_nonnull(proxy);
+	proxy->sb_listener_id = 1;
+	strcpy(proxy_rule.scr_match, "proxy");
+	super_block_set_client_rules(proxy, &proxy_rule, 1);
+
+	ck_assert_int_eq(reffs_fs_mkdir("/native_overlap", 0755), 0);
+	struct super_block *native = super_block_alloc(
+		10, (char *)"/native_overlap", REFFS_STORAGE_RAM, NULL);
+	ck_assert_ptr_nonnull(native);
+	uuid_generate(native->sb_uuid);
+	strcpy(native_rule.scr_match, "native");
+	super_block_set_client_rules(native, &native_rule, 1);
+	ck_assert_int_eq(super_block_dirent_create(native, NULL,
+						   reffs_life_action_birth),
+			 0);
+	ck_assert_int_eq(super_block_mount(native, "/native_overlap"), 0);
+	ck_assert_int_eq(sb_registry_save(state_dir), 0);
+	ck_assert_int_lt(snprintf(path, sizeof(path), "%s/%s", state_dir,
+				  SB_REGISTRY_FILE),
+			 (int)sizeof(path));
+	int fd = open(path, O_RDONLY);
+	ck_assert_int_ge(fd, 0);
+	ck_assert_int_eq(read(fd, &hdr, sizeof(hdr)), sizeof(hdr));
+	ck_assert_uint_eq(hdr.srh_version, SB_REGISTRY_VERSION);
+	ck_assert_uint_eq(hdr.srh_count, 1);
+	ck_assert_int_eq(read(fd, &entry, sizeof(entry)), sizeof(entry));
+	ck_assert_str_eq(entry.sre_path, "/native_overlap");
+	ck_assert_int_eq(close(fd), 0);
+	ck_assert_int_eq(sb_client_rules_load(state_dir, 10, &loaded_rules), 0);
+	ck_assert_uint_eq(loaded_rules.sb_nclient_rules, 1);
+	ck_assert_str_eq(loaded_rules.sb_client_rules[0].scr_match, "native");
+
+	ck_assert_int_eq(super_block_unmount(native), 0);
+	ck_assert_int_eq(super_block_destroy(native), 0);
+	super_block_release_dirents(native);
+	super_block_put(native);
+	ck_assert_ptr_null(super_block_find_for_listener(10, 0));
+	ck_assert_int_eq(sb_registry_load(state_dir), 0);
+	struct super_block *reloaded = super_block_find_for_listener(10, 0);
+	ck_assert_ptr_nonnull(reloaded);
+	ck_assert_str_eq(reloaded->sb_path, "/native_overlap");
+	struct super_block *found_proxy = super_block_find_for_listener(10, 1);
+	ck_assert_ptr_nonnull(found_proxy);
+	super_block_put(found_proxy);
+	ck_assert_int_eq(super_block_unmount(reloaded), 0);
+	ck_assert_int_eq(super_block_destroy(reloaded), 0);
+	super_block_release_dirents(reloaded);
+	super_block_put(reloaded);
+	ck_assert_int_eq(super_block_destroy(proxy), 0);
+	super_block_put(proxy);
+	ck_assert_int_eq(reffs_fs_rmdir("/native_overlap"), 0);
+}
+END_TEST
+
 /*
  * Intent: save with no child sbs, load succeeds with empty registry.
  */
@@ -1386,6 +1451,7 @@ static Suite *sb_persistence_suite(void)
 	tc = tcase_create("registry");
 	tcase_add_checked_fixture(tc, persist_setup, persist_teardown);
 	tcase_add_test(tc, test_registry_persist_load);
+	tcase_add_test(tc, test_registry_ignores_proxy_id_overlap);
 	tcase_add_test(tc, test_registry_empty_round_trip);
 	tcase_add_test(tc, test_registry_refuses_growth_between_snapshot_passes);
 	tcase_add_test(tc, test_registry_empty_file_refuses_trailing_bytes);

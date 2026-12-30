@@ -106,7 +106,8 @@ static int sb_registry_save_locked(const char *state_dir)
 
 	rcu_read_lock();
 	cds_list_for_each_entry_rcu(sb, sb_list, sb_link) {
-		if (sb->sb_id != SUPER_BLOCK_ROOT_ID &&
+		if (sb->sb_listener_id == 0 &&
+		    sb->sb_id != SUPER_BLOCK_ROOT_ID &&
 		    sb->sb_lifecycle != SB_DESTROYED)
 			count++;
 	}
@@ -125,7 +126,8 @@ static int sb_registry_save_locked(const char *state_dir)
 
 	rcu_read_lock();
 	cds_list_for_each_entry_rcu(sb, sb_list, sb_link) {
-		if (sb->sb_id == SUPER_BLOCK_ROOT_ID ||
+		if (sb->sb_listener_id != 0 ||
+		    sb->sb_id == SUPER_BLOCK_ROOT_ID ||
 		    sb->sb_lifecycle == SB_DESTROYED)
 			continue;
 		/* Dedup: skip if a prior entry has the same id. */
@@ -244,7 +246,7 @@ out:
 	/*
 	 * Save per-sb client rules after the main registry file.
 	 * Snapshot sb_ids under rcu_read_lock (no blocking inside),
-	 * then do file I/O outside the lock via super_block_find().
+	 * then do file I/O outside the lock via native-scoped lookup.
 	 * A child-file failure leaves the main registry visible, but the
 	 * caller must not mistake the incomplete snapshot for a successful save.
 	 */
@@ -259,7 +261,8 @@ out:
 
 		rcu_read_lock();
 		cds_list_for_each_entry_rcu(sb, sb_list, sb_link) {
-			if (sb->sb_id == SUPER_BLOCK_ROOT_ID ||
+			if (sb->sb_listener_id != 0 ||
+			    sb->sb_id == SUPER_BLOCK_ROOT_ID ||
 			    sb->sb_lifecycle == SB_DESTROYED)
 				continue;
 			if (sb->sb_nclient_rules > 0) {
@@ -275,7 +278,8 @@ out:
 			ret = -EOVERFLOW;
 
 		for (unsigned int i = 0; !overflow && i < nids; i++) {
-			struct super_block *found = super_block_find(ids[i]);
+			struct super_block *found =
+				super_block_find_for_listener(ids[i], 0);
 
 			if (!found)
 				continue;
@@ -403,7 +407,8 @@ int sb_registry_load(const char *state_dir)
 		struct sb_registry_entry *e = &entries[i];
 
 		/* Skip if this sb already exists (e.g., root). */
-		struct super_block *existing = super_block_find(e->sre_id);
+		struct super_block *existing =
+			super_block_find_for_listener(e->sre_id, 0);
 
 		if (existing) {
 			super_block_put(existing);
