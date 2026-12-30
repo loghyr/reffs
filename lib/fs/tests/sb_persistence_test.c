@@ -232,6 +232,44 @@ START_TEST(test_registry_propagates_client_rules_save_failure)
 }
 END_TEST
 
+START_TEST(test_registry_saves_more_than_256_client_rule_files)
+{
+	enum { RULE_EXPORTS = 257 };
+	struct super_block **children = calloc(RULE_EXPORTS, sizeof(*children));
+	struct sb_client_rule rule = { 0 };
+	char path[512];
+
+	ck_assert_ptr_nonnull(children);
+	strncpy(rule.scr_match, "*", sizeof(rule.scr_match) - 1);
+	for (unsigned int i = 0; i < RULE_EXPORTS; i++) {
+		children[i] = super_block_alloc(1000 + i, (char *)"/rule_snapshot",
+						REFFS_STORAGE_RAM, NULL);
+		ck_assert_ptr_nonnull(children[i]);
+		super_block_set_client_rules(children[i], &rule, 1);
+	}
+
+	ck_assert_int_eq(sb_registry_save(state_dir), 0);
+	for (unsigned int i = 0; i < RULE_EXPORTS; i++) {
+		struct super_block loaded = { 0 };
+
+		ck_assert_int_lt(snprintf(path, sizeof(path),
+					  "%s/sb_%u.clients", state_dir, 1000 + i),
+				 (int)sizeof(path));
+		ck_assert_int_eq(access(path, F_OK), 0);
+		ck_assert_int_eq(sb_client_rules_load(state_dir, 1000 + i,
+						  &loaded), 0);
+		ck_assert_uint_eq(loaded.sb_nclient_rules, 1);
+		ck_assert_str_eq(loaded.sb_client_rules[0].scr_match, "*");
+	}
+	for (unsigned int i = 0; i < RULE_EXPORTS; i++) {
+		ck_assert_int_eq(super_block_destroy(children[i]), 0);
+		super_block_put(children[i]);
+	}
+	free(children);
+	rcu_barrier();
+}
+END_TEST
+
 START_TEST(test_registry_refuses_client_rules_load_error)
 {
 	struct sb_client_rule rule = { 0 };
@@ -920,6 +958,7 @@ static Suite *sb_persistence_suite(void)
 	tcase_add_test(tc, test_registry_post_rename_sync_failure);
 	tcase_add_test(tc, test_client_rules_post_rename_sync_failure);
 	tcase_add_test(tc, test_registry_propagates_client_rules_save_failure);
+	tcase_add_test(tc, test_registry_saves_more_than_256_client_rule_files);
 	tcase_add_test(tc, test_registry_refuses_client_rules_load_error);
 	tcase_add_test(tc, test_registry_load_missing);
 	tcase_add_test(tc, test_registry_refuses_unusable_child_root_layout);

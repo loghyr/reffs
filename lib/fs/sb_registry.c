@@ -214,21 +214,31 @@ out:
 	 */
 	if (ret == 0) {
 		/* Snapshot ids under rcu_read_lock; no I/O inside the lock. */
-		enum { MAX_SNAPSHOT = 256 };
-		uint64_t ids[MAX_SNAPSHOT];
+		uint64_t *ids = count ? calloc(count, sizeof(*ids)) : NULL;
 		unsigned int nids = 0;
+		bool overflow = false;
+
+		if (count && !ids)
+			return -ENOMEM;
 
 		rcu_read_lock();
 		cds_list_for_each_entry_rcu(sb, sb_list, sb_link) {
 			if (sb->sb_id == SUPER_BLOCK_ROOT_ID ||
 			    sb->sb_lifecycle == SB_DESTROYED)
 				continue;
-			if (sb->sb_nclient_rules > 0 && nids < MAX_SNAPSHOT)
+			if (sb->sb_nclient_rules > 0) {
+				if (nids == count) {
+					overflow = true;
+					break;
+				}
 				ids[nids++] = sb->sb_id;
+			}
 		}
 		rcu_read_unlock();
+		if (overflow)
+			ret = -EOVERFLOW;
 
-		for (unsigned int i = 0; i < nids; i++) {
+		for (unsigned int i = 0; !overflow && i < nids; i++) {
 			struct super_block *found = super_block_find(ids[i]);
 
 			if (!found)
@@ -242,6 +252,7 @@ out:
 				ret = cr;
 			super_block_put(found);
 		}
+		free(ids);
 	}
 
 	return ret;
