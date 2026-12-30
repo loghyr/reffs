@@ -76,6 +76,54 @@ struct fixture {
 	device_error4 device_errors[32];
 };
 
+START_TEST(test_linux_layoutreturn_literal_body)
+{
+	/* The leading opaque length is outside ffv2_layoutreturn4. */
+	static const uint8_t wire[] = {
+		0x00, 0x00, 0x00, 0x44, 0x00, 0x00, 0x00, 0x01,
+		0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08,
+		0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18,
+		0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27,
+		0x28, 0x29, 0x2a, 0x2b, 0x2c, 0x2d, 0x2e, 0x2f,
+		0x00, 0x00, 0x00, 0x01, 0x40, 0x41, 0x42, 0x43,
+		0x44, 0x45, 0x46, 0x47, 0x48, 0x49, 0x4a, 0x4b,
+		0x4c, 0x4d, 0x4e, 0x4f, 0x00, 0x00, 0x00, 0x05,
+		0x00, 0x00, 0x00, 0x53, 0x00, 0x00, 0x00, 0x00,
+	};
+	ffv2_layoutreturn4 returned = { 0 };
+	uint8_t encoded[sizeof(wire) - 4] = { 0 };
+	ffv2_ioerr4 *error;
+	device_error4 *device;
+	XDR xdr;
+
+	ck_assert_int_eq(sizeof(wire), 72);
+	xdrmem_create(&xdr, (char *)wire + 4, sizeof(wire) - 4, XDR_DECODE);
+	ck_assert(xdr_ffv2_layoutreturn4(&xdr, &returned));
+	ck_assert_int_eq(xdr_getpos(&xdr), sizeof(wire) - 4);
+	xdr_destroy(&xdr);
+	ck_assert_int_eq(returned.ffv2lr_ioerr_report.ffv2lr_ioerr_report_len,
+			 1);
+	ck_assert_int_eq(returned.ffv2lr_iostats_report.ffv2lr_iostats_report_len,
+			 0);
+	error = &returned.ffv2lr_ioerr_report.ffv2lr_ioerr_report_val[0];
+	ck_assert(error->ffv2ie_offset == UINT64_C(0x0102030405060708));
+	ck_assert(error->ffv2ie_length == UINT64_C(0x1112131415161718));
+	ck_assert_int_eq(error->ffv2ie_stateid.seqid, 0x20212223);
+	ck_assert_int_eq(memcmp(error->ffv2ie_stateid.other, wire + 28, 12), 0);
+	ck_assert_int_eq(error->ffv2ie_errors.ffv2ie_errors_len, 1);
+	device = &error->ffv2ie_errors.ffv2ie_errors_val[0];
+	ck_assert_int_eq(memcmp(device->de_deviceid, wire + 44, 16), 0);
+	ck_assert_int_eq(device->de_status, NFS4ERR_IO);
+	ck_assert_int_eq(device->de_opnum, OP_CHUNK_READ);
+	xdrmem_create(&xdr, (char *)encoded, sizeof(encoded), XDR_ENCODE);
+	ck_assert(xdr_ffv2_layoutreturn4(&xdr, &returned));
+	ck_assert_int_eq(xdr_getpos(&xdr), sizeof(encoded));
+	xdr_destroy(&xdr);
+	ck_assert_int_eq(memcmp(encoded, wire + 4, sizeof(encoded)), 0);
+	xdr_free((xdrproc_t)xdr_ffv2_layoutreturn4, (caddr_t)&returned);
+}
+END_TEST
+
 static void encode_return(struct fixture *f, unsigned int count)
 {
 	ffv2_layoutreturn4 returned = { 0 };
@@ -933,6 +981,7 @@ int main(void)
 	int failed;
 
 	tcase_add_test(cases, test_exact_one_and_two_member_returns);
+	tcase_add_test(cases, test_linux_layoutreturn_literal_body);
 	tcase_add_test(cases, test_cold_codec_records_bind);
 	tcase_add_test(cases, test_identity_and_range_refusals);
 	tcase_add_test(cases, test_wrong_member_and_receipt_refusals);
