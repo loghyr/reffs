@@ -29,6 +29,11 @@
 /* In-memory next-id counter, loaded from registry at startup. */
 static uint32_t sb_next_id = SB_REGISTRY_FIRST_ID;
 
+__attribute__((weak)) int sb_registry_sync_directory(int dirfd)
+{
+	return fsync(dirfd);
+}
+
 /* ------------------------------------------------------------------ */
 /* Save                                                                */
 /* ------------------------------------------------------------------ */
@@ -39,7 +44,7 @@ int sb_registry_save(const char *state_dir)
 	struct super_block *sb;
 	char path[PATH_MAX];
 	char tmp[PATH_MAX];
-	int fd = -1;
+	int fd = -1, dirfd;
 	int ret = 0;
 	ssize_t n;
 
@@ -138,7 +143,7 @@ int sb_registry_save(const char *state_dir)
 	};
 	size_t entries_sz = count * sizeof(struct sb_registry_entry);
 
-	/* Write temp, fdatasync, rename. */
+	/* Publish bytes and the new directory entry before reporting success. */
 	fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0600);
 	if (fd < 0) {
 		ret = -errno;
@@ -163,13 +168,28 @@ int sb_registry_save(const char *state_dir)
 		ret = -errno;
 		goto err_close;
 	}
-	close(fd);
+	if (close(fd)) {
+		ret = -errno;
+		fd = -1;
+		unlink(tmp);
+		goto out;
+	}
 	fd = -1;
 
 	if (rename(tmp, path)) {
 		ret = -errno;
 		unlink(tmp);
+		goto out;
 	}
+	dirfd = open(state_dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	if (dirfd < 0) {
+		ret = -errno;
+		goto out; /* rename succeeded; durability is uncertain */
+	}
+	if (sb_registry_sync_directory(dirfd))
+		ret = -errno;
+	if (close(dirfd) && !ret)
+		ret = -errno;
 	goto out;
 
 err_close:

@@ -16,6 +16,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -34,9 +35,23 @@
 #include "fs_test_harness.h"
 
 static char state_dir[] = "/tmp/reffs-sb-persist-XXXXXX";
+static bool fail_registry_directory_sync;
+static unsigned int registry_directory_sync_calls;
+
+int sb_registry_sync_directory(int dirfd)
+{
+	registry_directory_sync_calls++;
+	if (fail_registry_directory_sync) {
+		errno = EIO;
+		return -1;
+	}
+	return fsync(dirfd);
+}
 
 static void persist_setup(void)
 {
+	fail_registry_directory_sync = false;
+	registry_directory_sync_calls = 0;
 	fs_test_setup();
 	ck_assert_ptr_nonnull(mkdtemp(state_dir));
 }
@@ -116,6 +131,26 @@ START_TEST(test_registry_empty_round_trip)
 {
 	ck_assert_int_eq(sb_registry_save(state_dir), 0);
 	ck_assert_int_eq(sb_registry_load(state_dir), 0);
+}
+END_TEST
+
+START_TEST(test_registry_post_rename_sync_failure)
+{
+	char path[512];
+
+	ck_assert_int_lt(snprintf(path, sizeof(path), "%s/%s", state_dir,
+				  SB_REGISTRY_FILE),
+			 (int)sizeof(path));
+	fail_registry_directory_sync = true;
+	ck_assert_int_eq(sb_registry_save(state_dir), -EIO);
+	ck_assert_uint_eq(registry_directory_sync_calls, 1);
+	ck_assert_int_eq(access(path, F_OK), 0);
+	/* The linked file is readable, but the failed sync did not prove
+	 * its directory entry durable. A new successful save must do so. */
+	ck_assert_int_eq(sb_registry_load(state_dir), 0);
+	fail_registry_directory_sync = false;
+	ck_assert_int_eq(sb_registry_save(state_dir), 0);
+	ck_assert_uint_eq(registry_directory_sync_calls, 2);
 }
 END_TEST
 
@@ -779,6 +814,7 @@ static Suite *sb_persistence_suite(void)
 	tcase_add_checked_fixture(tc, persist_setup, persist_teardown);
 	tcase_add_test(tc, test_registry_persist_load);
 	tcase_add_test(tc, test_registry_empty_round_trip);
+	tcase_add_test(tc, test_registry_post_rename_sync_failure);
 	tcase_add_test(tc, test_registry_load_missing);
 	tcase_add_test(tc, test_registry_refuses_unusable_child_root_layout);
 	suite_add_tcase(s, tc);
