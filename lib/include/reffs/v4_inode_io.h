@@ -27,10 +27,12 @@ int reffs_v4_inode_read_at(int dirfd, const char *name,
  * returned as data, never an I/O admission decision. On refusal, *record is
  * unchanged. No production GETFH/PUTFH path calls this helper.
  */
-int reffs_v4_inode_resolve_handle_at(
-	int dirfd, const uint8_t *handle_bytes, size_t handle_len,
-	const uint8_t store_id[16], const uint8_t super_id[16],
-	uint64_t superblock_no, struct reffs_v4_inode_record *record);
+int reffs_v4_inode_resolve_handle_at(int dirfd, const uint8_t *handle_bytes,
+				     size_t handle_len,
+				     const uint8_t store_id[16],
+				     const uint8_t super_id[16],
+				     uint64_t superblock_no,
+				     struct reffs_v4_inode_record *record);
 
 /*
  * Publish only a PREPARING record in a caller-owned, serialized directory.
@@ -42,5 +44,17 @@ int reffs_v4_inode_resolve_handle_at(
 int reffs_v4_inode_publish_preparing_at(
 	int dirfd, const char *temp_name, const char *final_name,
 	const struct reffs_v4_inode_record *record, bool *linked);
+
+/* Offline only: validate a complete empty candidate retained root before
+ * replacing PREPARING with the next-revision ENABLED inode. The caller must
+ * serialize all directory users and establish external root ownership.
+ * *renamed reports visibility after a post-rename failure, never durability
+ * or I/O admission. A retained temporary file needs explicit disposition. */
+int reffs_v4_inode_enable_empty_at(int dirfd, const char *temp_name,
+				   const char *inode_name,
+				   const uint8_t store_id[16],
+				   const uint8_t super_id[16],
+				   uint64_t inode_no, uint32_t max_rows,
+				   bool *renamed);
 
 #endif
