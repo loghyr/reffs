@@ -23,6 +23,11 @@
 
 #define SERVER_STATE_FILE "server_state"
 
+__attribute__((weak)) int reffs_server_persist_sync_directory(int dirfd)
+{
+	return fsync(dirfd);
+}
+
 static int make_state_path(char *buf, size_t bufsz, const char *dir,
 			   const char *file)
 {
@@ -155,6 +160,18 @@ int server_persist_save(const char *dir,
 		ret = -errno;
 		goto err_unlink;
 	}
+	/* The renamed counter must survive a crash before a client slot or
+	 * boot sequence derived from it can be returned to a caller. */
+	int dirfd = open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+
+	if (dirfd < 0)
+		return -errno;
+	if (reffs_server_persist_sync_directory(dirfd))
+		ret = -errno;
+	if (close(dirfd) && !ret)
+		ret = -errno;
+	if (ret)
+		return ret;
 
 	return 0;
 

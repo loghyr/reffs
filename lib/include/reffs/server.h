@@ -61,6 +61,8 @@ enum server_lifecycle {
 struct server_state {
 	/* Persisted fields -- loaded at boot, saved on clean shutdown. */
 	struct server_persistent_state ss_persist;
+	/* Serializes slot allocation with all runtime server-state saves. */
+	pthread_mutex_t ss_persist_mutex;
 	char *ss_state_dir;
 
 	/*
@@ -304,9 +306,10 @@ static inline uint32_t server_lease_time(const struct server_state *ss)
 }
 
 /*
- * server_alloc_client_slot - atomically claim the next slot number.
- * Persists sps_slot_next before returning so the slot survives reboot.
- * Returns the allocated slot, or UINT32_MAX on overflow or I/O error.
+ * server_alloc_client_slot - serialize and persist the next slot claim.
+ * A failed or uncertain save consumes its slot without returning it.
+ * Returns the allocated slot, or UINT32_MAX on exhaustion, shutdown or I/O
+ * error. Zero and UINT32_MAX are never issued.
  */
 uint32_t server_alloc_client_slot(struct server_state *ss);
 

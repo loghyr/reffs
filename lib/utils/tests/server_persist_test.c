@@ -13,6 +13,8 @@
 #endif
 
 #include <stdatomic.h>
+#include <pthread.h>
+#include <errno.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -25,6 +27,30 @@
 #include "reffs/log.h"
 
 static char state_dir[] = "/tmp/reffs-srvpersist-XXXXXX";
+static int (*original_state_save)(void *,
+				 const struct server_persistent_state *);
+static bool fail_one_state_save;
+static bool fail_one_directory_sync;
+
+int reffs_server_persist_sync_directory(int dirfd)
+{
+	if (fail_one_directory_sync) {
+		fail_one_directory_sync = false;
+		errno = EIO;
+		return -1;
+	}
+	return fsync(dirfd);
+}
+
+static int test_state_save(void *ctx,
+			   const struct server_persistent_state *state)
+{
+	if (fail_one_state_save) {
+		fail_one_state_save = false;
+		return -EIO;
+	}
+	return original_state_save(ctx, state);
+}
 
 static void sp_setup(void)
 {
@@ -97,6 +123,121 @@ START_TEST(test_boot_seq_exhaustion_preserves_persisted_identity)
 	ck_assert_ptr_null(server_state_find());
 	ck_assert_int_eq(server_persist_load(state_dir, &after), 0);
 	ck_assert_mem_eq(&after, &saved, sizeof(saved));
+}
+END_TEST
+
+START_TEST(test_client_slot_exhaustion_preserves_sentinel)
+{
+	struct server_persistent_state saved;
+	struct server_state *ss = server_state_init(
+		state_dir, 2049, reffs_text_case_sensitive, REFFS_STORAGE_RAM);
+
+	ck_assert_ptr_nonnull(ss);
+	ss->ss_persist.sps_slot_next = UINT32_MAX - 1;
+	ck_assert_int_eq(ss->ss_persist_ops->server_state_save(
+				 ss->ss_persist_ctx, &ss->ss_persist), 0);
+	ck_assert_uint_eq(server_alloc_client_slot(ss), UINT32_MAX - 1);
+	ck_assert_uint_eq(server_alloc_client_slot(ss), UINT32_MAX);
+	ck_assert_uint_eq(ss->ss_persist.sps_slot_next, UINT32_MAX);
+	server_state_fini(ss);
+	ck_assert_int_eq(server_persist_load(state_dir, &saved), 0);
+	ck_assert_uint_eq(saved.sps_slot_next, UINT32_MAX);
+
+	ss = server_state_init(state_dir, 2049, reffs_text_case_sensitive,
+			       REFFS_STORAGE_RAM);
+	ck_assert_ptr_nonnull(ss);
+	ck_assert_uint_eq(server_alloc_client_slot(ss), UINT32_MAX);
+	ck_assert_uint_eq(ss->ss_persist.sps_slot_next, UINT32_MAX);
+	server_state_fini(ss);
+}
+END_TEST
+
+START_TEST(test_failed_slot_save_consumes_slot)
+{
+	struct server_persistent_state saved;
+	struct server_state *ss = server_state_init(
+		state_dir, 2049, reffs_text_case_sensitive, REFFS_STORAGE_RAM);
+	const struct persist_ops *original_ops;
+	struct persist_ops wrapped;
+
+	ck_assert_ptr_nonnull(ss);
+	original_ops = ss->ss_persist_ops;
+	wrapped = *original_ops;
+	original_state_save = original_ops->server_state_save;
+	wrapped.server_state_save = test_state_save;
+	ss->ss_persist_ops = &wrapped;
+	fail_one_state_save = true;
+	ck_assert_uint_eq(server_alloc_client_slot(ss), UINT32_MAX);
+	ck_assert(!fail_one_state_save);
+	ck_assert_uint_eq(server_alloc_client_slot(ss), 2);
+	ss->ss_persist_ops = original_ops;
+	server_state_fini(ss);
+	ck_assert_int_eq(server_persist_load(state_dir, &saved), 0);
+	ck_assert_uint_eq(saved.sps_slot_next, 3);
+
+	ss = server_state_init(state_dir, 2049, reffs_text_case_sensitive,
+			       REFFS_STORAGE_RAM);
+	ck_assert_ptr_nonnull(ss);
+	ck_assert_uint_eq(server_alloc_client_slot(ss), 3);
+	server_state_fini(ss);
+}
+END_TEST
+
+START_TEST(test_uncertain_postrename_sync_consumes_slot)
+{
+	struct server_persistent_state saved;
+	struct server_state *ss = server_state_init(
+		state_dir, 2049, reffs_text_case_sensitive, REFFS_STORAGE_RAM);
+
+	ck_assert_ptr_nonnull(ss);
+	fail_one_directory_sync = true;
+	ck_assert_uint_eq(server_alloc_client_slot(ss), UINT32_MAX);
+	ck_assert(!fail_one_directory_sync);
+	ck_assert_uint_eq(server_alloc_client_slot(ss), 2);
+	server_state_fini(ss);
+	ck_assert_int_eq(server_persist_load(state_dir, &saved), 0);
+	ck_assert_uint_eq(saved.sps_slot_next, 3);
+}
+END_TEST
+
+struct slot_worker {
+	struct server_state *ss;
+	uint32_t slot;
+};
+
+static void *claim_slot(void *opaque)
+{
+	struct slot_worker *worker = opaque;
+
+	worker->slot = server_alloc_client_slot(worker->ss);
+	return NULL;
+}
+
+START_TEST(test_concurrent_client_slots_persist_in_order)
+{
+	enum { WORKERS = 12 };
+	struct slot_worker workers[WORKERS] = { 0 };
+	struct server_persistent_state saved;
+	pthread_t threads[WORKERS];
+	struct server_state *ss = server_state_init(
+		state_dir, 2049, reffs_text_case_sensitive, REFFS_STORAGE_RAM);
+
+	ck_assert_ptr_nonnull(ss);
+	for (size_t i = 0; i < WORKERS; i++) {
+		workers[i].ss = ss;
+		ck_assert_int_eq(pthread_create(&threads[i], NULL, claim_slot,
+						 &workers[i]), 0);
+	}
+	for (size_t i = 0; i < WORKERS; i++)
+		ck_assert_int_eq(pthread_join(threads[i], NULL), 0);
+	for (size_t i = 0; i < WORKERS; i++) {
+		ck_assert_uint_ne(workers[i].slot, UINT32_MAX);
+		for (size_t j = 0; j < i; j++)
+			ck_assert_uint_ne(workers[i].slot, workers[j].slot);
+	}
+	ck_assert_int_eq(server_persist_load(state_dir, &saved), 0);
+	ck_assert_uint_eq(saved.sps_slot_next, WORKERS + 1);
+	server_state_fini(ss);
 }
 END_TEST
 
@@ -210,6 +351,10 @@ static Suite *server_persist_suite(void)
 	tcase_add_test(tc, test_boot_seq_increases);
 	tcase_add_test(tc,
 		       test_boot_seq_exhaustion_preserves_persisted_identity);
+	tcase_add_test(tc, test_client_slot_exhaustion_preserves_sentinel);
+	tcase_add_test(tc, test_failed_slot_save_consumes_slot);
+	tcase_add_test(tc, test_uncertain_postrename_sync_consumes_slot);
+	tcase_add_test(tc, test_concurrent_client_slots_persist_in_order);
 	tcase_add_test(tc, test_uuid_preserved);
 	tcase_add_test(tc, test_slot_next_preserved);
 	tcase_add_test(tc, test_clean_shutdown_flag);
