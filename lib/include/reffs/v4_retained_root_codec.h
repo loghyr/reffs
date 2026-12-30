@@ -7,6 +7,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "reffs/v4_inode_codec.h"
+
 /* Separate provisional format. No production backend selects these bytes. */
 #define REFFS_V4_RETAINED_MAX_ROWS 1048576U
 #define REFFS_V4_RETAINED_MANIFEST_HEADER 124U
@@ -70,5 +72,16 @@ int reffs_v4_retained_current_encode(
 	uint8_t bytes[REFFS_V4_RETAINED_CURRENT_LEN]);
 int reffs_v4_retained_current_decode(const uint8_t *bytes, size_t length,
 				     struct reffs_v4_retained_current *current);
+
+/* Offline binding check for a separately validated inode record. Decode both
+ * exact byte strings, then join the selected manifest to the inode and
+ * CURRENT identities and digest. This does not validate referenced objects
+ * or admit an inode for production I/O. *result is unchanged on refusal. */
+int reffs_v4_retained_root_join(const struct reffs_v4_inode_record *inode,
+				const uint8_t *current_bytes,
+				size_t current_length,
+				const uint8_t *manifest_bytes,
+				size_t manifest_length, uint32_t max_rows,
+				struct reffs_v4_retained_manifest **result);
 
 #endif

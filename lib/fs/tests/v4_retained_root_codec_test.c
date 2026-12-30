@@ -9,6 +9,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 #include <check.h>
 #include <openssl/evp.h>
@@ -286,6 +287,180 @@ START_TEST(test_current_refusal_preserves_output)
 }
 END_TEST
 
+static struct reffs_v4_inode_record matching_inode(void)
+{
+	struct reffs_v4_inode_record inode = { 0 };
+
+	for (size_t i = 0; i < 16; i++) {
+		inode.store_id[i] = i + 1;
+		inode.super_id[i] = i + 17;
+		inode.file_id[i] = i + 33;
+	}
+	inode.inode_no = 17;
+	inode.revision = 1;
+	inode.phase = REFFS_V4_INODE_PREPARING;
+	inode.metadata.nlink = 1;
+	inode.metadata.mode = S_IFREG | 0600;
+	return inode;
+}
+
+static int join_literal(const struct reffs_v4_inode_record *inode,
+			uint32_t max_rows,
+			struct reffs_v4_retained_manifest **result)
+{
+	uint8_t manifest[228], current[128];
+
+	literal(manifest_hex, manifest, sizeof(manifest));
+	literal(current_hex, current, sizeof(current));
+	return reffs_v4_retained_root_join(inode, current, sizeof(current),
+					   manifest, sizeof(manifest), max_rows,
+					   result);
+}
+
+START_TEST(test_join_matching_binding)
+{
+	struct reffs_v4_inode_record inode = matching_inode();
+	struct reffs_v4_inode_record decoded_inode = { 0 };
+	struct reffs_v4_retained_manifest *result = NULL;
+	uint8_t inode_bytes[REFFS_V4_INODE_MIN_LEN];
+	size_t inode_length = 0;
+
+	ck_assert_int_eq(reffs_v4_inode_encode(&inode, inode_bytes,
+					       sizeof(inode_bytes),
+					       &inode_length),
+			 0);
+	ck_assert_uint_eq(inode_length, sizeof(inode_bytes));
+	ck_assert_int_eq(reffs_v4_inode_decode(inode_bytes, inode_length,
+					       &decoded_inode),
+			 0);
+	ck_assert_int_eq(join_literal(&decoded_inode, 1, &result), 0);
+	ck_assert_ptr_nonnull(result);
+	ck_assert_uint_eq(result->inode_no, 17);
+	ck_assert_uint_eq(result->count, 1);
+	reffs_v4_retained_manifest_free(result);
+	result = NULL;
+	inode.phase = REFFS_V4_INODE_ENABLED;
+	ck_assert_int_eq(reffs_v4_inode_encode(&inode, inode_bytes,
+					       sizeof(inode_bytes),
+					       &inode_length),
+			 0);
+	ck_assert_int_eq(reffs_v4_inode_decode(inode_bytes, inode_length,
+					       &decoded_inode),
+			 0);
+	ck_assert_int_eq(join_literal(&decoded_inode, 1, &result), 0);
+	reffs_v4_retained_manifest_free(result);
+}
+END_TEST
+
+START_TEST(test_join_refuses_inode_binding_mismatch)
+{
+	struct reffs_v4_inode_record inode = matching_inode();
+	struct reffs_v4_retained_manifest *result = (void *)0x1;
+
+	inode.store_id[0] ^= 1;
+	ck_assert_int_eq(join_literal(&inode, 1, &result), -EBADMSG);
+	ck_assert_ptr_eq(result, (void *)0x1);
+	inode = matching_inode();
+	inode.super_id[0] ^= 1;
+	ck_assert_int_eq(join_literal(&inode, 1, &result), -EBADMSG);
+	ck_assert_ptr_eq(result, (void *)0x1);
+	inode = matching_inode();
+	inode.file_id[0] ^= 1;
+	ck_assert_int_eq(join_literal(&inode, 1, &result), -EBADMSG);
+	ck_assert_ptr_eq(result, (void *)0x1);
+	inode = matching_inode();
+	inode.inode_no++;
+	ck_assert_int_eq(join_literal(&inode, 1, &result), -EBADMSG);
+	ck_assert_ptr_eq(result, (void *)0x1);
+	inode = matching_inode();
+	inode.phase = 7;
+	ck_assert_int_eq(join_literal(&inode, 1, &result), -EINVAL);
+	ck_assert_ptr_eq(result, (void *)0x1);
+}
+END_TEST
+
+START_TEST(test_join_refuses_selector_or_manifest_mismatch)
+{
+	struct reffs_v4_inode_record inode = matching_inode();
+	struct reffs_v4_retained_manifest *result = (void *)0x1;
+	uint8_t manifest[228], current_bytes[128];
+	struct reffs_v4_retained_current current;
+
+	literal(manifest_hex, manifest, sizeof(manifest));
+	literal(current_hex, current_bytes, sizeof(current_bytes));
+	ck_assert_int_eq(reffs_v4_retained_current_decode(current_bytes,
+							  sizeof(current_bytes),
+							  &current),
+			 0);
+	current.store_id[0] ^= 1;
+	ck_assert_int_eq(
+		reffs_v4_retained_current_encode(&current, current_bytes), 0);
+	ck_assert_int_eq(reffs_v4_retained_root_join(
+				 &inode, current_bytes, sizeof(current_bytes),
+				 manifest, sizeof(manifest), 1, &result),
+			 -EBADMSG);
+	ck_assert_ptr_eq(result, (void *)0x1);
+	current.store_id[0] ^= 1;
+	current.file_id[0] ^= 1;
+	ck_assert_int_eq(
+		reffs_v4_retained_current_encode(&current, current_bytes), 0);
+	ck_assert_int_eq(reffs_v4_retained_root_join(
+				 &inode, current_bytes, sizeof(current_bytes),
+				 manifest, sizeof(manifest), 1, &result),
+			 -EBADMSG);
+	current.file_id[0] ^= 1;
+	current.manifest_id[0] ^= 1;
+	ck_assert_int_eq(
+		reffs_v4_retained_current_encode(&current, current_bytes), 0);
+	ck_assert_int_eq(reffs_v4_retained_root_join(
+				 &inode, current_bytes, sizeof(current_bytes),
+				 manifest, sizeof(manifest), 1, &result),
+			 -EBADMSG);
+	current.manifest_id[0] ^= 1;
+	current.sequence++;
+	ck_assert_int_eq(
+		reffs_v4_retained_current_encode(&current, current_bytes), 0);
+	ck_assert_int_eq(reffs_v4_retained_root_join(
+				 &inode, current_bytes, sizeof(current_bytes),
+				 manifest, sizeof(manifest), 1, &result),
+			 -EBADMSG);
+	current.sequence--;
+	current.manifest_digest[0] ^= 1;
+	ck_assert_int_eq(
+		reffs_v4_retained_current_encode(&current, current_bytes), 0);
+	ck_assert_int_eq(reffs_v4_retained_root_join(
+				 &inode, current_bytes, sizeof(current_bytes),
+				 manifest, sizeof(manifest), 1, &result),
+			 -EBADMSG);
+	ck_assert_ptr_eq(result, (void *)0x1);
+}
+END_TEST
+
+START_TEST(test_join_refuses_damaged_bytes_and_bound)
+{
+	struct reffs_v4_inode_record inode = matching_inode();
+	struct reffs_v4_retained_manifest *result = (void *)0x1;
+	uint8_t manifest[228], current[128];
+
+	literal(manifest_hex, manifest, sizeof(manifest));
+	literal(current_hex, current, sizeof(current));
+	ck_assert_int_eq(join_literal(&inode, 0, &result), -EBADMSG);
+	ck_assert_ptr_eq(result, (void *)0x1);
+	current[127] ^= 1;
+	ck_assert_int_eq(reffs_v4_retained_root_join(
+				 &inode, current, sizeof(current), manifest,
+				 sizeof(manifest), 1, &result),
+			 -EBADMSG);
+	current[127] ^= 1;
+	manifest[227] ^= 1;
+	ck_assert_int_eq(reffs_v4_retained_root_join(
+				 &inode, current, sizeof(current), manifest,
+				 sizeof(manifest), 1, &result),
+			 -EBADMSG);
+	ck_assert_ptr_eq(result, (void *)0x1);
+}
+END_TEST
+
 int main(void)
 {
 	Suite *suite = suite_create("v4-retained-root-codec");
@@ -298,6 +473,10 @@ int main(void)
 	tcase_add_test(cases, test_manifest_refusal_preserves_outputs);
 	tcase_add_test(cases, test_current_literal_and_roundtrip);
 	tcase_add_test(cases, test_current_refusal_preserves_output);
+	tcase_add_test(cases, test_join_matching_binding);
+	tcase_add_test(cases, test_join_refuses_inode_binding_mismatch);
+	tcase_add_test(cases, test_join_refuses_selector_or_manifest_mismatch);
+	tcase_add_test(cases, test_join_refuses_damaged_bytes_and_bound);
 	suite_add_tcase(suite, cases);
 	runner = srunner_create(suite);
 	srunner_run_all(runner, CK_NORMAL);
