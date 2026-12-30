@@ -6,6 +6,8 @@ interface and V1 exact-length reader boundaries now exist. See the
 for their scope and the remaining V4 gates. The table below records its
 2026-12-25 source checkpoint.
 
+Further source update (2026-12-30): the separate candidate 124/72-byte manifest and 128-byte CURRENT have provisional `FMN4`/`FCU4` magics, bounded offline codecs, literal vectors, a read-only inode/CURRENT/manifest join, and an empty-root publication/enable path. These do not assign the incomplete object or enable a production writer. The table's unassigned-codec statement describes the 2026-12-25 checkpoint, not current source.
+
 Read-only checkpoint for blocked `ds-8a65b`, 2026-12-25. Inputs: split Chunks `e597788be5336d9e013981427cf61ff0fec32e61`, Reffs source `e25f098f7d8992c1de273b67dcf752b131ec84b7`, Linux NFSD StGit `af551f77546e743d3da0e46ce530cb9913723911`. This register organizes provisional format work; it assigns no disk format or writer. No new format codec, build, store, service or runtime test has run.
 
 ## Candidate direction
