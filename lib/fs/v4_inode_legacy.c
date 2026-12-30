@@ -285,7 +285,7 @@ int reffs_v4_inode_legacy_stage_at(const char *backend_path, int sb_dirfd,
 	struct stat source_dir, staged_dir, existing;
 	char final_name[64], temp_name[64];
 	uint8_t file_id[16];
-	bool published = false;
+	bool published = false, has_temp, has_final;
 	int n, ret;
 
 	if (!backend_path || sb_dirfd < 0 || staged_dirfd < 0 || !inode_no ||
@@ -307,18 +307,32 @@ int reffs_v4_inode_legacy_stage_at(const char *backend_path, int sb_dirfd,
 		     inode_no);
 	if (n < 0 || (size_t)n >= sizeof(temp_name))
 		return -EINVAL;
-	if (fstatat(staged_dirfd, temp_name, &existing, AT_SYMLINK_NOFOLLOW) ==
-	    0)
-		return -EEXIST;
-	if (errno != ENOENT)
+	has_temp = fstatat(staged_dirfd, temp_name, &existing,
+			   AT_SYMLINK_NOFOLLOW) == 0;
+	if (!has_temp && errno != ENOENT)
 		return -errno;
-	if (fstatat(staged_dirfd, final_name, &existing, AT_SYMLINK_NOFOLLOW) ==
-	    0)
+	has_final = fstatat(staged_dirfd, final_name, &existing,
+			    AT_SYMLINK_NOFOLLOW) == 0;
+	if (!has_final && errno != ENOENT)
+		return -errno;
+	if (has_temp && has_final)
+		return -EEXIST;
+	if (has_final)
 		return reffs_v4_inode_legacy_match_preparing_at(
 			backend_path, sb_dirfd, staged_dirfd, final_name,
 			inode_no, result);
-	if (errno != ENOENT)
-		return -errno;
+	if (has_temp) {
+		ret = reffs_v4_inode_legacy_match_preparing_at(
+			backend_path, sb_dirfd, staged_dirfd, temp_name,
+			inode_no, &candidate);
+		if (ret)
+			return ret;
+		ret = reffs_v4_inode_resume_preparing_at(staged_dirfd,
+							 temp_name, final_name,
+							 &candidate,
+							 &published);
+		goto after_publish;
+	}
 	ret = new_birth_id(file_id);
 	if (ret)
 		return ret;
@@ -328,6 +342,7 @@ int reffs_v4_inode_legacy_stage_at(const char *backend_path, int sb_dirfd,
 		return ret;
 	ret = reffs_v4_inode_publish_preparing_at(
 		staged_dirfd, temp_name, final_name, &candidate, &published);
+after_publish:
 	*linked = published;
 	if (ret)
 		return ret;
