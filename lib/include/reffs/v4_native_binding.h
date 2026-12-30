@@ -8,6 +8,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "reffs/v4_inode_codec.h"
+
 #define REFFS_V4_NATIVE_BINDING_LEN 112U
 #define REFFS_V4_NATIVE_BINDING_NAME "v4-native-binding"
 #define REFFS_V4_NATIVE_PREPARING 1U
@@ -33,6 +35,17 @@ int reffs_v4_native_binding_decode(const uint8_t *bytes, size_t length,
  */
 int reffs_v4_native_binding_read_at(const char *backend_path, int state_dirfd,
 				    struct reffs_v4_native_binding *record);
+
+/* Offline cold inspection of one empty selected V4 root and its native
+ * state binding. Both directories and the native root must be externally
+ * serialized for the whole call. ENABLED here is a checked disk value, not
+ * permission to serve production I/O. Outputs remain unchanged on refusal.
+ */
+int reffs_v4_native_binding_inspect_empty_at(
+	const char *backend_path, int state_dirfd, int inode_dirfd,
+	const char *inode_name, uint64_t inode_no,
+	struct reffs_v4_native_binding *binding_result,
+	struct reffs_v4_inode_record *inode_result);
 
 /* Offline PREPARING-only publication in an externally quiesced, serialized
  * state directory. The V2 native root pair is rechecked before publication.
