@@ -22,6 +22,16 @@ int reffs_v4_retained_complete_inspect_at(
 	struct reffs_v4_inode_record *inode_result,
 	struct reffs_v4_retained_manifest **manifest_result);
 
+/* Offline variant using a caller-held exclusive native V2 root descriptor.
+ * The caller retains that root and both state directories through the call.
+ * It does not admit production I/O. */
+int reffs_v4_retained_complete_inspect_held_at(
+	const char *backend_path, int root_dirfd, int state_dirfd,
+	int inode_dirfd, const char *inode_name, uint64_t inode_no,
+	uint32_t max_rows, struct reffs_v4_native_binding *binding_result,
+	struct reffs_v4_inode_record *inode_result,
+	struct reffs_v4_retained_manifest **manifest_result);
+
 /* The caller supplies a trusted inode basename and expected superblock
  * number. A V2 handle is only a lookup key; its unkeyed digest is not
  * admission authority. The complete root and the handle's identities,
@@ -31,6 +41,14 @@ int reffs_v4_retained_complete_resolve_handle_at(
 	const char *backend_path, int state_dirfd, int inode_dirfd,
 	const char *inode_name, const uint8_t *handle_bytes, size_t handle_len,
 	uint64_t superblock_no, uint32_t max_rows,
+	struct reffs_v4_native_binding *binding_result,
+	struct reffs_v4_inode_record *inode_result,
+	struct reffs_v4_retained_manifest **manifest_result);
+
+int reffs_v4_retained_complete_resolve_handle_held_at(
+	const char *backend_path, int root_dirfd, int state_dirfd,
+	int inode_dirfd, const char *inode_name, const uint8_t *handle_bytes,
+	size_t handle_len, uint64_t superblock_no, uint32_t max_rows,
 	struct reffs_v4_native_binding *binding_result,
 	struct reffs_v4_inode_record *inode_result,
 	struct reffs_v4_retained_manifest **manifest_result);

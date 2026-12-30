@@ -55,8 +55,9 @@ static int check_references(int dirfd,
 	return 0;
 }
 
-int reffs_v4_retained_complete_inspect_at(
-	const char *backend_path, int state_dirfd, int inode_dirfd,
+static int retained_complete_inspect(
+	const char *backend_path, int root_dirfd, int state_dirfd,
+	int inode_dirfd,
 	const char *inode_name, uint64_t inode_no, uint32_t max_rows,
 	struct reffs_v4_native_binding *binding_result,
 	struct reffs_v4_inode_record *inode_result,
@@ -71,8 +72,12 @@ int reffs_v4_retained_complete_inspect_at(
 	    !inode_name || !inode_no || max_rows > REFFS_V4_RETAINED_MAX_ROWS ||
 	    !binding_result || !inode_result || !manifest_result)
 		return -EINVAL;
-	ret = reffs_v4_native_binding_read_at(backend_path, state_dirfd,
-					      &binding);
+	if (root_dirfd >= 0)
+		ret = reffs_v4_native_binding_read_held_at(
+			backend_path, root_dirfd, state_dirfd, &binding);
+	else
+		ret = reffs_v4_native_binding_read_at(backend_path,
+						      state_dirfd, &binding);
 	if (ret)
 		return ret;
 	if (binding.phase != REFFS_V4_NATIVE_ENABLED)
@@ -99,8 +104,37 @@ out:
 	return ret;
 }
 
-int reffs_v4_retained_complete_resolve_handle_at(
+int reffs_v4_retained_complete_inspect_at(
 	const char *backend_path, int state_dirfd, int inode_dirfd,
+	const char *inode_name, uint64_t inode_no, uint32_t max_rows,
+	struct reffs_v4_native_binding *binding_result,
+	struct reffs_v4_inode_record *inode_result,
+	struct reffs_v4_retained_manifest **manifest_result)
+{
+	return retained_complete_inspect(backend_path, -1, state_dirfd,
+					 inode_dirfd, inode_name, inode_no,
+					 max_rows, binding_result, inode_result,
+					 manifest_result);
+}
+
+int reffs_v4_retained_complete_inspect_held_at(
+	const char *backend_path, int root_dirfd, int state_dirfd,
+	int inode_dirfd, const char *inode_name, uint64_t inode_no,
+	uint32_t max_rows, struct reffs_v4_native_binding *binding_result,
+	struct reffs_v4_inode_record *inode_result,
+	struct reffs_v4_retained_manifest **manifest_result)
+{
+	if (root_dirfd < 0)
+		return -EINVAL;
+	return retained_complete_inspect(backend_path, root_dirfd, state_dirfd,
+					 inode_dirfd, inode_name, inode_no,
+					 max_rows, binding_result, inode_result,
+					 manifest_result);
+}
+
+static int retained_complete_resolve_handle(
+	const char *backend_path, int root_dirfd, int state_dirfd,
+	int inode_dirfd,
 	const char *inode_name, const uint8_t *handle_bytes, size_t handle_len,
 	uint64_t superblock_no, uint32_t max_rows,
 	struct reffs_v4_native_binding *binding_result,
@@ -121,8 +155,8 @@ int reffs_v4_retained_complete_resolve_handle_at(
 		return ret;
 	if (handle.superblock_no != superblock_no)
 		return -EBADMSG;
-	ret = reffs_v4_retained_complete_inspect_at(
-		backend_path, state_dirfd, inode_dirfd, inode_name,
+	ret = retained_complete_inspect(
+		backend_path, root_dirfd, state_dirfd, inode_dirfd, inode_name,
 		handle.inode_no, max_rows, &binding, &inode, &manifest);
 	if (ret)
 		return ret;
@@ -136,4 +170,38 @@ int reffs_v4_retained_complete_resolve_handle_at(
 	*inode_result = inode;
 	*manifest_result = manifest;
 	return 0;
+}
+
+int reffs_v4_retained_complete_resolve_handle_at(
+	const char *backend_path, int state_dirfd, int inode_dirfd,
+	const char *inode_name, const uint8_t *handle_bytes, size_t handle_len,
+	uint64_t superblock_no, uint32_t max_rows,
+	struct reffs_v4_native_binding *binding_result,
+	struct reffs_v4_inode_record *inode_result,
+	struct reffs_v4_retained_manifest **manifest_result)
+{
+	return retained_complete_resolve_handle(backend_path, -1, state_dirfd,
+						inode_dirfd, inode_name,
+						handle_bytes, handle_len,
+						superblock_no, max_rows,
+						binding_result, inode_result,
+						manifest_result);
+}
+
+int reffs_v4_retained_complete_resolve_handle_held_at(
+	const char *backend_path, int root_dirfd, int state_dirfd,
+	int inode_dirfd, const char *inode_name, const uint8_t *handle_bytes,
+	size_t handle_len, uint64_t superblock_no, uint32_t max_rows,
+	struct reffs_v4_native_binding *binding_result,
+	struct reffs_v4_inode_record *inode_result,
+	struct reffs_v4_retained_manifest **manifest_result)
+{
+	if (root_dirfd < 0)
+		return -EINVAL;
+	return retained_complete_resolve_handle(backend_path, root_dirfd,
+						state_dirfd, inode_dirfd,
+						inode_name, handle_bytes,
+						handle_len, superblock_no,
+						max_rows, binding_result,
+						inode_result, manifest_result);
 }
