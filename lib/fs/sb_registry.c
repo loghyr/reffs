@@ -119,6 +119,7 @@ static int sb_registry_save_locked(const char *state_dir)
 	bool overflow = false;
 	bool duplicate_id = false;
 	bool invalid_counts = false;
+	bool invalid_path = false;
 
 	if (count > 0) {
 		entries = calloc(count, sizeof(*entries));
@@ -135,6 +136,15 @@ static int sb_registry_save_locked(const char *state_dir)
 		if (sb->sb_nall_flavors > SB_REGISTRY_MAX_FLAVORS ||
 		    sb->sb_ndstores > SB_REGISTRY_MAX_DSTORES) {
 			invalid_counts = true;
+			break;
+		}
+		if (!sb->sb_path ||
+		    strnlen(sb->sb_path, SB_REGISTRY_MAX_PATH) >=
+			SB_REGISTRY_MAX_PATH ||
+		    (sb->sb_backend_path &&
+		     strnlen(sb->sb_backend_path, SB_REGISTRY_MAX_PATH) >=
+			SB_REGISTRY_MAX_PATH)) {
+			invalid_path = true;
 			break;
 		}
 		for (uint32_t j = 0; j < i; j++) {
@@ -182,6 +192,10 @@ static int sb_registry_save_locked(const char *state_dir)
 		i++;
 	}
 	rcu_read_unlock();
+	if (invalid_path) {
+		free(entries);
+		return -ENAMETOOLONG;
+	}
 	if (invalid_counts) {
 		free(entries);
 		return -EINVAL;
