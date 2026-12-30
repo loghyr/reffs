@@ -27,8 +27,8 @@
 #include "ec_client.h"
 #include "nfs4/chunk_checksum.h"
 
-/* The requested LAYOUTGET maxcount also bounds its opaque FFv2 body. */
-#define EC_LAYOUT_REPLY_MAXCOUNT 65536U
+/* Both MDS layout and device requests cap their opaque reply bodies. */
+#define EC_MDS_REPLY_MAXCOUNT 65536U
 
 /* ------------------------------------------------------------------ */
 /* Helpers                                                             */
@@ -258,7 +258,7 @@ int ec_layout_decode_ffv2_body(const void *body, size_t length,
 	bool valid;
 
 	if (!body || !decoded || !length ||
-	    length > EC_LAYOUT_REPLY_MAXCOUNT)
+	    length > EC_MDS_REPLY_MAXCOUNT)
 		return -EINVAL;
 	xdrmem_create(&xdrs, (char *)body, (u_int)length, XDR_DECODE);
 	valid = xdr_ffv2_layout4(&xdrs, &scratch);
@@ -321,7 +321,7 @@ int mds_layout_get(struct mds_session *ms, struct mds_file *mf,
 	lg_args->loga_length = 0xFFFFFFFFFFFFFFFFULL; /* entire file */
 	lg_args->loga_minlength = 0;
 	memcpy(&lg_args->loga_stateid, &mf->mf_stateid, sizeof(stateid4));
-	lg_args->loga_maxcount = EC_LAYOUT_REPLY_MAXCOUNT;
+	lg_args->loga_maxcount = EC_MDS_REPLY_MAXCOUNT;
 
 	ret = mds_compound_send_with_auth(&mc, ms, creds);
 	if (ret) {
@@ -537,6 +537,47 @@ int ec_v2_single_tuple_coupling(const ffv2_device_addr4 *addr,
 	return 0;
 }
 
+/* Decode one exact device body; publish only the selected complete variant. */
+int ec_device_addr_decode_body(const void *body, size_t length, bool is_v2,
+			       ff_device_addr4 *v1, ffv2_device_addr4 *v2)
+{
+	XDR xdrs;
+	bool valid;
+
+	if (!body || !length || length > EC_MDS_REPLY_MAXCOUNT ||
+	    (is_v2 ? !v2 : !v1))
+		return -EINVAL;
+	xdrmem_create(&xdrs, (char *)body, (u_int)length, XDR_DECODE);
+	if (is_v2) {
+		ffv2_device_addr4 scratch = { 0 };
+
+		valid = xdr_ffv2_device_addr4(&xdrs, &scratch);
+		if (valid)
+			valid = xdr_getpos(&xdrs) == length;
+		xdr_destroy(&xdrs);
+		if (!valid) {
+			xdr_free((xdrproc_t)xdr_ffv2_device_addr4,
+				 (caddr_t)&scratch);
+			return -EIO;
+		}
+		*v2 = scratch;
+	} else {
+		ff_device_addr4 scratch = { 0 };
+
+		valid = xdr_ff_device_addr4(&xdrs, &scratch);
+		if (valid)
+			valid = xdr_getpos(&xdrs) == length;
+		xdr_destroy(&xdrs);
+		if (!valid) {
+			xdr_free((xdrproc_t)xdr_ff_device_addr4,
+				 (caddr_t)&scratch);
+			return -EIO;
+		}
+		*v1 = scratch;
+	}
+	return 0;
+}
+
 int mds_getdeviceinfo(struct mds_session *ms, const deviceid4 devid,
 		      layouttype4 layout_type, struct ec_device *dev)
 {
@@ -566,7 +607,7 @@ int mds_getdeviceinfo(struct mds_session *ms, const deviceid4 devid,
 	GETDEVICEINFO4args *gdi_args = &slot->nfs_argop4_u.opgetdeviceinfo;
 	memcpy(gdi_args->gdia_device_id, devid, sizeof(deviceid4));
 	gdi_args->gdia_layout_type = layout_type;
-	gdi_args->gdia_maxcount = 65536;
+	gdi_args->gdia_maxcount = EC_MDS_REPLY_MAXCOUNT;
 	memset(&gdi_args->gdia_notify_types, 0, sizeof(bitmap4));
 
 	ret = mds_compound_send(&mc, ms);
@@ -596,23 +637,19 @@ int mds_getdeviceinfo(struct mds_session *ms, const deviceid4 devid,
 	 * the structure.
 	 */
 	bool is_v2 = layout_type == LAYOUT4_FLEX_FILES_V2;
-	XDR xdrs;
 	ff_device_addr4 ffda;
 	ffv2_device_addr4 ffv2da;
 	multipath_list4 *netaddrs;
 
 	memset(&ffda, 0, sizeof(ffda));
 	memset(&ffv2da, 0, sizeof(ffv2da));
-	xdrmem_create(&xdrs, da->da_addr_body.da_addr_body_val,
-		      da->da_addr_body.da_addr_body_len, XDR_DECODE);
-
-	if (!(is_v2 ? xdr_ffv2_device_addr4(&xdrs, &ffv2da) :
-		      xdr_ff_device_addr4(&xdrs, &ffda))) {
-		xdr_destroy(&xdrs);
+	ret = ec_device_addr_decode_body(da->da_addr_body.da_addr_body_val,
+					 da->da_addr_body.da_addr_body_len,
+					 is_v2, &ffda, &ffv2da);
+	if (ret) {
 		mds_compound_fini(&mc);
-		return -EIO;
+		return ret;
 	}
-	xdr_destroy(&xdrs);
 
 	netaddrs = is_v2 ? &ffv2da.ffv2da_netaddrs : &ffda.ffda_netaddrs;
 

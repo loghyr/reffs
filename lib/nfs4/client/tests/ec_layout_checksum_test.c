@@ -187,6 +187,83 @@ START_TEST(test_v2_single_tuple_coupling_selection)
 }
 END_TEST
 
+START_TEST(test_v2_device_body_requires_exact_decode)
+{
+	netaddr4 path = { .na_r_netid = "tcp",
+			  .na_r_addr = "127.0.0.1.8.1" };
+	ffv2_device_versions4 version = {
+		.ffv2dv_version = 4,
+		.ffv2dv_minorversion = 2,
+		.ffv2dv_coupling = FFV2_COUPLING_TRUSTED_STATEID,
+	};
+	ffv2_device_addr4 wire = { 0 }, decoded = { 0 };
+	XDR xdrs;
+	u_long size;
+	char *buffer;
+
+	wire.ffv2da_netaddrs.multipath_list4_len = 1;
+	wire.ffv2da_netaddrs.multipath_list4_val = &path;
+	wire.ffv2da_versions.ffv2da_versions_len = 1;
+	wire.ffv2da_versions.ffv2da_versions_val = &version;
+	size = xdr_sizeof((xdrproc_t)xdr_ffv2_device_addr4, &wire);
+	ck_assert_uint_gt(size, 4);
+	buffer = calloc(1, size + 4);
+	ck_assert_ptr_nonnull(buffer);
+	xdrmem_create(&xdrs, buffer, size, XDR_ENCODE);
+	ck_assert(xdr_ffv2_device_addr4(&xdrs, &wire));
+	ck_assert_uint_eq(xdr_getpos(&xdrs), size);
+	xdr_destroy(&xdrs);
+	ck_assert_int_eq(ec_device_addr_decode_body(buffer, size, true,
+						      NULL, &decoded), 0);
+	ck_assert_uint_eq(decoded.ffv2da_versions.ffv2da_versions_len, 1);
+	ck_assert_str_eq(decoded.ffv2da_netaddrs.multipath_list4_val[0]
+				.na_r_addr, path.na_r_addr);
+	xdr_free((xdrproc_t)xdr_ffv2_device_addr4, (caddr_t)&decoded);
+	memset(&decoded, 0, sizeof(decoded));
+	decoded.ffv2da_versions.ffv2da_versions_len = 99;
+	ck_assert_int_eq(ec_device_addr_decode_body(buffer, size - 4, true,
+						      NULL, &decoded), -EIO);
+	ck_assert_uint_eq(decoded.ffv2da_versions.ffv2da_versions_len, 99);
+	ck_assert_int_eq(ec_device_addr_decode_body(buffer, size + 4, true,
+						      NULL, &decoded), -EIO);
+	ck_assert_uint_eq(decoded.ffv2da_versions.ffv2da_versions_len, 99);
+	free(buffer);
+}
+END_TEST
+
+START_TEST(test_v1_device_body_requires_exact_decode)
+{
+	ff_device_versions4 version = { .ffdv_version = 4,
+					 .ffdv_minorversion = 2 };
+	ff_device_addr4 wire = { 0 }, decoded = { 0 };
+	XDR xdrs;
+	u_long size;
+	char *buffer;
+
+	wire.ffda_versions.ffda_versions_len = 1;
+	wire.ffda_versions.ffda_versions_val = &version;
+	size = xdr_sizeof((xdrproc_t)xdr_ff_device_addr4, &wire);
+	ck_assert_uint_gt(size, 4);
+	buffer = calloc(1, size + 4);
+	ck_assert_ptr_nonnull(buffer);
+	xdrmem_create(&xdrs, buffer, size, XDR_ENCODE);
+	ck_assert(xdr_ff_device_addr4(&xdrs, &wire));
+	xdr_destroy(&xdrs);
+	ck_assert_int_eq(ec_device_addr_decode_body(buffer, size, false,
+						      &decoded, NULL), 0);
+	ck_assert_uint_eq(decoded.ffda_versions.ffda_versions_len, 1);
+	xdr_free((xdrproc_t)xdr_ff_device_addr4, (caddr_t)&decoded);
+	memset(&decoded, 0, sizeof(decoded));
+	decoded.ffda_versions.ffda_versions_len = 99;
+	ck_assert_int_eq(ec_device_addr_decode_body(buffer, size - 4, false,
+						      &decoded, NULL), -EIO);
+	ck_assert_int_eq(ec_device_addr_decode_body(buffer, size + 4, false,
+						      &decoded, NULL), -EIO);
+	ck_assert_uint_eq(decoded.ffda_versions.ffda_versions_len, 99);
+	free(buffer);
+}
+END_TEST
+
 struct passthrough_layout_fixture {
 	ffv2_layout4 wire;
 	ffv2_mirror4 mirrors[2];
@@ -504,6 +581,8 @@ static Suite *ec_layout_checksum_suite(void)
 	tcase_add_test(tc, test_validate_all_algorithms);
 	tcase_add_test(tc, test_validate_null_layout);
 	tcase_add_test(tc, test_v2_single_tuple_coupling_selection);
+	tcase_add_test(tc, test_v2_device_body_requires_exact_decode);
+	tcase_add_test(tc, test_v1_device_body_requires_exact_decode);
 	tcase_add_test(tc, test_v2_passthrough_mirrors_roundtrip);
 	tcase_add_test(tc, test_v2_synthetic_ids_require_exact_decimal);
 	tcase_add_test(tc, test_v2_passthrough_shape_refusal);
