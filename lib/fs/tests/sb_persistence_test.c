@@ -552,6 +552,71 @@ START_TEST(test_registry_refuses_unrepresentable_array_counts)
 }
 END_TEST
 
+START_TEST(test_registry_save_refuses_truncated_paths)
+{
+	char fit[SB_REGISTRY_MAX_PATH], over[SB_REGISTRY_MAX_PATH + 1];
+	struct sb_registry_header hdr;
+	struct sb_registry_entry entry;
+	struct super_block *child;
+	struct stat before, after;
+	char path[512];
+	int fd;
+
+	memset(fit, 'a', sizeof(fit));
+	fit[0] = '/';
+	fit[sizeof(fit) - 1] = '\0';
+	memset(over, 'b', sizeof(over));
+	over[0] = '/';
+	over[sizeof(over) - 1] = '\0';
+	ck_assert_int_lt(snprintf(path, sizeof(path), "%s/%s", state_dir,
+					  SB_REGISTRY_FILE), (int)sizeof(path));
+	child = super_block_alloc(46, fit, REFFS_STORAGE_RAM, NULL);
+	ck_assert_ptr_nonnull(child);
+	ck_assert_int_eq(sb_registry_save(state_dir), 0);
+	fd = open(path, O_RDONLY);
+	ck_assert_int_ge(fd, 0);
+	ck_assert_int_eq(read(fd, &hdr, sizeof(hdr)), sizeof(hdr));
+	ck_assert_uint_eq(hdr.srh_count, 1);
+	ck_assert_int_eq(read(fd, &entry, sizeof(entry)), sizeof(entry));
+	ck_assert_str_eq(entry.sre_path, fit);
+	ck_assert_int_eq(close(fd), 0);
+	ck_assert_int_eq(super_block_destroy(child), 0);
+	super_block_put(child);
+	ck_assert_int_eq(stat(path, &before), 0);
+
+	child = super_block_alloc(46, over, REFFS_STORAGE_RAM, NULL);
+	ck_assert_ptr_nonnull(child);
+	ck_assert_int_eq(sb_registry_save(state_dir), -ENAMETOOLONG);
+	ck_assert_int_eq(stat(path, &after), 0);
+	ck_assert_uint_eq(after.st_ino, before.st_ino);
+	ck_assert_int_eq(super_block_destroy(child), 0);
+	super_block_put(child);
+
+	child = super_block_alloc(47, (char *)"/backend_bounds",
+				  REFFS_STORAGE_RAM, over);
+	ck_assert_ptr_nonnull(child);
+	ck_assert_int_eq(sb_registry_save(state_dir), -ENAMETOOLONG);
+	ck_assert_int_eq(stat(path, &after), 0);
+	ck_assert_uint_eq(after.st_ino, before.st_ino);
+	ck_assert_int_eq(super_block_destroy(child), 0);
+	super_block_put(child);
+
+	child = super_block_alloc(47, (char *)"/backend_bounds",
+				  REFFS_STORAGE_RAM, fit);
+	ck_assert_ptr_nonnull(child);
+	ck_assert_int_eq(sb_registry_save(state_dir), 0);
+	fd = open(path, O_RDONLY);
+	ck_assert_int_ge(fd, 0);
+	ck_assert_int_eq(read(fd, &hdr, sizeof(hdr)), sizeof(hdr));
+	ck_assert_uint_eq(hdr.srh_count, 1);
+	ck_assert_int_eq(read(fd, &entry, sizeof(entry)), sizeof(entry));
+	ck_assert_str_eq(entry.sre_backend_path, fit);
+	ck_assert_int_eq(close(fd), 0);
+	ck_assert_int_eq(super_block_destroy(child), 0);
+	super_block_put(child);
+}
+END_TEST
+
 START_TEST(test_registry_save_refuses_duplicate_live_native_ids)
 {
 	struct sb_registry_header before, after;
@@ -1859,6 +1924,7 @@ static Suite *sb_persistence_suite(void)
 	tcase_add_test(tc, test_registry_refuses_unbounded_saved_paths);
 	tcase_add_test(tc, test_registry_refuses_live_native_identity_collision);
 	tcase_add_test(tc, test_registry_refuses_unrepresentable_array_counts);
+	tcase_add_test(tc, test_registry_save_refuses_truncated_paths);
 	tcase_add_test(tc, test_registry_save_refuses_duplicate_live_native_ids);
 	tcase_add_test(tc, test_registry_ignores_proxy_id_overlap);
 	tcase_add_test(tc, test_registry_empty_round_trip);
