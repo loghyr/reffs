@@ -338,6 +338,38 @@ START_TEST(test_empty_policy_needs_no_sidecar)
 }
 END_TEST
 
+START_TEST(test_independent_empty_registry_vector)
+{
+	/* Python struct.pack('!6I', magic, 2, 0, 3, 4700, 56), SHA-256. */
+	static const uint8_t expected[] = {
+		0x53, 0x42, 0x52, 0x47, 0, 0, 0, 2,
+		0, 0, 0, 0, 0, 0, 0, 3,
+		0, 0, 0x12, 0x5c, 0, 0, 0, 0x38,
+		0xb0, 0x03, 0xa0, 0xb1, 0x9f, 0x2e, 0xb8, 0x68,
+		0xc7, 0x3a, 0xc1, 0xfc, 0x04, 0xbd, 0x05, 0x1e,
+		0x79, 0x30, 0x61, 0x23, 0x9f, 0x8a, 0x46, 0x21,
+		0xe9, 0xf3, 0x62, 0xb6, 0x40, 0xba, 0x91, 0x4f,
+	};
+	uint8_t bytes[sizeof(expected)] = { 0 };
+	uint32_t count = 99, next_id = 99;
+	size_t written = 0;
+
+	ck_assert_int_eq(reffs_v2_registry_encode(NULL, NULL, 0, 3,
+					bytes, sizeof(bytes), &written), 0);
+	ck_assert_uint_eq(written, sizeof(expected));
+	ck_assert_mem_eq(bytes, expected, sizeof(expected));
+	ck_assert_int_eq(reffs_v2_registry_decode(expected, sizeof(expected),
+					NULL, NULL, 0, &count, &next_id), 0);
+	ck_assert_uint_eq(count, 0);
+	ck_assert_uint_eq(next_id, 3);
+	bytes[55] ^= 1; /* Footer damage with an otherwise valid header. */
+	ck_assert_int_eq(reffs_v2_registry_decode(bytes, sizeof(bytes),
+					NULL, NULL, 0, &count, &next_id), -EBADMSG);
+	ck_assert_uint_eq(count, 0);
+	ck_assert_uint_eq(next_id, 3);
+}
+END_TEST
+
 START_TEST(test_cold_file_read_and_full_join)
 {
 	struct fixture f;
@@ -662,6 +694,7 @@ int main(void)
 	tcase_add_test(tc, test_all_sidecars_required_before_publication);
 	tcase_add_test(tc, test_format_and_reference_refusal);
 	tcase_add_test(tc, test_empty_policy_needs_no_sidecar);
+	tcase_add_test(tc, test_independent_empty_registry_vector);
 	tcase_add_test(tc, test_cold_file_read_and_full_join);
 	tcase_add_test(tc, test_cold_file_refusals_do_not_publish);
 	tcase_add_test(tc, test_synthetic_v1_to_v2_marker_publication);
