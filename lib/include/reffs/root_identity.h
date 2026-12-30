@@ -38,6 +38,16 @@ int reffs_root_identity_probe_version(const char *backend_path,
 				      uuid_t root_uuid,
 				      uint32_t *version);
 
+/* Offline read-only acquisition of an exact V2 native root pair under a
+ * nonblocking exclusive directory lock. The caller keeps *held_dirfd until
+ * every owner has joined; outputs remain unchanged on refusal. The lock
+ * excludes cooperating code, not older processes that ignore it. This does
+ * not sync an uncertain root or authorize service I/O. */
+int reffs_root_identity_hold_v2_offline(const char *backend_path,
+					  uuid_t backend_uuid,
+					  uuid_t root_uuid,
+					  int *held_dirfd);
+
 /* Offline inventory of an externally serialized, backend-first V1-to-V2
  * transition. The staged phase is not service admission; the production
  * loader stays V1-only. Refuse all other mixed pairs. Outputs stay unchanged

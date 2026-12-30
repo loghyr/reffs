@@ -23,6 +23,7 @@
 #include <uuid/uuid.h>
 #include <urcu.h>
 
+#include "reffs/backend.h"
 #include "reffs/dirent.h"
 #include "reffs/context.h"
 #include "reffs/fs.h"
@@ -296,6 +297,80 @@ START_TEST(root_identity_v2_offline_publish_orders_and_refuses_old_reader)
 						    root), -EBADMSG);
 	ck_assert_int_eq(reffs_root_identity_publish_v2_offline(f.backend,
 							    &plan), -EBADMSG);
+	fixture_fini(&f);
+}
+END_TEST
+
+START_TEST(root_identity_v2_offline_held_pair_excludes_cooperating_holder)
+{
+	struct reffs_root_identity_v2_plan plan;
+	struct fixture f;
+	uuid_t published, expected_backend, expected_root;
+	uuid_t held_backend, held_root, sentinel;
+	uint32_t version = 0;
+	int held = -17, status;
+	pid_t child;
+	char root_path[128];
+
+	fixture_init(&f);
+	ck_assert_int_eq(reffs_root_identity_load_or_create(f.backend, f.state,
+							published), 0);
+	memset(sentinel, 0xa5, sizeof(sentinel));
+	memcpy(held_backend, sentinel, sizeof(sentinel));
+	memcpy(held_root, sentinel, sizeof(sentinel));
+	ck_assert_int_eq(reffs_root_identity_hold_v2_offline(
+				 f.backend, held_backend, held_root, &held),
+			 -EAGAIN);
+	ck_assert_int_eq(held, -17);
+	ck_assert_mem_eq(held_backend, sentinel, sizeof(sentinel));
+	ck_assert_mem_eq(held_root, sentinel, sizeof(sentinel));
+	ck_assert_int_eq(reffs_root_identity_plan_v2(f.backend, &plan), 0);
+	ck_assert_int_eq(reffs_root_identity_publish_v2_offline(f.backend,
+							    &plan), 0);
+	ck_assert_int_eq(reffs_root_identity_probe_version(
+				 f.backend, expected_backend, expected_root,
+				 &version), 0);
+	ck_assert_uint_eq(version, REFFS_DISK_VERSION_2);
+	ck_assert_int_eq(reffs_root_identity_hold_v2_offline(
+				 f.backend, held_backend, held_root, &held), 0);
+	ck_assert_int_ge(held, 0);
+	ck_assert_mem_eq(held_backend, expected_backend, sizeof(uuid_t));
+	ck_assert_mem_eq(held_root, expected_root, sizeof(uuid_t));
+	ck_assert_int_lt(snprintf(root_path, sizeof(root_path), "%s/sb_1",
+					   f.backend), (int)sizeof(root_path));
+	child = fork();
+	ck_assert_int_ge(child, 0);
+	if (child == 0) {
+		int other;
+
+		close(held);
+		other = open(root_path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+
+		if (other < 0)
+			_exit(2);
+		if (flock(other, LOCK_EX | LOCK_NB) != -1 ||
+		    errno != EWOULDBLOCK)
+			_exit(3);
+		close(other);
+		_exit(0);
+	}
+	ck_assert_int_eq(waitpid(child, &status, 0), child);
+	ck_assert(WIFEXITED(status));
+	ck_assert_int_eq(WEXITSTATUS(status), 0);
+	ck_assert_int_eq(close(held), 0);
+	child = fork();
+	ck_assert_int_ge(child, 0);
+	if (child == 0) {
+		int other = open(root_path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+
+		if (other < 0 || flock(other, LOCK_EX | LOCK_NB))
+			_exit(4);
+		close(other);
+		_exit(0);
+	}
+	ck_assert_int_eq(waitpid(child, &status, 0), child);
+	ck_assert(WIFEXITED(status));
+	ck_assert_int_eq(WEXITSTATUS(status), 0);
 	fixture_fini(&f);
 }
 END_TEST
@@ -1156,6 +1231,8 @@ static Suite *root_identity_suite(void)
 	tcase_add_test(core, root_identity_v2_plan_refuses_changed_or_locked_pair);
 	tcase_add_test(core,
 		       root_identity_v2_offline_publish_orders_and_refuses_old_reader);
+	tcase_add_test(core,
+		       root_identity_v2_offline_held_pair_excludes_cooperating_holder);
 	tcase_add_test(core,
 		       root_identity_v2_offline_publish_refuses_stale_plan_and_lock);
 	tcase_add_test(core, root_identity_v2_offline_publish_sync_stop_is_closed);
