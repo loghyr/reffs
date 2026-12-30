@@ -27,6 +27,8 @@ struct fixture {
 	uint8_t current[128];
 };
 
+static const char selected_name[] = "manifest-3132333435363738393a3b3c3d3e3f40";
+
 static void put_file(int dirfd, const char *name, const uint8_t *bytes,
 		     size_t length)
 {
@@ -114,6 +116,7 @@ static void fixture_done(struct fixture *f)
 	(void)unlinkat(f->dirfd, "inode", 0);
 	(void)unlinkat(f->dirfd, "CURRENT", 0);
 	(void)unlinkat(f->dirfd, "manifest-1", 0);
+	(void)unlinkat(f->dirfd, selected_name, 0);
 	ck_assert_int_eq(close(f->dirfd), 0);
 	ck_assert_int_eq(rmdir(f->path), 0);
 }
@@ -143,6 +146,45 @@ START_TEST(test_preparing_and_enabled_readback)
 	ck_assert_int_eq(read_root(&f, &inode, &manifest), 0);
 	ck_assert_uint_eq(inode.phase, REFFS_V4_INODE_ENABLED);
 	reffs_v4_retained_manifest_free(manifest);
+	fixture_done(&f);
+}
+END_TEST
+
+START_TEST(test_current_directed_selection)
+{
+	struct reffs_v4_retained_manifest *manifest = (void *)0x1;
+	struct reffs_v4_inode_record inode, before;
+	struct fixture f;
+
+	fixture_init(&f, REFFS_V4_INODE_ENABLED);
+	memset(&inode, 0xa5, sizeof(inode));
+	before = inode;
+	/* An unrelated valid file cannot substitute for CURRENT's target. */
+	ck_assert_int_eq(reffs_v4_retained_root_select_at(
+				 f.dirfd, "inode", f.inode.store_id,
+				 f.inode.super_id, f.inode.inode_no, 1, &inode,
+				 &manifest),
+			 -EBADMSG);
+	ck_assert_mem_eq(&inode, &before, sizeof(inode));
+	ck_assert_ptr_eq(manifest, (void *)0x1);
+	put_file(f.dirfd, selected_name, f.manifest, sizeof(f.manifest));
+	ck_assert_int_eq(reffs_v4_retained_root_select_at(
+				 f.dirfd, "inode", f.inode.store_id,
+				 f.inode.super_id, f.inode.inode_no, 1, &inode,
+				 &manifest),
+			 0);
+	ck_assert_uint_eq(manifest->sequence, 2);
+	reffs_v4_retained_manifest_free(manifest);
+	manifest = (void *)0x1;
+	inode = before;
+	ck_assert_int_eq(unlinkat(f.dirfd, selected_name, 0), 0);
+	ck_assert_int_eq(reffs_v4_retained_root_select_at(
+				 f.dirfd, "inode", f.inode.store_id,
+				 f.inode.super_id, f.inode.inode_no, 1, &inode,
+				 &manifest),
+			 -EBADMSG);
+	ck_assert_mem_eq(&inode, &before, sizeof(inode));
+	ck_assert_ptr_eq(manifest, (void *)0x1);
 	fixture_done(&f);
 }
 END_TEST
@@ -247,6 +289,7 @@ int main(void)
 	int failures;
 
 	tcase_add_test(cases, test_preparing_and_enabled_readback);
+	tcase_add_test(cases, test_current_directed_selection);
 	tcase_add_test(cases, test_missing_and_invalid_names_preserve_outputs);
 	tcase_add_test(cases, test_nonregular_and_damaged_files_refuse);
 	tcase_add_test(cases, test_identity_and_row_bound_refuse);

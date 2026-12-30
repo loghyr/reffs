@@ -93,27 +93,31 @@ out:
 	return 0;
 }
 
-int reffs_v4_retained_root_read_at(
-	int dirfd, const char *inode_name, const char *current_name,
-	const char *manifest_name, const uint8_t store_id[16],
-	const uint8_t super_id[16], uint64_t inode_no, uint32_t max_rows,
-	struct reffs_v4_inode_record *inode_result,
-	struct reffs_v4_retained_manifest **manifest_result)
+static int root_read_at(int dirfd, const char *inode_name,
+			const char *current_name, const char *manifest_name,
+			const uint8_t store_id[16], const uint8_t super_id[16],
+			uint64_t inode_no, uint32_t max_rows,
+			struct reffs_v4_inode_record *inode_result,
+			struct reffs_v4_retained_manifest **manifest_result)
 {
 	struct reffs_v4_inode_record inode;
 	struct reffs_v4_retained_manifest *manifest = NULL;
+	struct reffs_v4_retained_current current;
 	uint8_t *current_bytes = NULL, *manifest_bytes = NULL;
 	size_t current_length = 0, manifest_length = 0;
+	char selected_name[sizeof("manifest-") + 32];
 	size_t maximum;
 	int ret;
 
 	if (dirfd < 0 || !basename_valid(inode_name) ||
-	    !basename_valid(current_name) || !basename_valid(manifest_name) ||
+	    !basename_valid(current_name) ||
+	    (manifest_name && !basename_valid(manifest_name)) ||
 	    !strcmp(inode_name, current_name) ||
-	    !strcmp(inode_name, manifest_name) ||
-	    !strcmp(current_name, manifest_name) || !store_id || !super_id ||
-	    !inode_no || max_rows > REFFS_V4_RETAINED_MAX_ROWS ||
-	    !inode_result || !manifest_result)
+	    (manifest_name && (!strcmp(inode_name, manifest_name) ||
+			       !strcmp(current_name, manifest_name))) ||
+	    !store_id || !super_id || !inode_no ||
+	    max_rows > REFFS_V4_RETAINED_MAX_ROWS || !inode_result ||
+	    !manifest_result)
 		return -EINVAL;
 	ret = reffs_v4_inode_read_at(dirfd, inode_name, store_id, super_id,
 				     inode_no, &inode);
@@ -125,6 +129,27 @@ int reffs_v4_retained_root_read_at(
 			      &current_length);
 	if (ret)
 		goto out;
+	if (!manifest_name) {
+		static const char hex[] = "0123456789abcdef";
+
+		ret = reffs_v4_retained_current_decode(
+			current_bytes, current_length, &current);
+		if (ret)
+			goto out;
+		memcpy(selected_name, "manifest-", sizeof("manifest-") - 1);
+		for (size_t i = 0; i < sizeof(current.manifest_id); i++) {
+			selected_name[9 + 2 * i] =
+				hex[current.manifest_id[i] >> 4];
+			selected_name[10 + 2 * i] =
+				hex[current.manifest_id[i] & 15];
+		}
+		selected_name[41] = '\0';
+		manifest_name = selected_name;
+		if (!strcmp(inode_name, manifest_name)) {
+			ret = -EINVAL;
+			goto out;
+		}
+	}
 	maximum = REFFS_V4_RETAINED_MANIFEST_HEADER +
 		  (size_t)max_rows * REFFS_V4_RETAINED_MANIFEST_ROW +
 		  REFFS_V4_RETAINED_MANIFEST_SEAL;
@@ -147,4 +172,29 @@ out:
 	free(current_bytes);
 	free(manifest_bytes);
 	return ret;
+}
+
+int reffs_v4_retained_root_read_at(
+	int dirfd, const char *inode_name, const char *current_name,
+	const char *manifest_name, const uint8_t store_id[16],
+	const uint8_t super_id[16], uint64_t inode_no, uint32_t max_rows,
+	struct reffs_v4_inode_record *inode_result,
+	struct reffs_v4_retained_manifest **manifest_result)
+{
+	if (!manifest_name)
+		return -EINVAL;
+	return root_read_at(dirfd, inode_name, current_name, manifest_name,
+			    store_id, super_id, inode_no, max_rows,
+			    inode_result, manifest_result);
+}
+
+int reffs_v4_retained_root_select_at(
+	int dirfd, const char *inode_name, const uint8_t store_id[16],
+	const uint8_t super_id[16], uint64_t inode_no, uint32_t max_rows,
+	struct reffs_v4_inode_record *inode_result,
+	struct reffs_v4_retained_manifest **manifest_result)
+{
+	return root_read_at(dirfd, inode_name, "CURRENT", NULL, store_id,
+			    super_id, inode_no, max_rows, inode_result,
+			    manifest_result);
 }
