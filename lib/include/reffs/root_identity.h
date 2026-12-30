@@ -76,5 +76,9 @@ int reffs_root_identity_publish_v2_offline(
 
 /* Internal identity-directory sync boundary; overridden by its fault test. */
 int reffs_root_identity_sync_directory(int dirfd);
+int reffs_root_identity_sync_v2_file(int fd);
+int reffs_root_identity_replace_v2_record(int dirfd,
+					  const char *temporary,
+					  const char *name);
 
 #endif
