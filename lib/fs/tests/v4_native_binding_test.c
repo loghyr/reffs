@@ -19,6 +19,7 @@
 #include <openssl/sha.h>
 
 #include "reffs/root_identity.h"
+#include "reffs/v4_inode_io.h"
 #include "reffs/v4_native_binding.h"
 #include "reffs/v4_retained_root_file.h"
 
@@ -943,6 +944,100 @@ START_TEST(native_binding_enable_exact_temp_retry_and_conflict)
 }
 END_TEST
 
+START_TEST(native_binding_complete_offline_empty_transition)
+{
+	struct reffs_v4_retained_manifest *manifest =
+		calloc(1, sizeof(*manifest));
+	struct reffs_v4_native_binding binding;
+	struct reffs_v4_inode_record inode = { 0 }, inspected;
+	uint8_t manifest_bytes[REFFS_V4_RETAINED_MANIFEST_HEADER +
+			       REFFS_V4_RETAINED_MANIFEST_SEAL];
+	char manifest_name[REFFS_V4_RETAINED_MANIFEST_NAME_LEN];
+	size_t manifest_length = 0;
+	bool binding_linked = false, inode_linked = false;
+	bool manifest_linked = false, current_linked = false;
+	bool inode_renamed = false, enabled_visible = false;
+	struct fixture f;
+
+	ck_assert_ptr_nonnull(manifest);
+	fixture_init(&f, true);
+	memcpy(inode.store_id, f.record.store_id, 16);
+	memcpy(inode.super_id, f.record.super_id, 16);
+	inode.file_id[0] = 0x71;
+	inode.inode_no = 17;
+	inode.revision = 1;
+	inode.phase = REFFS_V4_INODE_PREPARING;
+	inode.metadata.nlink = 1;
+	inode.metadata.mode = S_IFREG | 0600;
+	memcpy(manifest->store_id, inode.store_id, 16);
+	memcpy(manifest->super_id, inode.super_id, 16);
+	memcpy(manifest->file_id, inode.file_id, 16);
+	manifest->manifest_id[0] = 0x72;
+	manifest->inode_no = inode.inode_no;
+	manifest->sequence = 1;
+	manifest->nominal_stride = 4096;
+	manifest->checksum_algorithm = 1;
+	ck_assert_int_eq(reffs_v4_retained_manifest_encode(
+				 manifest, manifest_bytes,
+				 sizeof(manifest_bytes), &manifest_length),
+			 0);
+	ck_assert_int_eq(reffs_v4_retained_manifest_name(manifest->manifest_id,
+							 manifest_name),
+			 0);
+	ck_assert_int_eq(reffs_v4_native_binding_publish_preparing_at(
+				 f.backend, f.state_dirfd, ".binding.tmp",
+				 &f.record, &binding_linked),
+			 0);
+	ck_assert(binding_linked);
+	ck_assert_int_eq(reffs_v4_native_binding_inspect_empty_at(
+				 f.backend, f.state_dirfd, f.state_dirfd,
+				 "inode", 17, &binding, &inspected),
+			 -EAGAIN);
+	ck_assert_int_eq(reffs_v4_inode_publish_preparing_at(
+				 f.state_dirfd, ".inode.tmp", "inode", &inode,
+				 &inode_linked),
+			 0);
+	ck_assert(inode_linked);
+	ck_assert_int_eq(reffs_v4_retained_root_publish_initial_at(
+				 f.state_dirfd, "inode", ".manifest.tmp",
+				 ".current.tmp", f.record.store_id,
+				 f.record.super_id, 17, manifest_bytes,
+				 manifest_length, &manifest_linked,
+				 &current_linked),
+			 0);
+	ck_assert(manifest_linked && current_linked);
+	ck_assert_int_eq(reffs_v4_inode_enable_empty_at(
+				 f.state_dirfd, ".inode-enable.tmp", "inode",
+				 f.record.store_id, f.record.super_id, 17, 0,
+				 &inode_renamed),
+			 0);
+	ck_assert(inode_renamed);
+	ck_assert_int_eq(reffs_v4_native_binding_inspect_empty_at(
+				 f.backend, f.state_dirfd, f.state_dirfd,
+				 "inode", 17, &binding, &inspected),
+			 -EAGAIN);
+	ck_assert_int_eq(reffs_v4_native_binding_enable_empty_at(
+				 f.backend, f.state_dirfd, f.state_dirfd,
+				 "inode", 17, ".binding-enable.tmp",
+				 f.record.state_id, &enabled_visible),
+			 0);
+	ck_assert(enabled_visible);
+	ck_assert_int_eq(close(f.state_dirfd), 0);
+	f.state_dirfd = open(f.state, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	ck_assert_int_ge(f.state_dirfd, 0);
+	ck_assert_int_eq(reffs_v4_native_binding_inspect_empty_at(
+				 f.backend, f.state_dirfd, f.state_dirfd,
+				 "inode", 17, &binding, &inspected),
+			 0);
+	ck_assert_uint_eq(binding.phase, REFFS_V4_NATIVE_ENABLED);
+	ck_assert_uint_eq(inspected.phase, REFFS_V4_INODE_ENABLED);
+	ck_assert_int_eq(memcmp(inspected.file_id, inode.file_id, 16), 0);
+	remove_empty_root(&f, manifest_name);
+	fixture_fini(&f);
+	free(manifest);
+}
+END_TEST
+
 static Suite *suite(void)
 {
 	Suite *s = suite_create("V4 native root state binding");
@@ -962,6 +1057,7 @@ static Suite *suite(void)
 	tcase_add_test(core, native_binding_enable_sync_and_replace_cuts);
 	tcase_add_test(core,
 		       native_binding_enable_exact_temp_retry_and_conflict);
+	tcase_add_test(core, native_binding_complete_offline_empty_transition);
 	suite_add_tcase(s, core);
 	return s;
 }
