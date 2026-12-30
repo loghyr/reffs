@@ -18,7 +18,7 @@
  * On-disk format:
  *   sb_registry_header + N * sb_registry_entry
  *
- * Written via write-temp/fdatasync/rename (crash-safe).
+ * Written via write-temp/fdatasync/rename/directory-fsync.
  * All fields are host byte order (not portable across machines).
  *
  * The registry file lives at <state_dir>/superblocks.registry.
