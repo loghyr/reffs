@@ -38,6 +38,17 @@ __attribute__((weak)) int reffs_root_identity_sync_directory(int dirfd)
 	return fsync(dirfd);
 }
 
+__attribute__((weak)) int reffs_root_identity_sync_v2_file(int fd)
+{
+	return fsync(fd);
+}
+
+__attribute__((weak)) int reffs_root_identity_replace_v2_record(
+	int dirfd, const char *temporary, const char *name)
+{
+	return renameat(dirfd, temporary, dirfd, name);
+}
+
 static uint32_t record_crc(const unsigned char *data, size_t len)
 {
 	uint32_t crc = ~0U;
@@ -205,7 +216,7 @@ static int replace_record_v2(int dirfd, const char *name,
 		}
 		offset += (size_t)n;
 	}
-	if (fsync(fd)) {
+	if (reffs_root_identity_sync_v2_file(fd)) {
 		ret = -errno;
 		goto out;
 	}
@@ -215,7 +226,7 @@ static int replace_record_v2(int dirfd, const char *name,
 		goto out;
 	}
 	fd = -1;
-	if (renameat(dirfd, temporary, dirfd, name)) {
+	if (reffs_root_identity_replace_v2_record(dirfd, temporary, name)) {
 		ret = -errno;
 		goto out;
 	}

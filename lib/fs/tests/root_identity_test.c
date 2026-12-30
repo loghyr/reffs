@@ -38,6 +38,10 @@ struct fixture {
 
 static unsigned int sync_calls;
 static unsigned int fail_sync_call;
+static unsigned int v2_file_sync_calls;
+static unsigned int fail_v2_file_sync_call;
+static unsigned int v2_replace_calls;
+static unsigned int fail_v2_replace_call;
 static uint32_t test_crc(const unsigned char *data, size_t len);
 
 int reffs_root_identity_sync_directory(int dirfd)
@@ -48,6 +52,28 @@ int reffs_root_identity_sync_directory(int dirfd)
 		return -1;
 	}
 	return fsync(dirfd);
+}
+
+int reffs_root_identity_sync_v2_file(int fd)
+{
+	v2_file_sync_calls++;
+	if (v2_file_sync_calls == fail_v2_file_sync_call) {
+		errno = EIO;
+		return -1;
+	}
+	return fsync(fd);
+}
+
+int reffs_root_identity_replace_v2_record(int dirfd,
+					  const char *temporary,
+					  const char *name)
+{
+	v2_replace_calls++;
+	if (v2_replace_calls == fail_v2_replace_call) {
+		errno = EIO;
+		return -1;
+	}
+	return renameat(dirfd, temporary, dirfd, name);
 }
 
 static void fixture_init(struct fixture *f)
@@ -347,6 +373,69 @@ START_TEST(root_identity_v2_offline_publish_sync_stop_is_closed)
 		read_identity_bytes(name, bytes);
 		ck_assert_int_eq(memcmp(bytes, plan.backend,
 						sizeof(bytes)), 0);
+		fixture_fini(&f);
+	}
+}
+END_TEST
+
+START_TEST(root_identity_v2_offline_publish_previsibility_cuts)
+{
+	for (unsigned int phase = 0; phase < 4; phase++) {
+		struct fixture f;
+		struct reffs_root_identity_v2_plan plan;
+		uuid_t published, backend, root;
+		enum reffs_root_identity_transition transition = 0;
+		char name[128], temporary[128];
+		unsigned char before_backend[44], before_root[44], after[44];
+		unsigned int before_file_sync, before_replace;
+
+		fixture_init(&f);
+		ck_assert_int_eq(reffs_root_identity_load_or_create(
+					f.backend, f.state, published), 0);
+		ck_assert_int_eq(reffs_root_identity_plan_v2(f.backend,
+							       &plan), 0);
+		path(name, sizeof(name), &f, "root-backend-id");
+		read_identity_bytes(name, before_backend);
+		path(name, sizeof(name), &f, "root-identity");
+		read_identity_bytes(name, before_root);
+		before_file_sync = v2_file_sync_calls;
+		before_replace = v2_replace_calls;
+		if (phase < 2)
+			fail_v2_file_sync_call = before_file_sync + phase + 1;
+		else
+			fail_v2_replace_call = before_replace + phase - 1;
+		ck_assert_int_eq(reffs_root_identity_publish_v2_offline(
+					f.backend, &plan), -EIO);
+		fail_v2_file_sync_call = 0;
+		fail_v2_replace_call = 0;
+		ck_assert_uint_eq(v2_file_sync_calls - before_file_sync,
+				  phase < 2 ? phase + 1 : phase - 1);
+		ck_assert_uint_eq(v2_replace_calls - before_replace,
+				  phase < 2 ? phase : phase - 1);
+		ck_assert_int_eq(reffs_root_identity_probe_transition(
+					f.backend, backend, root, &transition), 0);
+		ck_assert_int_eq(transition, (phase == 0 || phase == 2) ?
+				 REFFS_ROOT_IDENTITY_V1_PAIR :
+				 REFFS_ROOT_IDENTITY_BACKEND_V2_ROOT_V1);
+		path(name, sizeof(name), &f, "root-backend-id");
+		read_identity_bytes(name, after);
+		ck_assert_int_eq(memcmp(after, (phase == 0 || phase == 2) ?
+					before_backend : plan.backend,
+					sizeof(after)), 0);
+		path(name, sizeof(name), &f, "root-identity");
+		read_identity_bytes(name, after);
+		ck_assert_int_eq(memcmp(after, before_root, sizeof(after)), 0);
+		ck_assert_int_eq(reffs_root_identity_load_or_create(
+					f.backend, f.state, root),
+				 (phase == 0 || phase == 2) ? 0 : -EBADMSG);
+		ck_assert_int_lt(snprintf(temporary, sizeof(temporary),
+					 "%s/sb_1/.%s.v2.tmp.%ld", f.backend,
+					 phase == 0 || phase == 2 ?
+					 "root-backend-id" : "root-identity",
+					 (long)getpid()),
+				 (int)sizeof(temporary));
+		ck_assert_int_eq(access(temporary, F_OK), -1);
+		ck_assert_int_eq(errno, ENOENT);
 		fixture_fini(&f);
 	}
 }
@@ -1070,6 +1159,7 @@ static Suite *root_identity_suite(void)
 	tcase_add_test(core,
 		       root_identity_v2_offline_publish_refuses_stale_plan_and_lock);
 	tcase_add_test(core, root_identity_v2_offline_publish_sync_stop_is_closed);
+	tcase_add_test(core, root_identity_v2_offline_publish_previsibility_cuts);
 	tcase_add_test(core, root_identity_namespace_holds_v1_exclusion);
 	tcase_add_test(core,
 		       root_identity_failed_namespace_load_releases_exclusion);
