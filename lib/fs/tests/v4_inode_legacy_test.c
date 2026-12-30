@@ -9,6 +9,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -16,6 +17,7 @@
 
 #include "reffs/backend.h"
 #include "reffs/inode.h"
+#include "reffs/root_identity.h"
 #include "reffs/v4_inode_io.h"
 #include "reffs/v4_inode_legacy.h"
 
@@ -195,6 +197,83 @@ START_TEST(test_preview_stages_separate_preparing_root)
 }
 END_TEST
 
+START_TEST(test_bound_preview_requires_v2_pair_and_native_directory)
+{
+	struct reffs_root_identity_v2_plan plan;
+	struct reffs_v4_inode_record record, original;
+	struct fixture f;
+	uuid_t published, backend_id, root_id;
+	uint32_t version = 0;
+	char backend[64] = "/tmp/reffs-v4-bound-backend-XXXXXX";
+	char state[64] = "/tmp/reffs-v4-bound-state-XXXXXX";
+	char root_path[96];
+	uint8_t before[sizeof(f.legacy)], after[sizeof(f.legacy)];
+	int root_fd, wrong_fd, fd;
+
+	fixture_init(&f);
+	ck_assert_ptr_nonnull(mkdtemp(backend));
+	ck_assert_ptr_nonnull(mkdtemp(state));
+	ck_assert_int_eq(reffs_root_identity_load_or_create(backend, state,
+							    published),
+			 0);
+	ck_assert_int_lt(snprintf(root_path, sizeof(root_path), "%s/sb_1",
+				  backend),
+			 (int)sizeof(root_path));
+	root_fd = open(root_path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	ck_assert_int_ge(root_fd, 0);
+	ck_assert_int_eq(close(f.dirfd), 0);
+	f.dirfd = root_fd;
+	put_legacy(&f, sizeof(f.legacy));
+	fd = openat(root_fd, "ino_17.meta", O_RDONLY | O_CLOEXEC);
+	ck_assert_int_ge(fd, 0);
+	ck_assert_int_eq(read(fd, before, sizeof(before)), sizeof(before));
+	ck_assert_int_eq(close(fd), 0);
+	memset(&record, 0xa5, sizeof(record));
+	original = record;
+	ck_assert_int_eq(reffs_v4_inode_legacy_preview_bound_at(
+				 backend, root_fd, 17, file_id, &record),
+			 -EAGAIN);
+	ck_assert_mem_eq(&record, &original, sizeof(record));
+	ck_assert_int_eq(reffs_root_identity_plan_v2(backend, &plan), 0);
+	ck_assert_int_eq(reffs_root_identity_publish_v2_offline(backend, &plan),
+			 0);
+	ck_assert_int_eq(reffs_root_identity_probe_version(backend, backend_id,
+							   root_id, &version),
+			 0);
+	ck_assert_uint_eq(version, REFFS_DISK_VERSION_2);
+	ck_assert_int_eq(reffs_v4_inode_legacy_preview_bound_at(
+				 backend, root_fd, 17, file_id, &record),
+			 0);
+	ck_assert_mem_eq(record.store_id, backend_id, 16);
+	ck_assert_mem_eq(record.super_id, root_id, 16);
+	ck_assert_mem_eq(record.file_id, file_id, 16);
+	ck_assert_uint_eq(record.phase, REFFS_V4_INODE_PREPARING);
+	wrong_fd = open(f.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	ck_assert_int_ge(wrong_fd, 0);
+	original = record;
+	ck_assert_int_eq(reffs_v4_inode_legacy_preview_bound_at(
+				 backend, wrong_fd, 17, file_id, &record),
+			 -EXDEV);
+	ck_assert_mem_eq(&record, &original, sizeof(record));
+	ck_assert_int_eq(close(wrong_fd), 0);
+	fd = openat(root_fd, "ino_17.meta", O_RDONLY | O_CLOEXEC);
+	ck_assert_int_ge(fd, 0);
+	ck_assert_int_eq(read(fd, after, sizeof(after)), sizeof(after));
+	ck_assert_int_eq(close(fd), 0);
+	ck_assert_mem_eq(before, after, sizeof(before));
+	ck_assert_int_eq(unlinkat(root_fd, "ino_17.meta", 0), 0);
+	ck_assert_int_eq(unlinkat(root_fd, "root-identity", 0), 0);
+	ck_assert_int_eq(unlinkat(root_fd, "root-backend-id", 0), 0);
+	ck_assert_int_eq(close(root_fd), 0);
+	ck_assert_int_eq(rmdir(root_path), 0);
+	ck_assert_int_eq(rmdir(backend), 0);
+	ck_assert_int_eq(rmdir(state), 0);
+	f.dirfd = open(f.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	ck_assert_int_ge(f.dirfd, 0);
+	fixture_fini(&f);
+}
+END_TEST
+
 START_TEST(test_invalid_legacy_bytes_refuse_without_output)
 {
 	struct fixture f;
@@ -257,6 +336,8 @@ int main(void)
 
 	tcase_add_test(core, test_exact_preview_preserves_v1_file);
 	tcase_add_test(core, test_preview_stages_separate_preparing_root);
+	tcase_add_test(
+		core, test_bound_preview_requires_v2_pair_and_native_directory);
 	tcase_add_test(core, test_invalid_legacy_bytes_refuse_without_output);
 	tcase_add_test(core, test_missing_and_symlink_refuse);
 	suite_add_tcase(suite, core);

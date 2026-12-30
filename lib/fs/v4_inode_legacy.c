@@ -17,6 +17,7 @@
 
 #include "reffs/backend.h"
 #include "reffs/inode.h"
+#include "reffs/root_identity.h"
 #include "reffs/v4_inode_legacy.h"
 
 static bool nonzero_id(const uint8_t id[16])
@@ -152,4 +153,56 @@ out:
 	if (close(fd) < 0 && !ret)
 		ret = -errno;
 	return ret;
+}
+
+int reffs_v4_inode_legacy_preview_bound_at(const char *backend_path,
+					   int sb_dirfd, uint64_t inode_no,
+					   const uint8_t file_id[16],
+					   struct reffs_v4_inode_record *result)
+{
+	struct stat supplied, expected;
+	uuid_t store_id, super_id;
+	uint32_t version;
+	int backend_fd, expected_fd, ret;
+
+	if (!backend_path || sb_dirfd < 0 || !inode_no || !file_id || !result ||
+	    !nonzero_id(file_id))
+		return -EINVAL;
+	ret = reffs_root_identity_probe_version(backend_path, store_id,
+						super_id, &version);
+	if (ret)
+		return ret;
+	if (version != REFFS_DISK_VERSION_2)
+		return -EAGAIN;
+	backend_fd = open(backend_path,
+			  O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+	if (backend_fd < 0)
+		return -errno;
+	expected_fd = openat(backend_fd, "sb_1",
+			     O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+	if (expected_fd < 0) {
+		ret = -errno;
+		goto close_backend;
+	}
+	if (fstat(sb_dirfd, &supplied) < 0 ||
+	    fstat(expected_fd, &expected) < 0) {
+		ret = -errno;
+		goto close_expected;
+	}
+	if (supplied.st_dev != expected.st_dev ||
+	    supplied.st_ino != expected.st_ino) {
+		ret = -EXDEV;
+		goto close_expected;
+	}
+	ret = 0;
+close_expected:
+	if (close(expected_fd) < 0 && !ret)
+		ret = -errno;
+close_backend:
+	if (close(backend_fd) < 0 && !ret)
+		ret = -errno;
+	if (ret)
+		return ret;
+	return reffs_v4_inode_legacy_preview_at(sb_dirfd, inode_no, store_id,
+						super_id, file_id, result);
 }
