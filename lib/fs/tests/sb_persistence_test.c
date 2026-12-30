@@ -952,6 +952,46 @@ START_TEST(test_registry_empty_round_trip)
 }
 END_TEST
 
+START_TEST(test_registry_v1_writer_preserves_newer_version)
+{
+	struct sb_registry_header original, newer, actual;
+	struct stat before, after;
+	char path[512];
+	int fd;
+
+	ck_assert_int_eq(sb_registry_save(state_dir), 0);
+	ck_assert_int_lt(snprintf(path, sizeof(path), "%s/%s", state_dir,
+					  SB_REGISTRY_FILE), (int)sizeof(path));
+	fd = open(path, O_RDWR);
+	ck_assert_int_ge(fd, 0);
+	ck_assert_int_eq(read(fd, &original, sizeof(original)),
+			 sizeof(original));
+	newer = original;
+	newer.srh_version++;
+	ck_assert_int_eq(pwrite(fd, &newer, sizeof(newer), 0), sizeof(newer));
+	ck_assert_int_eq(close(fd), 0);
+	ck_assert_int_eq(stat(path, &before), 0);
+
+	ck_assert_int_eq(sb_registry_save(state_dir), -EINVAL);
+	ck_assert_uint_eq(sb_registry_alloc_id(state_dir), 0);
+	ck_assert_int_eq(stat(path, &after), 0);
+	ck_assert_uint_eq(after.st_ino, before.st_ino);
+	fd = open(path, O_RDONLY);
+	ck_assert_int_ge(fd, 0);
+	ck_assert_int_eq(read(fd, &actual, sizeof(actual)), sizeof(actual));
+	ck_assert_int_eq(close(fd), 0);
+	ck_assert_uint_eq(actual.srh_version, newer.srh_version);
+	ck_assert_uint_eq(actual.srh_next_id, newer.srh_next_id);
+
+	fd = open(path, O_RDWR);
+	ck_assert_int_ge(fd, 0);
+	ck_assert_int_eq(pwrite(fd, &original, sizeof(original), 0),
+			 sizeof(original));
+	ck_assert_int_eq(close(fd), 0);
+	ck_assert_int_eq(sb_registry_save(state_dir), 0);
+}
+END_TEST
+
 START_TEST(test_registry_refuses_growth_between_snapshot_passes)
 {
 	char path[512];
@@ -2151,6 +2191,7 @@ static Suite *sb_persistence_suite(void)
 	tcase_add_test(tc, test_registry_save_refuses_duplicate_live_native_ids);
 	tcase_add_test(tc, test_registry_ignores_proxy_id_overlap);
 	tcase_add_test(tc, test_registry_empty_round_trip);
+	tcase_add_test(tc, test_registry_v1_writer_preserves_newer_version);
 	tcase_add_test(tc, test_registry_refuses_growth_between_snapshot_passes);
 	tcase_add_test(tc, test_registry_empty_file_refuses_trailing_bytes);
 	tcase_add_test(tc, test_registry_entries_refuse_trailing_bytes);

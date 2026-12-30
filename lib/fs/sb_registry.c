@@ -87,6 +87,29 @@ static bool registry_layout_policy_valid(uint32_t types, uint32_t checksum,
 	       super_block_default_coding_valid(coding);
 }
 
+/* A V1 writer must not replace a newer registry's startup exclusion marker.
+ * This mutex covers this process only; migration still requires exclusive
+ * ownership against older processes that do not perform this check. */
+static int registry_v1_write_preflight(const char *path)
+{
+	struct sb_registry_header header;
+	int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+	int ret = 0;
+
+	if (fd < 0)
+		return errno == ENOENT ? 0 : -errno;
+	ssize_t n = read(fd, &header, sizeof(header));
+
+	if (n != sizeof(header))
+		ret = n < 0 ? -errno : -EINVAL;
+	else if (header.srh_magic != SB_REGISTRY_MAGIC ||
+		 header.srh_version != SB_REGISTRY_VERSION)
+		ret = -EINVAL;
+	if (close(fd) && !ret)
+		ret = -errno;
+	return ret;
+}
+
 /* ------------------------------------------------------------------ */
 /* Save                                                                */
 /* ------------------------------------------------------------------ */
@@ -108,6 +131,9 @@ static int sb_registry_save_locked(const char *state_dir)
 		return -ENAMETOOLONG;
 	if (snprintf(tmp, sizeof(tmp), "%s.tmp", path) >= (int)sizeof(tmp))
 		return -ENAMETOOLONG;
+	ret = registry_v1_write_preflight(path);
+	if (ret)
+		return ret;
 
 	/*
 	 * Two-pass: count under rcu_read_lock (no blocking), allocate
