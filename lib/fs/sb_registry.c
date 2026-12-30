@@ -326,6 +326,20 @@ int sb_registry_save(const char *state_dir)
 /* Load                                                                */
 /* ------------------------------------------------------------------ */
 
+static bool sb_registry_same_native(const struct sb_registry_entry *entry,
+				    const struct super_block *sb)
+{
+	const char *saved_backend = entry->sre_backend_path[0] ?
+		entry->sre_backend_path : NULL;
+
+	if (uuid_compare(entry->sre_uuid, sb->sb_uuid) ||
+	    strcmp(entry->sre_path, sb->sb_path) ||
+	    entry->sre_storage_type != (uint32_t)sb->sb_storage_type ||
+	    !!saved_backend != !!sb->sb_backend_path)
+		return false;
+	return !saved_backend || !strcmp(saved_backend, sb->sb_backend_path);
+}
+
 int sb_registry_load(const char *state_dir)
 {
 	char path[PATH_MAX];
@@ -431,6 +445,18 @@ int sb_registry_load(const char *state_dir)
 			free(entries);
 			return -EINVAL;
 		}
+		struct super_block *existing =
+			super_block_find_for_listener(entries[i].sre_id, 0);
+
+		if (existing) {
+			bool same = sb_registry_same_native(&entries[i], existing);
+
+			super_block_put(existing);
+			if (!same) {
+				free(entries);
+				return -EEXIST;
+			}
+		}
 		for (uint32_t j = 0; j < i; j++) {
 			if (entries[i].sre_id == entries[j].sre_id) {
 				free(entries);
@@ -460,7 +486,13 @@ int sb_registry_load(const char *state_dir)
 			super_block_find_for_listener(e->sre_id, 0);
 
 		if (existing) {
+			bool same = sb_registry_same_native(e, existing);
+
 			super_block_put(existing);
+			if (!same) {
+				ret = -EEXIST;
+				break;
+			}
 			continue;
 		}
 
