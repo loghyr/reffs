@@ -35,6 +35,13 @@ struct reffs_v4_generation {
 	uint32_t payload_len;
 };
 
+/* Encode one experimental V4 object. The supplied checksum must match the
+ * canonical stored representation using this record's assigned guard,
+ * owner and payload. On refusal, bytes and *length remain unchanged. No
+ * production backend selects or publishes this format. */
+int reffs_v4_generation_encode(const struct reffs_v4_generation *record,
+			       uint8_t *bytes, size_t capacity, size_t *length);
+
 /* Validate the complete object and canonical stored checksum. On failure,
  * leave *result untouched. The caller owns and retains the input bytes. */
 int reffs_v4_generation_decode(const uint8_t *bytes, size_t length,

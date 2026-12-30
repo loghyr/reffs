@@ -129,6 +129,61 @@ START_TEST(test_independent_crc32c_object)
 }
 END_TEST
 
+static void encode_refuses_unchanged(const struct reffs_v4_generation *record,
+				     size_t capacity, int expected)
+{
+	uint8_t bytes[171];
+	size_t length = 77;
+
+	memset(bytes, 0xa5, sizeof(bytes));
+	ck_assert_int_eq(reffs_v4_generation_encode(record, bytes, capacity,
+						     &length), expected);
+	ck_assert_uint_eq(length, 77);
+	for (size_t i = 0; i < sizeof(bytes); i++)
+		ck_assert_uint_eq(bytes[i], 0xa5);
+}
+
+START_TEST(test_encode_matches_independent_object)
+{
+	uint8_t original[171], encoded[171];
+	struct reffs_v4_generation record;
+	size_t length = 0;
+
+	literal(original);
+	ck_assert_int_eq(reffs_v4_generation_decode(original, sizeof(original),
+						      &record), 0);
+	ck_assert_int_eq(reffs_v4_generation_encode(&record, encoded,
+						      sizeof(encoded), &length),
+			 0);
+	ck_assert_uint_eq(length, sizeof(original));
+	ck_assert_mem_eq(encoded, original, length);
+	encode_refuses_unchanged(&record, sizeof(encoded) - 1, -ENOSPC);
+	record.guard_gen++;
+	encode_refuses_unchanged(&record, sizeof(encoded), -EBADMSG);
+	record.guard_gen--;
+	record.checksum[0] ^= 1;
+	encode_refuses_unchanged(&record, sizeof(encoded), -EBADMSG);
+	record.checksum[0] ^= 1;
+	record.payload_len = 0;
+	encode_refuses_unchanged(&record, sizeof(encoded), -EINVAL);
+	record.payload_len = 3;
+	memset(record.file_id, 0, sizeof(record.file_id));
+	encode_refuses_unchanged(&record, sizeof(encoded), -EINVAL);
+
+	literal(original);
+	original[127] = 0; /* CHECKSUM_ALG_NONE keeps only the object seal. */
+	original[131] = 0;
+	memmove(original + 132, original + 136, 3);
+	reseal(original, 167);
+	ck_assert_int_eq(reffs_v4_generation_decode(original, 167, &record), 0);
+	ck_assert_int_eq(reffs_v4_generation_encode(&record, encoded,
+						      sizeof(encoded), &length),
+			 0);
+	ck_assert_uint_eq(length, 167);
+	ck_assert_mem_eq(encoded, original, length);
+}
+END_TEST
+
 START_TEST(test_length_identity_and_seal_refusals)
 {
 	uint8_t bytes[172];
@@ -1174,6 +1229,7 @@ int main(void)
 	int failed;
 
 	tcase_add_test(tc, test_independent_crc32c_object);
+	tcase_add_test(tc, test_encode_matches_independent_object);
 	tcase_add_test(tc, test_length_identity_and_seal_refusals);
 	tcase_add_test(tc, test_canonical_checksum_and_algorithm_refusals);
 	tcase_add_test(tc, test_none_retains_sealed_payload);
