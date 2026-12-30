@@ -909,6 +909,23 @@ START_TEST(test_alloc_id_monotonic)
 }
 END_TEST
 
+START_TEST(test_alloc_id_refuses_failed_persistent_save)
+{
+	uint64_t before = sb_registry_alloc_id(NULL);
+	uint64_t after;
+
+	fail_registry_directory_sync = true;
+	ck_assert_uint_eq(sb_registry_alloc_id(state_dir), 0);
+	ck_assert_uint_eq(registry_directory_sync_calls, 1);
+	fail_registry_directory_sync = false;
+	after = sb_registry_alloc_id(state_dir);
+	ck_assert_uint_eq(after, before + 2);
+	ck_assert_uint_eq(registry_directory_sync_calls, 2);
+	ck_assert_int_eq(sb_registry_load(state_dir), 0);
+	ck_assert_uint_eq(sb_registry_alloc_id(NULL), after + 1);
+}
+END_TEST
+
 /*
  * Intent: alloc_id counter survives save/load cycle.
  */
@@ -1156,6 +1173,7 @@ static Suite *sb_persistence_suite(void)
 	tc = tcase_create("alloc_id");
 	tcase_add_checked_fixture(tc, persist_setup, persist_teardown);
 	tcase_add_test(tc, test_alloc_id_monotonic);
+	tcase_add_test(tc, test_alloc_id_refuses_failed_persistent_save);
 	tcase_add_test(tc, test_alloc_id_persists_across_restart);
 	tcase_add_test(tc, test_alloc_id_never_reuses);
 	suite_add_tcase(s, tc);

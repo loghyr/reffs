@@ -136,7 +136,8 @@ int sb_registry_detect_orphans(const char *state_dir);
 /*
  * sb_registry_alloc_id -- return the next sb_id and persist the
  * incremented counter.  Thread-safe (single writer assumed --
- * probe ops are serialized).  Returns 0 on failure.
+ * probe ops are serialized).  A failed persistent save returns 0 but
+ * still consumes the in-memory ID; NULL state_dir is in-memory only.
  */
 uint64_t sb_registry_alloc_id(const char *state_dir);
 
