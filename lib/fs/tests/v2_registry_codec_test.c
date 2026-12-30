@@ -183,6 +183,7 @@ static void assert_policy_unpublished(
 static bool fail_marker_dirsync;
 static bool fail_marker_filesync;
 static bool fail_marker_replace;
+static bool corrupt_marker_final;
 static bool corrupt_marker_temp;
 
 int reffs_v2_registry_marker_sync_file(int fd)
@@ -213,11 +214,23 @@ int reffs_v2_registry_marker_sync_directory(int dirfd)
 
 int reffs_v2_registry_marker_replace(int dirfd, const char *temp_name)
 {
+	int fd;
+	uint8_t damage = 0xff;
+
 	if (fail_marker_replace) {
 		errno = EIO;
 		return -1;
 	}
-	return renameat(dirfd, temp_name, dirfd, "superblocks.registry");
+	if (renameat(dirfd, temp_name, dirfd, "superblocks.registry") < 0)
+		return -1;
+	if (corrupt_marker_final) {
+		fd = openat(dirfd, "superblocks.registry", O_WRONLY | O_CLOEXEC);
+		ck_assert_int_ge(fd, 0);
+		ck_assert_int_eq(pwrite(fd, &damage, 1,
+				REFFS_V2_REGISTRY_HEADER_LEN), 1);
+		ck_assert_int_eq(close(fd), 0);
+	}
+	return 0;
 }
 
 static void assert_unpublished(const struct sb_registry_entry *entries,
@@ -610,6 +623,36 @@ START_TEST(test_marker_pre_replace_failures_preserve_v1)
 }
 END_TEST
 
+START_TEST(test_marker_post_replace_readback_uncertain)
+{
+	struct fixture f;
+	struct sb_registry_entry entries[2] = { 0 };
+	struct reffs_v2_registry_policy_ref refs[2] = { 0 };
+	uint8_t old_digest[32];
+	uint32_t count = 99, next_id = 99;
+	bool replaced = false;
+
+	fixture_init(&f);
+	publish_policy(&f, 0);
+	publish_policy(&f, 1);
+	write_v1_registry(&f, old_digest);
+	corrupt_marker_final = true;
+	ck_assert_int_eq(reffs_v2_registry_publish_fixture_at(f.dirfd,
+				"registry-stage", old_digest,
+				f.bytes, f.length, &replaced), -EBADMSG);
+	corrupt_marker_final = false;
+	ck_assert(replaced);
+	ck_assert_int_eq(faccessat(f.dirfd, "registry-stage", F_OK, 0), -1);
+	ck_assert_int_eq(errno, ENOENT);
+	ck_assert_int_eq(faccessat(f.dirfd, "superblocks.registry", F_OK, 0), 0);
+	ck_assert_int_eq(reffs_v2_registry_read_join_at(f.dirfd,
+				entries, refs, 2, &count, &next_id), -EBADMSG);
+	ck_assert_uint_eq(count, 99);
+	ck_assert_uint_eq(next_id, 99);
+	fixture_done(&f);
+}
+END_TEST
+
 START_TEST(test_marker_native_snapshot_mismatch_refused)
 {
 	struct fixture f;
@@ -848,6 +891,7 @@ int main(void)
 	tcase_add_test(tc, test_synthetic_v1_to_v2_marker_publication);
 	tcase_add_test(tc, test_marker_preflight_and_post_replace_uncertainty);
 	tcase_add_test(tc, test_marker_pre_replace_failures_preserve_v1);
+	tcase_add_test(tc, test_marker_post_replace_readback_uncertain);
 	tcase_add_test(tc, test_marker_native_snapshot_mismatch_refused);
 	tcase_add_test(tc, test_marker_staged_byte_mismatch_preserves_v1);
 	tcase_add_test(tc, test_v1_sidecar_policy_stage);
