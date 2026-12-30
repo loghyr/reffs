@@ -37,6 +37,7 @@
 #include <check.h>
 
 #include "nfsv42_xdr.h"
+#include "nfs4/v4_issued_layout.h"
 #include "reffs/coding_spec.h"
 #include "reffs/layout_segment.h"
 #include "libreffs_test.h"
@@ -556,6 +557,75 @@ START_TEST(test_chunked_max_unit_wire_shape)
 }
 END_TEST
 
+static void check_v2_maximum_separate_copy_body(uint32_t encoding)
+{
+	struct layout_data_file files[LAYOUT_SEG_MAX_FILES] = { 0 };
+	struct layout_segment seg = {
+		.ls_k = LAYOUT_SEG_MAX_FILES,
+		.ls_m = 0,
+		.ls_stripe_unit = 65536,
+		.ls_nfiles = LAYOUT_SEG_MAX_FILES,
+		.ls_files = files,
+		.ls_checksum_algorithm = CHECKSUM_ALG_CRC32,
+	};
+	ffv2_layout4 decoded = { 0 };
+	u_long body_size = 0;
+	char *body = NULL;
+	XDR xdrs;
+
+	for (uint32_t i = 0; i < LAYOUT_SEG_MAX_FILES; i++) {
+		files[i].ldf_dstore_id = 100 + i;
+		files[i].ldf_fh_len = LAYOUT_SEG_MAX_FH;
+		memset(files[i].ldf_fh, (uint8_t)i, sizeof(files[i].ldf_fh));
+		files[i].ldf_uid = UINT32_MAX;
+		files[i].ldf_gid = UINT32_MAX;
+	}
+	ck_assert_int_eq(layoutget_build_v2(&seg, encoding, 77, NULL, &body,
+					    &body_size),
+			 NFS4_OK);
+	ck_assert_ptr_nonnull(body);
+	ck_assert_uint_eq(body_size, 7820);
+	ck_assert_uint_le(body_size, REFFS_V4_ISSUED_LAYOUT_MAX_BODY);
+	xdrmem_create(&xdrs, body, body_size, XDR_DECODE);
+	ck_assert(xdr_ffv2_layout4(&xdrs, &decoded));
+	xdr_destroy(&xdrs);
+	ck_assert_uint_eq(decoded.ffv2l_mirrors.ffv2l_mirrors_len,
+			  LAYOUT_SEG_MAX_FILES);
+	for (uint32_t i = 0; i < LAYOUT_SEG_MAX_FILES; i++) {
+		ffv2_mirror4 *mirror =
+			&decoded.ffv2l_mirrors.ffv2l_mirrors_val[i];
+		ffv2_stripes4 *stripe;
+		ffv2_data_server4 *ds;
+		ffv2_file_info4 *fi;
+
+		ck_assert_uint_eq(mirror->ffv2m_stripes.ffv2m_stripes_len, 1);
+		stripe = mirror->ffv2m_stripes.ffv2m_stripes_val;
+		ck_assert_uint_eq(
+			stripe->ffv2s_data_servers.ffv2s_data_servers_len, 1);
+		ds = stripe->ffv2s_data_servers.ffv2s_data_servers_val;
+		ck_assert_uint_eq(ds->ffv2ds_file_info.ffv2ds_file_info_len, 1);
+		fi = ds->ffv2ds_file_info.ffv2ds_file_info_val;
+		ck_assert_uint_eq(fi->ffv2fi_fh_vers.nfs_fh4_len,
+				  LAYOUT_SEG_MAX_FH);
+		ck_assert_uint_eq(ds->ffv2ds_user.utf8string_len, 10);
+		ck_assert_uint_eq(ds->ffv2ds_group.utf8string_len, 10);
+	}
+	xdr_free((xdrproc_t)xdr_ffv2_layout4, (caddr_t)&decoded);
+	free(body);
+}
+
+START_TEST(test_passthrough_maximum_issued_body)
+{
+	check_v2_maximum_separate_copy_body(FFV2_ENCODING_PASSTHROUGH);
+}
+END_TEST
+
+START_TEST(test_replicated_maximum_issued_body)
+{
+	check_v2_maximum_separate_copy_body(FFV2_ENCODING_REPLICATED);
+}
+END_TEST
+
 START_TEST(test_chunked_unit_range_refusal)
 {
 	struct layout_data_file file = { .ldf_dstore_id = 100 };
@@ -657,6 +727,8 @@ static Suite *default_coding_dispatch_suite(void)
 	tcase_add_test(tc_seg, test_rs_wire_shape_preserved);
 	tcase_add_test(tc_seg, test_chunked_zero_unit_legacy_fallback);
 	tcase_add_test(tc_seg, test_chunked_max_unit_wire_shape);
+	tcase_add_test(tc_seg, test_passthrough_maximum_issued_body);
+	tcase_add_test(tc_seg, test_replicated_maximum_issued_body);
 	tcase_add_test(tc_seg, test_chunked_unit_range_refusal);
 	tcase_add_test(tc_seg, test_new_layout_unit_preflight);
 	suite_add_tcase(s, tc_seg);
