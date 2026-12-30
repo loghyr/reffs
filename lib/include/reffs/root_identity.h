@@ -6,6 +6,7 @@
 #ifndef _REFFS_ROOT_IDENTITY_H
 #define _REFFS_ROOT_IDENTITY_H
 
+#include <stdint.h>
 #include <uuid/uuid.h>
 
 /* Only the native POSIX root calls this, before namespace publication. */
@@ -18,6 +19,15 @@ int reffs_root_identity_load_or_create(const char *backend_path,
  */
 int reffs_root_identity_probe(const char *backend_path, uuid_t backend_uuid,
 			      uuid_t root_uuid);
+
+/* Offline, read-only paired format inventory. Accept only exact matching V1
+ * or candidate V2 records and publish outputs only after the full pair is
+ * checked. This does not select V4, migrate a store, or admit service I/O.
+ * The production load_or_create path intentionally remains V1-only. */
+int reffs_root_identity_probe_version(const char *backend_path,
+				      uuid_t backend_uuid,
+				      uuid_t root_uuid,
+				      uint32_t *version);
 
 /* Internal identity-directory sync boundary; overridden by its fault test. */
 int reffs_root_identity_sync_directory(int dirfd);
