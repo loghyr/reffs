@@ -39,6 +39,7 @@ libreffs_fs_la_SOURCES = \
 	v4_native_binding.c \
 	v2_policy_codec.c \
 	v2_policy_io.c \
+	v2_registry_codec.c \
 	v4_retained_root_codec.c \
 	v4_retained_root_join.c \
 	v4_retained_root_file.c \

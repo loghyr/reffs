@@ -144,6 +144,7 @@ TESTS = \
 	v4_native_binding_test \
 	v2_policy_codec_test \
 	v2_policy_io_test \
+	v2_registry_codec_test \
 	v4_retained_root_codec_test \
 	v4_retained_root_file_test \
 	fs_usage_ram \
@@ -190,6 +191,9 @@ v2_policy_codec_test_LDADD = $(LDADD)
 
 v2_policy_io_test_SOURCES = v2_policy_io_test.c
 v2_policy_io_test_LDADD = $(LDADD)
+
+v2_registry_codec_test_SOURCES = v2_registry_codec_test.c
+v2_registry_codec_test_LDADD = $(LDADD)
 
 v4_retained_root_codec_test_SOURCES = v4_retained_root_codec_test.c
 v4_retained_root_codec_test_LDADD = $(LDADD)
