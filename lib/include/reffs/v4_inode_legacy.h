@@ -4,6 +4,7 @@
 #ifndef _REFFS_V4_INODE_LEGACY_H
 #define _REFFS_V4_INODE_LEGACY_H
 
+#include <stdbool.h>
 #include <stdint.h>
 
 #include "reffs/v4_inode_codec.h"
@@ -32,5 +33,15 @@ int reffs_v4_inode_legacy_match_preparing_at(
 	const char *backend_path, int sb_dirfd, int staged_dirfd,
 	const char *staged_name, uint64_t inode_no,
 	struct reffs_v4_inode_record *result);
+
+/* Offline-only stage of one exact V1 source in a separate candidate V4
+ * directory. Requires external exclusion of all service instances and
+ * writers. An existing exact PREPARING record is reused; a stale record or
+ * retained temporary file refuses. *linked reports new final-name visibility,
+ * including uncertain post-link errors, not admission or durability. */
+int reffs_v4_inode_legacy_stage_at(const char *backend_path, int sb_dirfd,
+				   int staged_dirfd, uint64_t inode_no,
+				   struct reffs_v4_inode_record *result,
+				   bool *linked);
 
 #endif
