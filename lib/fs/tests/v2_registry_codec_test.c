@@ -93,7 +93,7 @@ static void fixture_init(struct fixture *f)
 static void fixture_done(struct fixture *f)
 {
 	const char *names[] = { f->names[0], f->names[1],
-		"superblocks.registry", "stage-a", "stage-b",
+		"superblocks.registry", "registry-stage", "stage-a", "stage-b",
 		"sb_17.clients", "sb_18.clients" };
 
 	for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
@@ -181,6 +181,20 @@ static void assert_policy_unpublished(
 }
 
 static bool fail_marker_dirsync;
+static bool corrupt_marker_temp;
+
+int reffs_v2_registry_marker_sync_file(int fd)
+{
+	uint8_t damage = 0xff;
+
+	if (fsync(fd) < 0)
+		return -1;
+	if (!corrupt_marker_temp)
+		return 0;
+	if (pwrite(fd, &damage, 1, REFFS_V2_REGISTRY_HEADER_LEN) != 1)
+		return -1;
+	return fsync(fd);
+}
 
 int reffs_v2_registry_marker_sync_directory(int dirfd)
 {
@@ -566,6 +580,38 @@ START_TEST(test_marker_native_snapshot_mismatch_refused)
 }
 END_TEST
 
+START_TEST(test_marker_staged_byte_mismatch_preserves_v1)
+{
+	struct fixture f;
+	uint8_t old_digest[32], actual_digest[32];
+	uint8_t old_bytes[sizeof(struct sb_registry_header) +
+			  sizeof(f.entries)];
+	bool replaced = true;
+	int fd;
+
+	fixture_init(&f);
+	publish_policy(&f, 0);
+	publish_policy(&f, 1);
+	write_v1_registry(&f, old_digest);
+	corrupt_marker_temp = true;
+	ck_assert_int_eq(reffs_v2_registry_publish_fixture_at(f.dirfd,
+				"registry-stage", old_digest,
+				f.bytes, f.length, &replaced), -EBADMSG);
+	corrupt_marker_temp = false;
+	ck_assert(!replaced);
+	ck_assert_int_eq(faccessat(f.dirfd, "registry-stage", F_OK, 0), 0);
+	fd = openat(f.dirfd, "superblocks.registry", O_RDONLY | O_CLOEXEC);
+	ck_assert_int_ge(fd, 0);
+	ck_assert_int_eq(read(fd, old_bytes, sizeof(old_bytes)),
+			 sizeof(old_bytes));
+	ck_assert_int_eq(close(fd), 0);
+	ck_assert_ptr_nonnull(SHA256(old_bytes, sizeof(old_bytes),
+				     actual_digest));
+	ck_assert_mem_eq(actual_digest, old_digest, sizeof(old_digest));
+	fixture_done(&f);
+}
+END_TEST
+
 START_TEST(test_v1_sidecar_policy_stage)
 {
 	struct fixture f;
@@ -751,6 +797,7 @@ int main(void)
 	tcase_add_test(tc, test_synthetic_v1_to_v2_marker_publication);
 	tcase_add_test(tc, test_marker_preflight_and_post_replace_uncertainty);
 	tcase_add_test(tc, test_marker_native_snapshot_mismatch_refused);
+	tcase_add_test(tc, test_marker_staged_byte_mismatch_preserves_v1);
 	tcase_add_test(tc, test_v1_sidecar_policy_stage);
 	tcase_add_test(tc, test_v1_sidecar_absence_and_refusals);
 	tcase_add_test(tc, test_complete_synthetic_v1_policy_transition);

@@ -286,6 +286,16 @@ int reffs_v2_registry_publish_fixture_at(
 	ret = write_temp(dirfd, temp_name, candidate, length);
 	if (ret)
 		return ret;
+	ret = read_regular_at(dirfd, temp_name, V2_MAX_LEN,
+			      &readback, &readback_len);
+	if (ret)
+		return ret;
+	if (readback_len != length || memcmp(readback, candidate, length))
+		ret = -EBADMSG;
+	free(readback);
+	readback = NULL;
+	if (ret)
+		return ret; /* Retain the uncertain staged file and V1 marker. */
 	ret = check_current_v1(dirfd, expected_v1_digest,
 			       candidate, length);
 	if (ret)

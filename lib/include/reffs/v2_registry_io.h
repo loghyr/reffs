@@ -20,7 +20,7 @@ int reffs_v2_registry_read_join_at(
 /* Synthetic-only transition fixture. The caller supplies an exact digest of
  * a previously vetted V1 file and exclusively owns the directory. The helper
  * requires identical native fields and next-ID counter, verifies all V2
- * policy references, writes a unique temporary file, syncs,
+ * policy references, writes a unique temporary file, syncs and reads it back,
  * replaces V1, syncs the directory and cold-checks exact V2 bytes and policy
  * references. *replaced records rename visibility on later failure, not
  * durability. No production registry path calls this helper. */
