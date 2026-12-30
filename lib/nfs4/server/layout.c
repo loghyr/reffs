@@ -3799,6 +3799,7 @@ uint32_t nfs4_op_layoutreturn(struct compound *compound)
 	LAYOUTRETURN4args *args = NFS4_OP_ARG_SETUP(compound, oplayoutreturn);
 	LAYOUTRETURN4res *res = NFS4_OP_RES_SETUP(compound, oplayoutreturn);
 	nfsstat4 *status = &res->lorr_status;
+	bool has_ffv2_ioerr = false;
 
 	if (args->lora_layout_type != LAYOUT4_NFSV4_1_FILES &&
 	    args->lora_layout_type != LAYOUT4_FLEX_FILES &&
@@ -3849,9 +3850,13 @@ uint32_t nfs4_op_layoutreturn(struct compound *compound)
 
 			memset(&_fflr, 0, sizeof(_fflr));
 			_ok = xdr_ffv2_layoutreturn4(&_xdrs, &_fflr);
-			if (_ok)
+			if (_ok) {
+				has_ffv2_ioerr =
+					_fflr.ffv2lr_ioerr_report
+						.ffv2lr_ioerr_report_len != 0;
 				xdr_free((xdrproc_t)xdr_ffv2_layoutreturn4,
 					 (caddr_t)&_fflr);
+			}
 		}
 		xdr_destroy(&_xdrs);
 		if (!_ok) {
@@ -3989,6 +3994,12 @@ uint32_t nfs4_op_layoutreturn(struct compound *compound)
 	}
 
 	struct layout_stateid *ls = stid_to_layout(stid);
+	if (has_ffv2_ioerr) {
+		/* Keep the layout until local repair custody can accept the report. */
+		stateid_put(stid);
+		*status = NFS4ERR_NOTSUPP;
+		return 0;
+	}
 
 	/*
 	 * Clear the iomode bits for the returned mode.

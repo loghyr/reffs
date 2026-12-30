@@ -39,6 +39,9 @@
  *   Tests that verify LAYOUTCOMMIT updates i_size but NOT i_mtime,
  *   and that it returns 0 (sync) in all cases.
  *
+ * Group J: FFv2 LAYOUTRETURN with an unhandled local error report.
+ *   A nonempty report retains layout state; an empty report releases it.
+ *
  * The cases below cover the reflected-GETATTR behavior exercised by
  * the test fixture.
  */
@@ -52,6 +55,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdatomic.h>
+#include <stdbool.h>
 #include <string.h>
 #include <unistd.h>
 #include <arpa/inet.h>
@@ -4054,6 +4058,87 @@ START_TEST(test_layout_wcc_getattr_no_fanout)
 }
 END_TEST
 
+/* A local FFv2 MDS cannot release layout state for an unhandled error. */
+static void exercise_ffv2_layoutreturn(bool with_error)
+{
+	struct client *client = nfs4_client_to_client(g_nc);
+	struct layout_stateid *ls = layout_stateid_alloc(inode_a, client);
+	struct rg_ctx *ctx = make_rg_ctx(1);
+	struct compound *c = ctx->compound;
+	LAYOUTRETURN4args *args =
+		&c->c_args->argarray.argarray_val[0].nfs_argop4_u.oplayoutreturn;
+	LAYOUTRETURN4res *res =
+		&c->c_res->resarray.resarray_val[0].nfs_resop4_u.oplayoutreturn;
+	device_error4 device_error = { .de_status = NFS4ERR_IO,
+				       .de_opnum = OP_WRITE };
+	ffv2_ioerr4 ioerr = { .ffv2ie_length = 4096,
+			      .ffv2ie_errors = { .ffv2ie_errors_len = 1,
+						 .ffv2ie_errors_val =
+							 &device_error } };
+	ffv2_layoutreturn4 body = { 0 };
+	char encoded[256] = { 0 };
+	XDR xdrs;
+	u_int encoded_len;
+	uint32_t id;
+	struct stateid *found;
+
+	ck_assert_ptr_nonnull(ls);
+	__atomic_or_fetch(&ls->ls_state, LAYOUT_STATEID_IOMODE_RW,
+			  __ATOMIC_RELEASE);
+	id = ls->ls_stid.s_id;
+	set_compound_current_inode(ctx, inode_a);
+	c->c_nfs4_client = g_nc;
+	c->c_args->argarray.argarray_val[0].argop = OP_LAYOUTRETURN;
+
+	args->lora_layout_type = LAYOUT4_FLEX_FILES_V2;
+	args->lora_iomode = LAYOUTIOMODE4_RW;
+	args->lora_layoutreturn.lr_returntype = LAYOUTRETURN4_FILE;
+	layoutreturn_file4 *lrf =
+		&args->lora_layoutreturn.layoutreturn4_u.lr_layout;
+	pack_stateid4(&lrf->lrf_stateid, &ls->ls_stid);
+	ioerr.ffv2ie_stateid = lrf->lrf_stateid;
+	if (with_error) {
+		body.ffv2lr_ioerr_report.ffv2lr_ioerr_report_len = 1;
+		body.ffv2lr_ioerr_report.ffv2lr_ioerr_report_val = &ioerr;
+	}
+	xdrmem_create(&xdrs, encoded, sizeof(encoded), XDR_ENCODE);
+	ck_assert(xdr_ffv2_layoutreturn4(&xdrs, &body));
+	encoded_len = xdr_getpos(&xdrs);
+	xdr_destroy(&xdrs);
+	lrf->lrf_body.lrf_body_val = encoded;
+	lrf->lrf_body.lrf_body_len = encoded_len;
+
+	ck_assert_int_eq(nfs4_op_layoutreturn(c), 0);
+	found = stateid_find(inode_a, id);
+	if (with_error) {
+		ck_assert_int_eq(res->lorr_status, NFS4ERR_NOTSUPP);
+		ck_assert_ptr_nonnull(found);
+		ck_assert(__atomic_load_n(&ls->ls_state, __ATOMIC_ACQUIRE) &
+			  LAYOUT_STATEID_IOMODE_RW);
+		stateid_put(found);
+		stateid_inode_unhash(&ls->ls_stid);
+		stateid_client_unhash(&ls->ls_stid);
+		stateid_put(&ls->ls_stid);
+	} else {
+		ck_assert_int_eq(res->lorr_status, NFS4_OK);
+		ck_assert_ptr_null(found);
+	}
+	free_rg_ctx(ctx);
+	synchronize_rcu();
+}
+
+START_TEST(test_ffv2_layoutreturn_error_keeps_state)
+{
+	exercise_ffv2_layoutreturn(true);
+}
+END_TEST
+
+START_TEST(test_ffv2_layoutreturn_empty_releases_state)
+{
+	exercise_ffv2_layoutreturn(false);
+}
+END_TEST
+
 /* ------------------------------------------------------------------ */
 /* Suite assembly                                                      */
 /* ------------------------------------------------------------------ */
@@ -4246,6 +4331,12 @@ Suite *reflected_getattr_suite(void)
 	tcase_add_test(tc_inband, test_ffv2_refuses_copy_and_clone_in_both_roles);
 	tcase_add_test(tc_inband, test_ffv2_refuses_exchange_range_in_both_roles);
 	suite_add_tcase(s, tc_inband);
+	TCase *tc_j = tcase_create("K: FFv2 layout return error gate");
+
+	tcase_add_checked_fixture(tc_j, rg_client_setup, rg_client_teardown);
+	tcase_add_test(tc_j, test_ffv2_layoutreturn_error_keeps_state);
+	tcase_add_test(tc_j, test_ffv2_layoutreturn_empty_releases_state);
+	suite_add_tcase(s, tc_j);
 
 	return s;
 }
