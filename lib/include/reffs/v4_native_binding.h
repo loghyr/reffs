@@ -36,6 +36,13 @@ int reffs_v4_native_binding_decode(const uint8_t *bytes, size_t length,
 int reffs_v4_native_binding_read_at(const char *backend_path, int state_dirfd,
 				    struct reffs_v4_native_binding *record);
 
+/* Offline variants use a caller-held, exclusively locked native sb_1 fd.
+ * They check its backend path identity and do not acquire another root lock.
+ * The caller retains the lock through the entire operation. */
+int reffs_v4_native_binding_read_held_at(
+	const char *backend_path, int root_dirfd, int state_dirfd,
+	struct reffs_v4_native_binding *record);
+
 /* Offline cold inspection of one empty selected V4 root and its native
  * state binding. Both directories and the native root must be externally
  * serialized for the whole call. ENABLED here is a checked disk value, not
@@ -44,6 +51,11 @@ int reffs_v4_native_binding_read_at(const char *backend_path, int state_dirfd,
 int reffs_v4_native_binding_inspect_empty_at(
 	const char *backend_path, int state_dirfd, int inode_dirfd,
 	const char *inode_name, uint64_t inode_no,
+	struct reffs_v4_native_binding *binding_result,
+	struct reffs_v4_inode_record *inode_result);
+int reffs_v4_native_binding_inspect_empty_held_at(
+	const char *backend_path, int root_dirfd, int state_dirfd,
+	int inode_dirfd, const char *inode_name, uint64_t inode_no,
 	struct reffs_v4_native_binding *binding_result,
 	struct reffs_v4_inode_record *inode_result);
 
@@ -55,6 +67,10 @@ int reffs_v4_native_binding_inspect_empty_at(
 int reffs_v4_native_binding_publish_preparing_at(
 	const char *backend_path, int state_dirfd, const char *temp_name,
 	const struct reffs_v4_native_binding *record, bool *linked);
+int reffs_v4_native_binding_publish_preparing_held_at(
+	const char *backend_path, int root_dirfd, int state_dirfd,
+	const char *temp_name, const struct reffs_v4_native_binding *record,
+	bool *linked);
 
 /* Offline, externally serialized PREPARING -> ENABLED transition for an
  * already ENABLED empty inode root. An exact retained temporary file is
@@ -68,6 +84,11 @@ int reffs_v4_native_binding_enable_empty_at(
 	const char *backend_path, int state_dirfd, int inode_dirfd,
 	const char *inode_name, uint64_t inode_no, const char *temp_name,
 	const uint8_t expected_state_id[16], bool *enabled_visible);
+int reffs_v4_native_binding_enable_empty_held_at(
+	const char *backend_path, int root_dirfd, int state_dirfd,
+	int inode_dirfd, const char *inode_name, uint64_t inode_no,
+	const char *temp_name, const uint8_t expected_state_id[16],
+	bool *enabled_visible);
 
 /* Fault seams used by the synthetic publication fixture. */
 int reffs_v4_native_binding_sync_file(int fd);

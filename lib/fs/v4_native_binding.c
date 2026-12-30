@@ -159,13 +159,50 @@ int reffs_v4_native_binding_decode(const uint8_t *bytes, size_t length,
 	return 0;
 }
 
-static int checked_root_ids(const char *backend_path, uint8_t store_id[16],
-			    uint8_t super_id[16])
+static int checked_root_ids(const char *backend_path, int root_dirfd,
+			    uint8_t store_id[16], uint8_t super_id[16])
 {
 	enum reffs_root_identity_transition transition;
 	uuid_t backend, root;
 	int ret;
 
+	if (root_dirfd >= 0) {
+		struct stat supplied, expected;
+		int parent, expected_fd;
+
+		parent = open(backend_path,
+			      O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+		if (parent < 0)
+			return -errno;
+		expected_fd = openat(parent, "sb_1",
+				     O_RDONLY | O_DIRECTORY | O_CLOEXEC |
+				     O_NOFOLLOW);
+		ret = expected_fd < 0 ? -errno : 0;
+		if (close(parent) && !ret)
+			ret = -errno;
+		if (ret) {
+			if (expected_fd >= 0)
+				close(expected_fd);
+			return ret;
+		}
+		if (fstat(root_dirfd, &supplied) ||
+		    fstat(expected_fd, &expected))
+			ret = -errno;
+		else if (!S_ISDIR(supplied.st_mode) ||
+			 supplied.st_dev != expected.st_dev ||
+			 supplied.st_ino != expected.st_ino)
+			ret = -EXDEV;
+		if (close(expected_fd) && !ret)
+			ret = -errno;
+		if (ret)
+			return ret;
+		ret = reffs_root_identity_read_v2_at(root_dirfd, backend, root);
+		if (ret)
+			return ret;
+		memcpy(store_id, backend, 16);
+		memcpy(super_id, root, 16);
+		return 0;
+	}
 	ret = reffs_root_identity_probe_transition(backend_path, backend, root,
 						   &transition);
 	if (ret)
@@ -236,8 +273,9 @@ out:
 	return ret;
 }
 
-int reffs_v4_native_binding_read_at(const char *backend_path, int state_dirfd,
-				    struct reffs_v4_native_binding *record)
+static int native_binding_read(const char *backend_path, int root_dirfd,
+			       int state_dirfd,
+			       struct reffs_v4_native_binding *record)
 {
 	struct reffs_v4_native_binding decoded;
 	uint8_t store_id[16], super_id[16];
@@ -251,7 +289,7 @@ int reffs_v4_native_binding_read_at(const char *backend_path, int state_dirfd,
 		return -errno;
 	if (!S_ISDIR(st.st_mode))
 		return -ENOTDIR;
-	ret = checked_root_ids(backend_path, store_id, super_id);
+	ret = checked_root_ids(backend_path, root_dirfd, store_id, super_id);
 	if (ret)
 		return ret;
 	ret = read_exact_at(state_dirfd, REFFS_V4_NATIVE_BINDING_NAME, bytes);
@@ -267,8 +305,24 @@ int reffs_v4_native_binding_read_at(const char *backend_path, int state_dirfd,
 	return 0;
 }
 
-int reffs_v4_native_binding_inspect_empty_at(
-	const char *backend_path, int state_dirfd, int inode_dirfd,
+int reffs_v4_native_binding_read_at(const char *backend_path, int state_dirfd,
+				    struct reffs_v4_native_binding *record)
+{
+	return native_binding_read(backend_path, -1, state_dirfd, record);
+}
+
+int reffs_v4_native_binding_read_held_at(
+	const char *backend_path, int root_dirfd, int state_dirfd,
+	struct reffs_v4_native_binding *record)
+{
+	if (root_dirfd < 0)
+		return -EINVAL;
+	return native_binding_read(backend_path, root_dirfd, state_dirfd, record);
+}
+
+static int native_binding_inspect_empty(
+	const char *backend_path, int root_dirfd, int state_dirfd,
+	int inode_dirfd,
 	const char *inode_name, uint64_t inode_no,
 	struct reffs_v4_native_binding *binding_result,
 	struct reffs_v4_inode_record *inode_result)
@@ -281,8 +335,8 @@ int reffs_v4_native_binding_inspect_empty_at(
 	if (!backend_path || state_dirfd < 0 || inode_dirfd < 0 ||
 	    !inode_name || !inode_no || !binding_result || !inode_result)
 		return -EINVAL;
-	ret = reffs_v4_native_binding_read_at(backend_path, state_dirfd,
-					      &binding);
+	ret = native_binding_read(backend_path, root_dirfd, state_dirfd,
+				  &binding);
 	if (ret)
 		return ret;
 	if (binding.phase != REFFS_V4_NATIVE_ENABLED)
@@ -303,6 +357,31 @@ int reffs_v4_native_binding_inspect_empty_at(
 	}
 	reffs_v4_retained_manifest_free(manifest);
 	return ret;
+}
+
+int reffs_v4_native_binding_inspect_empty_at(
+	const char *backend_path, int state_dirfd, int inode_dirfd,
+	const char *inode_name, uint64_t inode_no,
+	struct reffs_v4_native_binding *binding_result,
+	struct reffs_v4_inode_record *inode_result)
+{
+	return native_binding_inspect_empty(backend_path, -1, state_dirfd,
+					    inode_dirfd, inode_name, inode_no,
+					    binding_result, inode_result);
+}
+
+int reffs_v4_native_binding_inspect_empty_held_at(
+	const char *backend_path, int root_dirfd, int state_dirfd,
+	int inode_dirfd, const char *inode_name, uint64_t inode_no,
+	struct reffs_v4_native_binding *binding_result,
+	struct reffs_v4_inode_record *inode_result)
+{
+	if (root_dirfd < 0)
+		return -EINVAL;
+	return native_binding_inspect_empty(backend_path, root_dirfd,
+					    state_dirfd, inode_dirfd,
+					    inode_name, inode_no,
+					    binding_result, inode_result);
 }
 
 static bool basename_valid(const char *name)
@@ -329,8 +408,9 @@ static int write_full(int fd, const uint8_t *bytes, size_t length)
 	return 0;
 }
 
-int reffs_v4_native_binding_publish_preparing_at(
-	const char *backend_path, int state_dirfd, const char *temp_name,
+static int native_binding_publish_preparing(
+	const char *backend_path, int root_dirfd, int state_dirfd,
+	const char *temp_name,
 	const struct reffs_v4_native_binding *record, bool *linked)
 {
 	struct reffs_v4_native_binding existing;
@@ -349,7 +429,7 @@ int reffs_v4_native_binding_publish_preparing_at(
 	ret = reffs_v4_native_binding_encode(record, bytes);
 	if (ret)
 		return ret;
-	ret = checked_root_ids(backend_path, store_id, super_id);
+	ret = checked_root_ids(backend_path, root_dirfd, store_id, super_id);
 	if (ret)
 		return ret;
 	if (memcmp(record->store_id, store_id, 16) ||
@@ -359,8 +439,8 @@ int reffs_v4_native_binding_publish_preparing_at(
 		return -EEXIST;
 	if (errno != ENOENT)
 		return -errno;
-	ret = reffs_v4_native_binding_read_at(backend_path, state_dirfd,
-					      &existing);
+	ret = native_binding_read(backend_path, root_dirfd, state_dirfd,
+				  &existing);
 	if (!ret) {
 		uint8_t existing_bytes[REFFS_V4_NATIVE_BINDING_LEN];
 
@@ -404,8 +484,8 @@ int reffs_v4_native_binding_publish_preparing_at(
 		return -errno;
 	if (reffs_v4_native_binding_sync_directory(state_dirfd))
 		return -errno;
-	ret = reffs_v4_native_binding_read_at(backend_path, state_dirfd,
-					      &existing);
+	ret = native_binding_read(backend_path, root_dirfd, state_dirfd,
+				  &existing);
 	if (ret)
 		return ret;
 	uint8_t existing_bytes[REFFS_V4_NATIVE_BINDING_LEN];
@@ -418,6 +498,26 @@ remove_temp:
 	if (unlinkat(state_dirfd, temp_name, 0) && errno != ENOENT)
 		return -errno;
 	return ret;
+}
+
+int reffs_v4_native_binding_publish_preparing_at(
+	const char *backend_path, int state_dirfd, const char *temp_name,
+	const struct reffs_v4_native_binding *record, bool *linked)
+{
+	return native_binding_publish_preparing(backend_path, -1, state_dirfd,
+						 temp_name, record, linked);
+}
+
+int reffs_v4_native_binding_publish_preparing_held_at(
+	const char *backend_path, int root_dirfd, int state_dirfd,
+	const char *temp_name, const struct reffs_v4_native_binding *record,
+	bool *linked)
+{
+	if (root_dirfd < 0)
+		return -EINVAL;
+	return native_binding_publish_preparing(backend_path, root_dirfd,
+						 state_dirfd, temp_name,
+						 record, linked);
 }
 
 struct empty_root_proof {
@@ -494,8 +594,9 @@ static int sync_exact_temp(int dirfd, const char *name,
 	return memcmp(bytes, expected, sizeof(bytes)) ? -ESTALE : 0;
 }
 
-int reffs_v4_native_binding_enable_empty_at(
-	const char *backend_path, int state_dirfd, int inode_dirfd,
+static int native_binding_enable_empty(
+	const char *backend_path, int root_dirfd, int state_dirfd,
+	int inode_dirfd,
 	const char *inode_name, uint64_t inode_no, const char *temp_name,
 	const uint8_t expected_state_id[16], bool *enabled_visible)
 {
@@ -515,8 +616,8 @@ int reffs_v4_native_binding_enable_empty_at(
 	    !expected_state_id || !enabled_visible)
 		return -EINVAL;
 	*enabled_visible = false;
-	ret = reffs_v4_native_binding_read_at(backend_path, state_dirfd,
-					      &before);
+	ret = native_binding_read(backend_path, root_dirfd, state_dirfd,
+				  &before);
 	if (ret)
 		return ret;
 	if (memcmp(before.state_id, expected_state_id, 16))
@@ -570,8 +671,8 @@ int reffs_v4_native_binding_enable_empty_at(
 	}
 	if (ret)
 		return ret; /* Retain uncertain temp bytes for explicit disposition. */
-	ret = reffs_v4_native_binding_read_at(backend_path, state_dirfd,
-					      &fresh);
+	ret = native_binding_read(backend_path, root_dirfd, state_dirfd,
+				  &fresh);
 	if (ret)
 		return ret;
 	ret = reffs_v4_native_binding_encode(&fresh, fresh_bytes);
@@ -590,8 +691,9 @@ int reffs_v4_native_binding_enable_empty_at(
 	*enabled_visible = true;
 	if (reffs_v4_native_binding_sync_directory(state_dirfd))
 		return -errno;
-	ret = reffs_v4_native_binding_inspect_empty_at(
-		backend_path, state_dirfd, inode_dirfd, inode_name, inode_no,
+	ret = native_binding_inspect_empty(
+		backend_path, root_dirfd, state_dirfd, inode_dirfd,
+		inode_name, inode_no,
 		&fresh, &(struct reffs_v4_inode_record){ 0 });
 	if (ret)
 		return ret;
@@ -603,4 +705,30 @@ int reffs_v4_native_binding_enable_empty_at(
 	if (ret)
 		return ret;
 	return same_empty_root(&root_before, &root_fresh) ? 0 : -ESTALE;
+}
+
+int reffs_v4_native_binding_enable_empty_at(
+	const char *backend_path, int state_dirfd, int inode_dirfd,
+	const char *inode_name, uint64_t inode_no, const char *temp_name,
+	const uint8_t expected_state_id[16], bool *enabled_visible)
+{
+	return native_binding_enable_empty(backend_path, -1, state_dirfd,
+					   inode_dirfd, inode_name, inode_no,
+					   temp_name, expected_state_id,
+					   enabled_visible);
+}
+
+int reffs_v4_native_binding_enable_empty_held_at(
+	const char *backend_path, int root_dirfd, int state_dirfd,
+	int inode_dirfd, const char *inode_name, uint64_t inode_no,
+	const char *temp_name, const uint8_t expected_state_id[16],
+	bool *enabled_visible)
+{
+	if (root_dirfd < 0)
+		return -EINVAL;
+	return native_binding_enable_empty(backend_path, root_dirfd,
+					   state_dirfd, inode_dirfd,
+					   inode_name, inode_no, temp_name,
+					   expected_state_id,
+					   enabled_visible);
 }
