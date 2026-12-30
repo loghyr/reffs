@@ -304,6 +304,126 @@ START_TEST(test_corrupt_final_blocks_cold_read_and_retry)
 }
 END_TEST
 
+START_TEST(test_cold_scan_orders_complete_set)
+{
+	struct reffs_v4_issued_layout first = sample(), second = sample();
+	struct reffs_v4_issued_layout other = sample();
+	struct reffs_v4_issued_layout found[2] = { 0 };
+	uint8_t bodies[2 * REFFS_V4_ISSUED_LAYOUT_MAX_BODY];
+	size_t count = 99;
+	bool linked;
+
+	first.grant_serial = 2;
+	ck_assert_int_eq(reffs_v4_issued_layout_publish_at(
+				 fixture_dirfd, "stage-nine", &second, &linked),
+			 0);
+	ck_assert(linked);
+	ck_assert_int_eq(reffs_v4_issued_layout_publish_at(
+				 fixture_dirfd, "stage-two", &first, &linked),
+			 0);
+	ck_assert(linked);
+	memset(other.file_id, 0x66, sizeof(other.file_id));
+	ck_assert_int_eq(reffs_v4_issued_layout_publish_at(
+				 fixture_dirfd, "stage-other", &other, &linked),
+			 0);
+	ck_assert(linked);
+	ck_assert_int_eq(reffs_v4_issued_layout_scan_at(
+				 fixture_dirfd, first.store_id, first.super_id,
+				 first.file_id, first.inode_no, found, 2,
+				 bodies, sizeof(bodies), &count),
+			 0);
+	ck_assert_uint_eq(count, 2);
+	ck_assert_uint_eq(found[0].grant_serial, 2);
+	ck_assert_uint_eq(found[1].grant_serial, 9);
+	ck_assert_ptr_eq(found[0].body, bodies);
+	ck_assert_ptr_eq(found[1].body,
+			 bodies + REFFS_V4_ISSUED_LAYOUT_MAX_BODY);
+	ck_assert_mem_eq(found[0].body, grant_body, sizeof(grant_body));
+	ck_assert_mem_eq(found[1].body, grant_body, sizeof(grant_body));
+}
+END_TEST
+
+START_TEST(test_cold_scan_capacity_and_damage_refuse_atomically)
+{
+	struct reffs_v4_issued_layout first = sample(), second = sample();
+	struct reffs_v4_issued_layout found[2] = {
+		{ .inode_no = 99 },
+		{ .inode_no = 99 },
+	};
+	char name[REFFS_V4_ISSUED_LAYOUT_NAME_LEN];
+	uint8_t bodies[2 * REFFS_V4_ISSUED_LAYOUT_MAX_BODY];
+	uint8_t changed = 0;
+	size_t count = 99;
+	bool linked;
+	int fd;
+
+	first.grant_serial = 2;
+	ck_assert_int_eq(reffs_v4_issued_layout_publish_at(
+				 fixture_dirfd, "stage-nine", &second, &linked),
+			 0);
+	ck_assert_int_eq(reffs_v4_issued_layout_publish_at(
+				 fixture_dirfd, "stage-two", &first, &linked),
+			 0);
+	memset(bodies, 0xa5, sizeof(bodies));
+	ck_assert_int_eq(reffs_v4_issued_layout_scan_at(
+				 fixture_dirfd, first.store_id, first.super_id,
+				 first.file_id, first.inode_no, found, 1,
+				 bodies, REFFS_V4_ISSUED_LAYOUT_MAX_BODY,
+				 &count),
+			 -ENOSPC);
+	ck_assert_uint_eq(count, 99);
+	ck_assert_uint_eq(found[0].inode_no, 99);
+	ck_assert_uint_eq(bodies[0], 0xa5);
+	ck_assert_int_eq(
+		reffs_v4_issued_layout_name(&second, name, sizeof(name)), 0);
+	fd = openat(fixture_dirfd, name, O_RDWR | O_CLOEXEC | O_NOFOLLOW);
+	ck_assert_int_ge(fd, 0);
+	ck_assert_int_eq(
+		pwrite(fd, &changed, 1, REFFS_V4_ISSUED_LAYOUT_HEADER_LEN), 1);
+	ck_assert_int_eq(close(fd), 0);
+	ck_assert_int_eq(reffs_v4_issued_layout_scan_at(
+				 fixture_dirfd, first.store_id, first.super_id,
+				 first.file_id, first.inode_no, found, 2,
+				 bodies, sizeof(bodies), &count),
+			 -EBADMSG);
+	ck_assert_uint_eq(count, 99);
+	ck_assert_uint_eq(found[0].inode_no, 99);
+	ck_assert_uint_eq(found[1].inode_no, 99);
+	ck_assert_uint_eq(bodies[0], 0xa5);
+}
+END_TEST
+
+START_TEST(test_cold_scan_empty_and_malformed_matching_name)
+{
+	struct reffs_v4_issued_layout record = sample();
+	char malformed[REFFS_V4_ISSUED_LAYOUT_NAME_LEN];
+	size_t count = 99;
+	int fd;
+
+	ck_assert_int_eq(reffs_v4_issued_layout_scan_at(
+				 fixture_dirfd, record.store_id,
+				 record.super_id, record.file_id,
+				 record.inode_no, NULL, 0, NULL, 0, &count),
+			 0);
+	ck_assert_uint_eq(count, 0);
+	ck_assert_int_eq(reffs_v4_issued_layout_name(&record, malformed,
+						     sizeof(malformed)),
+			 0);
+	malformed[39] = 'x';
+	fd = openat(fixture_dirfd, malformed, O_WRONLY | O_CREAT | O_EXCL,
+		    0600);
+	ck_assert_int_ge(fd, 0);
+	ck_assert_int_eq(close(fd), 0);
+	count = 99;
+	ck_assert_int_eq(reffs_v4_issued_layout_scan_at(
+				 fixture_dirfd, record.store_id,
+				 record.super_id, record.file_id,
+				 record.inode_no, NULL, 0, NULL, 0, &count),
+			 -EBADMSG);
+	ck_assert_uint_eq(count, 99);
+}
+END_TEST
+
 int main(void)
 {
 	Suite *suite = suite_create("V4 FFv2 issued-layout files");
@@ -318,6 +438,10 @@ int main(void)
 	tcase_add_test(cases, test_file_sync_stop_retains_temp);
 	tcase_add_test(cases, test_malformed_symlink_alias_and_short_file);
 	tcase_add_test(cases, test_corrupt_final_blocks_cold_read_and_retry);
+	tcase_add_test(cases, test_cold_scan_orders_complete_set);
+	tcase_add_test(cases,
+		       test_cold_scan_capacity_and_damage_refuse_atomically);
+	tcase_add_test(cases, test_cold_scan_empty_and_malformed_matching_name);
 	suite_add_tcase(suite, cases);
 	runner = srunner_create(suite);
 	srunner_run_all(runner, CK_NORMAL);
