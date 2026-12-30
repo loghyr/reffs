@@ -419,6 +419,12 @@ int sb_registry_load(const char *state_dir)
 			free(entries);
 			return -EINVAL;
 		}
+		for (uint32_t j = 0; j < i; j++) {
+			if (entries[i].sre_id == entries[j].sre_id) {
+				free(entries);
+				return -EINVAL;
+			}
+		}
 	}
 	ret = pthread_mutex_lock(&sb_registry_mutex);
 	if (ret) {
