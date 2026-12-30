@@ -16,6 +16,7 @@
 
 #include <errno.h>
 #include <limits.h>
+#include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -50,6 +51,7 @@ const char *__asan_default_options(void)
 #include "reffs/layout_segment.h"
 #include "reffs/persist_ops.h"
 #include "reffs/server_persist.h"
+#include "reffs/sb_registry.h"
 #include "reffs/client_persist.h"
 #include "reffs/super_block.h"
 #include "fs_test_harness.h"
@@ -1191,6 +1193,181 @@ END_TEST
 /* Namespace database tests                                            */
 /* ------------------------------------------------------------------ */
 
+/* Set and inspect the saved counter while the namespace context is closed. */
+static char *namespace_registry_header_value(const void *replacement,
+					     size_t replacement_len,
+					     size_t *value_len)
+{
+	const char *names[] = { "default", "registry", "clients",
+				"incarnations" };
+	const rocksdb_options_t *cf_opts[4];
+	rocksdb_column_family_handle_t *handles[4] = { 0 };
+	rocksdb_options_t *opts = rocksdb_options_create();
+	rocksdb_readoptions_t *ropts = rocksdb_readoptions_create();
+	rocksdb_writeoptions_t *wopts = rocksdb_writeoptions_create();
+	char path[PATH_MAX], *err = NULL, *value;
+	const char key[] = "sb_registry_header";
+	int n;
+
+	for (size_t i = 0; i < 4; i++)
+		cf_opts[i] = opts;
+	n = snprintf(path, sizeof(path), "%s/namespace.rocksdb", state_dir);
+	ck_assert(n > 0 && (size_t)n < sizeof(path));
+	rocksdb_t *db = rocksdb_open_column_families(
+		opts, path, 4, names, cf_opts, handles, &err);
+	ck_assert_ptr_null(err);
+	ck_assert_ptr_nonnull(db);
+	if (replacement) {
+		rocksdb_writeoptions_set_sync(wopts, 1);
+		rocksdb_put_cf(db, wopts, handles[0], key, sizeof(key) - 1,
+			       replacement, replacement_len, &err);
+		ck_assert_ptr_null(err);
+	}
+	value = rocksdb_get_cf(db, ropts, handles[0], key,
+			       sizeof(key) - 1, value_len, &err);
+	ck_assert_ptr_null(err);
+	ck_assert_ptr_nonnull(value);
+	rocksdb_writeoptions_destroy(wopts);
+	rocksdb_readoptions_destroy(ropts);
+	for (size_t i = 0; i < 4; i++)
+		rocksdb_column_family_handle_destroy(handles[i]);
+	rocksdb_close(db);
+	rocksdb_options_destroy(opts);
+	return value;
+}
+
+START_TEST(test_rocksdb_ns_registry_counter_persists)
+{
+	const struct persist_ops *ops = NULL;
+	void *ctx = NULL;
+	size_t len = 0;
+	char *value;
+	struct sb_registry_header hdr;
+
+	ck_assert_int_eq(rocksdb_namespace_init(state_dir, &ops, &ctx), 0);
+	ck_assert_uint_eq(ops->registry_alloc_id(ctx), SB_REGISTRY_FIRST_ID);
+	ck_assert_uint_eq(ops->registry_alloc_id(ctx), SB_REGISTRY_FIRST_ID + 1);
+	ops->fini(ctx);
+	value = namespace_registry_header_value(NULL, 0, &len);
+	ck_assert_uint_eq(len, sizeof(hdr));
+	memcpy(&hdr, value, sizeof(hdr));
+	rocksdb_free(value);
+	ck_assert_uint_eq(hdr.srh_next_id, SB_REGISTRY_FIRST_ID + 2);
+	ck_assert_int_eq(rocksdb_namespace_init(state_dir, &ops, &ctx), 0);
+	ck_assert_uint_eq(ops->registry_alloc_id(ctx), SB_REGISTRY_FIRST_ID + 2);
+	ops->fini(ctx);
+}
+END_TEST
+
+START_TEST(test_rocksdb_ns_registry_counter_refuses_bad_header)
+{
+	const struct persist_ops *ops = NULL;
+	void *ctx = NULL;
+	size_t len = 0;
+	char *value;
+	struct sb_registry_header valid = {
+		.srh_magic = SB_REGISTRY_MAGIC,
+		.srh_version = SB_REGISTRY_VERSION,
+		.srh_count = 0,
+		.srh_next_id = SB_REGISTRY_FIRST_ID,
+	};
+	struct sb_registry_header bad[5];
+
+	ck_assert_int_eq(rocksdb_namespace_init(state_dir, &ops, &ctx), 0);
+	ck_assert_uint_eq(ops->registry_alloc_id(ctx), SB_REGISTRY_FIRST_ID);
+	ops->fini(ctx);
+	value = namespace_registry_header_value(&valid, sizeof(valid) - 1,
+						 &len);
+	ck_assert_uint_eq(len, sizeof(valid) - 1);
+	rocksdb_free(value);
+	ck_assert_int_eq(rocksdb_namespace_init(state_dir, &ops, &ctx), 0);
+	ck_assert_uint_eq(ops->registry_alloc_id(ctx), 0);
+	ops->fini(ctx);
+	value = namespace_registry_header_value(NULL, 0, &len);
+	ck_assert_uint_eq(len, sizeof(valid) - 1);
+	rocksdb_free(value);
+
+	for (size_t i = 0; i < 5; i++)
+		bad[i] = valid;
+	bad[0].srh_magic ^= 1;
+	bad[1].srh_version++;
+	bad[2].srh_count = 1;
+	bad[3].srh_next_id = SB_REGISTRY_FIRST_ID - 1;
+	bad[4].srh_next_id = UINT32_MAX;
+	for (size_t i = 0; i < 5; i++) {
+		value = namespace_registry_header_value(&bad[i], sizeof(bad[i]),
+							 &len);
+		rocksdb_free(value);
+		ck_assert_int_eq(rocksdb_namespace_init(state_dir, &ops, &ctx), 0);
+		ck_assert_uint_eq(ops->registry_alloc_id(ctx), 0);
+		ops->fini(ctx);
+		value = namespace_registry_header_value(NULL, 0, &len);
+		ck_assert_uint_eq(len, sizeof(bad[i]));
+		ck_assert_int_eq(memcmp(value, &bad[i], len), 0);
+		rocksdb_free(value);
+	}
+	valid.srh_next_id = UINT32_MAX - 1;
+	value = namespace_registry_header_value(&valid, sizeof(valid), &len);
+	rocksdb_free(value);
+	ck_assert_int_eq(rocksdb_namespace_init(state_dir, &ops, &ctx), 0);
+	ck_assert_uint_eq(ops->registry_alloc_id(ctx), UINT32_MAX - 1);
+	ck_assert_uint_eq(ops->registry_alloc_id(ctx), 0);
+	ops->fini(ctx);
+	value = namespace_registry_header_value(NULL, 0, &len);
+	ck_assert_uint_eq(len, sizeof(valid));
+	memcpy(&valid, value, len);
+	rocksdb_free(value);
+	ck_assert_uint_eq(valid.srh_next_id, UINT32_MAX);
+}
+END_TEST
+
+struct registry_alloc_thread {
+	const struct persist_ops *ops;
+	void *ctx;
+	uint64_t ids[4];
+};
+
+static void *registry_alloc_thread_run(void *arg)
+{
+	struct registry_alloc_thread *thread = arg;
+
+	for (size_t i = 0; i < 4; i++)
+		thread->ids[i] = thread->ops->registry_alloc_id(thread->ctx);
+	return NULL;
+}
+
+START_TEST(test_rocksdb_ns_registry_counter_serializes)
+{
+	const struct persist_ops *ops = NULL;
+	void *ctx = NULL;
+	struct registry_alloc_thread args[8];
+	pthread_t threads[8];
+	bool seen[32] = { false };
+
+	ck_assert_int_eq(rocksdb_namespace_init(state_dir, &ops, &ctx), 0);
+	for (size_t i = 0; i < 8; i++) {
+		args[i] = (struct registry_alloc_thread){ .ops = ops, .ctx = ctx };
+		ck_assert_int_eq(pthread_create(&threads[i], NULL,
+					registry_alloc_thread_run, &args[i]), 0);
+	}
+	for (size_t i = 0; i < 8; i++) {
+		ck_assert_int_eq(pthread_join(threads[i], NULL), 0);
+		for (size_t j = 0; j < 4; j++) {
+			uint64_t id = args[i].ids[j];
+
+			ck_assert(id >= SB_REGISTRY_FIRST_ID &&
+				  id < SB_REGISTRY_FIRST_ID + 32);
+			ck_assert(!seen[id - SB_REGISTRY_FIRST_ID]);
+			seen[id - SB_REGISTRY_FIRST_ID] = true;
+		}
+	}
+	ops->fini(ctx);
+	ck_assert_int_eq(rocksdb_namespace_init(state_dir, &ops, &ctx), 0);
+	ck_assert_uint_eq(ops->registry_alloc_id(ctx), SB_REGISTRY_FIRST_ID + 32);
+	ops->fini(ctx);
+}
+END_TEST
+
 START_TEST(test_rocksdb_ns_server_state)
 {
 	const struct persist_ops *ops = NULL;
@@ -1372,6 +1549,9 @@ static Suite *rocksdb_suite(void)
 	tcase_add_test(tc, test_rocksdb_ns_server_state_fresh);
 	tcase_add_test(tc, test_rocksdb_ns_incarnation_roundtrip);
 	tcase_add_test(tc, test_rocksdb_ns_client_identity);
+	tcase_add_test(tc, test_rocksdb_ns_registry_counter_persists);
+	tcase_add_test(tc, test_rocksdb_ns_registry_counter_refuses_bad_header);
+	tcase_add_test(tc, test_rocksdb_ns_registry_counter_serializes);
 	suite_add_tcase(s, tc);
 
 	return s;
