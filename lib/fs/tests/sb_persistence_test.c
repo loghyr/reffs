@@ -304,6 +304,46 @@ START_TEST(test_registry_refuses_duplicate_saved_native_ids)
 }
 END_TEST
 
+START_TEST(test_registry_save_refuses_duplicate_live_native_ids)
+{
+	struct sb_registry_header before, after;
+	struct super_block *first, *second;
+	struct stat st;
+	char path[512];
+	int fd;
+
+	ck_assert_int_eq(sb_registry_save(state_dir), 0);
+	ck_assert_int_lt(snprintf(path, sizeof(path), "%s/%s", state_dir,
+					  SB_REGISTRY_FILE), (int)sizeof(path));
+	fd = open(path, O_RDONLY);
+	ck_assert_int_ge(fd, 0);
+	ck_assert_int_eq(fstat(fd, &st), 0);
+	ck_assert_int_eq(st.st_size, sizeof(before));
+	ck_assert_int_eq(read(fd, &before, sizeof(before)), sizeof(before));
+	ck_assert_int_eq(close(fd), 0);
+
+	first = super_block_alloc(50, (char *)"/duplicate_live_a",
+				  REFFS_STORAGE_RAM, NULL);
+	second = super_block_alloc(50, (char *)"/duplicate_live_b",
+				   REFFS_STORAGE_RAM, NULL);
+	ck_assert_ptr_nonnull(first);
+	ck_assert_ptr_nonnull(second);
+	ck_assert_int_eq(sb_registry_save(state_dir), -EEXIST);
+	fd = open(path, O_RDONLY);
+	ck_assert_int_ge(fd, 0);
+	ck_assert_int_eq(fstat(fd, &st), 0);
+	ck_assert_int_eq(st.st_size, sizeof(after));
+	ck_assert_int_eq(read(fd, &after, sizeof(after)), sizeof(after));
+	ck_assert_int_eq(close(fd), 0);
+	ck_assert_int_eq(memcmp(&before, &after, sizeof(before)), 0);
+	ck_assert_int_eq(super_block_destroy(first), 0);
+	ck_assert_int_eq(super_block_destroy(second), 0);
+	super_block_put(first);
+	super_block_put(second);
+	ck_assert_int_eq(sb_registry_save(state_dir), 0);
+}
+END_TEST
+
 START_TEST(test_registry_ignores_proxy_id_overlap)
 {
 	struct sb_client_rule native_rule = { 0 }, proxy_rule = { 0 };
@@ -1567,6 +1607,7 @@ static Suite *sb_persistence_suite(void)
 	tcase_add_test(tc, test_registry_persist_load);
 	tcase_add_test(tc, test_registry_counter_covers_saved_native_ids);
 	tcase_add_test(tc, test_registry_refuses_duplicate_saved_native_ids);
+	tcase_add_test(tc, test_registry_save_refuses_duplicate_live_native_ids);
 	tcase_add_test(tc, test_registry_ignores_proxy_id_overlap);
 	tcase_add_test(tc, test_registry_empty_round_trip);
 	tcase_add_test(tc, test_registry_refuses_growth_between_snapshot_passes);

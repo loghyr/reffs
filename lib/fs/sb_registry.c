@@ -117,6 +117,7 @@ static int sb_registry_save_locked(const char *state_dir)
 	struct sb_registry_entry *entries = NULL;
 	uint32_t i = 0;
 	bool overflow = false;
+	bool duplicate_id = false;
 
 	if (count > 0) {
 		entries = calloc(count, sizeof(*entries));
@@ -130,17 +131,14 @@ static int sb_registry_save_locked(const char *state_dir)
 		    sb->sb_id == SUPER_BLOCK_ROOT_ID ||
 		    sb->sb_lifecycle == SB_DESTROYED)
 			continue;
-		/* Dedup: skip if a prior entry has the same id. */
-		bool dup_id = false;
-
 		for (uint32_t j = 0; j < i; j++) {
 			if (entries[j].sre_id == sb->sb_id) {
-				dup_id = true;
+				duplicate_id = true;
 				break;
 			}
 		}
-		if (dup_id)
-			continue;
+		if (duplicate_id)
+			break;
 		if (i >= count) {
 			overflow = true;
 			break;
@@ -178,6 +176,10 @@ static int sb_registry_save_locked(const char *state_dir)
 		i++;
 	}
 	rcu_read_unlock();
+	if (duplicate_id) {
+		free(entries);
+		return -EEXIST;
+	}
 	if (overflow) {
 		free(entries);
 		return -EAGAIN;
