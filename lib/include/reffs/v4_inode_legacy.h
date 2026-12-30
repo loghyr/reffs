@@ -19,4 +19,11 @@ int reffs_v4_inode_legacy_preview_at(int sb_dirfd, uint64_t inode_no,
 				     const uint8_t file_id[16],
 				     struct reffs_v4_inode_record *result);
 
+/* Offline read-only variant for the native sb_1 directory of an exact V2
+ * root pair. The caller owns and externally serializes the backend, and
+ * supplies a separately allocated file-birth UUID. No service admission. */
+int reffs_v4_inode_legacy_preview_bound_at(
+	const char *backend_path, int sb_dirfd, uint64_t inode_no,
+	const uint8_t file_id[16], struct reffs_v4_inode_record *result);
+
 #endif
