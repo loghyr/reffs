@@ -384,6 +384,34 @@ int reffs_v4_native_binding_inspect_empty_held_at(
 					    binding_result, inode_result);
 }
 
+int reffs_v4_native_binding_inspect_empty_held_state_at(
+	const char *backend_path, int root_dirfd, const char *state_path,
+	int state_dirfd, int inode_dirfd, const char *inode_name,
+	uint64_t inode_no, struct reffs_v4_native_binding *binding_result,
+	struct reffs_v4_inode_record *inode_result)
+{
+	struct stat selected, held;
+	int fd, ret = 0;
+
+	if (!state_path || !*state_path || state_dirfd < 0)
+		return -EINVAL;
+	fd = open(state_path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+	if (fd < 0)
+		return -errno;
+	if (fstat(fd, &selected) || fstat(state_dirfd, &held))
+		ret = -errno;
+	else if (!S_ISDIR(held.st_mode) || selected.st_dev != held.st_dev ||
+		 selected.st_ino != held.st_ino)
+		ret = -EXDEV;
+	if (close(fd) && !ret)
+		ret = -errno;
+	if (ret)
+		return ret;
+	return reffs_v4_native_binding_inspect_empty_held_at(
+		backend_path, root_dirfd, state_dirfd, inode_dirfd, inode_name,
+		inode_no, binding_result, inode_result);
+}
+
 static bool basename_valid(const char *name)
 {
 	return name && *name && strcmp(name, ".") && strcmp(name, "..") &&
