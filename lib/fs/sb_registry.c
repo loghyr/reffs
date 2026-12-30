@@ -688,6 +688,10 @@ static int sb_client_rules_save_values(const char *state_dir, uint64_t sb_id,
 
 	if (!state_dir || nrules > SB_MAX_CLIENT_RULES || (nrules && !rules))
 		return -EINVAL;
+	for (unsigned int i = 0; i < nrules; i++) {
+		if (rules[i].scr_nflavors > SB_REGISTRY_MAX_FLAVORS)
+			return -EINVAL;
+	}
 
 	if (snprintf(path, sizeof(path), "%s/sb_%lu.clients", state_dir,
 		     (unsigned long)sb_id) >= (int)sizeof(path))
@@ -845,8 +849,10 @@ int sb_client_rules_load(const char *state_dir, uint64_t sb_id,
 
 		uint32_t nf = rec.srcr_nflavors;
 
-		if (nf > REFFS_CONFIG_MAX_FLAVORS)
-			nf = REFFS_CONFIG_MAX_FLAVORS;
+		if (nf > SB_REGISTRY_MAX_FLAVORS) {
+			close(fd);
+			return -EINVAL;
+		}
 		rules[i].scr_nflavors = nf;
 		for (uint32_t f = 0; f < nf; f++)
 			rules[i].scr_flavors[f] =

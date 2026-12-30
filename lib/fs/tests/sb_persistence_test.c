@@ -1263,6 +1263,54 @@ START_TEST(test_client_rules_load_requires_exact_file)
 }
 END_TEST
 
+START_TEST(test_client_rules_flavor_count_is_exact)
+{
+	struct super_block source = { 0 }, loaded = { 0 };
+	struct sb_registry_client_rule saved, changed;
+	struct stat before, after;
+	char path[512];
+	int fd;
+
+	source.sb_nclient_rules = 1;
+	strncpy(source.sb_client_rules[0].scr_match, "*",
+		sizeof(source.sb_client_rules[0].scr_match) - 1);
+	source.sb_client_rules[0].scr_nflavors = SB_REGISTRY_MAX_FLAVORS;
+	for (unsigned int i = 0; i < SB_REGISTRY_MAX_FLAVORS; i++)
+		source.sb_client_rules[0].scr_flavors[i] = REFFS_AUTH_SYS;
+	ck_assert_int_eq(sb_client_rules_save(state_dir, 42, &source), 0);
+	ck_assert_int_lt(snprintf(path, sizeof(path), "%s/sb_42.clients",
+					  state_dir), (int)sizeof(path));
+	ck_assert_int_eq(stat(path, &before), 0);
+	source.sb_client_rules[0].scr_nflavors = SB_REGISTRY_MAX_FLAVORS + 1;
+	ck_assert_int_eq(sb_client_rules_save(state_dir, 42, &source), -EINVAL);
+	ck_assert_int_eq(stat(path, &after), 0);
+	ck_assert_uint_eq(after.st_ino, before.st_ino);
+
+	fd = open(path, O_RDWR);
+	ck_assert_int_ge(fd, 0);
+	ck_assert_int_eq(pread(fd, &saved, sizeof(saved), sizeof(uint32_t)),
+			 sizeof(saved));
+	changed = saved;
+	changed.srcr_nflavors = SB_REGISTRY_MAX_FLAVORS + 1;
+	ck_assert_int_eq(pwrite(fd, &changed, sizeof(changed), sizeof(uint32_t)),
+			 sizeof(changed));
+	loaded.sb_nclient_rules = 1;
+	strncpy(loaded.sb_client_rules[0].scr_match, "prior",
+		sizeof(loaded.sb_client_rules[0].scr_match) - 1);
+	ck_assert_int_eq(sb_client_rules_load(state_dir, 42, &loaded), -EINVAL);
+	ck_assert_uint_eq(loaded.sb_nclient_rules, 1);
+	ck_assert_str_eq(loaded.sb_client_rules[0].scr_match, "prior");
+	ck_assert_int_eq(pwrite(fd, &saved, sizeof(saved), sizeof(uint32_t)),
+			 sizeof(saved));
+	ck_assert_int_eq(close(fd), 0);
+	ck_assert_int_eq(sb_client_rules_load(state_dir, 42, &loaded), 0);
+	ck_assert_uint_eq(loaded.sb_client_rules[0].scr_nflavors,
+			  SB_REGISTRY_MAX_FLAVORS);
+	ck_assert_int_eq(loaded.sb_client_rules[0].scr_flavors[7],
+			 REFFS_AUTH_SYS);
+}
+END_TEST
+
 START_TEST(test_client_rules_persist_before_live_apply)
 {
 	struct super_block live = { 0 };
@@ -2202,6 +2250,7 @@ static Suite *sb_persistence_suite(void)
 	tcase_add_test(tc,
 		       test_client_rules_short_write_completion_and_refusal);
 	tcase_add_test(tc, test_client_rules_load_requires_exact_file);
+	tcase_add_test(tc, test_client_rules_flavor_count_is_exact);
 	tcase_add_test(tc, test_client_rules_persist_before_live_apply);
 	tcase_add_test(tc, test_registry_propagates_client_rules_save_failure);
 	tcase_add_test(tc, test_registry_saves_more_than_256_client_rule_files);
