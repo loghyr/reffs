@@ -241,6 +241,117 @@ START_TEST(root_identity_v2_plan_refuses_changed_or_locked_pair)
 }
 END_TEST
 
+START_TEST(root_identity_v2_offline_publish_orders_and_refuses_old_reader)
+{
+	struct fixture f;
+	struct reffs_root_identity_v2_plan plan;
+	uuid_t published, backend, root;
+	enum reffs_root_identity_transition transition = 0;
+	char name[128];
+	unsigned char bytes[44];
+
+	fixture_init(&f);
+	ck_assert_int_eq(reffs_root_identity_load_or_create(f.backend, f.state,
+						    published), 0);
+	ck_assert_int_eq(reffs_root_identity_plan_v2(f.backend, &plan), 0);
+	ck_assert_int_eq(reffs_root_identity_publish_v2_offline(f.backend,
+							    &plan), 0);
+	path(name, sizeof(name), &f, "root-backend-id");
+	read_identity_bytes(name, bytes);
+	ck_assert_int_eq(memcmp(bytes, plan.backend, sizeof(bytes)), 0);
+	path(name, sizeof(name), &f, "root-identity");
+	read_identity_bytes(name, bytes);
+	ck_assert_int_eq(memcmp(bytes, plan.root, sizeof(bytes)), 0);
+	ck_assert_int_eq(reffs_root_identity_probe_transition(
+				f.backend, backend, root, &transition), 0);
+	ck_assert_int_eq(transition, REFFS_ROOT_IDENTITY_V2_PAIR);
+	ck_assert_int_eq(uuid_compare(root, published), 0);
+	ck_assert_int_eq(reffs_root_identity_load_or_create(f.backend, f.state,
+						    root), -EBADMSG);
+	ck_assert_int_eq(reffs_root_identity_publish_v2_offline(f.backend,
+							    &plan), -EBADMSG);
+	fixture_fini(&f);
+}
+END_TEST
+
+START_TEST(root_identity_v2_offline_publish_refuses_stale_plan_and_lock)
+{
+	struct fixture f, other;
+	struct reffs_root_identity_v2_plan plan, wrong;
+	uuid_t published;
+	char name[128];
+	unsigned char before[44], after[44];
+	int dirfd;
+
+	fixture_init(&f);
+	fixture_init(&other);
+	ck_assert_int_eq(reffs_root_identity_load_or_create(f.backend, f.state,
+						    published), 0);
+	ck_assert_int_eq(reffs_root_identity_load_or_create(other.backend,
+							    other.state,
+							    published), 0);
+	ck_assert_int_eq(reffs_root_identity_plan_v2(f.backend, &plan), 0);
+	ck_assert_int_eq(reffs_root_identity_plan_v2(other.backend, &wrong), 0);
+	path(name, sizeof(name), &f, "root-backend-id");
+	read_identity_bytes(name, before);
+	ck_assert_int_eq(reffs_root_identity_publish_v2_offline(f.backend,
+							    &wrong), -ESTALE);
+	wrong = plan;
+	wrong.root[24] ^= 1;
+	ck_assert_int_eq(reffs_root_identity_publish_v2_offline(f.backend,
+							    &wrong), -ESTALE);
+	read_identity_bytes(name, after);
+	ck_assert_int_eq(memcmp(after, before, sizeof(after)), 0);
+	ck_assert_int_lt(snprintf(name, sizeof(name), "%s/sb_1", f.backend),
+			 (int)sizeof(name));
+	dirfd = open(name, O_RDONLY | O_DIRECTORY);
+	ck_assert_int_ge(dirfd, 0);
+	ck_assert_int_eq(flock(dirfd, LOCK_EX | LOCK_NB), 0);
+	ck_assert_int_eq(reffs_root_identity_publish_v2_offline(f.backend,
+							    &plan), -EBUSY);
+	ck_assert_int_eq(close(dirfd), 0);
+	fixture_fini(&other);
+	fixture_fini(&f);
+}
+END_TEST
+
+START_TEST(root_identity_v2_offline_publish_sync_stop_is_closed)
+{
+	for (unsigned int failed_sync = 1; failed_sync <= 2; failed_sync++) {
+		struct fixture f;
+		struct reffs_root_identity_v2_plan plan;
+		uuid_t published, backend, root;
+		enum reffs_root_identity_transition transition = 0;
+		char name[128];
+		unsigned char bytes[44];
+
+		fixture_init(&f);
+		ck_assert_int_eq(reffs_root_identity_load_or_create(
+					f.backend, f.state, published), 0);
+		ck_assert_int_eq(reffs_root_identity_plan_v2(f.backend,
+							       &plan), 0);
+		fail_sync_call = sync_calls + failed_sync;
+		ck_assert_int_eq(reffs_root_identity_publish_v2_offline(
+					f.backend, &plan), -EIO);
+		fail_sync_call = 0;
+		ck_assert_int_eq(reffs_root_identity_probe_transition(
+					f.backend, backend, root, &transition), 0);
+		ck_assert_int_eq(transition, failed_sync == 1 ?
+				 REFFS_ROOT_IDENTITY_BACKEND_V2_ROOT_V1 :
+				 REFFS_ROOT_IDENTITY_V2_PAIR);
+		ck_assert_int_eq(reffs_root_identity_load_or_create(
+					f.backend, f.state, root), -EBADMSG);
+		ck_assert_int_eq(reffs_root_identity_publish_v2_offline(
+					f.backend, &plan), -EBADMSG);
+		path(name, sizeof(name), &f, "root-backend-id");
+		read_identity_bytes(name, bytes);
+		ck_assert_int_eq(memcmp(bytes, plan.backend,
+						sizeof(bytes)), 0);
+		fixture_fini(&f);
+	}
+}
+END_TEST
+
 START_TEST(root_identity_offline_version_probe_is_read_only)
 {
 	struct fixture f;
@@ -903,6 +1014,11 @@ static Suite *root_identity_suite(void)
 		       root_identity_transition_probe_classifies_ordered_pair);
 	tcase_add_test(core, root_identity_v2_plan_preserves_v1_pair);
 	tcase_add_test(core, root_identity_v2_plan_refuses_changed_or_locked_pair);
+	tcase_add_test(core,
+		       root_identity_v2_offline_publish_orders_and_refuses_old_reader);
+	tcase_add_test(core,
+		       root_identity_v2_offline_publish_refuses_stale_plan_and_lock);
+	tcase_add_test(core, root_identity_v2_offline_publish_sync_stop_is_closed);
 	tcase_add_test(core, root_identity_probe_refuses_partial_and_version);
 	tcase_add_test(core, root_identity_refuses_nonregular_record_promptly);
 	tcase_add_test(core, root_identity_probe_refuses_locked_pair);
