@@ -422,6 +422,15 @@ int sb_registry_load(const char *state_dir)
 			free(entries);
 			return -EINVAL;
 		}
+		/* Both fixed-width strings reach string-taking SB constructors. */
+		if (!entries[i].sre_path[0] ||
+		    !memchr(entries[i].sre_path, '\0',
+			    sizeof(entries[i].sre_path)) ||
+		    !memchr(entries[i].sre_backend_path, '\0',
+			    sizeof(entries[i].sre_backend_path))) {
+			free(entries);
+			return -EINVAL;
+		}
 		for (uint32_t j = 0; j < i; j++) {
 			if (entries[i].sre_id == entries[j].sre_id) {
 				free(entries);
