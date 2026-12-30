@@ -19,6 +19,7 @@
 
 #include "nfsv42_xdr.h"
 #include "nfs4/v4_grant_return_bind.h"
+#include "nfs4/v4_grant_return_recover.h"
 #include "nfs4/v4_grant_return_stage.h"
 #include "nfs4/v4_ioerr_batch_io.h"
 #include "nfs4/v4_ioerr_receipt_io.h"
@@ -401,10 +402,19 @@ static void publish_grant(const struct fixture *f)
 static void assert_receipt_exists(const struct reffs_v4_ioerr_receipt *receipt)
 {
 	char name[REFFS_V4_IOERR_RECEIPT_NAME_LEN];
+	char from_seal[REFFS_V4_IOERR_RECEIPT_NAME_LEN];
 	struct reffs_v4_ioerr_receipt readback = { 0 };
+	uint8_t encoded[REFFS_V4_IOERR_RECEIPT_LEN];
 
 	ck_assert_int_eq(
 		reffs_v4_ioerr_receipt_name(receipt, name, sizeof(name)), 0);
+	ck_assert_int_eq(reffs_v4_ioerr_receipt_encode(receipt, encoded,
+						       sizeof(encoded)),
+			 0);
+	ck_assert_int_eq(reffs_v4_ioerr_receipt_name_from_seal(
+				 encoded + 128, from_seal, sizeof(from_seal)),
+			 0);
+	ck_assert_str_eq(name, from_seal);
 	ck_assert_int_eq(reffs_v4_ioerr_receipt_read_at(
 				 stage_dirfd, name, receipt->store_id,
 				 receipt->super_id, receipt->file_id,
@@ -417,6 +427,7 @@ START_TEST(test_stage_cold_one_two_and_exact_retry)
 {
 	struct fixture f;
 	struct reffs_v4_ioerr_batch readback;
+	struct reffs_v4_ioerr_receipt cold_receipts[32];
 	uint8_t seals[32 * 32];
 	char name[REFFS_V4_IOERR_BATCH_NAME_LEN];
 	const unsigned int counts[] = { 1, 2, 32 };
@@ -448,6 +459,21 @@ START_TEST(test_stage_cold_one_two_and_exact_retry)
 				 0);
 		ck_assert_uint_eq(readback.grant_serial, count);
 		ck_assert_mem_eq(seals, f.seals, count * 32);
+		memset(&readback, 0, sizeof(readback));
+		memset(cold_receipts, 0, sizeof(cold_receipts));
+		memset(seals, 0, sizeof(seals));
+		ck_assert_int_eq(reffs_v4_grant_return_recover_at(
+					 stage_dirfd, name, f.batch.store_id,
+					 f.batch.super_id, f.batch.file_id,
+					 f.batch.inode_no, 4096, &readback,
+					 seals, count, cold_receipts, count),
+				 0);
+		ck_assert_uint_eq(readback.receipt_count, count);
+		ck_assert_ptr_eq(readback.receipt_seals, seals);
+		ck_assert_mem_eq(seals, f.seals, count * 32);
+		for (unsigned int i = 0; i < count; i++)
+			ck_assert_uint_eq(cold_receipts[i].status,
+					  f.receipts[i].status);
 		linked = true;
 		ck_assert_int_eq(reffs_v4_grant_return_stage_at(
 					 stage_dirfd, "stage-retry", &f.batch,
@@ -456,6 +482,166 @@ START_TEST(test_stage_cold_one_two_and_exact_retry)
 				 0);
 		ck_assert(!linked);
 	}
+}
+END_TEST
+
+static void assert_recover_refused_unchanged(const struct fixture *f,
+					     const char *name, int expected)
+{
+	struct reffs_v4_ioerr_batch out;
+	struct reffs_v4_ioerr_receipt receipts[32];
+	uint8_t seals[32 * 32];
+	uint8_t all_a5[sizeof(out)];
+
+	memset(&out, 0xa5, sizeof(out));
+	memset(receipts, 0xa5, sizeof(receipts));
+	memset(seals, 0xa5, sizeof(seals));
+	memset(all_a5, 0xa5, sizeof(all_a5));
+	ck_assert_int_eq(reffs_v4_grant_return_recover_at(
+				 stage_dirfd, name, f->batch.store_id,
+				 f->batch.super_id, f->batch.file_id,
+				 f->batch.inode_no, 4096, &out, seals, 32,
+				 receipts, 32),
+			 expected);
+	ck_assert_mem_eq(&out, all_a5, sizeof(out));
+	for (size_t i = 0; i < sizeof(seals); i++)
+		ck_assert_uint_eq(seals[i], 0xa5);
+	for (size_t i = 0; i < sizeof(receipts); i++)
+		ck_assert_uint_eq(((const uint8_t *)receipts)[i], 0xa5);
+}
+
+static void publish_unchecked_batch(const struct fixture *f, char *name,
+				    size_t capacity)
+{
+	bool linked;
+
+	for (uint32_t i = 0; i < f->batch.receipt_count; i++) {
+		ck_assert_int_eq(reffs_v4_ioerr_receipt_publish_at(
+					 stage_dirfd, "stage-raw-receipt",
+					 &f->receipts[i], &linked),
+				 0);
+	}
+	ck_assert_int_eq(reffs_v4_ioerr_batch_name(&f->batch, name, capacity),
+			 0);
+	ck_assert_int_eq(
+		reffs_v4_ioerr_batch_publish_at(stage_dirfd, "stage-raw-batch",
+						&f->batch, 4096, &linked),
+		0);
+}
+
+START_TEST(test_recover_missing_and_changed_files_refuse)
+{
+	struct fixture f;
+	char batch_name[REFFS_V4_IOERR_BATCH_NAME_LEN];
+	char receipt_name[REFFS_V4_IOERR_RECEIPT_NAME_LEN];
+	char grant_name[REFFS_V4_ISSUED_LAYOUT_NAME_LEN];
+	bool linked;
+	uint8_t zero = 0;
+	int fd;
+
+	fixture_init(&f, 1);
+	publish_grant(&f);
+	ck_assert_int_eq(reffs_v4_grant_return_stage_at(
+				 stage_dirfd, "stage-return", &f.batch,
+				 f.raw_body, f.raw_length, f.receipts, 1,
+				 &linked),
+			 0);
+	ck_assert_int_eq(reffs_v4_ioerr_batch_name(&f.batch, batch_name,
+						   sizeof(batch_name)),
+			 0);
+	ck_assert_int_eq(reffs_v4_ioerr_receipt_name(&f.receipts[0],
+						     receipt_name,
+						     sizeof(receipt_name)),
+			 0);
+	ck_assert_int_eq(unlinkat(stage_dirfd, receipt_name, 0), 0);
+	assert_recover_refused_unchanged(&f, batch_name, -ENOENT);
+	ck_assert_int_eq(reffs_v4_ioerr_receipt_publish_at(
+				 stage_dirfd, "stage-repair-receipt",
+				 &f.receipts[0], &linked),
+			 0);
+	ck_assert_int_eq(reffs_v4_issued_layout_name(&f.grant, grant_name,
+						     sizeof(grant_name)),
+			 0);
+	fd = openat(stage_dirfd, grant_name, O_WRONLY | O_CLOEXEC | O_NOFOLLOW);
+	ck_assert_int_ge(fd, 0);
+	ck_assert_int_eq(pwrite(fd, &zero, 1, 0), 1);
+	ck_assert_int_eq(fsync(fd), 0);
+	ck_assert_int_eq(close(fd), 0);
+	assert_recover_refused_unchanged(&f, batch_name, -EINVAL);
+}
+END_TEST
+
+START_TEST(test_recover_wrong_member_range_and_identity_refuse)
+{
+	struct fixture f;
+	char name[REFFS_V4_IOERR_BATCH_NAME_LEN];
+
+	fixture_init(&f, 1);
+	f.grant.grant_serial = 1;
+	f.batch.grant_serial = 1;
+	publish_grant(&f);
+	f.receipts[0].deviceid[0] ^= 1;
+	f.device_errors[0].de_deviceid[0] ^= 1;
+	encode_return(&f, 1);
+	publish_unchecked_batch(&f, name, sizeof(name));
+	assert_recover_refused_unchanged(&f, name, -EBADMSG);
+
+	fixture_init(&f, 1);
+	f.grant.grant_serial = 2;
+	f.batch.grant_serial = 2;
+	publish_grant(&f);
+	f.receipts[0].offset = 5000;
+	f.ioerrs[0].ffv2ie_offset = 5000;
+	encode_return(&f, 1);
+	publish_unchecked_batch(&f, name, sizeof(name));
+	assert_recover_refused_unchanged(&f, name, -EBADMSG);
+
+	fixture_init(&f, 1);
+	f.grant.grant_serial = 3;
+	f.batch.grant_serial = 3;
+	publish_grant(&f);
+	f.batch.clientid++;
+	publish_unchecked_batch(&f, name, sizeof(name));
+	assert_recover_refused_unchanged(&f, name, -EBADMSG);
+}
+END_TEST
+
+START_TEST(test_recover_small_output_refuses_unchanged)
+{
+	struct fixture f;
+	char name[REFFS_V4_IOERR_BATCH_NAME_LEN];
+	struct reffs_v4_ioerr_batch out;
+	struct reffs_v4_ioerr_receipt receipts[2];
+	uint8_t seals[64];
+	uint8_t expected_out[sizeof(out)];
+	uint8_t expected_receipts[sizeof(receipts)];
+	uint8_t expected_seals[sizeof(seals)];
+	bool linked;
+
+	fixture_init(&f, 2);
+	publish_grant(&f);
+	ck_assert_int_eq(reffs_v4_grant_return_stage_at(
+				 stage_dirfd, "stage-return", &f.batch,
+				 f.raw_body, f.raw_length, f.receipts, 2,
+				 &linked),
+			 0);
+	ck_assert_int_eq(
+		reffs_v4_ioerr_batch_name(&f.batch, name, sizeof(name)), 0);
+	memset(&out, 0xa5, sizeof(out));
+	memset(receipts, 0xa5, sizeof(receipts));
+	memset(seals, 0xa5, sizeof(seals));
+	memset(expected_out, 0xa5, sizeof(expected_out));
+	memset(expected_receipts, 0xa5, sizeof(expected_receipts));
+	memset(expected_seals, 0xa5, sizeof(expected_seals));
+	ck_assert_int_eq(reffs_v4_grant_return_recover_at(
+				 stage_dirfd, name, f.batch.store_id,
+				 f.batch.super_id, f.batch.file_id,
+				 f.batch.inode_no, 4096, &out, seals, 1,
+				 receipts, 2),
+			 -ENOSPC);
+	ck_assert_mem_eq(&out, expected_out, sizeof(out));
+	ck_assert_mem_eq(seals, expected_seals, sizeof(seals));
+	ck_assert_mem_eq(receipts, expected_receipts, sizeof(receipts));
 }
 END_TEST
 
@@ -599,6 +785,10 @@ int main(void)
 	tcase_add_test(stage,
 		       test_stage_preserves_partial_files_and_sync_uncertainty);
 	tcase_add_test(stage, test_stage_existing_batch_conflict);
+	tcase_add_test(stage, test_recover_missing_and_changed_files_refuse);
+	tcase_add_test(stage,
+		       test_recover_wrong_member_range_and_identity_refuse);
+	tcase_add_test(stage, test_recover_small_output_refuses_unchanged);
 	suite_add_tcase(suite, stage);
 	runner = srunner_create(suite);
 	srunner_run_all(runner, CK_NORMAL);

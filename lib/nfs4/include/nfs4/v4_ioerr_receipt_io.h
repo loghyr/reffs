@@ -15,6 +15,8 @@
 
 int reffs_v4_ioerr_receipt_name(const struct reffs_v4_ioerr_receipt *receipt,
 				char *name, size_t capacity);
+int reffs_v4_ioerr_receipt_name_from_seal(const uint8_t seal[32], char *name,
+					  size_t capacity);
 
 /* Caller owns dirfd and serializes all mutations in that directory. */
 int reffs_v4_ioerr_receipt_read_at(int dirfd, const char *name,
