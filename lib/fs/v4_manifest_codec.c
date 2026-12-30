@@ -35,6 +35,18 @@ static uint64_t get_u64(const uint8_t *p)
 	return v;
 }
 
+static void put_u32(uint8_t *p, uint32_t value)
+{
+	for (unsigned int i = 0; i < 4; i++)
+		p[i] = (uint8_t)(value >> (24 - 8 * i));
+}
+
+static void put_u64(uint8_t *p, uint64_t value)
+{
+	for (unsigned int i = 0; i < 8; i++)
+		p[i] = (uint8_t)(value >> (56 - 8 * i));
+}
+
 static bool nonzero(const uint8_t *p, size_t n)
 {
 	uint8_t any = 0;
@@ -58,6 +70,80 @@ static void parse_ref(struct reffs_v4_manifest_ref *ref, const uint8_t *p)
 {
 	ref->generation_id = get_u64(p);
 	memcpy(ref->digest, p + 8, sizeof(ref->digest));
+}
+
+static void encode_ref(uint8_t *p, const struct reffs_v4_manifest_ref *ref)
+{
+	put_u64(p, ref->generation_id);
+	memcpy(p + 8, ref->digest, sizeof(ref->digest));
+}
+
+int reffs_v4_manifest_encode(const struct reffs_v4_manifest *manifest,
+			     uint8_t *bytes, size_t capacity, size_t *length)
+{
+	uint8_t *staged;
+	uint64_t previous = 0;
+	size_t size;
+
+	if (!manifest || !bytes || !length ||
+	    !nonzero(manifest->store_id, sizeof(manifest->store_id)) ||
+	    !nonzero(manifest->super_id, sizeof(manifest->super_id)) ||
+	    !nonzero(manifest->file_id, sizeof(manifest->file_id)) ||
+	    !manifest->inode_no || !manifest->sequence ||
+	    manifest->high_water > REFFS_V4_MANIFEST_MAX_CHUNKS ||
+	    manifest->count > REFFS_V4_MANIFEST_MAX_ENTRIES)
+		return -EINVAL;
+	for (uint32_t i = 0; i < manifest->count; i++) {
+		const struct reffs_v4_manifest_entry *entry = &manifest->entries[i];
+
+		if ((i && entry->index <= previous) ||
+		    entry->index >= manifest->high_water ||
+		    !reference_valid(&entry->committed) ||
+		    !reference_valid(&entry->private_ref) ||
+		    !reference_valid(&entry->predecessor) ||
+		    (reference_empty(&entry->committed) &&
+		     reference_empty(&entry->private_ref)))
+			return -EINVAL;
+		previous = entry->index;
+	}
+	size = REFFS_V4_MANIFEST_HEADER_LEN +
+	       (size_t)manifest->count * REFFS_V4_MANIFEST_ENTRY_LEN +
+	       REFFS_V4_MANIFEST_SEAL_LEN;
+	if (capacity < size)
+		return -ENOSPC;
+	staged = malloc(size);
+	if (!staged)
+		return -ENOMEM;
+	memcpy(staged, manifest_magic, sizeof(manifest_magic));
+	put_u32(staged + 8, 4);
+	put_u32(staged + 12, 1);
+	put_u32(staged + 16, REFFS_V4_MANIFEST_HEADER_LEN);
+	memcpy(staged + 20, manifest->store_id, 16);
+	memcpy(staged + 36, manifest->super_id, 16);
+	memcpy(staged + 52, manifest->file_id, 16);
+	put_u64(staged + 68, manifest->inode_no);
+	put_u64(staged + 76, manifest->sequence);
+	put_u64(staged + 84, manifest->high_water);
+	put_u32(staged + 92, manifest->count);
+	for (uint32_t i = 0; i < manifest->count; i++) {
+		const struct reffs_v4_manifest_entry *entry = &manifest->entries[i];
+		uint8_t *p = staged + REFFS_V4_MANIFEST_HEADER_LEN +
+			     (size_t)i * REFFS_V4_MANIFEST_ENTRY_LEN;
+
+		put_u64(p, entry->index);
+		encode_ref(p + 8, &entry->committed);
+		encode_ref(p + 48, &entry->private_ref);
+		encode_ref(p + 88, &entry->predecessor);
+	}
+	if (!SHA256(staged, size - REFFS_V4_MANIFEST_SEAL_LEN,
+		    staged + size - REFFS_V4_MANIFEST_SEAL_LEN)) {
+		free(staged);
+		return -EIO;
+	}
+	memcpy(bytes, staged, size);
+	*length = size;
+	free(staged);
+	return 0;
 }
 
 int reffs_v4_manifest_decode(const uint8_t *bytes, size_t length,
