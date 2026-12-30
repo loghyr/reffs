@@ -85,3 +85,44 @@ int reffs_v4_grant_return_stage_at(int dirfd, const char *temp_prefix,
 						       MAX_REPORT_RECEIPTS * 32,
 					       batch_linked);
 }
+
+int reffs_v4_grant_return_prepare_stage_at(
+	int dirfd, const char *temp_prefix,
+	const struct reffs_v4_issued_layout *grants, size_t grant_count,
+	const uint8_t *raw_body, size_t raw_body_len,
+	struct reffs_v4_ioerr_batch *batch,
+	struct reffs_v4_ioerr_receipt *receipts_out, size_t receipt_capacity,
+	uint8_t *seals_out, size_t seal_capacity, bool *batch_linked)
+{
+	struct reffs_v4_ioerr_receipt receipts[MAX_REPORT_RECEIPTS];
+	uint8_t seals[MAX_REPORT_RECEIPTS * 32];
+	struct reffs_v4_ioerr_batch candidate;
+	int ret;
+
+	if (batch_linked)
+		*batch_linked = false;
+	if (!batch || !receipts_out || !seals_out || !batch_linked)
+		return -EINVAL;
+	candidate = *batch;
+	ret = reffs_v4_grant_return_prepare(grants, grant_count, raw_body,
+					    raw_body_len, &candidate, receipts,
+					    MAX_REPORT_RECEIPTS, seals,
+					    sizeof(seals));
+	if (ret)
+		return ret;
+	if (candidate.receipt_count > receipt_capacity ||
+	    candidate.receipt_count > seal_capacity / 32)
+		return -ENOSPC;
+	ret = reffs_v4_grant_return_stage_at(dirfd, temp_prefix, &candidate,
+					     raw_body, raw_body_len, receipts,
+					     candidate.receipt_count,
+					     batch_linked);
+	if (ret)
+		return ret;
+	memcpy(receipts_out, receipts,
+	       candidate.receipt_count * sizeof(*receipts));
+	memcpy(seals_out, seals, candidate.receipt_count * 32);
+	candidate.receipt_seals = seals_out;
+	*batch = candidate;
+	return 0;
+}
