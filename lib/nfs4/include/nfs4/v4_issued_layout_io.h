@@ -35,6 +35,18 @@ int reffs_v4_issued_layout_publish_at(
 	int dirfd, const char *temp_name,
 	const struct reffs_v4_issued_layout *record, bool *linked);
 
+/* Read one file birth identity's grant set in increasing serial order.
+ * body_slots has capacity * MAX_BODY bytes; each result body points into its
+ * corresponding fixed-size caller-owned slot. Matching corrupt records and
+ * insufficient capacity refuse the entire set with outputs untouched.
+ * Temporary names and other file identities are not selected. */
+int reffs_v4_issued_layout_scan_at(int dirfd, const uint8_t store_id[16],
+				   const uint8_t super_id[16],
+				   const uint8_t file_id[16], uint64_t inode_no,
+				   struct reffs_v4_issued_layout *out,
+				   size_t capacity, uint8_t *body_slots,
+				   size_t body_bytes, size_t *count);
+
 /* Offline fault seams; normal definitions call fsync(2). */
 int reffs_v4_issued_layout_sync_file(int fd);
 int reffs_v4_issued_layout_sync_directory(int dirfd);
