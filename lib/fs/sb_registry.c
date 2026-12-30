@@ -455,17 +455,17 @@ int sb_registry_load(const char *state_dir)
 /* Per-sb client rules persistence                                     */
 /* ------------------------------------------------------------------ */
 
-int sb_client_rules_save(const char *state_dir, uint64_t sb_id,
-			 const struct super_block *sb)
+static int sb_client_rules_save_values(const char *state_dir, uint64_t sb_id,
+			      const struct sb_client_rule *rules,
+			      unsigned int nrules)
 {
 	char path[PATH_MAX];
 	char tmp[PATH_MAX];
 	int fd = -1, dirfd;
 	int ret = 0;
 	ssize_t n;
-	unsigned int nrules = sb->sb_nclient_rules;
 
-	if (!state_dir)
+	if (!state_dir || nrules > SB_MAX_CLIENT_RULES || (nrules && !rules))
 		return -EINVAL;
 
 	if (snprintf(path, sizeof(path), "%s/sb_%lu.clients", state_dir,
@@ -487,7 +487,7 @@ int sb_client_rules_save(const char *state_dir, uint64_t sb_id,
 
 	/* Write each rule in the on-disk format. */
 	for (unsigned int i = 0; i < nrules; i++) {
-		const struct sb_client_rule *r = &sb->sb_client_rules[i];
+		const struct sb_client_rule *r = &rules[i];
 		struct sb_registry_client_rule rec;
 
 		memset(&rec, 0, sizeof(rec));
@@ -541,6 +541,32 @@ err_close:
 	close(fd);
 	unlink(tmp);
 	return ret;
+}
+
+int sb_client_rules_save(const char *state_dir, uint64_t sb_id,
+			 const struct super_block *sb)
+{
+	if (!sb)
+		return -EINVAL;
+	return sb_client_rules_save_values(state_dir, sb_id,
+					   sb->sb_client_rules,
+					   sb->sb_nclient_rules);
+}
+
+int sb_client_rules_persist_and_apply(const char *state_dir, uint64_t sb_id,
+				      struct super_block *sb,
+				      const struct sb_client_rule *rules,
+				      unsigned int nrules)
+{
+	int ret;
+
+	if (!sb)
+		return -EINVAL;
+	ret = sb_client_rules_save_values(state_dir, sb_id, rules, nrules);
+	if (ret)
+		return ret;
+	super_block_set_client_rules(sb, rules, nrules);
+	return 0;
 }
 
 int sb_client_rules_load(const char *state_dir, uint64_t sb_id,

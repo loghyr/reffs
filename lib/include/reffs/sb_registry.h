@@ -148,8 +148,18 @@ uint64_t sb_registry_alloc_id(const char *state_dir);
  * Returns 0 on success, -errno on failure.
  */
 struct super_block;
+struct sb_client_rule;
 int sb_client_rules_save(const char *state_dir, uint64_t sb_id,
 			 const struct super_block *sb);
+
+/* Save proposed rules before making them visible in the live superblock.
+ * A post-rename sync error remains an uncertain disk outcome and does not
+ * change the in-memory rules.
+ */
+int sb_client_rules_persist_and_apply(const char *state_dir, uint64_t sb_id,
+				      struct super_block *sb,
+				      const struct sb_client_rule *rules,
+				      unsigned int nrules);
 
 /*
  * sb_client_rules_load -- load the per-sb client rules file into sb.
