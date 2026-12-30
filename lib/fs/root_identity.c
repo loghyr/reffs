@@ -180,6 +180,55 @@ out:
 	return ret;
 }
 
+/* Offline format transition only. Once renameat() succeeds, a later error
+ * leaves the new record in place: callers must inspect the pair, not retry. */
+static int replace_record_v2(int dirfd, const char *name,
+			     const unsigned char *data, size_t len)
+{
+	char temporary[80];
+	size_t offset = 0;
+	int fd, ret = 0;
+
+	if (snprintf(temporary, sizeof(temporary), ".%s.v2.tmp.%ld", name,
+		     (long)getpid()) >= (int)sizeof(temporary))
+		return -ENAMETOOLONG;
+	fd = openat(dirfd, temporary,
+		    O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);
+	if (fd < 0)
+		return -errno;
+	while (offset < len) {
+		ssize_t n = write(fd, data + offset, len - offset);
+
+		if (n <= 0) {
+			ret = n < 0 ? -errno : -EIO;
+			goto out;
+		}
+		offset += (size_t)n;
+	}
+	if (fsync(fd)) {
+		ret = -errno;
+		goto out;
+	}
+	if (close(fd)) {
+		fd = -1;
+		ret = -errno;
+		goto out;
+	}
+	fd = -1;
+	if (renameat(dirfd, temporary, dirfd, name)) {
+		ret = -errno;
+		goto out;
+	}
+	if (reffs_root_identity_sync_directory(dirfd))
+		ret = -errno;
+out:
+	if (fd >= 0 && close(fd) && !ret)
+		ret = -errno;
+	if (ret && unlinkat(dirfd, temporary, 0) && errno != ENOENT)
+		LOG("POSIX V2 root identity temporary cleanup failed: %d", errno);
+	return ret;
+}
+
 static int directory_nonempty(int dirfd, bool *nonempty)
 {
 	DIR *dir;
@@ -357,6 +406,63 @@ int reffs_root_identity_plan_v2(
 		       ID_CANDIDATE_VERSION, backend_uuid, root_uuid);
 	*plan = staged;
 	return 0;
+}
+
+int reffs_root_identity_publish_v2_offline(
+	const char *backend_path, const struct reffs_root_identity_v2_plan *plan)
+{
+	unsigned char backend[ID_LEN], root[ID_LEN];
+	unsigned char expected_backend[ID_LEN], expected_root[ID_LEN];
+	int parent = -1, dirfd = -1, ret;
+
+	if (!backend_path || !*backend_path || !plan)
+		return -EINVAL;
+	parent = open(backend_path,
+		      O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+	if (parent < 0)
+		return -errno;
+	dirfd = openat(parent, ROOT_DIR,
+		       O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+	if (dirfd < 0) {
+		ret = -errno;
+		goto out;
+	}
+	if (flock(dirfd, LOCK_EX | LOCK_NB)) {
+		ret = errno == EWOULDBLOCK ? -EBUSY : -errno;
+		goto out;
+	}
+	ret = read_record(dirfd, ROOT_ID, root, sizeof(root), ROOT_MAGIC);
+	if (ret)
+		goto out;
+	ret = read_record(dirfd, BACKEND_ID, backend, sizeof(backend),
+			  BACKEND_MAGIC);
+	if (ret)
+		goto out;
+	if (memcmp(root + 8, backend + 8, 2 * sizeof(uuid_t))) {
+		ret = -EXDEV;
+		goto out;
+	}
+	encode_version(expected_backend, sizeof(expected_backend),
+		       BACKEND_MAGIC, ID_CANDIDATE_VERSION,
+		       backend + 8, root + 24);
+	encode_version(expected_root, sizeof(expected_root), ROOT_MAGIC,
+		       ID_CANDIDATE_VERSION, backend + 8, root + 24);
+	if (memcmp(plan->backend, expected_backend, sizeof(expected_backend)) ||
+	    memcmp(plan->root, expected_root, sizeof(expected_root))) {
+		ret = -ESTALE;
+		goto out;
+	}
+	ret = replace_record_v2(dirfd, BACKEND_ID, plan->backend,
+				sizeof(plan->backend));
+	if (!ret)
+		ret = replace_record_v2(dirfd, ROOT_ID, plan->root,
+					 sizeof(plan->root));
+out:
+	if (dirfd >= 0 && close(dirfd) && !ret)
+		ret = -errno;
+	if (close(parent) && !ret)
+		ret = -errno;
+	return ret;
 }
 
 int reffs_root_identity_load_or_create(const char *backend_path,

@@ -55,6 +55,16 @@ struct reffs_root_identity_v2_plan {
 int reffs_root_identity_plan_v2(
 	const char *backend_path, struct reffs_root_identity_v2_plan *plan);
 
+/* Offline-only publication for a disposable, externally quiesced native
+ * POSIX backend. The caller must exclude every service instance for the
+ * entire transition. This operation does not admit V4 I/O or migrate inode
+ * metadata. It accepts only the exact V1 pair used to make plan, then
+ * replaces backend first and root second, syncing after each replacement.
+ * Any error after a replacement is an uncertain transition: inspect it with
+ * probe_transition and do not blindly retry or roll back. */
+int reffs_root_identity_publish_v2_offline(
+	const char *backend_path, const struct reffs_root_identity_v2_plan *plan);
+
 /* Internal identity-directory sync boundary; overridden by its fault test. */
 int reffs_root_identity_sync_directory(int dirfd);
 
