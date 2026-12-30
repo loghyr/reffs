@@ -1,0 +1,50 @@
+/* SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> */
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+
+#ifndef _REFFS_V4_NATIVE_BINDING_H
+#define _REFFS_V4_NATIVE_BINDING_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#define REFFS_V4_NATIVE_BINDING_LEN 112U
+#define REFFS_V4_NATIVE_BINDING_NAME "v4-native-binding"
+#define REFFS_V4_NATIVE_PREPARING 1U
+#define REFFS_V4_NATIVE_ENABLED 2U
+
+/* Provisional offline state-root attachment, not a production selector. */
+struct reffs_v4_native_binding {
+	uint8_t store_id[16]; /* native root backend UUID */
+	uint8_t super_id[16]; /* native root UUID */
+	uint8_t state_id[16]; /* independently generated state-root UUID */
+	uint64_t revision;
+	uint16_t phase;
+};
+
+int reffs_v4_native_binding_encode(const struct reffs_v4_native_binding *record,
+				   uint8_t out[REFFS_V4_NATIVE_BINDING_LEN]);
+int reffs_v4_native_binding_decode(const uint8_t *bytes, size_t length,
+				   struct reffs_v4_native_binding *record);
+
+/* Read the fixed binding filename under a caller-owned state-directory fd.
+ * The separately checked native root must be a complete V2 pair. Refusals
+ * leave *record unchanged. A PREPARING phase is data, never I/O admission.
+ */
+int reffs_v4_native_binding_read_at(const char *backend_path, int state_dirfd,
+				    struct reffs_v4_native_binding *record);
+
+/* Offline PREPARING-only publication in an externally quiesced, serialized
+ * state directory. The V2 native root pair is rechecked before publication.
+ * The caller supplies a distinct absent temporary basename. An exact final
+ * record may be resynced as a retry; a conflict refuses. *linked reports
+ * visibility if a later step fails, not durability or admission. */
+int reffs_v4_native_binding_publish_preparing_at(
+	const char *backend_path, int state_dirfd, const char *temp_name,
+	const struct reffs_v4_native_binding *record, bool *linked);
+
+/* Fault seams used by the synthetic publication fixture. */
+int reffs_v4_native_binding_sync_file(int fd);
+int reffs_v4_native_binding_sync_directory(int dirfd);
+
+#endif
