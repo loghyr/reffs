@@ -31,10 +31,38 @@ struct fixture {
 
 static unsigned int file_sync_calls, dir_sync_calls;
 static unsigned int fail_file_sync_call, fail_dir_sync_call;
+static unsigned int replace_calls, fail_replace_call;
+static struct fixture *mutate_binding_on_sync;
+static struct fixture *mutate_root_on_sync;
+
+static void put_file_at(int dirfd, const char *name, const uint8_t *bytes,
+			size_t length);
+static void
+put_empty_root(struct fixture *f, uint16_t phase,
+	       char manifest_name[REFFS_V4_RETAINED_MANIFEST_NAME_LEN]);
 
 int reffs_v4_native_binding_sync_file(int fd)
 {
 	file_sync_calls++;
+	if (mutate_binding_on_sync) {
+		struct fixture *f = mutate_binding_on_sync;
+		struct reffs_v4_native_binding changed = f->record;
+		uint8_t bytes[REFFS_V4_NATIVE_BINDING_LEN];
+
+		mutate_binding_on_sync = NULL;
+		changed.state_id[0] ^= 1;
+		ck_assert_int_eq(
+			reffs_v4_native_binding_encode(&changed, bytes), 0);
+		put_file_at(f->state_dirfd, REFFS_V4_NATIVE_BINDING_NAME, bytes,
+			    sizeof(bytes));
+	}
+	if (mutate_root_on_sync) {
+		struct fixture *f = mutate_root_on_sync;
+		char manifest_name[REFFS_V4_RETAINED_MANIFEST_NAME_LEN];
+
+		mutate_root_on_sync = NULL;
+		put_empty_root(f, REFFS_V4_INODE_PREPARING, manifest_name);
+	}
 	if (file_sync_calls == fail_file_sync_call) {
 		errno = EIO;
 		return -1;
@@ -50,6 +78,16 @@ int reffs_v4_native_binding_sync_directory(int dirfd)
 		return -1;
 	}
 	return fsync(dirfd);
+}
+
+int reffs_v4_native_binding_replace(int dirfd, const char *temporary)
+{
+	replace_calls++;
+	if (replace_calls == fail_replace_call) {
+		errno = EIO;
+		return -1;
+	}
+	return renameat(dirfd, temporary, dirfd, REFFS_V4_NATIVE_BINDING_NAME);
 }
 
 static void fixture_init(struct fixture *f, bool v2)
@@ -670,6 +708,178 @@ START_TEST(native_binding_empty_root_cold_inspection)
 }
 END_TEST
 
+START_TEST(native_binding_enable_empty_and_exact_retry)
+{
+	struct reffs_v4_native_binding binding;
+	struct reffs_v4_inode_record inode;
+	char manifest_name[REFFS_V4_RETAINED_MANIFEST_NAME_LEN];
+	struct fixture f;
+	bool visible = true;
+
+	fixture_init(&f, true);
+	put_empty_root(&f, REFFS_V4_INODE_ENABLED, manifest_name);
+	ck_assert_int_eq(reffs_v4_native_binding_publish_preparing_at(
+				 f.backend, f.state_dirfd, ".binding.tmp",
+				 &f.record, &visible),
+			 0);
+	ck_assert(visible);
+	ck_assert_int_eq(reffs_v4_native_binding_enable_empty_at(
+				 f.backend, f.state_dirfd, f.state_dirfd,
+				 "inode", 17, ".enable.tmp", f.record.state_id,
+				 &visible),
+			 0);
+	ck_assert(visible);
+	ck_assert_int_eq(reffs_v4_native_binding_inspect_empty_at(
+				 f.backend, f.state_dirfd, f.state_dirfd,
+				 "inode", 17, &binding, &inode),
+			 0);
+	ck_assert_uint_eq(binding.revision, 2);
+	ck_assert_uint_eq(binding.phase, REFFS_V4_NATIVE_ENABLED);
+	ck_assert_int_eq(faccessat(f.state_dirfd, ".enable.tmp", F_OK, 0), -1);
+	ck_assert_int_eq(errno, ENOENT);
+	visible = false;
+	ck_assert_int_eq(reffs_v4_native_binding_enable_empty_at(
+				 f.backend, f.state_dirfd, f.state_dirfd,
+				 "inode", 17, ".enable.tmp", f.record.state_id,
+				 &visible),
+			 0);
+	ck_assert(visible);
+	uint8_t wrong_id[16];
+
+	memcpy(wrong_id, f.record.state_id, sizeof(wrong_id));
+	wrong_id[0] ^= 1;
+	visible = true;
+	ck_assert_int_eq(reffs_v4_native_binding_enable_empty_at(
+				 f.backend, f.state_dirfd, f.state_dirfd,
+				 "inode", 17, ".enable.tmp", wrong_id,
+				 &visible),
+			 -EXDEV);
+	ck_assert(!visible);
+	remove_empty_root(&f, manifest_name);
+	fixture_fini(&f);
+}
+END_TEST
+
+START_TEST(native_binding_enable_refusals_before_visibility)
+{
+	char manifest_name[REFFS_V4_RETAINED_MANIFEST_NAME_LEN];
+	struct reffs_v4_native_binding binding;
+	struct fixture f;
+	bool visible = true;
+
+	fixture_init(&f, true);
+	put_empty_root(&f, REFFS_V4_INODE_PREPARING, manifest_name);
+	ck_assert_int_eq(reffs_v4_native_binding_publish_preparing_at(
+				 f.backend, f.state_dirfd, ".binding.tmp",
+				 &f.record, &visible),
+			 0);
+	ck_assert_int_eq(reffs_v4_native_binding_enable_empty_at(
+				 f.backend, f.state_dirfd, f.state_dirfd,
+				 "inode", 17, ".enable.tmp", f.record.state_id,
+				 &visible),
+			 -EAGAIN);
+	ck_assert(!visible);
+	put_empty_root(&f, REFFS_V4_INODE_ENABLED, manifest_name);
+	put_nonempty_root(&f, manifest_name);
+	visible = true;
+	ck_assert_int_eq(reffs_v4_native_binding_enable_empty_at(
+				 f.backend, f.state_dirfd, f.state_dirfd,
+				 "inode", 17, ".enable.tmp", f.record.state_id,
+				 &visible),
+			 -EBADMSG);
+	ck_assert(!visible);
+	put_empty_root(&f, REFFS_V4_INODE_ENABLED, manifest_name);
+	mutate_binding_on_sync = &f;
+	ck_assert_int_eq(reffs_v4_native_binding_enable_empty_at(
+				 f.backend, f.state_dirfd, f.state_dirfd,
+				 "inode", 17, ".enable.tmp", f.record.state_id,
+				 &visible),
+			 -ESTALE);
+	ck_assert(!visible);
+	ck_assert_int_eq(unlinkat(f.state_dirfd, ".enable.tmp", 0), 0);
+	ck_assert_int_eq(reffs_v4_native_binding_read_at(
+				 f.backend, f.state_dirfd, &binding),
+			 0);
+	ck_assert_uint_eq(binding.phase, REFFS_V4_NATIVE_PREPARING);
+	put_empty_root(&f, REFFS_V4_INODE_ENABLED, manifest_name);
+	mutate_root_on_sync = &f;
+	ck_assert_int_eq(reffs_v4_native_binding_enable_empty_at(
+				 f.backend, f.state_dirfd, f.state_dirfd,
+				 "inode", 17, ".enable.tmp", binding.state_id,
+				 &visible),
+			 -EAGAIN);
+	ck_assert(!visible);
+	ck_assert_int_eq(unlinkat(f.state_dirfd, ".enable.tmp", 0), 0);
+	ck_assert_int_eq(reffs_v4_native_binding_read_at(
+				 f.backend, f.state_dirfd, &binding),
+			 0);
+	ck_assert_uint_eq(binding.phase, REFFS_V4_NATIVE_PREPARING);
+	remove_empty_root(&f, manifest_name);
+	fixture_fini(&f);
+}
+END_TEST
+
+START_TEST(native_binding_enable_sync_and_replace_cuts)
+{
+	char manifest_name[REFFS_V4_RETAINED_MANIFEST_NAME_LEN];
+	struct reffs_v4_native_binding binding;
+	struct fixture f;
+	bool visible = true;
+
+	fixture_init(&f, true);
+	put_empty_root(&f, REFFS_V4_INODE_ENABLED, manifest_name);
+	ck_assert_int_eq(reffs_v4_native_binding_publish_preparing_at(
+				 f.backend, f.state_dirfd, ".binding.tmp",
+				 &f.record, &visible),
+			 0);
+	fail_file_sync_call = file_sync_calls + 1;
+	ck_assert_int_eq(reffs_v4_native_binding_enable_empty_at(
+				 f.backend, f.state_dirfd, f.state_dirfd,
+				 "inode", 17, ".enable.tmp", f.record.state_id,
+				 &visible),
+			 -EIO);
+	ck_assert(!visible);
+	fail_file_sync_call = 0;
+	ck_assert_int_eq(unlinkat(f.state_dirfd, ".enable.tmp", 0), 0);
+	fail_replace_call = replace_calls + 1;
+	ck_assert_int_eq(reffs_v4_native_binding_enable_empty_at(
+				 f.backend, f.state_dirfd, f.state_dirfd,
+				 "inode", 17, ".enable.tmp", f.record.state_id,
+				 &visible),
+			 -EIO);
+	ck_assert(!visible);
+	fail_replace_call = 0;
+	ck_assert_int_eq(unlinkat(f.state_dirfd, ".enable.tmp", 0), 0);
+	ck_assert_int_eq(reffs_v4_native_binding_read_at(
+				 f.backend, f.state_dirfd, &binding),
+			 0);
+	ck_assert_uint_eq(binding.phase, REFFS_V4_NATIVE_PREPARING);
+	fail_dir_sync_call = dir_sync_calls + 1;
+	ck_assert_int_eq(reffs_v4_native_binding_enable_empty_at(
+				 f.backend, f.state_dirfd, f.state_dirfd,
+				 "inode", 17, ".enable.tmp", f.record.state_id,
+				 &visible),
+			 -EIO);
+	ck_assert(visible);
+	fail_dir_sync_call = 0;
+	ck_assert_int_eq(close(f.state_dirfd), 0);
+	f.state_dirfd = open(f.state, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	ck_assert_int_ge(f.state_dirfd, 0);
+	ck_assert_int_eq(reffs_v4_native_binding_read_at(
+				 f.backend, f.state_dirfd, &binding),
+			 0);
+	ck_assert_uint_eq(binding.phase, REFFS_V4_NATIVE_ENABLED);
+	ck_assert_int_eq(reffs_v4_native_binding_enable_empty_at(
+				 f.backend, f.state_dirfd, f.state_dirfd,
+				 "inode", 17, ".enable.tmp", f.record.state_id,
+				 &visible),
+			 0);
+	ck_assert(visible);
+	remove_empty_root(&f, manifest_name);
+	fixture_fini(&f);
+}
+END_TEST
+
 static Suite *suite(void)
 {
 	Suite *s = suite_create("V4 native root state binding");
@@ -684,6 +894,9 @@ static Suite *suite(void)
 	tcase_add_test(core, native_binding_publish_rejects_enabled_phase);
 	tcase_add_test(core, native_binding_cold_read_bounds_and_file_type);
 	tcase_add_test(core, native_binding_empty_root_cold_inspection);
+	tcase_add_test(core, native_binding_enable_empty_and_exact_retry);
+	tcase_add_test(core, native_binding_enable_refusals_before_visibility);
+	tcase_add_test(core, native_binding_enable_sync_and_replace_cuts);
 	suite_add_tcase(s, core);
 	return s;
 }
