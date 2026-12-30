@@ -9,6 +9,7 @@
 #include <fcntl.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -144,10 +145,16 @@ static void write_v1_registry(struct fixture *f, uint8_t digest[32])
 	ck_assert_int_eq(close(fd), 0);
 }
 
-static void write_v1_rules(struct fixture *f, uint32_t count,
-			   const struct sb_registry_client_rule *rule)
+static void write_v1_rules_for(struct fixture *f, uint64_t id,
+			       uint32_t count,
+			       const struct sb_registry_client_rule *rule)
 {
-	int fd = openat(f->dirfd, "sb_17.clients",
+	char name[64];
+	int fd;
+
+	ck_assert_int_lt(snprintf(name, sizeof(name), "sb_%llu.clients",
+				(unsigned long long)id), sizeof(name));
+	fd = openat(f->dirfd, name,
 			O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
 
 	ck_assert_int_ge(fd, 0);
@@ -155,6 +162,12 @@ static void write_v1_rules(struct fixture *f, uint32_t count,
 	if (rule)
 		ck_assert_int_eq(write(fd, rule, sizeof(*rule)), sizeof(*rule));
 	ck_assert_int_eq(close(fd), 0);
+}
+
+static void write_v1_rules(struct fixture *f, uint32_t count,
+			   const struct sb_registry_client_rule *rule)
+{
+	write_v1_rules_for(f, 17, count, rule);
 }
 
 static void assert_policy_unpublished(
@@ -559,6 +572,85 @@ START_TEST(test_v1_sidecar_absence_and_refusals)
 }
 END_TEST
 
+START_TEST(test_complete_synthetic_v1_policy_transition)
+{
+	struct fixture f;
+	struct sb_registry_entry entries[2] = { 0 };
+	struct reffs_v2_registry_policy_ref refs[2] = { 0 };
+	struct sb_registry_client_rule old = { 0 };
+	uint8_t old_digest[32];
+	uint32_t count = 0, next_id = 0;
+	bool replaced = false, linked;
+
+	fixture_init(&f);
+	strcpy(old.srcr_match, "*");
+	old.srcr_nflavors = 1;
+	old.srcr_flavors[0] = REFFS_AUTH_SYS;
+	write_v1_rules_for(&f, 17, 1, &old);
+	write_v1_rules_for(&f, 18, 1, &old);
+	write_v1_registry(&f, old_digest);
+	for (unsigned int i = 0; i < 2; i++) {
+		ck_assert_int_eq(reffs_v1_policy_stage_at(f.dirfd,
+			&f.entries[i], f.policies[i].generation_id,
+			&f.policies[i], &f.refs[i]), 0);
+		linked = false;
+		ck_assert_int_eq(reffs_v2_policy_publish_at(f.dirfd,
+			i ? "stage-b" : "stage-a", &f.policies[i],
+			&linked), 0);
+		ck_assert(linked);
+	}
+	ck_assert_int_eq(reffs_v2_registry_encode(f.entries, f.refs, 2, 19,
+					f.bytes, sizeof(f.bytes), &f.length), 0);
+	ck_assert_int_eq(reffs_v2_registry_publish_fixture_at(f.dirfd,
+				"registry-stage", old_digest,
+				f.bytes, f.length, &replaced), 0);
+	ck_assert(replaced);
+	ck_assert_int_eq(reffs_v2_registry_read_join_at(f.dirfd,
+				entries, refs, 2, &count, &next_id), 0);
+	ck_assert_uint_eq(count, 2);
+	ck_assert_uint_eq(next_id, 19);
+	ck_assert_mem_eq(refs[0].digest, f.refs[0].digest,
+			 sizeof(refs[0].digest));
+	ck_assert_mem_eq(refs[1].digest, f.refs[1].digest,
+			 sizeof(refs[1].digest));
+	ck_assert_int_eq(sb_registry_load(f.path), -EINVAL);
+	fixture_done(&f);
+}
+END_TEST
+
+START_TEST(test_incomplete_v1_policy_stops_before_marker)
+{
+	struct fixture f;
+	struct sb_registry_client_rule old = { 0 };
+	struct reffs_v2_policy_record policy;
+	struct reffs_v2_registry_policy_ref ref;
+	uint8_t old_digest[32], actual_digest[32];
+	uint8_t bytes[sizeof(struct sb_registry_header) +
+		      sizeof(f.entries)];
+	int fd;
+
+	fixture_init(&f);
+	strcpy(old.srcr_match, "*");
+	old.srcr_nflavors = 1;
+	old.srcr_flavors[0] = REFFS_AUTH_SYS;
+	write_v1_rules_for(&f, 17, 1, &old);
+	write_v1_registry(&f, old_digest);
+	ck_assert_int_eq(reffs_v1_policy_stage_at(f.dirfd, &f.entries[0],
+			f.policies[0].generation_id, &policy, &ref), 0);
+	ck_assert_int_eq(reffs_v1_policy_stage_at(f.dirfd, &f.entries[1],
+			f.policies[1].generation_id, &policy, &ref), -ENODATA);
+	fd = openat(f.dirfd, "superblocks.registry", O_RDONLY | O_CLOEXEC);
+	ck_assert_int_ge(fd, 0);
+	ck_assert_int_eq(read(fd, bytes, sizeof(bytes)), sizeof(bytes));
+	ck_assert_int_eq(close(fd), 0);
+	ck_assert_ptr_nonnull(SHA256(bytes, sizeof(bytes), actual_digest));
+	ck_assert_mem_eq(actual_digest, old_digest, sizeof(old_digest));
+	ck_assert_int_eq(faccessat(f.dirfd, "registry-stage", F_OK, 0), -1);
+	ck_assert_int_eq(errno, ENOENT);
+	fixture_done(&f);
+}
+END_TEST
+
 int main(void)
 {
 	Suite *suite = suite_create("v2_registry_codec");
@@ -577,6 +669,8 @@ int main(void)
 	tcase_add_test(tc, test_marker_native_snapshot_mismatch_refused);
 	tcase_add_test(tc, test_v1_sidecar_policy_stage);
 	tcase_add_test(tc, test_v1_sidecar_absence_and_refusals);
+	tcase_add_test(tc, test_complete_synthetic_v1_policy_transition);
+	tcase_add_test(tc, test_incomplete_v1_policy_stops_before_marker);
 	suite_add_tcase(suite, tc);
 	runner = srunner_create(suite);
 	srunner_run_all(runner, CK_NORMAL);
