@@ -1,0 +1,307 @@
+/* SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> */
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+
+#ifdef HAVE_CONFIG_H
+#include "config.h" /* IWYU pragma: keep */
+#endif
+
+#include <errno.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include <check.h>
+#include <openssl/evp.h>
+#include <openssl/sha.h>
+
+#include "reffs/v4_retained_root_codec.h"
+
+/* Independently packed big-endian fields and domain-separated SHA-256. */
+static const char manifest_hex[] =
+	"464d4e34000400010000007c00000000000000e4"
+	"0102030405060708090a0b0c0d0e0f10"
+	"1112131415161718191a1b1c1d1e1f20"
+	"2122232425262728292a2b2c2d2e2f30"
+	"3132333435363738393a3b3c3d3e3f40"
+	"000000000000001100000000000000020000100000000001"
+	"00000000000000010000000100000000"
+	"0000000000000000"
+	"4142434445464748494a4b4c4d4e4f50"
+	"00000000000000000000000000000000"
+	"00000000000000000000000000000000"
+	"00000001000000090000030000000000"
+	"f7bd4ea8d68c95355274bbbf03100600"
+	"a88434c5f9f74adb50f0896f7511c39f";
+
+static const char current_hex[] = "4643553400040001"
+				  "0102030405060708090a0b0c0d0e0f10"
+				  "2122232425262728292a2b2c2d2e2f30"
+				  "3132333435363738393a3b3c3d3e3f40"
+				  "0000000000000002"
+				  "f9d7621439e9986d4e59efb59682d16"
+				  "d4758d9dccd844f1a51ca3749661bf8f6"
+				  "8c62bb2759f82a8230fd367993cc3b13"
+				  "4847be38f4d6b5d885f83c9fe08fb8a1";
+
+static uint8_t nibble(char c)
+{
+	return c <= '9' ? c - '0' : c - 'a' + 10;
+}
+
+static void literal(const char *hex, uint8_t *bytes, size_t length)
+{
+	ck_assert_uint_eq(strlen(hex), length * 2);
+	for (size_t i = 0; i < length; i++)
+		bytes[i] = nibble(hex[2 * i]) << 4 | nibble(hex[2 * i + 1]);
+}
+
+static struct reffs_v4_retained_manifest *one_row(void)
+{
+	struct reffs_v4_retained_manifest *manifest =
+		calloc(1, sizeof(*manifest) + sizeof(manifest->rows[0]));
+
+	ck_assert_ptr_nonnull(manifest);
+	for (size_t i = 0; i < 16; i++) {
+		manifest->store_id[i] = i + 1;
+		manifest->super_id[i] = i + 17;
+		manifest->file_id[i] = i + 33;
+		manifest->manifest_id[i] = i + 49;
+		manifest->rows[0].visible_id[i] = i + 65;
+	}
+	manifest->inode_no = 17;
+	manifest->sequence = 2;
+	manifest->nominal_stride = 4096;
+	manifest->checksum_algorithm = 1;
+	manifest->high_water = 1;
+	manifest->count = 1;
+	manifest->rows[0].guard_generation = 1;
+	manifest->rows[0].guard_writer = 9;
+	manifest->rows[0].visible_phase = 3;
+	return manifest;
+}
+
+static void reseal(uint8_t *bytes, size_t length, const char *domain)
+{
+	EVP_MD_CTX *ctx = EVP_MD_CTX_new();
+	unsigned int written = 0;
+
+	ck_assert_ptr_nonnull(ctx);
+	ck_assert(EVP_DigestInit_ex(ctx, EVP_sha256(), NULL));
+	ck_assert(EVP_DigestUpdate(ctx, domain, strlen(domain)));
+	ck_assert(EVP_DigestUpdate(ctx, bytes, length - 32));
+	ck_assert(EVP_DigestFinal_ex(ctx, bytes + length - 32, &written));
+	ck_assert_uint_eq(written, 32);
+	EVP_MD_CTX_free(ctx);
+}
+
+START_TEST(test_manifest_literal_and_roundtrip)
+{
+	struct reffs_v4_retained_manifest *source = one_row(), *decoded = NULL;
+	uint8_t expected[228], actual[228];
+	size_t written = 0;
+
+	literal(manifest_hex, expected, sizeof(expected));
+	ck_assert_int_eq(reffs_v4_retained_manifest_encode(
+				 source, actual, sizeof(actual), &written),
+			 0);
+	ck_assert_uint_eq(written, sizeof(expected));
+	ck_assert_mem_eq(actual, expected, sizeof(expected));
+	ck_assert_int_eq(reffs_v4_retained_manifest_decode(
+				 expected, sizeof(expected), 1, &decoded),
+			 0);
+	ck_assert_uint_eq(decoded->rows[0].guard_writer, 9);
+	ck_assert_uint_eq(decoded->rows[0].visible_phase, 3);
+	ck_assert_uint_eq(decoded->high_water, 1);
+	reffs_v4_retained_manifest_free(decoded);
+	free(source);
+}
+END_TEST
+
+START_TEST(test_manifest_empty_and_ordered_rows)
+{
+	struct reffs_v4_retained_manifest *source = one_row();
+	struct reffs_v4_retained_manifest *empty, *pair, *decoded = NULL;
+	uint8_t bytes[300];
+	size_t written = 0;
+
+	empty = calloc(1, sizeof(*empty));
+	ck_assert_ptr_nonnull(empty);
+	memcpy(empty, source, sizeof(*empty));
+	empty->count = 0;
+	empty->high_water = 0;
+	ck_assert_int_eq(reffs_v4_retained_manifest_encode(
+				 empty, bytes, sizeof(bytes), &written),
+			 0);
+	ck_assert_uint_eq(written, 156);
+	ck_assert_int_eq(reffs_v4_retained_manifest_decode(bytes, written, 0,
+							   &decoded),
+			 0);
+	ck_assert_uint_eq(decoded->count, 0);
+	reffs_v4_retained_manifest_free(decoded);
+	decoded = NULL;
+
+	pair = calloc(1, sizeof(*pair) + 2 * sizeof(pair->rows[0]));
+	ck_assert_ptr_nonnull(pair);
+	memcpy(pair, source, sizeof(*source) + sizeof(source->rows[0]));
+	pair->count = 2;
+	pair->high_water = 3;
+	pair->rows[1].index = 2;
+	pair->rows[1].successor_phase = 1;
+	pair->rows[1].successor_id[0] = 0x81;
+	ck_assert_int_eq(reffs_v4_retained_manifest_encode(
+				 pair, bytes, sizeof(bytes), &written),
+			 0);
+	ck_assert_uint_eq(written, 300);
+	ck_assert_int_eq(reffs_v4_retained_manifest_decode(bytes, written, 2,
+							   &decoded),
+			 0);
+	ck_assert_uint_eq(decoded->rows[1].index, 2);
+	ck_assert_uint_eq(decoded->rows[1].successor_phase, 1);
+	reffs_v4_retained_manifest_free(decoded);
+	decoded = (void *)0x1;
+	pair->rows[1].index = 0;
+	ck_assert_int_eq(reffs_v4_retained_manifest_encode(
+				 pair, bytes, sizeof(bytes), &written),
+			 -EINVAL);
+	ck_assert_int_eq(reffs_v4_retained_manifest_decode(bytes, 299, 2,
+							   &decoded),
+			 -EBADMSG);
+	ck_assert_ptr_eq(decoded, (void *)0x1);
+	free(pair);
+	free(empty);
+	free(source);
+}
+END_TEST
+
+START_TEST(test_manifest_refusal_preserves_outputs)
+{
+	struct reffs_v4_retained_manifest *source = one_row();
+	struct reffs_v4_retained_manifest *decoded = (void *)0x1;
+	uint8_t bytes[228], before[228];
+	size_t written = 77;
+
+	literal(manifest_hex, bytes, sizeof(bytes));
+	memset(before, 0xa5, sizeof(before));
+	ck_assert_int_eq(reffs_v4_retained_manifest_encode(
+				 source, before, sizeof(before) - 1, &written),
+			 -ENOSPC);
+	ck_assert_uint_eq(written, 77);
+	for (size_t i = 0; i < sizeof(before); i++)
+		ck_assert_uint_eq(before[i], 0xa5);
+	ck_assert_int_eq(reffs_v4_retained_manifest_decode(bytes, sizeof(bytes),
+							   0, &decoded),
+			 -EBADMSG);
+	ck_assert_ptr_eq(decoded, (void *)0x1);
+	bytes[sizeof(bytes) - 1] ^= 1; /* Sealed bytes must match. */
+	ck_assert_int_eq(reffs_v4_retained_manifest_decode(bytes, sizeof(bytes),
+							   1, &decoded),
+			 -EBADMSG);
+	ck_assert_ptr_eq(decoded, (void *)0x1);
+	bytes[sizeof(bytes) - 1] ^= 1;
+	bytes[19] ^= 1; /* Exact total length is required. */
+	ck_assert_int_eq(reffs_v4_retained_manifest_decode(bytes, sizeof(bytes),
+							   1, &decoded),
+			 -EBADMSG);
+	ck_assert_ptr_eq(decoded, (void *)0x1);
+	bytes[19] ^= 1;
+	bytes[124 + 66] = 1; /* visible phase is not COMMITTED. */
+	reseal(bytes, sizeof(bytes), "REFFS-CHUNK-MANIFEST-V4");
+	ck_assert_int_eq(reffs_v4_retained_manifest_decode(bytes, sizeof(bytes),
+							   1, &decoded),
+			 -EBADMSG);
+	ck_assert_ptr_eq(decoded, (void *)0x1);
+	bytes[124 + 66] = 3;
+	bytes[124 + 67] = 1; /* reserved byte */
+	reseal(bytes, sizeof(bytes), "REFFS-CHUNK-MANIFEST-V4");
+	ck_assert_int_eq(reffs_v4_retained_manifest_decode(bytes, sizeof(bytes),
+							   1, &decoded),
+			 -EBADMSG);
+	source->rows[0].visible_phase = 1;
+	ck_assert_int_eq(reffs_v4_retained_manifest_encode(
+				 source, before, sizeof(before), &written),
+			 -EINVAL);
+	ck_assert_uint_eq(written, 77);
+	free(source);
+}
+END_TEST
+
+START_TEST(test_current_literal_and_roundtrip)
+{
+	struct reffs_v4_retained_manifest *manifest = one_row();
+	struct reffs_v4_retained_current current = { 0 }, decoded = { 0 };
+	uint8_t expected[128], actual[128], manifest_bytes[228];
+	size_t written = 0;
+
+	literal(current_hex, expected, sizeof(expected));
+	ck_assert_int_eq(reffs_v4_retained_manifest_encode(
+				 manifest, manifest_bytes,
+				 sizeof(manifest_bytes), &written),
+			 0);
+	ck_assert_uint_eq(written, sizeof(manifest_bytes));
+	memcpy(current.store_id, manifest->store_id, 16);
+	memcpy(current.file_id, manifest->file_id, 16);
+	memcpy(current.manifest_id, manifest->manifest_id, 16);
+	current.sequence = manifest->sequence;
+	ck_assert_ptr_nonnull(
+		SHA256(manifest_bytes, written, current.manifest_digest));
+	ck_assert_int_eq(reffs_v4_retained_current_encode(&current, actual), 0);
+	ck_assert_mem_eq(actual, expected, sizeof(expected));
+	ck_assert_int_eq(reffs_v4_retained_current_decode(
+				 expected, sizeof(expected), &decoded),
+			 0);
+	ck_assert_mem_eq(&decoded, &current, sizeof(current));
+	free(manifest);
+}
+END_TEST
+
+START_TEST(test_current_refusal_preserves_output)
+{
+	struct reffs_v4_retained_current result, before;
+	uint8_t bytes[128];
+
+	literal(current_hex, bytes, sizeof(bytes));
+	memset(&result, 0xa5, sizeof(result));
+	before = result;
+	bytes[127] ^= 1;
+	ck_assert_int_eq(reffs_v4_retained_current_decode(bytes, sizeof(bytes),
+							  &result),
+			 -EBADMSG);
+	ck_assert_mem_eq(&result, &before, sizeof(result));
+	bytes[127] ^= 1;
+	memset(bytes + 8, 0, 16);
+	reseal(bytes, sizeof(bytes), "REFFS-CHUNK-CURRENT-V4");
+	ck_assert_int_eq(reffs_v4_retained_current_decode(bytes, sizeof(bytes),
+							  &result),
+			 -EBADMSG);
+	ck_assert_mem_eq(&result, &before, sizeof(result));
+	memset(bytes, 0xa5, sizeof(bytes));
+	memset(result.store_id, 0, 16);
+	ck_assert_int_eq(reffs_v4_retained_current_encode(&result, bytes),
+			 -EINVAL);
+	for (size_t i = 0; i < sizeof(bytes); i++)
+		ck_assert_uint_eq(bytes[i], 0xa5);
+	ck_assert_int_eq(reffs_v4_retained_current_decode(
+				 bytes, sizeof(bytes) - 1, &result),
+			 -EINVAL);
+}
+END_TEST
+
+int main(void)
+{
+	Suite *suite = suite_create("v4-retained-root-codec");
+	TCase *cases = tcase_create("codec");
+	SRunner *runner;
+	int failures;
+
+	tcase_add_test(cases, test_manifest_literal_and_roundtrip);
+	tcase_add_test(cases, test_manifest_empty_and_ordered_rows);
+	tcase_add_test(cases, test_manifest_refusal_preserves_outputs);
+	tcase_add_test(cases, test_current_literal_and_roundtrip);
+	tcase_add_test(cases, test_current_refusal_preserves_output);
+	suite_add_tcase(suite, cases);
+	runner = srunner_create(suite);
+	srunner_run_all(runner, CK_NORMAL);
+	failures = srunner_ntests_failed(runner);
+	srunner_free(runner);
+	return failures ? EXIT_FAILURE : EXIT_SUCCESS;
+}
