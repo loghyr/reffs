@@ -200,15 +200,19 @@ END_TEST
 START_TEST(test_bound_preview_requires_v2_pair_and_native_directory)
 {
 	struct reffs_root_identity_v2_plan plan;
-	struct reffs_v4_inode_record record, original;
+	struct reffs_v4_inode_record record, original, matched, enabled;
 	struct fixture f;
 	uuid_t published, backend_id, root_id;
 	uint32_t version = 0;
 	char backend[64] = "/tmp/reffs-v4-bound-backend-XXXXXX";
 	char state[64] = "/tmp/reffs-v4-bound-state-XXXXXX";
+	char stage[64] = "/tmp/reffs-v4-bound-stage-XXXXXX";
 	char root_path[96];
 	uint8_t before[sizeof(f.legacy)], after[sizeof(f.legacy)];
-	int root_fd, wrong_fd, fd;
+	uint8_t enabled_bytes[REFFS_V4_INODE_MAX_LEN];
+	size_t enabled_len = 0;
+	bool linked = false;
+	int root_fd, wrong_fd, stage_fd, fd;
 
 	fixture_init(&f);
 	ck_assert_ptr_nonnull(mkdtemp(backend));
@@ -248,6 +252,46 @@ START_TEST(test_bound_preview_requires_v2_pair_and_native_directory)
 	ck_assert_mem_eq(record.super_id, root_id, 16);
 	ck_assert_mem_eq(record.file_id, file_id, 16);
 	ck_assert_uint_eq(record.phase, REFFS_V4_INODE_PREPARING);
+	ck_assert_ptr_nonnull(mkdtemp(stage));
+	stage_fd = open(stage, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	ck_assert_int_ge(stage_fd, 0);
+	ck_assert_int_eq(reffs_v4_inode_publish_preparing_at(
+				 stage_fd, ".inode.tmp", "ino_17.meta", &record,
+				 &linked),
+			 0);
+	ck_assert(linked);
+	ck_assert_int_eq(reffs_v4_inode_legacy_match_preparing_at(
+				 backend, root_fd, stage_fd, "ino_17.meta", 17,
+				 &matched),
+			 0);
+	ck_assert_mem_eq(&record, &matched, sizeof(record));
+	f.legacy.inode.id_size++;
+	put_legacy(&f, sizeof(f.legacy));
+	original = matched;
+	ck_assert_int_eq(reffs_v4_inode_legacy_match_preparing_at(
+				 backend, root_fd, stage_fd, "ino_17.meta", 17,
+				 &matched),
+			 -ESTALE);
+	ck_assert_mem_eq(&matched, &original, sizeof(matched));
+	f.legacy.inode.id_size--;
+	put_legacy(&f, sizeof(f.legacy));
+	enabled = record;
+	enabled.phase = REFFS_V4_INODE_ENABLED;
+	enabled.revision++;
+	ck_assert_int_eq(reffs_v4_inode_encode(&enabled, enabled_bytes,
+					       sizeof(enabled_bytes),
+					       &enabled_len),
+			 0);
+	fd = openat(stage_fd, "ino_17.meta", O_WRONLY | O_TRUNC | O_CLOEXEC);
+	ck_assert_int_ge(fd, 0);
+	ck_assert_int_eq(write(fd, enabled_bytes, enabled_len),
+			 (ssize_t)enabled_len);
+	ck_assert_int_eq(close(fd), 0);
+	ck_assert_int_eq(reffs_v4_inode_legacy_match_preparing_at(
+				 backend, root_fd, stage_fd, "ino_17.meta", 17,
+				 &matched),
+			 -ESTALE);
+	ck_assert_mem_eq(&matched, &original, sizeof(matched));
 	wrong_fd = open(f.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
 	ck_assert_int_ge(wrong_fd, 0);
 	original = record;
@@ -261,6 +305,9 @@ START_TEST(test_bound_preview_requires_v2_pair_and_native_directory)
 	ck_assert_int_eq(read(fd, after, sizeof(after)), sizeof(after));
 	ck_assert_int_eq(close(fd), 0);
 	ck_assert_mem_eq(before, after, sizeof(before));
+	ck_assert_int_eq(unlinkat(stage_fd, "ino_17.meta", 0), 0);
+	ck_assert_int_eq(close(stage_fd), 0);
+	ck_assert_int_eq(rmdir(stage), 0);
 	ck_assert_int_eq(unlinkat(root_fd, "ino_17.meta", 0), 0);
 	ck_assert_int_eq(unlinkat(root_fd, "root-identity", 0), 0);
 	ck_assert_int_eq(unlinkat(root_fd, "root-backend-id", 0), 0);

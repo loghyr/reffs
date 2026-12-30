@@ -26,4 +26,11 @@ int reffs_v4_inode_legacy_preview_bound_at(
 	const char *backend_path, int sb_dirfd, uint64_t inode_no,
 	const uint8_t file_id[16], struct reffs_v4_inode_record *result);
 
+/* Offline read-only restart check against a staged PREPARING inode. The
+ * source and staging directories require external serialization. */
+int reffs_v4_inode_legacy_match_preparing_at(
+	const char *backend_path, int sb_dirfd, int staged_dirfd,
+	const char *staged_name, uint64_t inode_no,
+	struct reffs_v4_inode_record *result);
+
 #endif
