@@ -20,6 +20,7 @@
 #endif
 
 #include <errno.h>
+#include <fcntl.h>
 #include <limits.h>
 #include <pthread.h>
 #include <stdbool.h>
@@ -27,6 +28,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 #include <rocksdb/c.h>
 
@@ -182,6 +184,26 @@ static int rns_registry_load(void *ctx)
 	return sb_registry_load(rn->rn_state_dir);
 }
 
+/* An absent RocksDB counter is fresh only if no V1 registry has ever been
+ * published at this state path. Any ambiguous path is a refusal, not a reset. */
+static int rns_flatfile_registry_absent(const char *state_dir)
+{
+	struct stat st;
+	int dirfd, ret;
+
+	dirfd = open(state_dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+	if (dirfd < 0)
+		return -errno;
+	ret = fstatat(dirfd, SB_REGISTRY_FILE, &st, AT_SYMLINK_NOFOLLOW);
+	if (ret < 0)
+		ret = errno == ENOENT ? 0 : -errno;
+	else
+		ret = -EEXIST;
+	if (close(dirfd) < 0 && !ret)
+		ret = -errno;
+	return ret;
+}
+
 static uint64_t rns_registry_alloc_id(void *ctx)
 {
 	struct rocksdb_ns_ctx *rn = ctx;
@@ -223,6 +245,13 @@ static uint64_t rns_registry_alloc_id(void *ctx)
 			goto out;
 		}
 	} else {
+		int ret = rns_flatfile_registry_absent(rn->rn_state_dir);
+
+		if (ret) {
+			LOG("rocksdb_ns: fresh counter blocked by flatfile registry check: %d",
+			    ret);
+			goto out;
+		}
 		/* Fresh -- initialize */
 		hdr.srh_magic = SB_REGISTRY_MAGIC;
 		hdr.srh_version = SB_REGISTRY_VERSION;

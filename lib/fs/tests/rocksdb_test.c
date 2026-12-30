@@ -15,6 +15,7 @@
 #endif
 
 #include <errno.h>
+#include <fcntl.h>
 #include <limits.h>
 #include <pthread.h>
 #include <stdlib.h>
@@ -1259,6 +1260,35 @@ START_TEST(test_rocksdb_ns_registry_counter_persists)
 }
 END_TEST
 
+START_TEST(test_rocksdb_ns_fresh_counter_refuses_existing_registry)
+{
+	const struct persist_ops *ops = NULL;
+	void *ctx = NULL;
+	char path[PATH_MAX];
+	int fd, n;
+
+	n = snprintf(path, sizeof(path), "%s/%s", state_dir, SB_REGISTRY_FILE);
+	ck_assert(n > 0 && (size_t)n < sizeof(path));
+	ck_assert_int_eq(rocksdb_namespace_init(state_dir, &ops, &ctx), 0);
+	ck_assert_int_eq(symlink("missing-target", path), 0);
+	ck_assert_uint_eq(ops->registry_alloc_id(ctx), 0);
+	ck_assert_int_eq(unlink(path), 0);
+	fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0600);
+	ck_assert_int_ge(fd, 0);
+	ck_assert_int_eq(close(fd), 0);
+	ck_assert_uint_eq(ops->registry_alloc_id(ctx), 0);
+	ck_assert_int_eq(unlink(path), 0);
+	/* Both refusals left the RocksDB counter absent. */
+	ck_assert_uint_eq(ops->registry_alloc_id(ctx), SB_REGISTRY_FIRST_ID);
+	fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0600);
+	ck_assert_int_ge(fd, 0);
+	ck_assert_int_eq(close(fd), 0);
+	/* An already valid RocksDB counter continues while V1 is present. */
+	ck_assert_uint_eq(ops->registry_alloc_id(ctx), SB_REGISTRY_FIRST_ID + 1);
+	ops->fini(ctx);
+}
+END_TEST
+
 START_TEST(test_rocksdb_ns_registry_counter_refuses_bad_header)
 {
 	const struct persist_ops *ops = NULL;
@@ -1550,6 +1580,7 @@ static Suite *rocksdb_suite(void)
 	tcase_add_test(tc, test_rocksdb_ns_incarnation_roundtrip);
 	tcase_add_test(tc, test_rocksdb_ns_client_identity);
 	tcase_add_test(tc, test_rocksdb_ns_registry_counter_persists);
+	tcase_add_test(tc, test_rocksdb_ns_fresh_counter_refuses_existing_registry);
 	tcase_add_test(tc, test_rocksdb_ns_registry_counter_refuses_bad_header);
 	tcase_add_test(tc, test_rocksdb_ns_registry_counter_serializes);
 	suite_add_tcase(s, tc);
