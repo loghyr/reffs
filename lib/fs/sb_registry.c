@@ -12,6 +12,7 @@
 #include <fcntl.h>
 #include <inttypes.h>
 #include <limits.h>
+#include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -28,6 +29,8 @@
 
 /* In-memory next-id counter, loaded from registry at startup. */
 static uint32_t sb_next_id = SB_REGISTRY_FIRST_ID;
+/* Serializes the shared temporary name and the persistent ID counter. */
+static pthread_mutex_t sb_registry_mutex = PTHREAD_MUTEX_INITIALIZER;
 
 __attribute__((weak)) int sb_registry_sync_directory(int dirfd)
 {
@@ -76,7 +79,7 @@ __attribute__((weak)) int sb_registry_load_client_rules(const char *state_dir,
 /* Save                                                                */
 /* ------------------------------------------------------------------ */
 
-int sb_registry_save(const char *state_dir)
+static int sb_registry_save_locked(const char *state_dir)
 {
 	struct cds_list_head *sb_list = super_block_list_head();
 	struct super_block *sb;
@@ -289,6 +292,18 @@ out:
 	}
 
 	return ret;
+}
+
+int sb_registry_save(const char *state_dir)
+{
+	int ret = pthread_mutex_lock(&sb_registry_mutex);
+
+	if (ret)
+		return -ret;
+	ret = sb_registry_save_locked(state_dir);
+	int unlock_error = pthread_mutex_unlock(&sb_registry_mutex);
+
+	return ret ? ret : -unlock_error;
 }
 
 /* ------------------------------------------------------------------ */
@@ -782,7 +797,19 @@ int sb_registry_detect_orphans(const char *state_dir)
 
 uint64_t sb_registry_alloc_id(const char *state_dir)
 {
-	uint64_t id = sb_next_id++;
+	uint64_t id;
+	uint32_t next_id;
+	int ret = pthread_mutex_lock(&sb_registry_mutex);
+
+	if (ret)
+		return 0;
+	/* The next ID is stored as a 32-bit value in the V1 registry. */
+	if (!sb_next_id || sb_next_id == UINT32_MAX) {
+		pthread_mutex_unlock(&sb_registry_mutex);
+		return 0;
+	}
+	id = sb_next_id++;
+	next_id = sb_next_id;
 
 	/*
 	 * Persist the incremented counter immediately. On failure the
@@ -790,15 +817,15 @@ uint64_t sb_registry_alloc_id(const char *state_dir)
 	 * a persistent caller must not treat that id as issued.
 	 */
 	if (state_dir) {
-		int sret = sb_registry_save(state_dir);
-		if (sret) {
+		ret = sb_registry_save_locked(state_dir);
+		if (ret) {
 			LOG("sb_registry_save(%s) failed: %d -- in-core "
 			    "counter advanced to %" PRIu32 " but disk "
 			    "registry is stale",
-			    state_dir, sret, sb_next_id);
-			return 0;
+			    state_dir, ret, next_id);
 		}
 	}
+	int unlock_error = pthread_mutex_unlock(&sb_registry_mutex);
 
-	return id;
+	return ret || unlock_error ? 0 : id;
 }

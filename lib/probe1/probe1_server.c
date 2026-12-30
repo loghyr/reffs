@@ -8,6 +8,7 @@
 #endif
 
 #include <inttypes.h>
+#include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -63,6 +64,12 @@
  */
 #include "ps_state.h"
 #include "ps_write_buffer.h" /* ps_write_buffer_table_count */
+
+/* One Probe1 superblock mutation, including its persistence result, at a
+ * time. A failed save may have renamed its file before its directory sync
+ * failed; further admin edits wait for a restart and explicit recovery. */
+static pthread_mutex_t probe1_sb_admin_mutex = PTHREAD_MUTEX_INITIALIZER;
+static bool probe1_sb_admin_uncertain;
 
 struct probe_time1 probe_time1_from_time_t(time_t ts)
 {
@@ -1070,8 +1077,10 @@ static probe_stat1 probe1_registry_save_status(struct server_state *ss)
 	 * a registry save whose durable outcome is uncertain.
 	 */
 	if (ss && ss->ss_persist_ops &&
-	    ss->ss_persist_ops->registry_save(ss->ss_persist_ctx))
+	    ss->ss_persist_ops->registry_save(ss->ss_persist_ctx)) {
+		probe1_sb_admin_uncertain = true;
 		return PROBE1ERR_IO;
+	}
 	return PROBE1_OK;
 }
 
@@ -1099,6 +1108,8 @@ static int probe1_op_sb_create(struct rpc_trans *rt)
 		ss ? ss->ss_persist_ops->registry_alloc_id(ss->ss_persist_ctx) :
 		     0;
 	if (new_id == 0) {
+		if (ss && ss->ss_state_dir)
+			probe1_sb_admin_uncertain = true;
 		server_state_put(ss);
 		res->scr_status = PROBE1ERR_IO;
 		return res->scr_status;
@@ -2042,6 +2053,7 @@ static int probe1_op_sb_set_client_rules(struct rpc_trans *rt)
 			ss->ss_state_dir, sb->sb_id, sb, rules, n);
 
 		if (cr) {
+			probe1_sb_admin_uncertain = true;
 			TRACE("probe: client rules save failed for sb %lu: %d",
 			      (unsigned long)sb->sb_id, cr);
 			*res = PROBE1ERR_IO;
@@ -2508,6 +2520,55 @@ static int probe1_op_notify_deviceid(struct rpc_trans *rt)
 	return 0;
 }
 
+static int probe1_sb_admin_run(struct rpc_trans *rt,
+			       int (*handler)(struct rpc_trans *),
+			       probe_stat1 *status)
+{
+	int ret = pthread_mutex_lock(&probe1_sb_admin_mutex);
+
+	if (ret) {
+		*status = PROBE1ERR_IO;
+		return *status;
+	}
+	if (probe1_sb_admin_uncertain) {
+		*status = PROBE1ERR_IO;
+		ret = *status;
+	} else {
+		ret = handler(rt);
+	}
+	if (pthread_mutex_unlock(&probe1_sb_admin_mutex)) {
+		*status = PROBE1ERR_IO;
+		return *status;
+	}
+	return ret;
+}
+
+static int probe1_op_sb_create_admin(struct rpc_trans *rt)
+{
+	struct protocol_handler *ph = rt->rt_context;
+	SB_CREATE1res *res = ph->ph_res;
+
+	return probe1_sb_admin_run(rt, probe1_op_sb_create, &res->scr_status);
+}
+
+#define PROBE1_SB_ADMIN_STAT(name)                                \
+	static int name##_admin(struct rpc_trans *rt)             \
+	{                                                         \
+		struct protocol_handler *ph = rt->rt_context;     \
+		return probe1_sb_admin_run(rt, name, ph->ph_res); \
+	}
+
+PROBE1_SB_ADMIN_STAT(probe1_op_sb_mount)
+PROBE1_SB_ADMIN_STAT(probe1_op_sb_unmount)
+PROBE1_SB_ADMIN_STAT(probe1_op_sb_destroy)
+PROBE1_SB_ADMIN_STAT(probe1_op_sb_set_flavors)
+PROBE1_SB_ADMIN_STAT(probe1_op_sb_set_layout_types)
+PROBE1_SB_ADMIN_STAT(probe1_op_sb_set_dstores)
+PROBE1_SB_ADMIN_STAT(probe1_op_sb_set_client_rules)
+PROBE1_SB_ADMIN_STAT(probe1_op_sb_set_stripe_unit)
+PROBE1_SB_ADMIN_STAT(probe1_op_sb_set_checksum_algorithm)
+PROBE1_SB_ADMIN_STAT(probe1_op_sb_set_default_coding)
+
 struct rpc_operations_handler probe1_operations_handler[] = {
 	RPC_OPERATION_INIT(PROBEPROC1, NULL, NULL, NULL, NULL, NULL,
 			   probe1_op_null),
@@ -2550,21 +2611,21 @@ struct rpc_operations_handler probe1_operations_handler[] = {
 			   SB_LIST1res, probe1_op_sb_list),
 	RPC_OPERATION_INIT(PROBEPROC1, SB_CREATE, xdr_SB_CREATE1args,
 			   SB_CREATE1args, xdr_SB_CREATE1res, SB_CREATE1res,
-			   probe1_op_sb_create),
+			   probe1_op_sb_create_admin),
 	RPC_OPERATION_INIT(PROBEPROC1, SB_MOUNT, xdr_SB_MOUNT1args,
 			   SB_MOUNT1args, xdr_probe_stat1, probe_stat1,
-			   probe1_op_sb_mount),
+			   probe1_op_sb_mount_admin),
 	RPC_OPERATION_INIT(PROBEPROC1, SB_UNMOUNT, xdr_SB_UNMOUNT1args,
 			   SB_UNMOUNT1args, xdr_probe_stat1, probe_stat1,
-			   probe1_op_sb_unmount),
+			   probe1_op_sb_unmount_admin),
 	RPC_OPERATION_INIT(PROBEPROC1, SB_DESTROY, xdr_SB_DESTROY1args,
 			   SB_DESTROY1args, xdr_probe_stat1, probe_stat1,
-			   probe1_op_sb_destroy),
+			   probe1_op_sb_destroy_admin),
 	RPC_OPERATION_INIT(PROBEPROC1, SB_GET, xdr_SB_GET1args, SB_GET1args,
 			   xdr_SB_GET1res, SB_GET1res, probe1_op_sb_get),
 	RPC_OPERATION_INIT(PROBEPROC1, SB_SET_FLAVORS, xdr_SB_SET_FLAVORS1args,
 			   SB_SET_FLAVORS1args, xdr_probe_stat1, probe_stat1,
-			   probe1_op_sb_set_flavors),
+			   probe1_op_sb_set_flavors_admin),
 	RPC_OPERATION_INIT(PROBEPROC1, SB_LINT_FLAVORS, NULL, NULL,
 			   xdr_SB_LINT_FLAVORS1res, SB_LINT_FLAVORS1res,
 			   probe1_op_sb_lint_flavors),
@@ -2582,14 +2643,14 @@ struct rpc_operations_handler probe1_operations_handler[] = {
 	RPC_OPERATION_INIT(PROBEPROC1, SB_SET_LAYOUT_TYPES,
 			   xdr_SB_SET_LAYOUT_TYPES1args,
 			   SB_SET_LAYOUT_TYPES1args, xdr_probe_stat1,
-			   probe_stat1, probe1_op_sb_set_layout_types),
+			   probe_stat1, probe1_op_sb_set_layout_types_admin),
 	RPC_OPERATION_INIT(PROBEPROC1, SB_SET_DSTORES, xdr_SB_SET_DSTORES1args,
 			   SB_SET_DSTORES1args, xdr_probe_stat1, probe_stat1,
-			   probe1_op_sb_set_dstores),
+			   probe1_op_sb_set_dstores_admin),
 	RPC_OPERATION_INIT(PROBEPROC1, SB_SET_CLIENT_RULES,
 			   xdr_SB_SET_CLIENT_RULES1args,
 			   SB_SET_CLIENT_RULES1args, xdr_probe_stat1,
-			   probe_stat1, probe1_op_sb_set_client_rules),
+			   probe_stat1, probe1_op_sb_set_client_rules_admin),
 	RPC_OPERATION_INIT(
 		PROBEPROC1, SB_GET_CLIENT_RULES, xdr_SB_GET_CLIENT_RULES1args,
 		SB_GET_CLIENT_RULES1args, xdr_SB_GET_CLIENT_RULES1res,
@@ -2597,7 +2658,7 @@ struct rpc_operations_handler probe1_operations_handler[] = {
 	RPC_OPERATION_INIT(PROBEPROC1, SB_SET_STRIPE_UNIT,
 			   xdr_SB_SET_STRIPE_UNIT1args, SB_SET_STRIPE_UNIT1args,
 			   xdr_probe_stat1, probe_stat1,
-			   probe1_op_sb_set_stripe_unit),
+			   probe1_op_sb_set_stripe_unit_admin),
 	RPC_OPERATION_INIT(PROBEPROC1, INODE_LAYOUT_LIST,
 			   xdr_INODE_LAYOUT_LIST1args, INODE_LAYOUT_LIST1args,
 			   xdr_INODE_LAYOUT_LIST1res, INODE_LAYOUT_LIST1res,
@@ -2629,11 +2690,12 @@ struct rpc_operations_handler probe1_operations_handler[] = {
 	RPC_OPERATION_INIT(PROBEPROC1, SB_SET_CHECKSUM_ALGORITHM,
 			   xdr_SB_SET_CHECKSUM_ALGORITHM1args,
 			   SB_SET_CHECKSUM_ALGORITHM1args, xdr_probe_stat1,
-			   probe_stat1, probe1_op_sb_set_checksum_algorithm),
+			   probe_stat1,
+			   probe1_op_sb_set_checksum_algorithm_admin),
 	RPC_OPERATION_INIT(PROBEPROC1, SB_SET_DEFAULT_CODING,
 			   xdr_SB_SET_DEFAULT_CODING1args,
 			   SB_SET_DEFAULT_CODING1args, xdr_probe_stat1,
-			   probe_stat1, probe1_op_sb_set_default_coding),
+			   probe_stat1, probe1_op_sb_set_default_coding_admin),
 	RPC_OPERATION_INIT(
 		PROBEPROC1, SB_GET_DEFAULT_CODING,
 		xdr_SB_GET_DEFAULT_CODING1args, SB_GET_DEFAULT_CODING1args,
