@@ -114,6 +114,28 @@ static bool grant_name(const char *name)
 	return true;
 }
 
+static int validate_grant_at(int dirfd, const char *name,
+			     const uint8_t store_id[16],
+			     const uint8_t super_id[16],
+			     const uint8_t file_id[16], uint64_t inode_no)
+{
+	struct reffs_v4_issued_layout grant;
+	uint8_t body[REFFS_V4_ISSUED_LAYOUT_MAX_BODY];
+	uint64_t serial = 0;
+
+	for (size_t i = 39; i < 55; i++) {
+		unsigned int digit = name[i] <= '9' ? name[i] - '0' :
+						      name[i] - 'a' + 10;
+
+		serial = (serial << 4) | digit;
+	}
+	if (!serial)
+		return -EBADMSG;
+	return reffs_v4_issued_layout_read_at(dirfd, name, store_id, super_id,
+					      file_id, inode_no, serial, &grant,
+					      body, sizeof(body));
+}
+
 int reffs_v4_grant_return_scan_at(
 	int dirfd, const uint8_t store_id[16], const uint8_t super_id[16],
 	const uint8_t file_id[16], uint64_t inode_no, size_t max_entries,
@@ -186,9 +208,15 @@ int reffs_v4_grant_return_scan_at(
 			}
 			memcpy(receipt_names[receipt_count++], entry->d_name,
 			       75);
-		} else if (!grant_name(entry->d_name)) {
-			ret = -EBADMSG;
-			break;
+		} else {
+			if (!grant_name(entry->d_name)) {
+				ret = -EBADMSG;
+				break;
+			}
+			ret = validate_grant_at(dirfd, entry->d_name, store_id,
+						super_id, file_id, inode_no);
+			if (ret)
+				break;
 		}
 	}
 	if (closedir(directory) < 0 && !ret)
