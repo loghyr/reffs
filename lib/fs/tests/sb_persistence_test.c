@@ -190,6 +190,59 @@ START_TEST(test_registry_persist_load)
 }
 END_TEST
 
+START_TEST(test_registry_counter_covers_saved_native_ids)
+{
+	const uint32_t saved_id = 1000000;
+	struct sb_registry_header hdr;
+	char path[512];
+	int fd;
+
+	ck_assert_int_eq(reffs_fs_mkdir("/high_native_id", 0755), 0);
+	struct super_block *child = super_block_alloc(saved_id,
+		(char *)"/high_native_id", REFFS_STORAGE_RAM, NULL);
+
+	ck_assert_ptr_nonnull(child);
+	ck_assert_int_eq(super_block_dirent_create(child, NULL,
+						   reffs_life_action_birth), 0);
+	ck_assert_int_eq(super_block_mount(child, "/high_native_id"), 0);
+	ck_assert_int_eq(sb_registry_save(state_dir), 0);
+	ck_assert_int_lt(snprintf(path, sizeof(path), "%s/%s", state_dir,
+					  SB_REGISTRY_FILE), (int)sizeof(path));
+	fd = open(path, O_RDWR);
+	ck_assert_int_ge(fd, 0);
+	ck_assert_int_eq(read(fd, &hdr, sizeof(hdr)), sizeof(hdr));
+	ck_assert_uint_gt(hdr.srh_next_id, saved_id);
+	ck_assert_uint_eq(hdr.srh_count, 1);
+
+	ck_assert_int_eq(super_block_unmount(child), 0);
+	ck_assert_int_eq(super_block_destroy(child), 0);
+	super_block_release_dirents(child);
+	super_block_put(child);
+	ck_assert_ptr_null(super_block_find_for_listener(saved_id, 0));
+
+	/* A valid-length V1 file whose counter reissues its own entry is
+	 * rejected before any saved superblock is made visible. */
+	struct sb_registry_header stale = hdr;
+
+	stale.srh_next_id = saved_id;
+	ck_assert_int_eq(pwrite(fd, &stale, sizeof(stale), 0), sizeof(stale));
+	ck_assert_int_eq(sb_registry_load(state_dir), -EINVAL);
+	ck_assert_ptr_null(super_block_find_for_listener(saved_id, 0));
+	ck_assert_int_eq(pwrite(fd, &hdr, sizeof(hdr), 0), sizeof(hdr));
+	ck_assert_int_eq(close(fd), 0);
+	ck_assert_int_eq(sb_registry_load(state_dir), 0);
+	struct super_block *reloaded =
+		super_block_find_for_listener(saved_id, 0);
+
+	ck_assert_ptr_nonnull(reloaded);
+	ck_assert_int_eq(super_block_unmount(reloaded), 0);
+	ck_assert_int_eq(super_block_destroy(reloaded), 0);
+	super_block_release_dirents(reloaded);
+	super_block_put(reloaded);
+	ck_assert_int_eq(reffs_fs_rmdir("/high_native_id"), 0);
+}
+END_TEST
+
 START_TEST(test_registry_ignores_proxy_id_overlap)
 {
 	struct sb_client_rule native_rule = { 0 }, proxy_rule = { 0 };
@@ -1451,6 +1504,7 @@ static Suite *sb_persistence_suite(void)
 	tc = tcase_create("registry");
 	tcase_add_checked_fixture(tc, persist_setup, persist_teardown);
 	tcase_add_test(tc, test_registry_persist_load);
+	tcase_add_test(tc, test_registry_counter_covers_saved_native_ids);
 	tcase_add_test(tc, test_registry_ignores_proxy_id_overlap);
 	tcase_add_test(tc, test_registry_empty_round_trip);
 	tcase_add_test(tc, test_registry_refuses_growth_between_snapshot_passes);

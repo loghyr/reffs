@@ -183,6 +183,16 @@ static int sb_registry_save_locked(const char *state_dir)
 		return -EAGAIN;
 	}
 	count = i; /* actual count (may be less if sb removed) */
+	/* A manually attached or recovered native SB can be above the in-core
+	 * allocator. Never publish a counter that could reissue its saved ID. */
+	for (uint32_t j = 0; j < count; j++) {
+		if (entries[j].sre_id >= UINT32_MAX) {
+			free(entries);
+			return -EOVERFLOW;
+		}
+		if (sb_next_id <= entries[j].sre_id)
+			sb_next_id = (uint32_t)entries[j].sre_id + 1;
+	}
 
 	struct sb_registry_header hdr = {
 		.srh_magic = SB_REGISTRY_MAGIC,
@@ -398,9 +408,30 @@ int sb_registry_load(const char *state_dir)
 		return ret;
 	}
 
-	/* Publish the persistent id counter only after the whole file validates. */
-	if (hdr.srh_next_id >= SB_REGISTRY_FIRST_ID)
+	/* Validate the complete saved ID set before publishing a counter or SB.
+	 * A stale header cannot grant an ID already recorded in the registry. */
+	if (hdr.srh_next_id < SB_REGISTRY_FIRST_ID) {
+		free(entries);
+		return -EINVAL;
+	}
+	for (uint32_t i = 0; i < hdr.srh_count; i++) {
+		if (entries[i].sre_id >= hdr.srh_next_id) {
+			free(entries);
+			return -EINVAL;
+		}
+	}
+	ret = pthread_mutex_lock(&sb_registry_mutex);
+	if (ret) {
+		free(entries);
+		return -ret;
+	}
+	if (sb_next_id < hdr.srh_next_id)
 		sb_next_id = hdr.srh_next_id;
+	ret = pthread_mutex_unlock(&sb_registry_mutex);
+	if (ret) {
+		free(entries);
+		return -ret;
+	}
 
 	/* Recreate each superblock. */
 	for (uint32_t i = 0; i < hdr.srh_count; i++) {
