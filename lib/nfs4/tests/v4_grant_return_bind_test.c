@@ -845,6 +845,143 @@ START_TEST(test_stage_cold_one_two_and_exact_retry)
 }
 END_TEST
 
+START_TEST(test_prepare_stage_cold_one_two_and_thirty_two)
+{
+	struct fixture f;
+	struct reffs_v4_ioerr_batch batch, recovered;
+	struct reffs_v4_ioerr_receipt receipts[32], cold[32];
+	uint8_t seals[32 * 32], cold_seals[32 * 32];
+	char name[REFFS_V4_IOERR_BATCH_NAME_LEN];
+	const unsigned int counts[] = { 1, 2, 32 };
+	bool linked;
+
+	for (size_t selected = 0; selected < 3; selected++) {
+		unsigned int count = counts[selected];
+
+		fixture_init(&f, count);
+		f.grant.grant_serial = count;
+		f.batch.grant_serial = count;
+		publish_grant(&f);
+		batch = f.batch;
+		batch.grant_serial = 0;
+		batch.receipt_count = 0;
+		batch.receipt_seals = NULL;
+		memset(batch.raw_body_digest, 0, sizeof(batch.raw_body_digest));
+		linked = false;
+		ck_assert_int_eq(reffs_v4_grant_return_prepare_stage_at(
+					 stage_dirfd, "joined-return", &f.grant,
+					 1, f.raw_body, f.raw_length, &batch,
+					 receipts, count, seals, count * 32,
+					 &linked),
+				 0);
+		ck_assert(linked);
+		ck_assert_uint_eq(batch.grant_serial, count);
+		ck_assert_uint_eq(batch.receipt_count, count);
+		ck_assert_ptr_eq(batch.receipt_seals, seals);
+		ck_assert_mem_eq(seals, f.seals, count * 32);
+		for (unsigned int i = 0; i < count; i++)
+			ck_assert_mem_eq(&receipts[i], &f.receipts[i],
+					 sizeof(receipts[i]));
+		ck_assert_int_eq(reffs_v4_ioerr_batch_name(&batch, name,
+							   sizeof(name)),
+				 0);
+		ck_assert_int_eq(reffs_v4_grant_return_recover_at(
+					 stage_dirfd, name, batch.store_id,
+					 batch.super_id, batch.file_id,
+					 batch.inode_no, 4096, &recovered,
+					 cold_seals, count * 32, cold, count),
+				 0);
+		ck_assert_uint_eq(recovered.receipt_count, count);
+		ck_assert_mem_eq(cold_seals, seals, count * 32);
+	}
+}
+END_TEST
+
+START_TEST(test_prepare_stage_refusal_and_link_uncertainty)
+{
+	struct fixture f;
+	struct reffs_v4_ioerr_batch batch, before;
+	struct reffs_v4_ioerr_receipt receipts[2];
+	uint8_t seals[64], expected_receipts[sizeof(receipts)];
+	uint8_t expected_seals[sizeof(seals)];
+	char batch_name[REFFS_V4_IOERR_BATCH_NAME_LEN];
+	char grant_name[REFFS_V4_ISSUED_LAYOUT_NAME_LEN];
+	char receipt_name[REFFS_V4_IOERR_RECEIPT_NAME_LEN];
+	bool linked = true;
+
+	fixture_init(&f, 2);
+	publish_grant(&f);
+	batch = f.batch;
+	batch.grant_serial = 0;
+	batch.receipt_count = 0;
+	batch.receipt_seals = NULL;
+	memset(batch.raw_body_digest, 0, sizeof(batch.raw_body_digest));
+	before = batch;
+	memset(receipts, 0xa5, sizeof(receipts));
+	memset(seals, 0xa5, sizeof(seals));
+	memcpy(expected_receipts, receipts, sizeof(receipts));
+	memcpy(expected_seals, seals, sizeof(seals));
+	ck_assert_int_eq(reffs_v4_ioerr_batch_name(&f.batch, batch_name,
+						   sizeof(batch_name)),
+			 0);
+	ck_assert_int_eq(reffs_v4_grant_return_prepare_stage_at(
+				 stage_dirfd, "joined-small", &f.grant, 1,
+				 f.raw_body, f.raw_length, &batch, receipts, 2,
+				 seals, 63, &linked),
+			 -ENOSPC);
+	ck_assert(!linked);
+	ck_assert_mem_eq(&batch, &before, sizeof(batch));
+	ck_assert_mem_eq(receipts, expected_receipts, sizeof(receipts));
+	ck_assert_mem_eq(seals, expected_seals, sizeof(seals));
+	ck_assert_int_eq(faccessat(stage_dirfd, batch_name, F_OK, 0), -1);
+	ck_assert_int_eq(errno, ENOENT);
+	for (unsigned int i = 0; i < 2; i++) {
+		ck_assert_int_eq(reffs_v4_ioerr_receipt_name(
+					 &f.receipts[i], receipt_name,
+					 sizeof(receipt_name)),
+				 0);
+		ck_assert_int_eq(faccessat(stage_dirfd, receipt_name, F_OK, 0),
+				 -1);
+		ck_assert_int_eq(errno, ENOENT);
+	}
+	linked = true;
+	ck_assert_int_eq(reffs_v4_grant_return_prepare_stage_at(
+				 stage_dirfd, "joined-small-count", &f.grant, 1,
+				 f.raw_body, f.raw_length, &batch, receipts, 1,
+				 seals, sizeof(seals), &linked),
+			 -ENOSPC);
+	ck_assert(!linked);
+	ck_assert_mem_eq(&batch, &before, sizeof(batch));
+	ck_assert_mem_eq(receipts, expected_receipts, sizeof(receipts));
+	ck_assert_mem_eq(seals, expected_seals, sizeof(seals));
+	ck_assert_int_eq(reffs_v4_issued_layout_name(&f.grant, grant_name,
+						     sizeof(grant_name)),
+			 0);
+	ck_assert_int_eq(unlinkat(stage_dirfd, grant_name, 0), 0);
+	ck_assert_int_eq(reffs_v4_grant_return_prepare_stage_at(
+				 stage_dirfd, "joined-missing", &f.grant, 1,
+				 f.raw_body, f.raw_length, &batch, receipts, 2,
+				 seals, sizeof(seals), &linked),
+			 -ENOENT);
+	ck_assert(!linked);
+	ck_assert_mem_eq(&batch, &before, sizeof(batch));
+	ck_assert_mem_eq(receipts, expected_receipts, sizeof(receipts));
+	ck_assert_mem_eq(seals, expected_seals, sizeof(seals));
+	publish_grant(&f);
+	fail_batch_directory_sync = true;
+	ck_assert_int_eq(reffs_v4_grant_return_prepare_stage_at(
+				 stage_dirfd, "joined-sync", &f.grant, 1,
+				 f.raw_body, f.raw_length, &batch, receipts, 2,
+				 seals, sizeof(seals), &linked),
+			 -EIO);
+	ck_assert(linked);
+	ck_assert_mem_eq(&batch, &before, sizeof(batch));
+	ck_assert_mem_eq(receipts, expected_receipts, sizeof(receipts));
+	ck_assert_mem_eq(seals, expected_seals, sizeof(seals));
+	ck_assert_int_eq(faccessat(stage_dirfd, batch_name, F_OK, 0), 0);
+}
+END_TEST
+
 static void assert_recover_refused_unchanged(const struct fixture *f,
 					     const char *name, int expected)
 {
@@ -1309,6 +1446,8 @@ int main(void)
 	suite_add_tcase(suite, cases);
 	tcase_add_checked_fixture(stage, stage_setup, stage_teardown);
 	tcase_add_test(stage, test_stage_cold_one_two_and_exact_retry);
+	tcase_add_test(stage, test_prepare_stage_cold_one_two_and_thirty_two);
+	tcase_add_test(stage, test_prepare_stage_refusal_and_link_uncertainty);
 	tcase_add_test(stage, test_select_from_sealed_grant_inventory);
 	tcase_add_test(stage, test_stage_refuses_before_publication);
 	tcase_add_test(stage,
