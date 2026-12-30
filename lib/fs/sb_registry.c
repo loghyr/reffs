@@ -118,6 +118,7 @@ static int sb_registry_save_locked(const char *state_dir)
 	uint32_t i = 0;
 	bool overflow = false;
 	bool duplicate_id = false;
+	bool invalid_counts = false;
 
 	if (count > 0) {
 		entries = calloc(count, sizeof(*entries));
@@ -131,6 +132,11 @@ static int sb_registry_save_locked(const char *state_dir)
 		    sb->sb_id == SUPER_BLOCK_ROOT_ID ||
 		    sb->sb_lifecycle == SB_DESTROYED)
 			continue;
+		if (sb->sb_nall_flavors > SB_REGISTRY_MAX_FLAVORS ||
+		    sb->sb_ndstores > SB_REGISTRY_MAX_DSTORES) {
+			invalid_counts = true;
+			break;
+		}
 		for (uint32_t j = 0; j < i; j++) {
 			if (entries[j].sre_id == sb->sb_id) {
 				duplicate_id = true;
@@ -176,6 +182,10 @@ static int sb_registry_save_locked(const char *state_dir)
 		i++;
 	}
 	rcu_read_unlock();
+	if (invalid_counts) {
+		free(entries);
+		return -EINVAL;
+	}
 	if (duplicate_id) {
 		free(entries);
 		return -EEXIST;
@@ -442,6 +452,11 @@ int sb_registry_load(const char *state_dir)
 			    sizeof(entries[i].sre_path)) ||
 		    !memchr(entries[i].sre_backend_path, '\0',
 			    sizeof(entries[i].sre_backend_path))) {
+			free(entries);
+			return -EINVAL;
+		}
+		if (entries[i].sre_nflavors > SB_REGISTRY_MAX_FLAVORS ||
+		    entries[i].sre_ndstores > SB_REGISTRY_MAX_DSTORES) {
 			free(entries);
 			return -EINVAL;
 		}
