@@ -164,18 +164,11 @@ int reffs_v4_inode_legacy_preview_bound_at(const char *backend_path,
 {
 	struct stat supplied, expected;
 	uuid_t store_id, super_id;
-	uint32_t version;
 	int backend_fd, expected_fd, ret;
 
 	if (!backend_path || sb_dirfd < 0 || !inode_no || !file_id || !result ||
 	    !nonzero_id(file_id))
 		return -EINVAL;
-	ret = reffs_root_identity_probe_version(backend_path, store_id,
-						super_id, &version);
-	if (ret)
-		return ret;
-	if (version != REFFS_DISK_VERSION_2)
-		return -EAGAIN;
 	backend_fd = open(backend_path,
 			  O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
 	if (backend_fd < 0)
@@ -205,6 +198,9 @@ close_backend:
 		ret = -errno;
 	if (ret)
 		return ret;
+	ret = reffs_root_identity_read_v2_at(sb_dirfd, store_id, super_id);
+	if (ret)
+		return ret;
 	return reffs_v4_inode_legacy_preview_at(sb_dirfd, inode_no, store_id,
 						super_id, file_id, result);
 }
@@ -219,18 +215,14 @@ int reffs_v4_inode_legacy_match_preparing_at(
 	uint8_t preview_bytes[REFFS_V4_INODE_MAX_LEN];
 	uuid_t store_id, super_id;
 	size_t staged_len = 0, preview_len = 0;
-	uint32_t version;
 	int ret;
 
 	if (!backend_path || sb_dirfd < 0 || staged_dirfd < 0 || !staged_name ||
 	    !inode_no || !result)
 		return -EINVAL;
-	ret = reffs_root_identity_probe_version(backend_path, store_id,
-						super_id, &version);
+	ret = reffs_root_identity_read_v2_at(sb_dirfd, store_id, super_id);
 	if (ret)
 		return ret;
-	if (version != REFFS_DISK_VERSION_2)
-		return -EAGAIN;
 	ret = reffs_v4_inode_read_at(staged_dirfd, staged_name, store_id,
 				     super_id, inode_no, &staged);
 	if (ret)

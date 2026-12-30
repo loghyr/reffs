@@ -38,6 +38,12 @@ int reffs_root_identity_probe_version(const char *backend_path,
 				      uuid_t root_uuid,
 				      uint32_t *version);
 
+/* Read an exact V2 pair through a caller-owned sb_1 directory fd. The caller
+ * must serialize the pair for the entire read; this function does not lock.
+ * Outputs stay unchanged on refusal, including an exact V1 pair (-EAGAIN). */
+int reffs_root_identity_read_v2_at(int sb_dirfd, uuid_t backend_uuid,
+				   uuid_t root_uuid);
+
 /* Offline read-only acquisition of an exact V2 native root pair under a
  * nonblocking exclusive directory lock. The caller keeps *held_dirfd until
  * every owner has joined; outputs remain unchanged on refusal. The lock
