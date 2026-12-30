@@ -140,6 +140,7 @@ TESTS = \
 	v4_inode_io_test \
 	v4_manifest_codec_test \
 	v4_retained_root_codec_test \
+	v4_retained_root_file_test \
 	fs_usage_ram \
 	$(FS_USAGE_POSIX_TEST) \
 	layout_segment_test \
@@ -174,3 +175,6 @@ v4_manifest_codec_test_LDADD = $(LDADD)
 
 v4_retained_root_codec_test_SOURCES = v4_retained_root_codec_test.c
 v4_retained_root_codec_test_LDADD = $(LDADD)
+
+v4_retained_root_file_test_SOURCES = v4_retained_root_file_test.c
+v4_retained_root_file_test_LDADD = $(LDADD)

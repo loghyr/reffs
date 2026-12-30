@@ -37,6 +37,7 @@ libreffs_fs_la_SOURCES = \
 	v4_manifest_codec.c \
 	v4_retained_root_codec.c \
 	v4_retained_root_join.c \
+	v4_retained_root_file.c \
 	vfs.c
 
 # fuse.c wraps libfuse callbacks for a userspace mount utility and
