@@ -11,6 +11,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <check.h>
@@ -20,6 +21,7 @@
 #include "reffs/super_block.h"
 #include "reffs/v2_policy_io.h"
 #include "reffs/v2_registry_codec.h"
+#include "reffs/v2_registry_io.h"
 
 #define TWO_BYTES (REFFS_V2_REGISTRY_HEADER_LEN + \
 	2 * (REFFS_V2_REGISTRY_ENTRY_LEN + REFFS_V2_REGISTRY_REF_LEN) + \
@@ -107,6 +109,16 @@ static void publish_policy(struct fixture *f, unsigned int i)
 					   i ? "stage-b" : "stage-a",
 					   &f->policies[i], &linked), 0);
 	ck_assert(linked);
+}
+
+static void write_registry(struct fixture *f, size_t length)
+{
+	int fd = openat(f->dirfd, "superblocks.registry",
+			O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+
+	ck_assert_int_ge(fd, 0);
+	ck_assert_int_eq(write(fd, f->bytes, length), length);
+	ck_assert_int_eq(close(fd), 0);
 }
 
 static void assert_unpublished(const struct sb_registry_entry *entries,
@@ -256,6 +268,72 @@ START_TEST(test_empty_policy_needs_no_sidecar)
 }
 END_TEST
 
+START_TEST(test_cold_file_read_and_full_join)
+{
+	struct fixture f;
+	struct sb_registry_entry entries[2];
+	struct reffs_v2_registry_policy_ref refs[2];
+	uint32_t count = 99, next_id = 99;
+
+	fixture_init(&f);
+	memset(entries, 0xa5, sizeof(entries));
+	memset(refs, 0xa5, sizeof(refs));
+	write_registry(&f, f.length);
+	ck_assert_int_eq(reffs_v2_registry_read_join_at(f.dirfd,
+				entries, refs, 2, &count, &next_id), -ENOENT);
+	assert_unpublished(entries, refs, count, next_id);
+	publish_policy(&f, 0);
+	publish_policy(&f, 1);
+	ck_assert_int_eq(reffs_v2_registry_read_join_at(f.dirfd,
+				entries, refs, 2, &count, &next_id), 0);
+	ck_assert_uint_eq(count, 2);
+	ck_assert_uint_eq(next_id, 19);
+	ck_assert_uint_eq(entries[0].sre_id, 17);
+	ck_assert_uint_eq(entries[1].sre_id, 18);
+	ck_assert_uint_eq(refs[1].mode, REFFS_V2_POLICY_SIDECAR);
+	fixture_done(&f);
+}
+END_TEST
+
+START_TEST(test_cold_file_refusals_do_not_publish)
+{
+	struct fixture f;
+	struct sb_registry_entry entries[2];
+	struct reffs_v2_registry_policy_ref refs[2];
+	uint32_t count = 99, next_id = 99;
+	int fd;
+
+	fixture_init(&f);
+	memset(entries, 0xa5, sizeof(entries));
+	memset(refs, 0xa5, sizeof(refs));
+	ck_assert_int_eq(reffs_v2_registry_read_join_at(f.dirfd,
+				entries, refs, 2, &count, &next_id), -ENOENT);
+	assert_unpublished(entries, refs, count, next_id);
+	write_registry(&f, f.length - 1);
+	ck_assert_int_eq(reffs_v2_registry_read_join_at(f.dirfd,
+				entries, refs, 2, &count, &next_id), -EBADMSG);
+	assert_unpublished(entries, refs, count, next_id);
+	ck_assert_int_eq(unlinkat(f.dirfd, "superblocks.registry", 0), 0);
+	fd = openat(f.dirfd, "superblocks.registry",
+		    O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+	ck_assert_int_ge(fd, 0);
+	ck_assert_int_eq(ftruncate(fd,
+		REFFS_V2_REGISTRY_HEADER_LEN + REFFS_V2_REGISTRY_SEAL_LEN +
+		(REFFS_V2_REGISTRY_MAX_ENTRIES + 1UL) *
+		(REFFS_V2_REGISTRY_ENTRY_LEN + REFFS_V2_REGISTRY_REF_LEN)), 0);
+	ck_assert_int_eq(close(fd), 0);
+	ck_assert_int_eq(reffs_v2_registry_read_join_at(f.dirfd,
+				entries, refs, 2, &count, &next_id), -EBADMSG);
+	assert_unpublished(entries, refs, count, next_id);
+	ck_assert_int_eq(unlinkat(f.dirfd, "superblocks.registry", 0), 0);
+	ck_assert_int_eq(mkfifoat(f.dirfd, "superblocks.registry", 0600), 0);
+	ck_assert_int_eq(reffs_v2_registry_read_join_at(f.dirfd,
+				entries, refs, 2, &count, &next_id), -EBADMSG);
+	assert_unpublished(entries, refs, count, next_id);
+	fixture_done(&f);
+}
+END_TEST
+
 int main(void)
 {
 	Suite *suite = suite_create("v2_registry_codec");
@@ -267,6 +345,8 @@ int main(void)
 	tcase_add_test(tc, test_all_sidecars_required_before_publication);
 	tcase_add_test(tc, test_format_and_reference_refusal);
 	tcase_add_test(tc, test_empty_policy_needs_no_sidecar);
+	tcase_add_test(tc, test_cold_file_read_and_full_join);
+	tcase_add_test(tc, test_cold_file_refusals_do_not_publish);
 	suite_add_tcase(suite, tc);
 	runner = srunner_create(suite);
 	srunner_run_all(runner, CK_NORMAL);
