@@ -23,4 +23,18 @@ int reffs_v4_grant_return_recover_at(
 	size_t seals_capacity, struct reffs_v4_ioerr_receipt *receipts_out,
 	size_t receipts_capacity);
 
+/* Read-only cold inventory of one caller-serialized, per-file directory
+ * containing issued grants, receipts, and batches. max_entries bounds all
+ * non-dot names, including outstanding grants. Every batch is joined to
+ * its grant and receipts; an orphan receipt or unknown temporary entry
+ * refuses the inventory. Batch names and count remain unchanged on failure.
+ * Outstanding issued grants are allowed. This does not grant repair or ACK
+ * authority and has no production caller. */
+int reffs_v4_grant_return_scan_at(
+	int dirfd, const uint8_t store_id[16], const uint8_t super_id[16],
+	const uint8_t file_id[16], uint64_t inode_no, size_t max_entries,
+	size_t max_batch_bytes,
+	char (*names_out)[REFFS_V4_IOERR_BATCH_NAME_LEN], size_t capacity,
+	size_t *count);
+
 #endif
