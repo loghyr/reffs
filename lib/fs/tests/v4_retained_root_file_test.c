@@ -32,6 +32,8 @@ struct fixture {
 static const char selected_name[] = "manifest-3132333435363738393a3b3c3d3e3f40";
 static bool fail_file_sync, fail_directory_sync;
 static struct fixture *mutate_inode_on_sync;
+static unsigned int retained_file_sync_calls, retained_dir_sync_calls;
+static unsigned int retained_file_sync_cut, retained_dir_sync_cut;
 
 static void put_file(int dirfd, const char *name, const uint8_t *bytes,
 		     size_t length)
@@ -84,6 +86,26 @@ int reffs_v4_inode_sync_directory(int dirfd)
 	return fsync(dirfd);
 }
 
+int reffs_v4_retained_sync_file(int fd)
+{
+	retained_file_sync_calls++;
+	if (retained_file_sync_calls == retained_file_sync_cut) {
+		errno = EIO;
+		return -1;
+	}
+	return fsync(fd);
+}
+
+int reffs_v4_retained_sync_directory(int dirfd)
+{
+	retained_dir_sync_calls++;
+	if (retained_dir_sync_calls == retained_dir_sync_cut) {
+		errno = EIO;
+		return -1;
+	}
+	return fsync(dirfd);
+}
+
 static void fixture_init(struct fixture *f, uint16_t phase)
 {
 	struct reffs_v4_retained_manifest *manifest;
@@ -94,6 +116,10 @@ static void fixture_init(struct fixture *f, uint16_t phase)
 	fail_file_sync = false;
 	fail_directory_sync = false;
 	mutate_inode_on_sync = NULL;
+	retained_file_sync_calls = 0;
+	retained_dir_sync_calls = 0;
+	retained_file_sync_cut = 0;
+	retained_dir_sync_cut = 0;
 	strcpy(f->path, "/tmp/reffs-v4-retained-root-XXXXXX");
 	ck_assert_ptr_nonnull(mkdtemp(f->path));
 	f->dirfd = open(f->path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
@@ -174,12 +200,22 @@ static void fixture_empty(struct fixture *f)
 	free(manifest);
 }
 
+static void fixture_unpublished(struct fixture *f)
+{
+	fixture_init(f, REFFS_V4_INODE_PREPARING);
+	fixture_empty(f);
+	ck_assert_int_eq(unlinkat(f->dirfd, "CURRENT", 0), 0);
+	ck_assert_int_eq(unlinkat(f->dirfd, selected_name, 0), 0);
+}
+
 static void fixture_done(struct fixture *f)
 {
 	(void)unlinkat(f->dirfd, "inode", 0);
 	(void)unlinkat(f->dirfd, "CURRENT", 0);
 	(void)unlinkat(f->dirfd, "manifest-1", 0);
 	(void)unlinkat(f->dirfd, selected_name, 0);
+	(void)unlinkat(f->dirfd, "temp-manifest", 0);
+	(void)unlinkat(f->dirfd, "temp-current", 0);
 	ck_assert_int_eq(close(f->dirfd), 0);
 	ck_assert_int_eq(rmdir(f->path), 0);
 }
@@ -190,6 +226,16 @@ static int read_root(struct fixture *f, struct reffs_v4_inode_record *inode,
 	return reffs_v4_retained_root_read_at(
 		f->dirfd, "inode", "CURRENT", "manifest-1", f->inode.store_id,
 		f->inode.super_id, f->inode.inode_no, 1, inode, manifest);
+}
+
+static int publish_initial(struct fixture *f, bool *manifest_linked,
+			   bool *current_linked)
+{
+	return reffs_v4_retained_root_publish_initial_at(
+		f->dirfd, "inode", "temp-manifest", "temp-current",
+		f->inode.store_id, f->inode.super_id, f->inode.inode_no,
+		f->manifest, f->manifest_length, manifest_linked,
+		current_linked);
 }
 
 START_TEST(test_preparing_and_enabled_readback)
@@ -491,6 +537,226 @@ START_TEST(test_identity_and_row_bound_refuse)
 }
 END_TEST
 
+START_TEST(test_initial_publish_then_enable_offline)
+{
+	struct reffs_v4_retained_manifest *manifest = NULL;
+	struct reffs_v4_inode_record inode = { 0 };
+	struct fixture f;
+	bool manifest_linked = false, current_linked = false, renamed = false;
+
+	fixture_unpublished(&f);
+	ck_assert_int_eq(publish_initial(&f, &manifest_linked, &current_linked),
+			 0);
+	ck_assert(manifest_linked);
+	ck_assert(current_linked);
+	ck_assert_int_eq(reffs_v4_inode_enable_empty_at(
+				 f.dirfd, "staging", "inode", f.inode.store_id,
+				 f.inode.super_id, f.inode.inode_no, 0,
+				 &renamed),
+			 0);
+	ck_assert(renamed);
+	ck_assert_int_eq(reffs_v4_retained_root_select_at(
+				 f.dirfd, "inode", f.inode.store_id,
+				 f.inode.super_id, f.inode.inode_no, 0, &inode,
+				 &manifest),
+			 0);
+	ck_assert_uint_eq(inode.phase, REFFS_V4_INODE_ENABLED);
+	ck_assert_uint_eq(manifest->count, 0);
+	reffs_v4_retained_manifest_free(manifest);
+	fixture_done(&f);
+}
+END_TEST
+
+START_TEST(test_initial_publication_and_exact_retry)
+
+{
+	struct reffs_v4_retained_manifest *manifest = NULL;
+	struct reffs_v4_inode_record inode = { 0 };
+	struct fixture f;
+	bool manifest_linked = false, current_linked = false;
+
+	fixture_unpublished(&f);
+	ck_assert_int_eq(publish_initial(&f, &manifest_linked, &current_linked),
+			 0);
+	ck_assert(manifest_linked);
+	ck_assert(current_linked);
+	ck_assert_int_eq(reffs_v4_retained_root_select_at(
+				 f.dirfd, "inode", f.inode.store_id,
+				 f.inode.super_id, f.inode.inode_no, 0, &inode,
+				 &manifest),
+			 0);
+	ck_assert_uint_eq(inode.phase, REFFS_V4_INODE_PREPARING);
+	ck_assert_uint_eq(manifest->count, 0);
+	reffs_v4_retained_manifest_free(manifest);
+	manifest_linked = true;
+	current_linked = true;
+	ck_assert_int_eq(publish_initial(&f, &manifest_linked, &current_linked),
+			 0);
+	ck_assert(!manifest_linked);
+	ck_assert(!current_linked);
+	ck_assert_int_eq(faccessat(f.dirfd, "temp-manifest", F_OK, 0), -1);
+	ck_assert_int_eq(faccessat(f.dirfd, "temp-current", F_OK, 0), -1);
+	fixture_done(&f);
+}
+END_TEST
+
+START_TEST(test_initial_publication_conflict_and_input_refusal)
+{
+	struct fixture f;
+	bool manifest_linked = true, current_linked = true;
+
+	fixture_unpublished(&f);
+	f.manifest[155] ^= 1;
+	ck_assert_int_eq(publish_initial(&f, &manifest_linked, &current_linked),
+			 -EBADMSG);
+	ck_assert(!manifest_linked);
+	ck_assert(!current_linked);
+	f.manifest[155] ^= 1;
+	put_file(f.dirfd, selected_name, f.current, sizeof(f.current));
+	ck_assert_int_eq(publish_initial(&f, &manifest_linked, &current_linked),
+			 -EBADMSG);
+	ck_assert_int_eq(faccessat(f.dirfd, "CURRENT", F_OK, 0), -1);
+	ck_assert(!manifest_linked);
+	ck_assert(!current_linked);
+	fixture_done(&f);
+}
+END_TEST
+
+START_TEST(test_initial_current_conflict_refuses_retry)
+{
+	struct fixture f;
+	bool manifest_linked = false, current_linked = false;
+
+	fixture_unpublished(&f);
+	ck_assert_int_eq(publish_initial(&f, &manifest_linked, &current_linked),
+			 0);
+	f.current[127] ^= 1;
+	put_file(f.dirfd, "CURRENT", f.current, sizeof(f.current));
+	manifest_linked = true;
+	current_linked = true;
+	ck_assert_int_eq(publish_initial(&f, &manifest_linked, &current_linked),
+			 -EBADMSG);
+	ck_assert(!manifest_linked);
+	ck_assert(!current_linked);
+	ck_assert_int_eq(faccessat(f.dirfd, selected_name, F_OK, 0), 0);
+	fixture_done(&f);
+}
+END_TEST
+
+START_TEST(test_initial_manifest_file_sync_stop_and_retry)
+
+{
+	struct fixture f;
+	bool manifest_linked = true, current_linked = true;
+
+	fixture_unpublished(&f);
+	retained_file_sync_cut = 1;
+	ck_assert_int_eq(publish_initial(&f, &manifest_linked, &current_linked),
+			 -EIO);
+	ck_assert(!manifest_linked);
+	ck_assert(!current_linked);
+	ck_assert_int_eq(faccessat(f.dirfd, "temp-manifest", F_OK, 0), 0);
+	ck_assert_int_eq(faccessat(f.dirfd, selected_name, F_OK, 0), -1);
+	ck_assert_int_eq(faccessat(f.dirfd, "CURRENT", F_OK, 0), -1);
+	retained_file_sync_cut = 0;
+	ck_assert_int_eq(unlinkat(f.dirfd, "temp-manifest", 0), 0);
+	ck_assert_int_eq(publish_initial(&f, &manifest_linked, &current_linked),
+			 0);
+	ck_assert(manifest_linked);
+	ck_assert(current_linked);
+	fixture_done(&f);
+}
+END_TEST
+
+START_TEST(test_initial_manifest_directory_sync_stop_and_retry)
+{
+	struct fixture f;
+	bool manifest_linked = false, current_linked = true;
+
+	fixture_unpublished(&f);
+	retained_dir_sync_cut = 1;
+	ck_assert_int_eq(publish_initial(&f, &manifest_linked, &current_linked),
+			 -EIO);
+	ck_assert(manifest_linked);
+	ck_assert(!current_linked);
+	ck_assert_int_eq(faccessat(f.dirfd, selected_name, F_OK, 0), 0);
+	ck_assert_int_eq(faccessat(f.dirfd, "CURRENT", F_OK, 0), -1);
+	retained_dir_sync_cut = 0;
+	ck_assert_int_eq(publish_initial(&f, &manifest_linked, &current_linked),
+			 0);
+	ck_assert(!manifest_linked);
+	ck_assert(current_linked);
+	fixture_done(&f);
+}
+END_TEST
+
+START_TEST(test_initial_manifest_readback_sync_stop_and_retry)
+{
+	struct fixture f;
+	bool manifest_linked = false, current_linked = true;
+
+	fixture_unpublished(&f);
+	retained_file_sync_cut = 2;
+	ck_assert_int_eq(publish_initial(&f, &manifest_linked, &current_linked),
+			 -EIO);
+	ck_assert(manifest_linked);
+	ck_assert(!current_linked);
+	ck_assert_int_eq(faccessat(f.dirfd, selected_name, F_OK, 0), 0);
+	ck_assert_int_eq(faccessat(f.dirfd, "CURRENT", F_OK, 0), -1);
+	retained_file_sync_cut = 0;
+	ck_assert_int_eq(publish_initial(&f, &manifest_linked, &current_linked),
+			 0);
+	ck_assert(!manifest_linked);
+	ck_assert(current_linked);
+	fixture_done(&f);
+}
+END_TEST
+
+START_TEST(test_initial_current_file_sync_stop_and_retry)
+
+{
+	struct fixture f;
+	bool manifest_linked = false, current_linked = true;
+
+	fixture_unpublished(&f);
+	retained_file_sync_cut = 3;
+	ck_assert_int_eq(publish_initial(&f, &manifest_linked, &current_linked),
+			 -EIO);
+	ck_assert(manifest_linked);
+	ck_assert(!current_linked);
+	ck_assert_int_eq(faccessat(f.dirfd, "temp-current", F_OK, 0), 0);
+	ck_assert_int_eq(faccessat(f.dirfd, "CURRENT", F_OK, 0), -1);
+	retained_file_sync_cut = 0;
+	ck_assert_int_eq(unlinkat(f.dirfd, "temp-current", 0), 0);
+	ck_assert_int_eq(publish_initial(&f, &manifest_linked, &current_linked),
+			 0);
+	ck_assert(!manifest_linked);
+	ck_assert(current_linked);
+	fixture_done(&f);
+}
+END_TEST
+
+START_TEST(test_initial_current_directory_sync_stop_and_retry)
+{
+	struct fixture f;
+	bool manifest_linked = false, current_linked = false;
+
+	fixture_unpublished(&f);
+	retained_dir_sync_cut = 2;
+	ck_assert_int_eq(publish_initial(&f, &manifest_linked, &current_linked),
+			 -EIO);
+	ck_assert(manifest_linked);
+	ck_assert(current_linked);
+	ck_assert_int_eq(faccessat(f.dirfd, "CURRENT", F_OK, 0), 0);
+	retained_dir_sync_cut = 0;
+	ck_assert_int_eq(publish_initial(&f, &manifest_linked, &current_linked),
+			 0);
+	ck_assert(!manifest_linked);
+	ck_assert(!current_linked);
+	fixture_done(&f);
+}
+END_TEST
+
 int main(void)
 {
 	Suite *suite = suite_create("v4-retained-root-file");
@@ -509,6 +775,19 @@ int main(void)
 	tcase_add_test(cases,
 		       test_enable_directory_sync_stop_reports_visible_record);
 	tcase_add_test(cases, test_enable_refuses_stale_inode_after_temp_sync);
+	tcase_add_test(cases, test_initial_publication_and_exact_retry);
+	tcase_add_test(cases, test_initial_publish_then_enable_offline);
+	tcase_add_test(cases,
+		       test_initial_publication_conflict_and_input_refusal);
+	tcase_add_test(cases, test_initial_current_conflict_refuses_retry);
+	tcase_add_test(cases, test_initial_manifest_file_sync_stop_and_retry);
+	tcase_add_test(cases,
+		       test_initial_manifest_directory_sync_stop_and_retry);
+	tcase_add_test(cases,
+		       test_initial_manifest_readback_sync_stop_and_retry);
+	tcase_add_test(cases, test_initial_current_file_sync_stop_and_retry);
+	tcase_add_test(cases,
+		       test_initial_current_directory_sync_stop_and_retry);
 	suite_add_tcase(suite, cases);
 	runner = srunner_create(suite);
 	srunner_run_all(runner, CK_NORMAL);
