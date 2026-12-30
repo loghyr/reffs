@@ -370,6 +370,47 @@ START_TEST(test_independent_empty_registry_vector)
 }
 END_TEST
 
+START_TEST(test_independent_nonempty_registry_vector)
+{
+	static const uint8_t expected_digest[32] = {
+		0x34, 0x70, 0x7a, 0x45, 0x9b, 0xb0, 0x09, 0x40,
+		0xd0, 0xb4, 0x93, 0x06, 0x90, 0x3e, 0xf9, 0xab,
+		0xf3, 0x6c, 0x3e, 0xd2, 0xe4, 0x9a, 0x22, 0x24,
+		0xb7, 0x93, 0x13, 0x4c, 0xfe, 0x43, 0xf5, 0xce,
+	};
+	struct sb_registry_entry entry = { 0 };
+	struct reffs_v2_registry_policy_ref ref = { 0 };
+	uint8_t bytes[REFFS_V2_REGISTRY_HEADER_LEN +
+		      REFFS_V2_REGISTRY_ENTRY_LEN +
+		      REFFS_V2_REGISTRY_REF_LEN +
+		      REFFS_V2_REGISTRY_SEAL_LEN];
+	uint8_t digest[SHA256_DIGEST_LENGTH];
+	size_t written = 0;
+
+	entry.sre_id = 17;
+	entry.sre_uuid[0] = 0x10;
+	entry.sre_uuid[15] = 0x20;
+	entry.sre_layout_types = SB_LAYOUT_FLEX_FILES_V2;
+	entry.sre_nflavors = 1;
+	entry.sre_flavors[0] = REFFS_AUTH_SYS;
+	entry.sre_checksum_algorithm = LAYOUT_CHECKSUM_ALG_CRC32;
+	entry.sre_default_coding.cs_encoding_type = REFFS_ENCODING_REPLICATED;
+	entry.sre_default_coding.cs_k = 2;
+	strcpy(entry.sre_path, "/v2a");
+	ref.mode = REFFS_V2_POLICY_SIDECAR;
+	ref.sidecar_len = 256;
+	ref.generation_id[0] = 0x30;
+	ref.generation_id[15] = 0x40;
+	for (size_t i = 0; i < sizeof(ref.digest); i++)
+		ref.digest[i] = i;
+	ck_assert_int_eq(reffs_v2_registry_encode(&entry, &ref, 1, 18,
+					bytes, sizeof(bytes), &written), 0);
+	ck_assert_uint_eq(written, sizeof(bytes));
+	ck_assert_ptr_nonnull(SHA256(bytes, written, digest));
+	ck_assert_mem_eq(digest, expected_digest, sizeof(digest));
+}
+END_TEST
+
 START_TEST(test_cold_file_read_and_full_join)
 {
 	struct fixture f;
@@ -695,6 +736,7 @@ int main(void)
 	tcase_add_test(tc, test_format_and_reference_refusal);
 	tcase_add_test(tc, test_empty_policy_needs_no_sidecar);
 	tcase_add_test(tc, test_independent_empty_registry_vector);
+	tcase_add_test(tc, test_independent_nonempty_registry_vector);
 	tcase_add_test(tc, test_cold_file_read_and_full_join);
 	tcase_add_test(tc, test_cold_file_refusals_do_not_publish);
 	tcase_add_test(tc, test_synthetic_v1_to_v2_marker_publication);
