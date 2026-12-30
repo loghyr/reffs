@@ -35,6 +35,13 @@ __attribute__((weak)) ssize_t reffs_server_persist_read_record(int fd,
 	return read(fd, buf, len);
 }
 
+__attribute__((weak)) ssize_t reffs_server_persist_write_record(int fd,
+								const void *buf,
+								size_t len)
+{
+	return write(fd, buf, len);
+}
+
 static int make_state_path(char *buf, size_t bufsz, const char *dir,
 			   const char *file)
 {
@@ -138,6 +145,7 @@ int server_persist_save(const char *dir,
 {
 	char path[PATH_MAX];
 	char tmp[PATH_MAX];
+	size_t done = 0;
 	int fd;
 	ssize_t n;
 	int ret = 0;
@@ -179,17 +187,18 @@ int server_persist_save(const char *dir,
 		return -errno;
 	}
 
-	n = write(fd, sps, sizeof(*sps));
-	if (n < 0) {
-		LOG("server_persist_save: write(%s): %m", tmp);
-		ret = -errno;
-		goto err_close;
-	}
-	if ((size_t)n != sizeof(*sps)) {
-		LOG("server_persist_save: short write (%zd/%zu) to %s", n,
-		    sizeof(*sps), tmp);
-		ret = -EIO;
-		goto err_close;
+	while (done < sizeof(*sps)) {
+		n = reffs_server_persist_write_record(
+			fd, (const uint8_t *)sps + done, sizeof(*sps) - done);
+		if (n < 0 && errno == EINTR)
+			continue;
+		if (n <= 0) {
+			ret = n < 0 ? -errno : -EIO;
+			LOG("server_persist_save: write(%s) stopped at %zu/%zu",
+			    tmp, done, sizeof(*sps));
+			goto err_close;
+		}
+		done += (size_t)n;
 	}
 
 	if (reffs_fdatasync(fd)) {

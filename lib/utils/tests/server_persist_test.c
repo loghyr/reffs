@@ -37,6 +37,10 @@ static bool fail_one_directory_sync;
 static bool short_record_read;
 static bool interrupted_record_read;
 static bool interrupted_eof_read;
+static bool short_record_write;
+static bool interrupted_record_write;
+static bool zero_record_write;
+static bool fail_record_write;
 
 ssize_t reffs_server_persist_read_record(int fd, void *buf, size_t len)
 {
@@ -55,6 +59,29 @@ ssize_t reffs_server_persist_read_record(int fd, void *buf, size_t len)
 		return -1;
 	}
 	return read(fd, buf, len);
+}
+
+ssize_t reffs_server_persist_write_record(int fd, const void *buf, size_t len)
+{
+	if (interrupted_record_write) {
+		interrupted_record_write = false;
+		errno = EINTR;
+		return -1;
+	}
+	if (short_record_write && len > 1) {
+		short_record_write = false;
+		return write(fd, buf, len / 2);
+	}
+	if (zero_record_write) {
+		zero_record_write = false;
+		return 0;
+	}
+	if (fail_record_write) {
+		fail_record_write = false;
+		errno = EIO;
+		return -1;
+	}
+	return write(fd, buf, len);
 }
 
 int reffs_server_persist_sync_directory(int dirfd)
@@ -198,6 +225,42 @@ START_TEST(test_server_record_exact_read_and_unchanged_refusals)
 	ck_assert_mem_eq(&readback, &sentinel, sizeof(sentinel));
 	ck_assert_int_eq(unlink(path), 0);
 	ck_assert_int_eq(server_persist_save(state_dir, &saved), 0);
+}
+END_TEST
+
+START_TEST(test_server_record_exact_write_and_unchanged_refusals)
+{
+	struct server_persistent_state saved, readback;
+	struct server_state *ss = server_state_init(
+		state_dir, 2049, reffs_text_case_sensitive, REFFS_STORAGE_RAM);
+
+	ck_assert_ptr_nonnull(ss);
+	server_state_fini(ss);
+	ck_assert_int_eq(server_persist_load(state_dir, &saved), 0);
+	saved.sps_slot_next = 17;
+	interrupted_record_write = true;
+	short_record_write = true;
+	ck_assert_int_eq(server_persist_save(state_dir, &saved), 0);
+	ck_assert(!interrupted_record_write);
+	ck_assert(!short_record_write);
+	ck_assert_int_eq(server_persist_load(state_dir, &readback), 0);
+	ck_assert_mem_eq(&readback, &saved, sizeof(saved));
+
+	readback.sps_slot_next = 18;
+	zero_record_write = true;
+	ck_assert_int_eq(server_persist_save(state_dir, &readback), -EIO);
+	ck_assert(!zero_record_write);
+	ck_assert_int_eq(server_persist_load(state_dir, &readback), 0);
+	ck_assert_mem_eq(&readback, &saved, sizeof(saved));
+
+	readback.sps_slot_next = 19;
+	short_record_write = true;
+	fail_record_write = true;
+	ck_assert_int_eq(server_persist_save(state_dir, &readback), -EIO);
+	ck_assert(!short_record_write);
+	ck_assert(!fail_record_write);
+	ck_assert_int_eq(server_persist_load(state_dir, &readback), 0);
+	ck_assert_mem_eq(&readback, &saved, sizeof(saved));
 }
 END_TEST
 
@@ -427,6 +490,8 @@ static Suite *server_persist_suite(void)
 	tcase_add_test(tc,
 		       test_boot_seq_exhaustion_preserves_persisted_identity);
 	tcase_add_test(tc, test_server_record_exact_read_and_unchanged_refusals);
+	tcase_add_test(tc,
+		       test_server_record_exact_write_and_unchanged_refusals);
 	tcase_add_test(tc, test_client_slot_exhaustion_preserves_sentinel);
 	tcase_add_test(tc, test_failed_slot_save_consumes_slot);
 	tcase_add_test(tc, test_uncertain_postrename_sync_consumes_slot);
