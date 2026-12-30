@@ -825,7 +825,8 @@ START_TEST(test_stage_cold_one_two_and_exact_retry)
 					 stage_dirfd, name, f.batch.store_id,
 					 f.batch.super_id, f.batch.file_id,
 					 f.batch.inode_no, 4096, &readback,
-					 seals, count, cold_receipts, count),
+					 seals, count * 32, cold_receipts,
+					 count),
 				 0);
 		ck_assert_uint_eq(readback.receipt_count, count);
 		ck_assert_ptr_eq(readback.receipt_seals, seals);
@@ -859,8 +860,8 @@ static void assert_recover_refused_unchanged(const struct fixture *f,
 	ck_assert_int_eq(reffs_v4_grant_return_recover_at(
 				 stage_dirfd, name, f->batch.store_id,
 				 f->batch.super_id, f->batch.file_id,
-				 f->batch.inode_no, 4096, &out, seals, 32,
-				 receipts, 32),
+				 f->batch.inode_no, 4096, &out, seals,
+				 sizeof(seals), receipts, 32),
 			 expected);
 	ck_assert_mem_eq(&out, all_a5, sizeof(out));
 	for (size_t i = 0; i < sizeof(seals); i++)
@@ -995,7 +996,7 @@ START_TEST(test_recover_small_output_refuses_unchanged)
 	ck_assert_int_eq(reffs_v4_grant_return_recover_at(
 				 stage_dirfd, name, f.batch.store_id,
 				 f.batch.super_id, f.batch.file_id,
-				 f.batch.inode_no, 4096, &out, seals, 1,
+				 f.batch.inode_no, 4096, &out, seals, 63,
 				 receipts, 2),
 			 -ENOSPC);
 	ck_assert_mem_eq(&out, expected_out, sizeof(out));

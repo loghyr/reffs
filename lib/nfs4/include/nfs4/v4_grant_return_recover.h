@@ -14,7 +14,8 @@
  * the directory and owns all outputs. Every output remains unchanged on
  * refusal. The original raw XDR body is absent; its digest is preserved as
  * earlier acceptance evidence, not reconstructed here. No repair authority
- * or production MDS ACK follows from a successful read. */
+ * or production MDS ACK follows from a successful read. seals_capacity is
+ * measured in bytes; receipts_capacity is measured in receipt objects. */
 int reffs_v4_grant_return_recover_at(
 	int dirfd, const char *batch_name, const uint8_t store_id[16],
 	const uint8_t super_id[16], const uint8_t file_id[16],

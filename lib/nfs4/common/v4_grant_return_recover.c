@@ -52,7 +52,7 @@ int reffs_v4_grant_return_recover_at(
 					   MAX_RECOVER_RECEIPTS);
 	if (ret)
 		return ret;
-	if (batch.receipt_count > seals_capacity ||
+	if ((size_t)batch.receipt_count > seals_capacity / 32 ||
 	    batch.receipt_count > receipts_capacity)
 		return -ENOSPC;
 	ret = reffs_v4_issued_layout_name_for(batch.file_id, batch.grant_serial,
@@ -230,8 +230,8 @@ int reffs_v4_grant_return_scan_at(
 
 		ret = reffs_v4_grant_return_recover_at(
 			dirfd, batches[i], store_id, super_id, file_id,
-			inode_no, max_batch_bytes, &batch, seals,
-			MAX_RECOVER_RECEIPTS, receipts, MAX_RECOVER_RECEIPTS);
+			inode_no, max_batch_bytes, &batch, seals, sizeof(seals),
+			receipts, MAX_RECOVER_RECEIPTS);
 		if (ret)
 			goto out;
 		for (uint32_t j = 0; j < batch.receipt_count; j++) {
