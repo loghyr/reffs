@@ -665,6 +665,8 @@ struct ec_layout {
 	uint32_t el_nlayout_mirrors; /* v2: outer FFV2 mirror count */
 	uint32_t el_nmirrors;
 	struct ec_mirror *el_mirrors;
+	/* LAYOUTERROR alone cannot prove replay to every FFv2 copy. */
+	bool el_io_error_pending;
 };
 
 /*
@@ -713,6 +715,8 @@ int ec_layout_decode_ffv2_body(const void *body, size_t length,
 int mds_layout_error(struct mds_session *ms, struct mds_file *mf,
 		     struct ec_layout *layout, uint32_t mirror_idx,
 		     nfsstat4 nfs4_status, nfs_opnum4 opnum);
+void ec_layout_note_io_error(struct ec_layout *layout, nfsstat4 status,
+			     nfs_opnum4 opnum);
 
 /* Resolved data server address from GETDEVICEINFO. */
 struct ec_device {

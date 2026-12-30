@@ -758,6 +758,11 @@ int mds_layout_return(struct mds_session *ms, struct mds_file *mf,
 	nfs_argop4 *slot;
 	int ret;
 
+	/* An empty FFv2 body would falsely claim all reported I/O replayed. */
+	if (layout->el_layout_type == LAYOUT4_FLEX_FILES_V2 &&
+	    layout->el_io_error_pending)
+		return -EOPNOTSUPP;
+
 	/* SEQUENCE + PUTFH + LAYOUTRETURN = 3 ops */
 	ret = mds_compound_init(&mc, 3, "layoutreturn");
 	if (ret)
@@ -853,6 +858,24 @@ int mds_layout_return(struct mds_session *ms, struct mds_file *mf,
 /* LAYOUTERROR                                                         */
 /* ------------------------------------------------------------------ */
 
+void ec_layout_note_io_error(struct ec_layout *layout, nfsstat4 status,
+			     nfs_opnum4 opnum)
+{
+	if (!layout || layout->el_layout_type != LAYOUT4_FLEX_FILES_V2 ||
+	    status != NFS4ERR_IO)
+		return;
+	switch (opnum) {
+	case OP_READ:
+	case OP_WRITE:
+	case OP_CHUNK_READ:
+	case OP_CHUNK_WRITE:
+		layout->el_io_error_pending = true;
+		break;
+	default:
+		break;
+	}
+}
+
 int mds_layout_error(struct mds_session *ms, struct mds_file *mf,
 		     struct ec_layout *layout, uint32_t mirror_idx,
 		     nfsstat4 nfs4_status, nfs_opnum4 opnum)
@@ -863,6 +886,8 @@ int mds_layout_error(struct mds_session *ms, struct mds_file *mf,
 
 	if (mirror_idx >= layout->el_nmirrors)
 		return -EINVAL;
+	/* Retain uncertainty even if sending the nonfatal hint fails. */
+	ec_layout_note_io_error(layout, nfs4_status, opnum);
 
 	/* SEQUENCE + PUTFH + LAYOUTERROR = 3 ops */
 	ret = mds_compound_init(&mc, 3, "layouterror");
