@@ -264,6 +264,78 @@ START_TEST(test_rocksdb_sb_alloc_free)
 }
 END_TEST
 
+START_TEST(test_rocksdb_unknown_family_refuses_incumbent_open)
+{
+	const char *names[] = { "default", "inodes", "dirs", "symlinks",
+				"layouts", "chunks", "v4-format-marker" };
+	rocksdb_column_family_handle_t *handles[7] = { 0 };
+	const rocksdb_options_t *cf_opts[7];
+	rocksdb_options_t *opts = rocksdb_options_create();
+	rocksdb_writeoptions_t *wopts = rocksdb_writeoptions_create();
+	rocksdb_readoptions_t *ropts = rocksdb_readoptions_create();
+	char sb_path[PATH_MAX], path[PATH_MAX], *error = NULL, *value;
+	rocksdb_t *db;
+	size_t value_len;
+	int n;
+
+	n = snprintf(sb_path, sizeof(sb_path), "%s/sb_411", state_dir);
+	ck_assert(n > 0 && (size_t)n < sizeof(sb_path));
+	ck_assert_int_eq(mkdir(sb_path, 0700), 0);
+	n = snprintf(path, sizeof(path), "%s/md.rocksdb", sb_path);
+	ck_assert(n > 0 && (size_t)n < sizeof(path));
+	rocksdb_options_set_create_if_missing(opts, 1);
+	rocksdb_options_set_create_missing_column_families(opts, 1);
+	rocksdb_writeoptions_set_sync(wopts, 1);
+	for (size_t i = 0; i < 7; i++)
+		cf_opts[i] = opts;
+	db = rocksdb_open_column_families(opts, path, 7, names, cf_opts,
+					 handles, &error);
+	ck_assert_ptr_null(error);
+	ck_assert_ptr_nonnull(db);
+	rocksdb_put_cf(db, wopts, handles[6], "format", 6, "V4", 2, &error);
+	ck_assert_ptr_null(error);
+	for (size_t i = 0; i < 7; i++) {
+		rocksdb_column_family_handle_destroy(handles[i]);
+		handles[i] = NULL;
+	}
+	rocksdb_close(db);
+
+	/* Match the incumbent backend's exact six-family open call. */
+	db = rocksdb_open_column_families(opts, path, 6, names, cf_opts,
+					 handles, &error);
+	ck_assert_ptr_null(db);
+	ck_assert_ptr_nonnull(error);
+	rocksdb_free(error);
+	error = NULL;
+	for (size_t i = 0; i < 6; i++) {
+		if (handles[i]) {
+			rocksdb_column_family_handle_destroy(handles[i]);
+			handles[i] = NULL;
+		}
+	}
+	ck_assert_ptr_null(super_block_alloc(
+		411, "/rdb_v4_marker", REFFS_STORAGE_ROCKSDB, state_dir));
+
+	db = rocksdb_open_column_families(opts, path, 7, names, cf_opts,
+					 handles, &error);
+	ck_assert_ptr_null(error);
+	ck_assert_ptr_nonnull(db);
+	value = rocksdb_get_cf(db, ropts, handles[6], "format", 6,
+			       &value_len, &error);
+	ck_assert_ptr_null(error);
+	ck_assert_ptr_nonnull(value);
+	ck_assert_uint_eq(value_len, 2);
+	ck_assert_int_eq(memcmp(value, "V4", 2), 0);
+	rocksdb_free(value);
+	for (size_t i = 0; i < 7; i++)
+		rocksdb_column_family_handle_destroy(handles[i]);
+	rocksdb_close(db);
+	rocksdb_readoptions_destroy(ropts);
+	rocksdb_writeoptions_destroy(wopts);
+	rocksdb_options_destroy(opts);
+}
+END_TEST
+
 START_TEST(test_rocksdb_inode_roundtrip)
 {
 	struct super_block *sb = super_block_alloc(
@@ -1278,6 +1350,7 @@ static Suite *rocksdb_suite(void)
 	tc = tcase_create("per_sb");
 	tcase_add_checked_fixture(tc, rdb_setup, rdb_teardown);
 	tcase_add_test(tc, test_rocksdb_sb_alloc_free);
+	tcase_add_test(tc, test_rocksdb_unknown_family_refuses_incumbent_open);
 	tcase_add_test(tc, test_rocksdb_inode_roundtrip);
 	tcase_add_test(tc, test_rocksdb_data_posix_roundtrip);
 	tcase_add_test(tc, test_rocksdb_dir_roundtrip);
