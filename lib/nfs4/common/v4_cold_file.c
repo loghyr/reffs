@@ -14,6 +14,8 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <openssl/sha.h>
+
 #include "nfs4/v4_cold_file.h"
 #include "nfs4/v4_generation_codec.h"
 #include "reffs/v4_inode_io.h"
@@ -28,6 +30,12 @@ static void object_name(const uint8_t digest[32], char name[69])
 		name[5 + i * 2] = hex[digest[i] & 15];
 	}
 	name[68] = '\0';
+}
+
+static bool basename_valid(const char *name)
+{
+	return name && *name && strcmp(name, ".") && strcmp(name, "..") &&
+	       strnlen(name, NAME_MAX + 1) <= NAME_MAX && !strchr(name, '/');
 }
 
 static int read_regular_at(int dirfd, const char *name,
@@ -220,4 +228,109 @@ void reffs_v4_cold_file_release(void *context, const uint8_t *bytes,
 	(void)context;
 	(void)length;
 	free((void *)bytes);
+}
+
+__attribute__((weak)) int reffs_v4_generation_sync_file(int fd)
+{
+	return fsync(fd);
+}
+
+__attribute__((weak)) int reffs_v4_generation_sync_directory(int dirfd)
+{
+	return fsync(dirfd);
+}
+
+static int sync_existing_generation(int dirfd, const char *name,
+				    const uint8_t *expected, size_t length)
+{
+	const uint8_t *stored = NULL;
+	size_t stored_len = 0;
+	int fd, ret;
+
+	ret = read_regular_at(dirfd, name, length, length, &stored,
+			      &stored_len);
+	if (ret)
+		return ret;
+	ret = stored_len == length && !memcmp(stored, expected, length) ?
+		      0 :
+		      -EBADMSG;
+	free((void *)stored);
+	if (ret)
+		return ret;
+	fd = openat(dirfd, name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+	if (fd < 0)
+		return -errno;
+	ret = reffs_v4_generation_sync_file(fd) < 0 ? -errno : 0;
+	if (close(fd) < 0 && !ret)
+		ret = -errno;
+	if (ret)
+		return ret;
+	return reffs_v4_generation_sync_directory(dirfd) < 0 ? -errno : 0;
+}
+
+int reffs_v4_cold_file_publish_generation_at(int dirfd, const char *temp_name,
+					     const uint8_t *bytes,
+					     size_t length,
+					     uint8_t digest_out[32],
+					     bool *linked)
+{
+	struct reffs_v4_generation decoded;
+	uint8_t digest[SHA256_DIGEST_LENGTH];
+	char name[69];
+	struct stat existing;
+	size_t done = 0;
+	int fd, ret;
+
+	if (linked)
+		*linked = false;
+	if (dirfd < 0 || !basename_valid(temp_name) || !bytes || !digest_out ||
+	    !linked)
+		return -EINVAL;
+	ret = reffs_v4_generation_decode(bytes, length, &decoded);
+	if (ret)
+		return ret;
+	if (!SHA256(bytes, length, digest))
+		return -EIO;
+	object_name(digest, name);
+	if (!strcmp(temp_name, name))
+		return -EINVAL;
+	if (fstatat(dirfd, name, &existing, AT_SYMLINK_NOFOLLOW) == 0) {
+		ret = sync_existing_generation(dirfd, name, bytes, length);
+		if (!ret)
+			memcpy(digest_out, digest, sizeof(digest));
+		return ret;
+	}
+	if (errno != ENOENT)
+		return -errno;
+	fd = openat(dirfd, temp_name,
+		    O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);
+	if (fd < 0)
+		return -errno;
+	while (done < length) {
+		ssize_t n = write(fd, bytes + done, length - done);
+
+		if (n > 0) {
+			done += (size_t)n;
+			continue;
+		}
+		if (n < 0 && errno == EINTR)
+			continue;
+		ret = n < 0 ? -errno : -EIO;
+		goto out;
+	}
+	ret = reffs_v4_generation_sync_file(fd) < 0 ? -errno : 0;
+out:
+	if (close(fd) < 0 && !ret)
+		ret = -errno;
+	if (ret)
+		return ret;
+	if (linkat(dirfd, temp_name, dirfd, name, 0) < 0)
+		return -errno;
+	*linked = true;
+	if (unlinkat(dirfd, temp_name, 0) < 0)
+		return -errno;
+	ret = reffs_v4_generation_sync_directory(dirfd) < 0 ? -errno : 0;
+	if (!ret)
+		memcpy(digest_out, digest, sizeof(digest));
+	return ret;
 }

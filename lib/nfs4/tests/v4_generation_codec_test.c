@@ -25,6 +25,27 @@
 #include "reffs/v4_manifest_codec.h"
 #include "reffs/v4_inode_io.h"
 
+static bool fail_generation_file_sync;
+static bool fail_generation_directory_sync;
+
+int reffs_v4_generation_sync_file(int fd)
+{
+	if (fail_generation_file_sync) {
+		errno = EIO;
+		return -1;
+	}
+	return fsync(fd);
+}
+
+int reffs_v4_generation_sync_directory(int dirfd)
+{
+	if (fail_generation_directory_sync) {
+		errno = EIO;
+		return -1;
+	}
+	return fsync(dirfd);
+}
+
 /* Independently encoded by the Python V4 model: CRC32C, payload aabbcc. */
 static const char literal_hex[] =
 	"4646563247454e340000000400000001000000840102030405060708090a0b0c"
@@ -910,6 +931,120 @@ static void put_object_file(int dirfd, const char *name,
 	ck_assert_int_eq(close(fd), 0);
 }
 
+START_TEST(test_generation_publish_reopen_and_retry)
+{
+	char path[] = "/home/loghyr/obj/reffs-v4-generation-publish-XXXXXX";
+	char name[69];
+	uint8_t bytes[171], digest[32], expected[32];
+	const uint8_t *loaded = NULL;
+	struct reffs_v4_cold_file_context context;
+	size_t loaded_len = 0;
+	bool linked = false;
+	int dirfd, fd;
+
+	ck_assert_ptr_nonnull(mkdtemp(path));
+	dirfd = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+	ck_assert_int_ge(dirfd, 0);
+	context.dirfd = dirfd;
+	literal(bytes);
+	fixture_object_name(bytes, sizeof(bytes), name);
+	ck_assert_ptr_nonnull(SHA256(bytes, sizeof(bytes), expected));
+	ck_assert_int_eq(reffs_v4_cold_file_publish_generation_at(
+				 dirfd, "stage-first", bytes, sizeof(bytes),
+				 digest, &linked),
+			 0);
+	ck_assert(linked);
+	ck_assert_mem_eq(digest, expected, sizeof(digest));
+	ck_assert_int_ne(faccessat(dirfd, "stage-first", F_OK, 0), 0);
+	ck_assert_int_eq(reffs_v4_cold_file_fetch(&context, 0, 7, digest,
+						  &loaded, &loaded_len),
+			 0);
+	ck_assert_uint_eq(loaded_len, sizeof(bytes));
+	ck_assert_mem_eq(loaded, bytes, loaded_len);
+	reffs_v4_cold_file_release(&context, loaded, loaded_len);
+	linked = true;
+	memset(digest, 0xa5, sizeof(digest));
+	ck_assert_int_eq(reffs_v4_cold_file_publish_generation_at(
+				 dirfd, "stage-retry", bytes, sizeof(bytes),
+				 digest, &linked),
+			 0);
+	ck_assert(!linked);
+	ck_assert_mem_eq(digest, expected, sizeof(digest));
+	ck_assert_int_ne(faccessat(dirfd, "stage-retry", F_OK, 0), 0);
+	fd = openat(dirfd, name, O_WRONLY | O_CLOEXEC | O_NOFOLLOW);
+	ck_assert_int_ge(fd, 0);
+	ck_assert_int_eq(pwrite(fd, "X", 1, 0), 1);
+	ck_assert_int_eq(close(fd), 0);
+	linked = true;
+	memset(digest, 0xa5, sizeof(digest));
+	ck_assert_int_eq(reffs_v4_cold_file_publish_generation_at(
+				 dirfd, "stage-conflict", bytes, sizeof(bytes),
+				 digest, &linked),
+			 -EBADMSG);
+	ck_assert(!linked);
+	for (size_t i = 0; i < sizeof(digest); i++)
+		ck_assert_uint_eq(digest[i], 0xa5);
+	ck_assert_int_ne(faccessat(dirfd, "stage-conflict", F_OK, 0), 0);
+	ck_assert_int_eq(unlinkat(dirfd, name, 0), 0);
+	ck_assert_int_eq(close(dirfd), 0);
+	ck_assert_int_eq(rmdir(path), 0);
+}
+END_TEST
+
+START_TEST(test_generation_publish_sync_cuts_and_bad_input)
+{
+	char path[] = "/home/loghyr/obj/reffs-v4-generation-publish-XXXXXX";
+	char name[69];
+	uint8_t bytes[171], digest[32];
+	bool linked = true;
+	int dirfd;
+
+	ck_assert_ptr_nonnull(mkdtemp(path));
+	dirfd = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+	ck_assert_int_ge(dirfd, 0);
+	literal(bytes);
+	fixture_object_name(bytes, sizeof(bytes), name);
+	memset(digest, 0xa5, sizeof(digest));
+	bytes[0] ^= 1;
+	ck_assert_int_eq(reffs_v4_cold_file_publish_generation_at(
+				 dirfd, "stage-bad", bytes, sizeof(bytes),
+				 digest, &linked),
+			 -EBADMSG);
+	ck_assert(!linked);
+	ck_assert_int_ne(faccessat(dirfd, "stage-bad", F_OK, 0), 0);
+	bytes[0] ^= 1;
+	fail_generation_file_sync = true;
+	ck_assert_int_eq(reffs_v4_cold_file_publish_generation_at(
+				 dirfd, "stage-file", bytes, sizeof(bytes),
+				 digest, &linked),
+			 -EIO);
+	fail_generation_file_sync = false;
+	ck_assert(!linked);
+	ck_assert_int_eq(faccessat(dirfd, "stage-file", F_OK, 0), 0);
+	ck_assert_int_ne(faccessat(dirfd, name, F_OK, 0), 0);
+	ck_assert_int_eq(unlinkat(dirfd, "stage-file", 0), 0);
+	fail_generation_directory_sync = true;
+	ck_assert_int_eq(reffs_v4_cold_file_publish_generation_at(
+				 dirfd, "stage-dir", bytes, sizeof(bytes),
+				 digest, &linked),
+			 -EIO);
+	fail_generation_directory_sync = false;
+	ck_assert(linked);
+	ck_assert_int_eq(faccessat(dirfd, name, F_OK, 0), 0);
+	ck_assert_int_ne(faccessat(dirfd, "stage-dir", F_OK, 0), 0);
+	for (size_t i = 0; i < sizeof(digest); i++)
+		ck_assert_uint_eq(digest[i], 0xa5);
+	ck_assert_int_eq(reffs_v4_cold_file_publish_generation_at(
+				 dirfd, "stage-retry", bytes, sizeof(bytes),
+				 digest, &linked),
+			 0);
+	ck_assert(!linked);
+	ck_assert_int_eq(unlinkat(dirfd, name, 0), 0);
+	ck_assert_int_eq(close(dirfd), 0);
+	ck_assert_int_eq(rmdir(path), 0);
+}
+END_TEST
+
 START_TEST(test_cold_file_provider_exact_and_changed_object)
 {
 	char path[] = "/tmp/reffs-v4-cold-XXXXXX", name[69];
@@ -1252,6 +1387,8 @@ int main(void)
 	tcase_add_test(tc, test_cold_inode_stream_phase_and_identity);
 	tcase_add_test(tc, test_cold_preparing_stream_validates_without_admission);
 	tcase_add_test(tc, test_cold_file_provider_exact_and_changed_object);
+	tcase_add_test(tc, test_generation_publish_reopen_and_retry);
+	tcase_add_test(tc, test_generation_publish_sync_cuts_and_bad_input);
 	tcase_add_test(tc, test_cold_file_provider_missing_short_and_symlink);
 	tcase_add_test(tc, test_cold_slot_file_reopen_and_phase_gate);
 	tcase_add_test(tc, test_cold_slot_file_missing_short_and_symlink);
