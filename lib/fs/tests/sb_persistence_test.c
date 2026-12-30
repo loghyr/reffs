@@ -186,6 +186,52 @@ START_TEST(test_client_rules_post_rename_sync_failure)
 }
 END_TEST
 
+START_TEST(test_client_rules_load_requires_exact_file)
+{
+	struct super_block source = { 0 };
+	struct super_block loaded = { 0 };
+	struct sb_client_rule wanted = { 0 };
+	struct sb_client_rule sentinel = { 0 };
+	char path[512];
+	const char extra = 'x';
+
+	strncpy(wanted.scr_match, "wanted", sizeof(wanted.scr_match) - 1);
+	strncpy(sentinel.scr_match, "sentinel",
+		sizeof(sentinel.scr_match) - 1);
+	ck_assert_int_lt(snprintf(path, sizeof(path), "%s/sb_42.clients",
+					  state_dir), (int)sizeof(path));
+	for (unsigned int n = 0; n <= 1; n++) {
+		super_block_set_client_rules(&source, &wanted, n);
+		ck_assert_int_eq(sb_client_rules_save(state_dir, 42, &source), 0);
+		int fd = open(path, O_RDWR);
+
+		ck_assert_int_ge(fd, 0);
+		off_t exact_size = lseek(fd, 0, SEEK_END);
+
+		ck_assert_int_ge(exact_size, 0);
+		ck_assert_int_eq(write(fd, &extra, sizeof(extra)), sizeof(extra));
+		ck_assert_int_eq(close(fd), 0);
+
+		super_block_set_client_rules(&loaded, &sentinel, 1);
+		ck_assert_int_eq(sb_client_rules_load(state_dir, 42, &loaded),
+				 -EINVAL);
+		ck_assert_uint_eq(loaded.sb_nclient_rules, 1);
+		ck_assert_str_eq(loaded.sb_client_rules[0].scr_match,
+				 "sentinel");
+
+		fd = open(path, O_RDWR);
+		ck_assert_int_ge(fd, 0);
+		ck_assert_int_eq(ftruncate(fd, exact_size), 0);
+		ck_assert_int_eq(close(fd), 0);
+		ck_assert_int_eq(sb_client_rules_load(state_dir, 42, &loaded), 0);
+		ck_assert_uint_eq(loaded.sb_nclient_rules, n);
+		if (n)
+			ck_assert_str_eq(loaded.sb_client_rules[0].scr_match,
+					 "wanted");
+	}
+}
+END_TEST
+
 START_TEST(test_registry_propagates_client_rules_save_failure)
 {
 	struct sb_client_rule rule = { 0 };
@@ -957,6 +1003,7 @@ static Suite *sb_persistence_suite(void)
 	tcase_add_test(tc, test_registry_empty_round_trip);
 	tcase_add_test(tc, test_registry_post_rename_sync_failure);
 	tcase_add_test(tc, test_client_rules_post_rename_sync_failure);
+	tcase_add_test(tc, test_client_rules_load_requires_exact_file);
 	tcase_add_test(tc, test_registry_propagates_client_rules_save_failure);
 	tcase_add_test(tc, test_registry_saves_more_than_256_client_rule_files);
 	tcase_add_test(tc, test_registry_refuses_client_rules_load_error);
