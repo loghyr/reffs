@@ -746,11 +746,12 @@ START_TEST(native_binding_complete_retained_root_inspection)
 	uint8_t binding_bytes[REFFS_V4_NATIVE_BINDING_LEN];
 	uint8_t object_bytes[256];
 	uint8_t handle_bytes[REFFS_FILEHANDLE_V2_LEN];
+	uuid_t held_store, held_root;
 	size_t object_length = 0;
 	size_t handle_length = 0;
 	struct fixture f;
 	bool linked = false;
-	int fd;
+	int fd, held;
 
 	fixture_init(&f, true);
 	put_empty_root(&f, REFFS_V4_INODE_ENABLED, manifest_name);
@@ -840,6 +841,40 @@ START_TEST(native_binding_complete_retained_root_inspection)
 			 0);
 	ck_assert_uint_eq(manifest->count, 1);
 	reffs_v4_retained_manifest_free(manifest);
+	ck_assert_int_eq(reffs_root_identity_hold_v2_offline(
+				 f.backend, held_store, held_root, &held), 0);
+	ck_assert_mem_eq(held_store, f.record.store_id, 16);
+	ck_assert_mem_eq(held_root, f.record.super_id, 16);
+	manifest = (void *)1;
+	ck_assert_int_eq(reffs_v4_retained_complete_inspect_held_at(
+				 f.backend, held, f.state_dirfd,
+				 f.state_dirfd, "inode", 17, 1,
+				 &binding, &inode, &manifest),
+			 0);
+	ck_assert_uint_eq(manifest->count, 1);
+	reffs_v4_retained_manifest_free(manifest);
+	manifest = (void *)1;
+	ck_assert_int_eq(reffs_v4_retained_complete_resolve_handle_held_at(
+				 f.backend, held, f.state_dirfd,
+				 f.state_dirfd, "inode", handle_bytes,
+				 handle_length, 7, 1, &binding, &inode,
+				 &manifest),
+			 0);
+	ck_assert_uint_eq(manifest->count, 1);
+	reffs_v4_retained_manifest_free(manifest);
+	saved_binding = binding;
+	saved_inode = inode;
+	manifest = (void *)1;
+	ck_assert_int_eq(reffs_v4_retained_complete_resolve_handle_held_at(
+				 f.backend, held, f.state_dirfd,
+				 f.state_dirfd, "inode", handle_bytes,
+				 handle_length, 8, 1, &binding, &inode,
+				 &manifest),
+			 -EBADMSG);
+	ck_assert_mem_eq(&binding, &saved_binding, sizeof(binding));
+	ck_assert_mem_eq(&inode, &saved_inode, sizeof(inode));
+	ck_assert_ptr_eq(manifest, (void *)1);
+	ck_assert_int_eq(close(held), 0);
 	saved_binding = binding;
 	saved_inode = inode;
 	manifest = (void *)1;
