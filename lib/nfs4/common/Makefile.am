@@ -12,7 +12,7 @@ AM_CFLAGS = \
 noinst_LTLIBRARIES = libreffs_nfs4_common.la libreffs_nfs4_cold.la
 
 libreffs_nfs4_common_la_SOURCES = checksum.c v4_generation_codec.c \
-	v4_generation_join.c
+	v4_generation_join.c v4_ioerr_receipt.c
 libreffs_nfs4_common_la_LIBADD = \
 	$(top_builddir)/third_party/blake3/libblake3.la \
 	$(OPENSSL_LIBS) \
