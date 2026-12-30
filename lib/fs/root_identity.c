@@ -79,27 +79,39 @@ static int read_record(int dirfd, const char *name, unsigned char *data,
 	struct stat st;
 	unsigned char extra;
 	ssize_t n;
-	int fd = openat(dirfd, name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+	int ret = 0;
+	int fd = openat(dirfd, name,
+			O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW);
 
 	if (fd < 0)
 		return -errno;
-	if (fstat(fd, &st) || !S_ISREG(st.st_mode) ||
-	    st.st_size != (off_t)len) {
-		close(fd);
-		return -EBADMSG;
+	if (fstat(fd, &st)) {
+		ret = -errno;
+		goto out;
+	}
+	if (!S_ISREG(st.st_mode) || st.st_size != (off_t)len) {
+		ret = -EBADMSG;
+		goto out;
 	}
 	n = read(fd, data, len);
-	if (n != (ssize_t)len || read(fd, &extra, 1) != 0) {
-		close(fd);
-		return -EBADMSG;
+	if (n != (ssize_t)len) {
+		ret = n < 0 ? -errno : -EBADMSG;
+		goto out;
 	}
-	close(fd);
+	n = read(fd, &extra, 1);
+	if (n != 0) {
+		ret = n < 0 ? -errno : -EBADMSG;
+		goto out;
+	}
 	if (get_u32(data) != magic || get_u32(data + 4) != ID_VERSION ||
 	    get_u32(data + len - 4) != record_crc(data, len - 4))
-		return -EBADMSG;
-	if (uuid_is_null(data + 8) || uuid_is_null(data + 24))
-		return -EBADMSG;
-	return 0;
+		ret = -EBADMSG;
+	else if (uuid_is_null(data + 8) || uuid_is_null(data + 24))
+		ret = -EBADMSG;
+out:
+	if (close(fd) && !ret)
+		ret = -errno;
+	return ret;
 }
 
 /* Publish a fully synchronized immutable file. A hard link supplies
