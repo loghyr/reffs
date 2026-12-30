@@ -764,6 +764,127 @@ START_TEST(test_stage_existing_batch_conflict)
 }
 END_TEST
 
+static void assert_inventory_refused_unchanged(const struct fixture *f,
+					       size_t max_entries,
+					       size_t capacity)
+{
+	char names[2][REFFS_V4_IOERR_BATCH_NAME_LEN];
+	size_t count = 77;
+
+	memset(names, 0xa5, sizeof(names));
+	ck_assert_int_ne(reffs_v4_grant_return_scan_at(
+				 stage_dirfd, f->batch.store_id,
+				 f->batch.super_id, f->batch.file_id,
+				 f->batch.inode_no, max_entries, 4096, names,
+				 capacity, &count),
+			 0);
+	ck_assert_uint_eq(count, 77);
+	for (size_t i = 0; i < sizeof(names); i++)
+		ck_assert_uint_eq(((const uint8_t *)names)[i], 0xa5);
+}
+
+START_TEST(test_cold_mixed_return_inventory)
+{
+	struct fixture f;
+	char names[2][REFFS_V4_IOERR_BATCH_NAME_LEN];
+	char expected[2][REFFS_V4_IOERR_BATCH_NAME_LEN];
+	size_t count = 77;
+	bool linked;
+
+	fixture_init(&f, 2);
+	publish_grant(&f);
+	ck_assert_int_eq(reffs_v4_grant_return_stage_at(
+				 stage_dirfd, "inventory-first", &f.batch,
+				 f.raw_body, f.raw_length, f.receipts, 2,
+				 &linked),
+			 0);
+	ck_assert_int_eq(reffs_v4_ioerr_batch_name(&f.batch, expected[0],
+						   sizeof(expected[0])),
+			 0);
+	f.grant.grant_serial++;
+	f.batch.grant_serial++;
+	publish_grant(&f);
+	ck_assert_int_eq(reffs_v4_grant_return_stage_at(
+				 stage_dirfd, "inventory-second", &f.batch,
+				 f.raw_body, f.raw_length, f.receipts, 2,
+				 &linked),
+			 0);
+	ck_assert_int_eq(reffs_v4_ioerr_batch_name(&f.batch, expected[1],
+						   sizeof(expected[1])),
+			 0);
+	ck_assert_int_eq(reffs_v4_grant_return_scan_at(
+				 stage_dirfd, f.batch.store_id,
+				 f.batch.super_id, f.batch.file_id,
+				 f.batch.inode_no, 100, 4096, names, 2, &count),
+			 0);
+	ck_assert_uint_eq(count, 2);
+	if (strcmp(expected[0], expected[1]) > 0) {
+		char swapped[REFFS_V4_IOERR_BATCH_NAME_LEN];
+
+		memcpy(swapped, expected[0], sizeof(swapped));
+		memcpy(expected[0], expected[1], sizeof(swapped));
+		memcpy(expected[1], swapped, sizeof(swapped));
+	}
+	ck_assert_str_eq(names[0], expected[0]);
+	ck_assert_str_eq(names[1], expected[1]);
+	assert_inventory_refused_unchanged(&f, 100, 1);
+	assert_inventory_refused_unchanged(&f, 1, 2);
+}
+END_TEST
+
+START_TEST(test_cold_mixed_inventory_refusals)
+{
+	struct fixture f;
+	char name[REFFS_V4_IOERR_RECEIPT_NAME_LEN];
+	char batch_name[REFFS_V4_IOERR_BATCH_NAME_LEN];
+	bool linked;
+	int fd;
+
+	fixture_init(&f, 1);
+	publish_grant(&f);
+	ck_assert_int_eq(reffs_v4_grant_return_stage_at(
+				 stage_dirfd, "inventory-return", &f.batch,
+				 f.raw_body, f.raw_length, f.receipts, 1,
+				 &linked),
+			 0);
+	fd = openat(stage_dirfd, "inventory-unresolved",
+		    O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+	ck_assert_int_ge(fd, 0);
+	ck_assert_int_eq(close(fd), 0);
+	assert_inventory_refused_unchanged(&f, 100, 2);
+	ck_assert_int_eq(unlinkat(stage_dirfd, "inventory-unresolved", 0), 0);
+
+	f.receipts[0].status = NFS4ERR_NXIO;
+	ck_assert_int_eq(reffs_v4_ioerr_receipt_publish_at(
+				 stage_dirfd, "inventory-orphan",
+				 &f.receipts[0], &linked),
+			 0);
+	ck_assert_int_eq(reffs_v4_ioerr_receipt_name(&f.receipts[0], name,
+						     sizeof(name)),
+			 0);
+	assert_inventory_refused_unchanged(&f, 100, 2);
+	ck_assert_int_eq(unlinkat(stage_dirfd, name, 0), 0);
+	f.receipts[0].status = NFS4ERR_IO;
+	ck_assert_int_eq(reffs_v4_ioerr_receipt_name(&f.receipts[0], name,
+						     sizeof(name)),
+			 0);
+	ck_assert_int_eq(unlinkat(stage_dirfd, name, 0), 0);
+	assert_inventory_refused_unchanged(&f, 100, 2);
+	ck_assert_int_eq(reffs_v4_ioerr_receipt_publish_at(
+				 stage_dirfd, "inventory-restore",
+				 &f.receipts[0], &linked),
+			 0);
+	ck_assert_int_eq(reffs_v4_ioerr_batch_name(&f.batch, batch_name,
+						   sizeof(batch_name)),
+			 0);
+	fd = openat(stage_dirfd, batch_name, O_WRONLY | O_CLOEXEC | O_NOFOLLOW);
+	ck_assert_int_ge(fd, 0);
+	ck_assert_int_eq(pwrite(fd, "X", 1, 0), 1);
+	ck_assert_int_eq(close(fd), 0);
+	assert_inventory_refused_unchanged(&f, 100, 2);
+}
+END_TEST
+
 int main(void)
 {
 	Suite *suite = suite_create("V4 FFv2 grant/return binding");
@@ -785,6 +906,8 @@ int main(void)
 	tcase_add_test(stage,
 		       test_stage_preserves_partial_files_and_sync_uncertainty);
 	tcase_add_test(stage, test_stage_existing_batch_conflict);
+	tcase_add_test(stage, test_cold_mixed_return_inventory);
+	tcase_add_test(stage, test_cold_mixed_inventory_refusals);
 	tcase_add_test(stage, test_recover_missing_and_changed_files_refuse);
 	tcase_add_test(stage,
 		       test_recover_wrong_member_range_and_identity_refuse);
