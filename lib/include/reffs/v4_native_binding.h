@@ -56,8 +56,21 @@ int reffs_v4_native_binding_publish_preparing_at(
 	const char *backend_path, int state_dirfd, const char *temp_name,
 	const struct reffs_v4_native_binding *record, bool *linked);
 
+/* Offline, externally serialized PREPARING -> ENABLED transition for an
+ * already ENABLED empty inode root. An exact ENABLED retry resyncs the final
+ * marker. The caller must own both directories for the entire operation and
+ * dispose of an abandoned temporary file explicitly. enabled_visible reports
+ * a visible final marker even if a later sync or readback fails; it is not a
+ * durability receipt or production I/O permission.
+ */
+int reffs_v4_native_binding_enable_empty_at(
+	const char *backend_path, int state_dirfd, int inode_dirfd,
+	const char *inode_name, uint64_t inode_no, const char *temp_name,
+	const uint8_t expected_state_id[16], bool *enabled_visible);
+
 /* Fault seams used by the synthetic publication fixture. */
 int reffs_v4_native_binding_sync_file(int fd);
 int reffs_v4_native_binding_sync_directory(int dirfd);
+int reffs_v4_native_binding_replace(int dirfd, const char *temporary);
 
 #endif

@@ -36,6 +36,12 @@ __attribute__((weak)) int reffs_v4_native_binding_sync_directory(int dirfd)
 	return fsync(dirfd);
 }
 
+__attribute__((weak)) int reffs_v4_native_binding_replace(int dirfd,
+							  const char *temporary)
+{
+	return renameat(dirfd, temporary, dirfd, REFFS_V4_NATIVE_BINDING_NAME);
+}
+
 static bool nonzero_id(const uint8_t id[16])
 {
 	uint8_t any = 0;
@@ -411,4 +417,159 @@ remove_temp:
 	if (unlinkat(state_dirfd, temp_name, 0) && errno != ENOENT)
 		return -errno;
 	return ret;
+}
+
+struct empty_root_proof {
+	uint8_t inode[REFFS_V4_INODE_MAX_LEN];
+	uint8_t manifest[REFFS_V4_RETAINED_MANIFEST_HEADER +
+			 REFFS_V4_RETAINED_MANIFEST_SEAL];
+	size_t inode_length;
+	size_t manifest_length;
+};
+
+static int snapshot_empty_root(int inode_dirfd, const char *inode_name,
+			       uint64_t inode_no,
+			       const struct reffs_v4_native_binding *binding,
+			       struct empty_root_proof *proof)
+{
+	struct reffs_v4_retained_manifest *manifest = NULL;
+	struct reffs_v4_inode_record inode;
+	int ret;
+
+	ret = reffs_v4_retained_root_select_at(inode_dirfd, inode_name,
+					       binding->store_id,
+					       binding->super_id, inode_no, 0,
+					       &inode, &manifest);
+	if (ret)
+		return ret;
+	if (inode.phase != REFFS_V4_INODE_ENABLED)
+		ret = -EAGAIN;
+	else if (manifest->count || manifest->high_water)
+		ret = -EBADMSG;
+	if (!ret)
+		ret = reffs_v4_inode_encode(&inode, proof->inode,
+					    sizeof(proof->inode),
+					    &proof->inode_length);
+	if (!ret)
+		ret = reffs_v4_retained_manifest_encode(
+			manifest, proof->manifest, sizeof(proof->manifest),
+			&proof->manifest_length);
+	reffs_v4_retained_manifest_free(manifest);
+	return ret;
+}
+
+static bool same_empty_root(const struct empty_root_proof *a,
+			    const struct empty_root_proof *b)
+{
+	return a->inode_length == b->inode_length &&
+	       a->manifest_length == b->manifest_length &&
+	       !memcmp(a->inode, b->inode, a->inode_length) &&
+	       !memcmp(a->manifest, b->manifest, a->manifest_length);
+}
+
+int reffs_v4_native_binding_enable_empty_at(
+	const char *backend_path, int state_dirfd, int inode_dirfd,
+	const char *inode_name, uint64_t inode_no, const char *temp_name,
+	const uint8_t expected_state_id[16], bool *enabled_visible)
+{
+	struct reffs_v4_native_binding before, fresh, enabled;
+	struct empty_root_proof root_before = { 0 }, root_fresh = { 0 };
+	uint8_t before_bytes[REFFS_V4_NATIVE_BINDING_LEN];
+	uint8_t fresh_bytes[REFFS_V4_NATIVE_BINDING_LEN];
+	uint8_t enabled_bytes[REFFS_V4_NATIVE_BINDING_LEN];
+	int fd, ret;
+
+	if (!backend_path || state_dirfd < 0 || inode_dirfd < 0 ||
+	    !basename_valid(inode_name) || !basename_valid(temp_name) ||
+	    !strcmp(inode_name, REFFS_V4_NATIVE_BINDING_NAME) ||
+	    !strcmp(temp_name, REFFS_V4_NATIVE_BINDING_NAME) ||
+	    !strcmp(temp_name, inode_name) || !strcmp(temp_name, "CURRENT") ||
+	    !strncmp(temp_name, "manifest-", 9) || !inode_no ||
+	    !expected_state_id || !enabled_visible)
+		return -EINVAL;
+	*enabled_visible = false;
+	ret = reffs_v4_native_binding_read_at(backend_path, state_dirfd,
+					      &before);
+	if (ret)
+		return ret;
+	if (memcmp(before.state_id, expected_state_id, 16))
+		return -EXDEV;
+	if (before.phase == REFFS_V4_NATIVE_ENABLED) {
+		if (before.revision != 2)
+			return -EEXIST;
+		ret = snapshot_empty_root(inode_dirfd, inode_name, inode_no,
+					  &before, &root_before);
+		if (ret)
+			return ret;
+		*enabled_visible = true;
+		fd = openat(state_dirfd, REFFS_V4_NATIVE_BINDING_NAME,
+			    O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+		if (fd < 0)
+			return -errno;
+		ret = reffs_v4_native_binding_sync_file(fd) ? -errno : 0;
+		if (close(fd) && !ret)
+			ret = -errno;
+		if (!ret && reffs_v4_native_binding_sync_directory(state_dirfd))
+			ret = -errno;
+		return ret;
+	}
+	if (before.phase != REFFS_V4_NATIVE_PREPARING || before.revision != 1)
+		return -EEXIST;
+	ret = snapshot_empty_root(inode_dirfd, inode_name, inode_no, &before,
+				  &root_before);
+	if (ret)
+		return ret;
+	ret = reffs_v4_native_binding_encode(&before, before_bytes);
+	if (ret)
+		return ret;
+	enabled = before;
+	enabled.phase = REFFS_V4_NATIVE_ENABLED;
+	enabled.revision = 2;
+	ret = reffs_v4_native_binding_encode(&enabled, enabled_bytes);
+	if (ret)
+		return ret;
+	fd = openat(state_dirfd, temp_name,
+		    O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);
+	if (fd < 0)
+		return -errno;
+	ret = write_full(fd, enabled_bytes, sizeof(enabled_bytes));
+	if (!ret && reffs_v4_native_binding_sync_file(fd))
+		ret = -errno;
+	if (close(fd) && !ret)
+		ret = -errno;
+	if (ret)
+		return ret; /* Retain uncertain temp bytes for explicit disposition. */
+	ret = reffs_v4_native_binding_read_at(backend_path, state_dirfd,
+					      &fresh);
+	if (ret)
+		return ret;
+	ret = reffs_v4_native_binding_encode(&fresh, fresh_bytes);
+	if (ret)
+		return ret;
+	if (memcmp(before_bytes, fresh_bytes, sizeof(before_bytes)))
+		return -ESTALE;
+	ret = snapshot_empty_root(inode_dirfd, inode_name, inode_no, &fresh,
+				  &root_fresh);
+	if (ret)
+		return ret;
+	if (!same_empty_root(&root_before, &root_fresh))
+		return -ESTALE;
+	if (reffs_v4_native_binding_replace(state_dirfd, temp_name))
+		return -errno;
+	*enabled_visible = true;
+	if (reffs_v4_native_binding_sync_directory(state_dirfd))
+		return -errno;
+	ret = reffs_v4_native_binding_inspect_empty_at(
+		backend_path, state_dirfd, inode_dirfd, inode_name, inode_no,
+		&fresh, &(struct reffs_v4_inode_record){ 0 });
+	if (ret)
+		return ret;
+	if (memcmp(fresh.state_id, expected_state_id, 16) ||
+	    fresh.revision != 2)
+		return -ESTALE;
+	ret = snapshot_empty_root(inode_dirfd, inode_name, inode_no, &fresh,
+				  &root_fresh);
+	if (ret)
+		return ret;
+	return same_empty_root(&root_before, &root_fresh) ? 0 : -ESTALE;
 }
