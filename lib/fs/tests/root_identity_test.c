@@ -11,6 +11,7 @@
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -210,6 +211,63 @@ START_TEST(root_identity_probe_refuses_partial_and_version)
 	ck_assert_int_eq(unlink(name), 0);
 	assert_probe_refusal(&f, -EBADMSG);
 	fixture_fini(&f);
+}
+END_TEST
+
+START_TEST(root_identity_refuses_nonregular_record_promptly)
+{
+	const char *names[] = { "root-identity", "root-backend-id" };
+
+	for (size_t n = 0; n < sizeof(names) / sizeof(names[0]); n++) {
+		struct fixture f;
+		uuid_t ignored;
+		char name[128];
+		pid_t child;
+		int status = 0;
+		bool finished = false;
+
+		fixture_init(&f);
+		ck_assert_int_eq(reffs_root_identity_load_or_create(
+					 f.backend, f.state, ignored),
+				 0);
+		path(name, sizeof(name), &f, names[n]);
+		ck_assert_int_eq(unlink(name), 0);
+		ck_assert_int_eq(mkfifo(name, 0600), 0);
+		child = fork();
+		ck_assert_int_ge(child, 0);
+		if (!child) {
+			uuid_t backend, root;
+			int ret;
+
+			memset(backend, 0xa5, sizeof(backend));
+			memset(root, 0x5a, sizeof(root));
+			ret = reffs_root_identity_probe(f.backend, backend,
+							root);
+			if (ret != -EBADMSG)
+				_exit(1);
+			for (size_t i = 0; i < sizeof(backend); i++)
+				if (backend[i] != 0xa5 || root[i] != 0x5a)
+					_exit(1);
+			ret = reffs_root_identity_load_or_create(f.backend,
+								 f.state, root);
+			_exit(ret == -EBADMSG ? 0 : 1);
+		}
+		for (unsigned int i = 0; i < 200; i++) {
+			if (waitpid(child, &status, WNOHANG) == child) {
+				finished = true;
+				break;
+			}
+			usleep(10000);
+		}
+		if (!finished) {
+			kill(child, SIGKILL);
+			ck_assert_int_eq(waitpid(child, &status, 0), child);
+		}
+		ck_assert(finished);
+		ck_assert(WIFEXITED(status));
+		ck_assert_int_eq(WEXITSTATUS(status), 0);
+		fixture_fini(&f);
+	}
 }
 END_TEST
 
@@ -587,6 +645,7 @@ static Suite *root_identity_suite(void)
 	tcase_add_test(core, root_identity_two_starts);
 	tcase_add_test(core, root_identity_probe_reads_without_publication);
 	tcase_add_test(core, root_identity_probe_refuses_partial_and_version);
+	tcase_add_test(core, root_identity_refuses_nonregular_record_promptly);
 	tcase_add_test(core, root_identity_probe_refuses_locked_pair);
 	tcase_add_test(core, root_identity_rejects_damage);
 	tcase_add_test(core, root_identity_rejects_damage_from_zero);
