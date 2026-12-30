@@ -1063,6 +1063,18 @@ static int probe1_op_sb_list(struct rpc_trans *rt)
 	return 0;
 }
 
+static probe_stat1 probe1_registry_save_status(struct server_state *ss)
+{
+	/*
+	 * The caller may already have changed live state, but must not ACK
+	 * a registry save whose durable outcome is uncertain.
+	 */
+	if (ss && ss->ss_persist_ops &&
+	    ss->ss_persist_ops->registry_save(ss->ss_persist_ctx))
+		return PROBE1ERR_IO;
+	return PROBE1_OK;
+}
+
 static int probe1_op_sb_create(struct rpc_trans *rt)
 {
 	struct protocol_handler *ph = (struct protocol_handler *)rt->rt_context;
@@ -1131,9 +1143,12 @@ static int probe1_op_sb_create(struct rpc_trans *rt)
 
 	/* Persist the registry. */
 
-	if (ss && ss->ss_persist_ops)
-		ss->ss_persist_ops->registry_save(ss->ss_persist_ctx);
+	res->scr_status = probe1_registry_save_status(ss);
 	server_state_put(ss);
+	if (res->scr_status) {
+		super_block_put(sb);
+		return res->scr_status;
+	}
 
 	fill_sb_info(resok, sb);
 	super_block_put(sb);
@@ -1187,11 +1202,10 @@ static int probe1_op_sb_mount(struct rpc_trans *rt)
 
 	struct server_state *ss = server_state_find();
 
-	if (ss && ss->ss_persist_ops)
-		ss->ss_persist_ops->registry_save(ss->ss_persist_ctx);
+	*res = probe1_registry_save_status(ss);
 	server_state_put(ss);
 
-	return 0;
+	return *res;
 }
 
 static int probe1_op_sb_unmount(struct rpc_trans *rt)
@@ -1220,11 +1234,10 @@ static int probe1_op_sb_unmount(struct rpc_trans *rt)
 
 	struct server_state *ss = server_state_find();
 
-	if (ss && ss->ss_persist_ops)
-		ss->ss_persist_ops->registry_save(ss->ss_persist_ctx);
+	*res = probe1_registry_save_status(ss);
 	server_state_put(ss);
 
-	return 0;
+	return *res;
 }
 
 static int probe1_op_sb_destroy(struct rpc_trans *rt)
@@ -1255,11 +1268,10 @@ static int probe1_op_sb_destroy(struct rpc_trans *rt)
 
 	struct server_state *ss = server_state_find();
 
-	if (ss && ss->ss_persist_ops)
-		ss->ss_persist_ops->registry_save(ss->ss_persist_ctx);
+	*res = probe1_registry_save_status(ss);
 	server_state_put(ss);
 
-	return 0;
+	return *res;
 }
 
 static int probe1_op_sb_get(struct rpc_trans *rt)
@@ -1875,12 +1887,11 @@ static int probe1_op_sb_set_flavors(struct rpc_trans *rt)
 
 	struct server_state *ss = server_state_find();
 
-	if (ss && ss->ss_persist_ops)
-		ss->ss_persist_ops->registry_save(ss->ss_persist_ctx);
+	*res = probe1_registry_save_status(ss);
 	server_state_put(ss);
 
 	super_block_put(sb);
-	return 0;
+	return *res;
 }
 
 static int probe1_op_sb_set_layout_types(struct rpc_trans *rt)
@@ -1900,12 +1911,11 @@ static int probe1_op_sb_set_layout_types(struct rpc_trans *rt)
 
 	struct server_state *ss = server_state_find();
 
-	if (ss && ss->ss_persist_ops)
-		ss->ss_persist_ops->registry_save(ss->ss_persist_ctx);
+	*res = probe1_registry_save_status(ss);
 	server_state_put(ss);
 
 	super_block_put(sb);
-	return 0;
+	return *res;
 }
 
 static int probe1_op_sb_set_dstores(struct rpc_trans *rt)
@@ -1955,12 +1965,11 @@ static int probe1_op_sb_set_dstores(struct rpc_trans *rt)
 
 	struct server_state *ss = server_state_find();
 
-	if (ss && ss->ss_persist_ops)
-		ss->ss_persist_ops->registry_save(ss->ss_persist_ctx);
+	*res = probe1_registry_save_status(ss);
 	server_state_put(ss);
 
 	super_block_put(sb);
-	return 0;
+	return *res;
 }
 
 static int probe1_op_sb_lint_flavors(struct rpc_trans *rt)
@@ -2166,12 +2175,11 @@ static int probe1_op_sb_set_stripe_unit(struct rpc_trans *rt)
 
 	struct server_state *ss = server_state_find();
 
-	if (ss && ss->ss_persist_ops)
-		ss->ss_persist_ops->registry_save(ss->ss_persist_ctx);
+	*res = probe1_registry_save_status(ss);
 	server_state_put(ss);
 
 	super_block_put(sb);
-	return 0;
+	return *res;
 }
 
 /*
@@ -2209,12 +2217,11 @@ static int probe1_op_sb_set_checksum_algorithm(struct rpc_trans *rt)
 
 	struct server_state *ss = server_state_find();
 
-	if (ss && ss->ss_persist_ops)
-		ss->ss_persist_ops->registry_save(ss->ss_persist_ctx);
+	*res = probe1_registry_save_status(ss);
 	server_state_put(ss);
 
 	super_block_put(sb);
-	return 0;
+	return *res;
 }
 
 /*
@@ -2291,12 +2298,11 @@ static int probe1_op_sb_set_default_coding(struct rpc_trans *rt)
 
 	struct server_state *ss = server_state_find();
 
-	if (ss && ss->ss_persist_ops)
-		ss->ss_persist_ops->registry_save(ss->ss_persist_ctx);
+	*res = probe1_registry_save_status(ss);
 	server_state_put(ss);
 
 	super_block_put(sb);
-	return 0;
+	return *res;
 }
 
 /*
