@@ -95,6 +95,7 @@ static void server_state_free(struct urcu_ref *ref)
 	if (ss->ss_persist_ops && ss->ss_persist_ops->fini)
 		ss->ss_persist_ops->fini(ss->ss_persist_ctx);
 	ss->ss_persist_ctx = NULL;
+	pthread_mutex_destroy(&ss->ss_persist_mutex);
 
 	free(ss->ss_owner_id);
 	free(ss->ss_state_dir);
@@ -232,13 +233,15 @@ uint32_t server_alloc_client_slot(struct server_state *ss)
 {
 	uint32_t slot;
 
-	slot = __atomic_fetch_add(&ss->ss_persist.sps_slot_next, 1,
-				  __ATOMIC_RELAXED);
-	if (slot == UINT32_MAX) {
-		/* Wrap -- 4 billion clients is unreachable but handle it. */
-		LOG("server_alloc_client_slot: slot overflow");
-		return UINT32_MAX;
+	pthread_mutex_lock(&ss->ss_persist_mutex);
+	slot = ss->ss_persist.sps_slot_next;
+	if (atomic_load_explicit(&ss->ss_lifecycle,
+				 memory_order_acquire) == SERVER_SHUTTING_DOWN ||
+	    slot == 0 || slot == UINT32_MAX) {
+		LOG("server_alloc_client_slot: slot allocation unavailable");
+		goto unavailable;
 	}
+	ss->ss_persist.sps_slot_next = slot + 1;
 
 	/*
          * Persist the incremented slot_next before returning so the
@@ -248,13 +251,16 @@ uint32_t server_alloc_client_slot(struct server_state *ss)
 						  &ss->ss_persist)) {
 		LOG("server_alloc_client_slot: failed to persist slot %u",
 		    slot);
-		/* Roll back and signal error. */
-		__atomic_fetch_sub(&ss->ss_persist.sps_slot_next, 1,
-				   __ATOMIC_RELAXED);
-		return UINT32_MAX;
+		/* The save may have become visible despite its error. Consume the
+		 * failed slot so no later call can issue it again. */
+		goto unavailable;
 	}
 
+	pthread_mutex_unlock(&ss->ss_persist_mutex);
 	return slot;
+unavailable:
+	pthread_mutex_unlock(&ss->ss_persist_mutex);
+	return UINT32_MAX;
 }
 
 /* ------------------------------------------------------------------ */
@@ -274,10 +280,15 @@ server_state_init(const char *state_path, int port,
 	ss = calloc(1, sizeof(*ss));
 	if (!ss)
 		return NULL;
+	if (pthread_mutex_init(&ss->ss_persist_mutex, NULL)) {
+		free(ss);
+		return NULL;
+	}
 
 	if (state_path) {
 		ss->ss_state_dir = strdup(state_path);
 		if (!ss->ss_state_dir) {
+			pthread_mutex_destroy(&ss->ss_persist_mutex);
 			free(ss);
 			return NULL;
 		}
@@ -475,6 +486,7 @@ err_path:
 	ss->ss_persist_ctx = NULL;
 
 	free(ss->ss_state_dir);
+	pthread_mutex_destroy(&ss->ss_persist_mutex);
 	free(ss);
 	return NULL;
 }
@@ -524,10 +536,12 @@ void server_state_fini(struct server_state *ss)
          * the next boot will still see a dirty shutdown -- that is
          * intentional and conservative.
          */
+	pthread_mutex_lock(&ss->ss_persist_mutex);
 	ss->ss_persist.sps_clean_shutdown = 1;
 	if (ss->ss_persist_ops->server_state_save(ss->ss_persist_ctx,
 						  &ss->ss_persist))
 		LOG("server_state_fini: failed to save clean shutdown flag");
+	pthread_mutex_unlock(&ss->ss_persist_mutex);
 
 	if (ss->ss_session_ht) {
 		ret = cds_lfht_destroy(ss->ss_session_ht, NULL);
@@ -571,6 +585,7 @@ void server_state_persist_quick(struct server_state *ss)
 	 * see this and skip the grace period if no client state was
 	 * dirty.
 	 */
+	pthread_mutex_lock(&ss->ss_persist_mutex);
 	ss->ss_persist.sps_clean_shutdown = 1;
 	if (ss->ss_persist_ops->server_state_save(ss->ss_persist_ctx,
 						  &ss->ss_persist))
@@ -584,6 +599,7 @@ void server_state_persist_quick(struct server_state *ss)
 	if (ss->ss_persist_ops->fini)
 		ss->ss_persist_ops->fini(ss->ss_persist_ctx);
 	ss->ss_persist_ctx = NULL;
+	pthread_mutex_unlock(&ss->ss_persist_mutex);
 
 	TRACE("Quick shutdown: server state persisted");
 }
