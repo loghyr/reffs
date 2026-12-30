@@ -251,6 +251,78 @@ START_TEST(test_short_file_and_wrong_name_refused)
 }
 END_TEST
 
+START_TEST(test_cold_scan_publishes_only_complete_set)
+{
+	struct reffs_v4_ioerr_receipt first = sample(), second = sample();
+	struct reffs_v4_ioerr_receipt out[2] = { { .inode_no = 99 },
+						 { .inode_no = 99 } };
+	uint8_t other_id[16];
+	size_t count = 99;
+	bool linked;
+
+	ck_assert_int_eq(
+		reffs_v4_ioerr_receipt_scan_at(fixture_dirfd, first.store_id,
+					       first.super_id, first.file_id,
+					       first.inode_no, NULL, 0, &count),
+		0);
+	ck_assert_uint_eq(count, 0);
+	second.offset = 8192;
+	ck_assert_int_eq(reffs_v4_ioerr_receipt_publish_at(
+				 fixture_dirfd, "stage-a", &first, &linked),
+			 0);
+	ck_assert_int_eq(reffs_v4_ioerr_receipt_publish_at(
+				 fixture_dirfd, "stage-b", &second, &linked),
+			 0);
+	count = 99;
+	ck_assert_int_eq(reffs_v4_ioerr_receipt_scan_at(
+				 fixture_dirfd, first.store_id, first.super_id,
+				 first.file_id, first.inode_no, out, 1, &count),
+			 -ENOSPC);
+	ck_assert_uint_eq(count, 99);
+	ck_assert_uint_eq(out[0].inode_no, 99);
+	ck_assert_int_eq(reffs_v4_ioerr_receipt_scan_at(
+				 fixture_dirfd, first.store_id, first.super_id,
+				 first.file_id, first.inode_no, out, 2, &count),
+			 0);
+	ck_assert_uint_eq(count, 2);
+	ck_assert_uint_eq(out[0].inode_no, first.inode_no);
+	ck_assert_uint_eq(out[1].inode_no, first.inode_no);
+	ck_assert((out[0].offset == first.offset &&
+		   out[1].offset == second.offset) ||
+		  (out[0].offset == second.offset &&
+		   out[1].offset == first.offset));
+	memset(other_id, 0x66, sizeof(other_id));
+	out[0].inode_no = 99;
+	count = 99;
+	ck_assert_int_eq(reffs_v4_ioerr_receipt_scan_at(
+				 fixture_dirfd, first.store_id, first.super_id,
+				 other_id, first.inode_no, out, 2, &count),
+			 -EBADMSG);
+	ck_assert_uint_eq(count, 99);
+	ck_assert_uint_eq(out[0].inode_no, 99);
+}
+END_TEST
+
+START_TEST(test_cold_scan_refuses_partial_temp)
+{
+	struct reffs_v4_ioerr_receipt r = sample();
+	struct reffs_v4_ioerr_receipt out = { .inode_no = 99 };
+	size_t count = 99;
+	bool linked;
+
+	fail_file_sync = true;
+	ck_assert_int_eq(reffs_v4_ioerr_receipt_publish_at(
+				 fixture_dirfd, "stage-a", &r, &linked),
+			 -EIO);
+	ck_assert_int_ne(reffs_v4_ioerr_receipt_scan_at(
+				 fixture_dirfd, r.store_id, r.super_id,
+				 r.file_id, r.inode_no, &out, 1, &count),
+			 0);
+	ck_assert_uint_eq(count, 99);
+	ck_assert_uint_eq(out.inode_no, 99);
+}
+END_TEST
+
 int main(void)
 {
 	Suite *suite = suite_create("V4 FFv2 ioerr receipt files");
@@ -264,6 +336,8 @@ int main(void)
 	tcase_add_test(cases, test_file_sync_stop_retains_temp);
 	tcase_add_test(cases, test_existing_symlink_and_corrupt_record_refused);
 	tcase_add_test(cases, test_short_file_and_wrong_name_refused);
+	tcase_add_test(cases, test_cold_scan_publishes_only_complete_set);
+	tcase_add_test(cases, test_cold_scan_refuses_partial_temp);
 	suite_add_tcase(suite, cases);
 	runner = srunner_create(suite);
 	srunner_run_all(runner, CK_NORMAL);
