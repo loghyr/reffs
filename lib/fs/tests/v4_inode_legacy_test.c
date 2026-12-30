@@ -201,6 +201,7 @@ START_TEST(test_bound_preview_requires_v2_pair_and_native_directory)
 {
 	struct reffs_root_identity_v2_plan plan;
 	struct reffs_v4_inode_record record, original, matched, enabled;
+	struct reffs_v4_inode_record generated, retried;
 	struct fixture f;
 	uuid_t published, backend_id, root_id;
 	uint32_t version = 0;
@@ -300,6 +301,66 @@ START_TEST(test_bound_preview_requires_v2_pair_and_native_directory)
 			 -EXDEV);
 	ck_assert_mem_eq(&record, &original, sizeof(record));
 	ck_assert_int_eq(close(wrong_fd), 0);
+	ck_assert_int_eq(unlinkat(stage_fd, "ino_17.meta", 0), 0);
+	fd = openat(stage_fd, ".ino_17.tmp",
+		    O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+	ck_assert_int_ge(fd, 0);
+	ck_assert_int_eq(close(fd), 0);
+	memset(&generated, 0xa5, sizeof(generated));
+	linked = true;
+	ck_assert_int_eq(reffs_v4_inode_legacy_stage_at(backend, root_fd,
+							stage_fd, 17,
+							&generated, &linked),
+			 -EEXIST);
+	ck_assert(!linked);
+	for (size_t i = 0; i < sizeof(generated); i++)
+		ck_assert_uint_eq(((uint8_t *)&generated)[i], 0xa5);
+	ck_assert_int_eq(unlinkat(stage_fd, ".ino_17.tmp", 0), 0);
+	linked = false;
+	ck_assert_int_eq(reffs_v4_inode_legacy_stage_at(backend, root_fd,
+							stage_fd, 17,
+							&generated, &linked),
+			 0);
+	ck_assert(linked);
+	ck_assert_uint_eq(generated.file_id[6] & 0xf0, 0x40);
+	ck_assert_uint_eq(generated.file_id[8] & 0xc0, 0x80);
+	ck_assert_int_eq(reffs_v4_inode_read_at(
+				 stage_fd, "ino_17.meta", generated.store_id,
+				 generated.super_id, 17, &matched),
+			 0);
+	ck_assert_mem_eq(&generated, &matched, sizeof(generated));
+	fd = openat(stage_fd, ".ino_17.tmp",
+		    O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+	ck_assert_int_ge(fd, 0);
+	ck_assert_int_eq(close(fd), 0);
+	memset(&retried, 0xa5, sizeof(retried));
+	linked = true;
+	ck_assert_int_eq(reffs_v4_inode_legacy_stage_at(backend, root_fd,
+							stage_fd, 17, &retried,
+							&linked),
+			 -EEXIST);
+	ck_assert(!linked);
+	for (size_t i = 0; i < sizeof(retried); i++)
+		ck_assert_uint_eq(((uint8_t *)&retried)[i], 0xa5);
+	ck_assert_int_eq(unlinkat(stage_fd, ".ino_17.tmp", 0), 0);
+	linked = true;
+	ck_assert_int_eq(reffs_v4_inode_legacy_stage_at(backend, root_fd,
+							stage_fd, 17, &retried,
+							&linked),
+			 0);
+	ck_assert(!linked);
+	ck_assert_mem_eq(&generated, &retried, sizeof(generated));
+	f.legacy.inode.id_size++;
+	put_legacy(&f, sizeof(f.legacy));
+	original = retried;
+	ck_assert_int_eq(reffs_v4_inode_legacy_stage_at(backend, root_fd,
+							stage_fd, 17, &retried,
+							&linked),
+			 -ESTALE);
+	ck_assert(!linked);
+	ck_assert_mem_eq(&retried, &original, sizeof(retried));
+	f.legacy.inode.id_size--;
+	put_legacy(&f, sizeof(f.legacy));
 	fd = openat(root_fd, "ino_17.meta", O_RDONLY | O_CLOEXEC);
 	ck_assert_int_ge(fd, 0);
 	ck_assert_int_eq(read(fd, after, sizeof(after)), sizeof(after));

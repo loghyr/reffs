@@ -13,6 +13,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/random.h>
 #include <unistd.h>
 
 #include "reffs/backend.h"
@@ -252,5 +253,89 @@ int reffs_v4_inode_legacy_match_preparing_at(
 	    memcmp(staged_bytes, preview_bytes, staged_len))
 		return -ESTALE;
 	*result = staged;
+	return 0;
+}
+
+static int new_birth_id(uint8_t id[16])
+{
+	size_t done = 0;
+
+	while (done < 16) {
+		ssize_t n = getrandom(id + done, 16 - done, 0);
+
+		if (n > 0) {
+			done += (size_t)n;
+			continue;
+		}
+		if (n < 0 && errno == EINTR)
+			continue;
+		return n < 0 ? -errno : -EIO;
+	}
+	id[6] = (id[6] & 0x0f) | 0x40;
+	id[8] = (id[8] & 0x3f) | 0x80;
+	return 0;
+}
+
+int reffs_v4_inode_legacy_stage_at(const char *backend_path, int sb_dirfd,
+				   int staged_dirfd, uint64_t inode_no,
+				   struct reffs_v4_inode_record *result,
+				   bool *linked)
+{
+	struct reffs_v4_inode_record candidate, cold;
+	struct stat source_dir, staged_dir, existing;
+	char final_name[64], temp_name[64];
+	uint8_t file_id[16];
+	bool published = false;
+	int n, ret;
+
+	if (!backend_path || sb_dirfd < 0 || staged_dirfd < 0 || !inode_no ||
+	    !result || !linked)
+		return -EINVAL;
+	*linked = false;
+	if (fstat(sb_dirfd, &source_dir) < 0 ||
+	    fstat(staged_dirfd, &staged_dir) < 0)
+		return -errno;
+	if (!S_ISDIR(source_dir.st_mode) || !S_ISDIR(staged_dir.st_mode) ||
+	    (source_dir.st_dev == staged_dir.st_dev &&
+	     source_dir.st_ino == staged_dir.st_ino))
+		return -EXDEV;
+	n = snprintf(final_name, sizeof(final_name), "ino_%" PRIu64 ".meta",
+		     inode_no);
+	if (n < 0 || (size_t)n >= sizeof(final_name))
+		return -EINVAL;
+	n = snprintf(temp_name, sizeof(temp_name), ".ino_%" PRIu64 ".tmp",
+		     inode_no);
+	if (n < 0 || (size_t)n >= sizeof(temp_name))
+		return -EINVAL;
+	if (fstatat(staged_dirfd, temp_name, &existing, AT_SYMLINK_NOFOLLOW) ==
+	    0)
+		return -EEXIST;
+	if (errno != ENOENT)
+		return -errno;
+	if (fstatat(staged_dirfd, final_name, &existing, AT_SYMLINK_NOFOLLOW) ==
+	    0)
+		return reffs_v4_inode_legacy_match_preparing_at(
+			backend_path, sb_dirfd, staged_dirfd, final_name,
+			inode_no, result);
+	if (errno != ENOENT)
+		return -errno;
+	ret = new_birth_id(file_id);
+	if (ret)
+		return ret;
+	ret = reffs_v4_inode_legacy_preview_bound_at(
+		backend_path, sb_dirfd, inode_no, file_id, &candidate);
+	if (ret)
+		return ret;
+	ret = reffs_v4_inode_publish_preparing_at(
+		staged_dirfd, temp_name, final_name, &candidate, &published);
+	*linked = published;
+	if (ret)
+		return ret;
+	ret = reffs_v4_inode_legacy_match_preparing_at(backend_path, sb_dirfd,
+						       staged_dirfd, final_name,
+						       inode_no, &cold);
+	if (ret)
+		return ret;
+	*result = cold;
 	return 0;
 }
