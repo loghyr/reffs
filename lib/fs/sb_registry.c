@@ -34,6 +34,33 @@ __attribute__((weak)) int sb_registry_sync_directory(int dirfd)
 	return fsync(dirfd);
 }
 
+__attribute__((weak)) ssize_t sb_registry_write(int fd, const void *bytes,
+						size_t length)
+{
+	return write(fd, bytes, length);
+}
+
+static int registry_write_full(int fd, const void *bytes, size_t length)
+{
+	const unsigned char *p = bytes;
+	size_t done = 0;
+
+	while (done < length) {
+		ssize_t n = sb_registry_write(fd, p + done, length - done);
+
+		if (n > 0) {
+			if ((size_t)n > length - done)
+				return -EIO;
+			done += (size_t)n;
+			continue;
+		}
+		if (n < 0 && errno == EINTR)
+			continue;
+		return n < 0 ? -errno : -EIO;
+	}
+	return 0;
+}
+
 __attribute__((weak)) void sb_registry_after_count(void)
 {
 }
@@ -57,7 +84,6 @@ int sb_registry_save(const char *state_dir)
 	char tmp[PATH_MAX];
 	int fd = -1, dirfd;
 	int ret = 0;
-	ssize_t n;
 
 	if (!state_dir)
 		return -EINVAL;
@@ -168,18 +194,14 @@ int sb_registry_save(const char *state_dir)
 		goto out;
 	}
 
-	n = write(fd, &hdr, sizeof(hdr));
-	if (n != (ssize_t)sizeof(hdr)) {
-		ret = (n < 0) ? -errno : -EIO;
+	ret = registry_write_full(fd, &hdr, sizeof(hdr));
+	if (ret)
 		goto err_close;
-	}
 
 	if (entries_sz > 0) {
-		n = write(fd, entries, entries_sz);
-		if (n != (ssize_t)entries_sz) {
-			ret = (n < 0) ? -errno : -EIO;
+		ret = registry_write_full(fd, entries, entries_sz);
+		if (ret)
 			goto err_close;
-		}
 	}
 
 	if (reffs_fdatasync(fd)) {
@@ -463,7 +485,6 @@ static int sb_client_rules_save_values(const char *state_dir, uint64_t sb_id,
 	char tmp[PATH_MAX];
 	int fd = -1, dirfd;
 	int ret = 0;
-	ssize_t n;
 
 	if (!state_dir || nrules > SB_MAX_CLIENT_RULES || (nrules && !rules))
 		return -EINVAL;
@@ -479,11 +500,9 @@ static int sb_client_rules_save_values(const char *state_dir, uint64_t sb_id,
 		return -errno;
 
 	/* Write rule count. */
-	n = write(fd, &nrules, sizeof(nrules));
-	if (n != (ssize_t)sizeof(nrules)) {
-		ret = (n < 0) ? -errno : -EIO;
+	ret = registry_write_full(fd, &nrules, sizeof(nrules));
+	if (ret)
 		goto err_close;
-	}
 
 	/* Write each rule in the on-disk format. */
 	for (unsigned int i = 0; i < nrules; i++) {
@@ -504,11 +523,9 @@ static int sb_client_rules_save_values(const char *state_dir, uint64_t sb_id,
 		     f < r->scr_nflavors && f < SB_REGISTRY_MAX_FLAVORS; f++)
 			rec.srcr_flavors[f] = (uint32_t)r->scr_flavors[f];
 
-		n = write(fd, &rec, sizeof(rec));
-		if (n != (ssize_t)sizeof(rec)) {
-			ret = (n < 0) ? -errno : -EIO;
+		ret = registry_write_full(fd, &rec, sizeof(rec));
+		if (ret)
 			goto err_close;
-		}
 	}
 
 	if (reffs_fdatasync(fd)) {
