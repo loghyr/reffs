@@ -597,14 +597,54 @@ int reffs_root_identity_load_or_create_held(const char *backend_path,
 					    held_dirfd);
 }
 
+int reffs_root_identity_read_v2_at(int sb_dirfd, uuid_t backend_uuid,
+				   uuid_t root_uuid)
+{
+	unsigned char backend[ID_LEN], root[ID_LEN];
+	uint32_t backend_version, root_version;
+	struct stat marker;
+	int ret;
+
+	if (sb_dirfd < 0 || !backend_uuid || !root_uuid)
+		return -EINVAL;
+	if (fstat(sb_dirfd, &marker))
+		return -errno;
+	if (!S_ISDIR(marker.st_mode))
+		return -ENOTDIR;
+	ret = read_record_version(sb_dirfd, ROOT_ID, root, sizeof(root),
+				  ROOT_MAGIC, true, &root_version);
+	if (ret == -ENOENT) {
+		if (fstatat(sb_dirfd, BACKEND_ID, &marker,
+			    AT_SYMLINK_NOFOLLOW) == 0)
+			return -EBADMSG;
+		return errno == ENOENT ? -ENOENT : -errno;
+	}
+	if (ret)
+		return ret;
+	ret = read_record_version(sb_dirfd, BACKEND_ID, backend,
+				  sizeof(backend), BACKEND_MAGIC, true,
+				  &backend_version);
+	if (ret == -ENOENT)
+		return -EBADMSG;
+	if (ret)
+		return ret;
+	if (root_version != backend_version)
+		return -EBADMSG;
+	if (memcmp(root + 8, backend + 8, 2 * sizeof(uuid_t)))
+		return -EXDEV;
+	if (root_version != ID_CANDIDATE_VERSION)
+		return -EAGAIN;
+	memcpy(backend_uuid, backend + 8, sizeof(uuid_t));
+	memcpy(root_uuid, root + 24, sizeof(uuid_t));
+	return 0;
+}
+
 int reffs_root_identity_hold_v2_offline(const char *backend_path,
 					  uuid_t backend_uuid,
 					  uuid_t root_uuid,
 					  int *held_dirfd)
 {
-	unsigned char backend[ID_LEN], root[ID_LEN];
-	uint32_t backend_version, root_version;
-	struct stat marker;
+	uuid_t local_backend, local_root;
 	int parent = -1, dirfd = -1, ret;
 
 	if (!backend_path || !*backend_path || !backend_uuid || !root_uuid ||
@@ -624,40 +664,13 @@ int reffs_root_identity_hold_v2_offline(const char *backend_path,
 		ret = errno == EWOULDBLOCK ? -EBUSY : -errno;
 		goto out;
 	}
-	ret = read_record_version(dirfd, ROOT_ID, root, sizeof(root), ROOT_MAGIC,
-				  true, &root_version);
-	if (ret == -ENOENT) {
-		if (fstatat(dirfd, BACKEND_ID, &marker, AT_SYMLINK_NOFOLLOW) ==
-		    0)
-			ret = -EBADMSG;
-		else if (errno != ENOENT)
-			ret = -errno;
-		goto out;
-	}
-	if (ret)
-		goto out;
-	ret = read_record_version(dirfd, BACKEND_ID, backend,
-				  sizeof(backend), BACKEND_MAGIC, true,
-				  &backend_version);
-	if (ret == -ENOENT)
-		ret = -EBADMSG;
-	if (ret)
-		goto out;
-	if (root_version != backend_version) {
-		ret = -EBADMSG;
-		goto out;
-	}
-	if (memcmp(root + 8, backend + 8, 2 * sizeof(uuid_t))) {
-		ret = -EXDEV;
-		goto out;
-	}
-	ret = root_version == ID_CANDIDATE_VERSION ? 0 : -EAGAIN;
+	ret = reffs_root_identity_read_v2_at(dirfd, local_backend, local_root);
 out:
 	if (parent >= 0 && close(parent) && !ret)
 		ret = -errno;
 	if (!ret) {
-		memcpy(backend_uuid, backend + 8, sizeof(uuid_t));
-		memcpy(root_uuid, root + 24, sizeof(uuid_t));
+		memcpy(backend_uuid, local_backend, sizeof(uuid_t));
+		memcpy(root_uuid, local_root, sizeof(uuid_t));
 		*held_dirfd = dirfd;
 		dirfd = -1;
 	}

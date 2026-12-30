@@ -213,7 +213,7 @@ START_TEST(test_bound_preview_requires_v2_pair_and_native_directory)
 	uint8_t enabled_bytes[REFFS_V4_INODE_MAX_LEN];
 	size_t enabled_len = 0;
 	bool linked = false;
-	int root_fd, wrong_fd, stage_fd, fd;
+	int root_fd, held_fd, wrong_fd, stage_fd, fd;
 
 	fixture_init(&f);
 	ck_assert_ptr_nonnull(mkdtemp(backend));
@@ -246,6 +246,9 @@ START_TEST(test_bound_preview_requires_v2_pair_and_native_directory)
 							   root_id, &version),
 			 0);
 	ck_assert_uint_eq(version, REFFS_DISK_VERSION_2);
+	ck_assert_int_eq(reffs_root_identity_hold_v2_offline(
+				 backend, backend_id, root_id, &held_fd), 0);
+	ck_assert_int_ge(held_fd, 0);
 	ck_assert_int_eq(reffs_v4_inode_legacy_preview_bound_at(
 				 backend, root_fd, 17, file_id, &record),
 			 0);
@@ -409,6 +412,7 @@ START_TEST(test_bound_preview_requires_v2_pair_and_native_directory)
 	ck_assert_int_eq(unlinkat(stage_fd, "ino_17.meta", 0), 0);
 	ck_assert_int_eq(close(stage_fd), 0);
 	ck_assert_int_eq(rmdir(stage), 0);
+	ck_assert_int_eq(close(held_fd), 0);
 	ck_assert_int_eq(unlinkat(root_fd, "ino_17.meta", 0), 0);
 	ck_assert_int_eq(unlinkat(root_fd, "root-identity", 0), 0);
 	ck_assert_int_eq(unlinkat(root_fd, "root-backend-id", 0), 0);
