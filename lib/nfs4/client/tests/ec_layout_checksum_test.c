@@ -334,6 +334,27 @@ START_TEST(test_v2_layout_body_requires_exact_decode)
 }
 END_TEST
 
+START_TEST(test_v2_io_error_blocks_empty_return)
+{
+	struct ec_layout layout = { .el_layout_type = LAYOUT4_FLEX_FILES_V2 };
+
+	ec_layout_note_io_error(&layout, NFS4ERR_BAD_STATEID,
+				OP_CHUNK_WRITE);
+	ec_layout_note_io_error(&layout, NFS4ERR_IO, OP_LAYOUTGET);
+	ck_assert(!layout.el_io_error_pending);
+	ec_layout_note_io_error(&layout, NFS4ERR_IO, OP_READ);
+	ck_assert(layout.el_io_error_pending);
+	/* The refusal precedes compound construction or any RPC send. */
+	ck_assert_int_eq(mds_layout_return(NULL, NULL, NULL, &layout),
+			 -EOPNOTSUPP);
+
+	memset(&layout, 0, sizeof(layout));
+	layout.el_layout_type = LAYOUT4_FLEX_FILES;
+	ec_layout_note_io_error(&layout, NFS4ERR_IO, OP_READ);
+	ck_assert(!layout.el_io_error_pending);
+}
+END_TEST
+
 START_TEST(test_v2_replicated_shape_refusal)
 {
 	struct passthrough_layout_fixture f;
@@ -488,6 +509,7 @@ static Suite *ec_layout_checksum_suite(void)
 	tcase_add_test(tc, test_v2_passthrough_shape_refusal);
 	tcase_add_test(tc, test_v2_replicated_mirrors_roundtrip);
 	tcase_add_test(tc, test_v2_layout_body_requires_exact_decode);
+	tcase_add_test(tc, test_v2_io_error_blocks_empty_return);
 	tcase_add_test(tc, test_v2_replicated_shape_refusal);
 	suite_add_tcase(s, tc);
 	return s;
