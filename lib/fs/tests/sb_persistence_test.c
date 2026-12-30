@@ -38,7 +38,18 @@ static char state_dir[] = "/tmp/reffs-sb-persist-XXXXXX";
 static bool fail_registry_directory_sync;
 static unsigned int fail_directory_sync_on_call;
 static bool fail_client_rules_load;
+static bool grow_registry_after_count;
+static struct super_block *grown_registry_child;
 static unsigned int registry_directory_sync_calls;
+
+void sb_registry_after_count(void)
+{
+	if (!grow_registry_after_count)
+		return;
+	grow_registry_after_count = false;
+	grown_registry_child = super_block_alloc(35,
+		(char *)"/registry_growth", REFFS_STORAGE_RAM, NULL);
+}
 
 int sb_registry_load_client_rules(const char *directory, uint64_t id,
 				  struct super_block *sb)
@@ -64,6 +75,8 @@ static void persist_setup(void)
 	fail_registry_directory_sync = false;
 	fail_directory_sync_on_call = 0;
 	fail_client_rules_load = false;
+	grow_registry_after_count = false;
+	grown_registry_child = NULL;
 	registry_directory_sync_calls = 0;
 	fs_test_setup();
 	ck_assert_ptr_nonnull(mkdtemp(state_dir));
@@ -144,6 +157,35 @@ START_TEST(test_registry_empty_round_trip)
 {
 	ck_assert_int_eq(sb_registry_save(state_dir), 0);
 	ck_assert_int_eq(sb_registry_load(state_dir), 0);
+}
+END_TEST
+
+START_TEST(test_registry_refuses_growth_between_snapshot_passes)
+{
+	char path[512];
+	struct stat before, after;
+	struct super_block *found;
+
+	ck_assert_int_eq(sb_registry_save(state_dir), 0);
+	ck_assert_int_lt(snprintf(path, sizeof(path), "%s/%s", state_dir,
+					  SB_REGISTRY_FILE), (int)sizeof(path));
+	ck_assert_int_eq(stat(path, &before), 0);
+	grow_registry_after_count = true;
+	ck_assert_int_eq(sb_registry_save(state_dir), -EAGAIN);
+	ck_assert_ptr_nonnull(grown_registry_child);
+	ck_assert_int_eq(stat(path, &after), 0);
+	ck_assert_uint_eq(after.st_ino, before.st_ino);
+	found = super_block_find(35);
+	ck_assert_ptr_nonnull(found);
+	super_block_put(found);
+
+	ck_assert_int_eq(sb_registry_save(state_dir), 0);
+	ck_assert_int_eq(stat(path, &after), 0);
+	ck_assert(after.st_ino != before.st_ino);
+	ck_assert_int_eq(super_block_destroy(grown_registry_child), 0);
+	super_block_put(grown_registry_child);
+	grown_registry_child = NULL;
+	rcu_barrier();
 }
 END_TEST
 
@@ -1075,6 +1117,7 @@ static Suite *sb_persistence_suite(void)
 	tcase_add_checked_fixture(tc, persist_setup, persist_teardown);
 	tcase_add_test(tc, test_registry_persist_load);
 	tcase_add_test(tc, test_registry_empty_round_trip);
+	tcase_add_test(tc, test_registry_refuses_growth_between_snapshot_passes);
 	tcase_add_test(tc, test_registry_empty_file_refuses_trailing_bytes);
 	tcase_add_test(tc, test_registry_entries_refuse_trailing_bytes);
 	tcase_add_test(tc, test_registry_post_rename_sync_failure);

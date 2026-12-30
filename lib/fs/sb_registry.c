@@ -34,6 +34,10 @@ __attribute__((weak)) int sb_registry_sync_directory(int dirfd)
 	return fsync(dirfd);
 }
 
+__attribute__((weak)) void sb_registry_after_count(void)
+{
+}
+
 __attribute__((weak)) int sb_registry_load_client_rules(const char *state_dir,
 							uint64_t sb_id,
 							struct super_block *sb)
@@ -78,69 +82,76 @@ int sb_registry_save(const char *state_dir)
 			count++;
 	}
 	rcu_read_unlock();
+	sb_registry_after_count();
 
 	struct sb_registry_entry *entries = NULL;
+	uint32_t i = 0;
+	bool overflow = false;
 
 	if (count > 0) {
 		entries = calloc(count, sizeof(*entries));
 		if (!entries)
 			return -ENOMEM;
+	}
 
-		uint32_t i = 0;
+	rcu_read_lock();
+	cds_list_for_each_entry_rcu(sb, sb_list, sb_link) {
+		if (sb->sb_id == SUPER_BLOCK_ROOT_ID ||
+		    sb->sb_lifecycle == SB_DESTROYED)
+			continue;
+		/* Dedup: skip if a prior entry has the same id. */
+		bool dup_id = false;
 
-		rcu_read_lock();
-		cds_list_for_each_entry_rcu(sb, sb_list, sb_link) {
-			if (sb->sb_id == SUPER_BLOCK_ROOT_ID ||
-			    sb->sb_lifecycle == SB_DESTROYED)
-				continue;
-			if (i >= count)
+		for (uint32_t j = 0; j < i; j++) {
+			if (entries[j].sre_id == sb->sb_id) {
+				dup_id = true;
 				break;
-			/* Dedup: skip if a prior entry has the same id. */
-			bool dup_id = false;
-
-			for (uint32_t j = 0; j < i; j++) {
-				if (entries[j].sre_id == sb->sb_id) {
-					dup_id = true;
-					break;
-				}
 			}
-			if (dup_id)
-				continue;
-			entries[i].sre_id = sb->sb_id;
-			entries[i].sre_state = (uint32_t)sb->sb_lifecycle;
-			entries[i].sre_storage_type =
-				(uint32_t)sb->sb_storage_type;
-			uuid_copy(entries[i].sre_uuid, sb->sb_uuid);
-			if (sb->sb_path)
-				strncpy(entries[i].sre_path, sb->sb_path,
-					SB_REGISTRY_MAX_PATH - 1);
-			if (sb->sb_backend_path)
-				strncpy(entries[i].sre_backend_path,
+		}
+		if (dup_id)
+			continue;
+		if (i >= count) {
+			overflow = true;
+			break;
+		}
+		entries[i].sre_id = sb->sb_id;
+		entries[i].sre_state = (uint32_t)sb->sb_lifecycle;
+		entries[i].sre_storage_type =
+			(uint32_t)sb->sb_storage_type;
+		uuid_copy(entries[i].sre_uuid, sb->sb_uuid);
+		if (sb->sb_path)
+			strncpy(entries[i].sre_path, sb->sb_path,
+				SB_REGISTRY_MAX_PATH - 1);
+		if (sb->sb_backend_path)
+			strncpy(entries[i].sre_backend_path,
 					sb->sb_backend_path,
 					SB_REGISTRY_MAX_PATH - 1);
-			entries[i].sre_layout_types = sb->sb_layout_types;
-			/* Persist the all-flavors union for human-readable display. */
-			entries[i].sre_nflavors = sb->sb_nall_flavors;
-			for (unsigned int f = 0; f < sb->sb_nall_flavors &&
-						 f < SB_REGISTRY_MAX_FLAVORS;
-			     f++)
-				entries[i].sre_flavors[f] =
-					(uint32_t)sb->sb_all_flavors[f];
-			entries[i].sre_ndstores = sb->sb_ndstores;
-			for (uint32_t d = 0;
-			     d < sb->sb_ndstores && d < SB_REGISTRY_MAX_DSTORES;
-			     d++)
-				entries[i].sre_dstore_ids[d] =
-					sb->sb_dstore_ids[d];
-			entries[i].sre_stripe_unit = sb->sb_stripe_unit;
-			entries[i].sre_checksum_algorithm =
-				sb->sb_checksum_algorithm;
-			entries[i].sre_default_coding = sb->sb_default_coding;
-			i++;
-		}
-		rcu_read_unlock();
-		count = i; /* actual count (may be less if sb removed) */
+		entries[i].sre_layout_types = sb->sb_layout_types;
+		/* Persist the all-flavors union for human-readable display. */
+		entries[i].sre_nflavors = sb->sb_nall_flavors;
+		for (unsigned int f = 0; f < sb->sb_nall_flavors &&
+					 f < SB_REGISTRY_MAX_FLAVORS;
+		     f++)
+			entries[i].sre_flavors[f] =
+				(uint32_t)sb->sb_all_flavors[f];
+		entries[i].sre_ndstores = sb->sb_ndstores;
+		for (uint32_t d = 0;
+		     d < sb->sb_ndstores && d < SB_REGISTRY_MAX_DSTORES;
+		     d++)
+			entries[i].sre_dstore_ids[d] =
+				sb->sb_dstore_ids[d];
+		entries[i].sre_stripe_unit = sb->sb_stripe_unit;
+		entries[i].sre_checksum_algorithm =
+			sb->sb_checksum_algorithm;
+		entries[i].sre_default_coding = sb->sb_default_coding;
+		i++;
 	}
+	rcu_read_unlock();
+	if (overflow) {
+		free(entries);
+		return -EAGAIN;
+	}
+	count = i; /* actual count (may be less if sb removed) */
 
 	struct sb_registry_header hdr = {
 		.srh_magic = SB_REGISTRY_MAGIC,
