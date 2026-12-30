@@ -59,6 +59,17 @@ int reffs_v4_native_binding_inspect_empty_held_at(
 	struct reffs_v4_native_binding *binding_result,
 	struct reffs_v4_inode_record *inode_result);
 
+/* Offline snapshot check of the selected state-directory path against the
+ * caller-held fd before the empty-root inspection. The final path component
+ * must not be a symlink. This does not pin the configured path for a service
+ * lifetime or admit production I/O. Refusals leave both outputs unchanged.
+ */
+int reffs_v4_native_binding_inspect_empty_held_state_at(
+	const char *backend_path, int root_dirfd, const char *state_path,
+	int state_dirfd, int inode_dirfd, const char *inode_name,
+	uint64_t inode_no, struct reffs_v4_native_binding *binding_result,
+	struct reffs_v4_inode_record *inode_result);
+
 /* Offline PREPARING-only publication in an externally quiesced, serialized
  * state directory. The V2 native root pair is rechecked before publication.
  * The caller supplies a distinct absent temporary basename. An exact final

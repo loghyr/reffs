@@ -1438,6 +1438,69 @@ START_TEST(native_binding_held_root_offline_transition)
 }
 END_TEST
 
+START_TEST(native_binding_held_state_path_identity)
+{
+	struct reffs_v4_native_binding binding, before_binding;
+	struct reffs_v4_inode_record inode, before_inode;
+	char manifest_name[REFFS_V4_RETAINED_MANIFEST_NAME_LEN];
+	char linkpath[] = "/tmp/reffs-v4-state-link-XXXXXX";
+	struct fixture f, other;
+	uuid_t store, root;
+	bool visible = false;
+	int held, linkfd;
+
+	fixture_init(&f, true);
+	fixture_init(&other, true);
+	ck_assert_int_eq(reffs_root_identity_hold_v2_offline(f.backend, store,
+							     root, &held),
+			 0);
+	put_empty_root(&f, REFFS_V4_INODE_ENABLED, manifest_name);
+	ck_assert_int_eq(reffs_v4_native_binding_publish_preparing_held_at(
+				 f.backend, held, f.state_dirfd, ".binding.tmp",
+				 &f.record, &visible),
+			 0);
+	ck_assert(visible);
+	ck_assert_int_eq(reffs_v4_native_binding_enable_empty_held_at(
+				 f.backend, held, f.state_dirfd, f.state_dirfd,
+				 "inode", 17, ".enable.tmp", f.record.state_id,
+				 &visible),
+			 0);
+	ck_assert(visible);
+	memset(&binding, 0xa5, sizeof(binding));
+	memset(&inode, 0x5a, sizeof(inode));
+	before_binding = binding;
+	before_inode = inode;
+	ck_assert_int_eq(reffs_v4_native_binding_inspect_empty_held_state_at(
+				 f.backend, held, other.state, f.state_dirfd,
+				 f.state_dirfd, "inode", 17, &binding, &inode),
+			 -EXDEV);
+	ck_assert_mem_eq(&binding, &before_binding, sizeof(binding));
+	ck_assert_mem_eq(&inode, &before_inode, sizeof(inode));
+	linkfd = mkstemp(linkpath);
+	ck_assert_int_ge(linkfd, 0);
+	ck_assert_int_eq(close(linkfd), 0);
+	ck_assert_int_eq(unlink(linkpath), 0);
+	ck_assert_int_eq(symlink(f.state, linkpath), 0);
+	ck_assert_int_ne(reffs_v4_native_binding_inspect_empty_held_state_at(
+				 f.backend, held, linkpath, f.state_dirfd,
+				 f.state_dirfd, "inode", 17, &binding, &inode),
+			 0);
+	ck_assert_mem_eq(&binding, &before_binding, sizeof(binding));
+	ck_assert_mem_eq(&inode, &before_inode, sizeof(inode));
+	ck_assert_int_eq(unlink(linkpath), 0);
+	ck_assert_int_eq(reffs_v4_native_binding_inspect_empty_held_state_at(
+				 f.backend, held, f.state, f.state_dirfd,
+				 f.state_dirfd, "inode", 17, &binding, &inode),
+			 0);
+	ck_assert_uint_eq(binding.phase, REFFS_V4_NATIVE_ENABLED);
+	ck_assert_uint_eq(inode.phase, REFFS_V4_INODE_ENABLED);
+	ck_assert_int_eq(close(held), 0);
+	remove_empty_root(&f, manifest_name);
+	fixture_fini(&f);
+	fixture_fini(&other);
+}
+END_TEST
+
 static Suite *suite(void)
 {
 	Suite *s = suite_create("V4 native root state binding");
@@ -1460,6 +1523,7 @@ static Suite *suite(void)
 		       native_binding_enable_exact_temp_retry_and_conflict);
 	tcase_add_test(core, native_binding_complete_offline_empty_transition);
 	tcase_add_test(core, native_binding_held_root_offline_transition);
+	tcase_add_test(core, native_binding_held_state_path_identity);
 	suite_add_tcase(s, core);
 	return s;
 }
