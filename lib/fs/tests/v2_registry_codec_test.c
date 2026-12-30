@@ -652,8 +652,10 @@ START_TEST(test_complete_synthetic_v1_policy_transition)
 	struct reffs_v2_registry_policy_ref refs[2] = { 0 };
 	struct sb_registry_client_rule old = { 0 };
 	uint8_t old_digest[32];
+	uint8_t preserved[TWO_BYTES];
 	uint32_t count = 0, next_id = 0;
 	bool replaced = false, linked;
+	int fd;
 
 	fixture_init(&f);
 	strcpy(old.srcr_match, "*");
@@ -687,6 +689,13 @@ START_TEST(test_complete_synthetic_v1_policy_transition)
 	ck_assert_mem_eq(refs[1].digest, f.refs[1].digest,
 			 sizeof(refs[1].digest));
 	ck_assert_int_eq(sb_registry_load(f.path), -EINVAL);
+	ck_assert_int_eq(sb_registry_save(f.path), -EINVAL);
+	ck_assert_uint_eq(sb_registry_alloc_id(f.path), 0);
+	fd = openat(f.dirfd, "superblocks.registry", O_RDONLY | O_CLOEXEC);
+	ck_assert_int_ge(fd, 0);
+	ck_assert_int_eq(read(fd, preserved, f.length), f.length);
+	ck_assert_int_eq(close(fd), 0);
+	ck_assert_mem_eq(preserved, f.bytes, f.length);
 	fixture_done(&f);
 }
 END_TEST
