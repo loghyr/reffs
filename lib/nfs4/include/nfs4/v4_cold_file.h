@@ -4,11 +4,13 @@
 #ifndef _REFFS_NFS4_V4_COLD_FILE_H
 #define _REFFS_NFS4_V4_COLD_FILE_H
 
+#include <stdbool.h>
+
 #include "nfs4/v4_cold_select.h"
 
-/* Read-only provider for the experimental obj-<sha256> filename used by
- * private fixtures. Caller owns and serializes the directory descriptor;
- * this provider neither creates nor selects a production root. */
+/* Provider for the experimental obj-<sha256> filename used by private
+ * fixtures. Caller owns and serializes the directory descriptor; this
+ * provider does not select a production root. */
 struct reffs_v4_cold_file_context {
 	int dirfd;
 };
@@ -49,5 +51,18 @@ int reffs_v4_cold_file_fetch(void *context, uint64_t index,
 			     const uint8_t **bytes, size_t *length);
 void reffs_v4_cold_file_release(void *context, const uint8_t *bytes,
 				 size_t length);
+
+/* Publish already validated generation bytes at their SHA-256 object name.
+ * Existing identical bytes are verified and synced; a differing final file
+ * refuses. *linked is true once a new final name is visible, even if a later
+ * unlink or directory sync fails. On error digest_out stays unchanged and a
+ * temporary file may remain for explicit disposition. This is offline only. */
+int reffs_v4_cold_file_publish_generation_at(int dirfd, const char *temp_name,
+					     const uint8_t *bytes, size_t length,
+					     uint8_t digest_out[32], bool *linked);
+
+/* Offline fault seams; normal definitions call fsync(2). */
+int reffs_v4_generation_sync_file(int fd);
+int reffs_v4_generation_sync_directory(int dirfd);
 
 #endif
