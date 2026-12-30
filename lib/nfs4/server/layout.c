@@ -3851,11 +3851,15 @@ uint32_t nfs4_op_layoutreturn(struct compound *compound)
 			memset(&_fflr, 0, sizeof(_fflr));
 			_ok = xdr_ffv2_layoutreturn4(&_xdrs, &_fflr);
 			if (_ok) {
-				has_ffv2_ioerr =
-					_fflr.ffv2lr_ioerr_report
-						.ffv2lr_ioerr_report_len != 0;
+				u_int errors = _fflr.ffv2lr_ioerr_report
+						       .ffv2lr_ioerr_report_len;
+				bool complete = xdr_getpos(&_xdrs) ==
+						_lrf->lrf_body.lrf_body_len;
+
+				has_ffv2_ioerr = complete && errors != 0;
 				xdr_free((xdrproc_t)xdr_ffv2_layoutreturn4,
 					 (caddr_t)&_fflr);
+				_ok = complete;
 			}
 		}
 		xdr_destroy(&_xdrs);

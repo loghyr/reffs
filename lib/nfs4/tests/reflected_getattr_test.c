@@ -4059,7 +4059,7 @@ START_TEST(test_layout_wcc_getattr_no_fanout)
 END_TEST
 
 /* A local FFv2 MDS cannot release layout state for an unhandled error. */
-static void exercise_ffv2_layoutreturn(bool with_error)
+static void exercise_ffv2_layoutreturn(bool with_error, bool trailing)
 {
 	struct client *client = nfs4_client_to_client(g_nc);
 	struct layout_stateid *ls = layout_stateid_alloc(inode_a, client);
@@ -4106,12 +4106,13 @@ static void exercise_ffv2_layoutreturn(bool with_error)
 	encoded_len = xdr_getpos(&xdrs);
 	xdr_destroy(&xdrs);
 	lrf->lrf_body.lrf_body_val = encoded;
-	lrf->lrf_body.lrf_body_len = encoded_len;
+	lrf->lrf_body.lrf_body_len = encoded_len + (trailing ? 4 : 0);
 
 	ck_assert_int_eq(nfs4_op_layoutreturn(c), 0);
 	found = stateid_find(inode_a, id);
-	if (with_error) {
-		ck_assert_int_eq(res->lorr_status, NFS4ERR_NOTSUPP);
+	if (with_error || trailing) {
+		ck_assert_int_eq(res->lorr_status,
+				 trailing ? NFS4ERR_BADXDR : NFS4ERR_NOTSUPP);
 		ck_assert_ptr_nonnull(found);
 		ck_assert(__atomic_load_n(&ls->ls_state, __ATOMIC_ACQUIRE) &
 			  LAYOUT_STATEID_IOMODE_RW);
@@ -4129,13 +4130,20 @@ static void exercise_ffv2_layoutreturn(bool with_error)
 
 START_TEST(test_ffv2_layoutreturn_error_keeps_state)
 {
-	exercise_ffv2_layoutreturn(true);
+	exercise_ffv2_layoutreturn(true, false);
 }
 END_TEST
 
 START_TEST(test_ffv2_layoutreturn_empty_releases_state)
 {
-	exercise_ffv2_layoutreturn(false);
+	exercise_ffv2_layoutreturn(false, false);
+}
+END_TEST
+
+START_TEST(test_ffv2_layoutreturn_trailing_body_keeps_state)
+{
+	exercise_ffv2_layoutreturn(false, true);
+	exercise_ffv2_layoutreturn(true, true);
 }
 END_TEST
 
@@ -4336,6 +4344,7 @@ Suite *reflected_getattr_suite(void)
 	tcase_add_checked_fixture(tc_j, rg_client_setup, rg_client_teardown);
 	tcase_add_test(tc_j, test_ffv2_layoutreturn_error_keeps_state);
 	tcase_add_test(tc_j, test_ffv2_layoutreturn_empty_releases_state);
+	tcase_add_test(tc_j, test_ffv2_layoutreturn_trailing_body_keeps_state);
 	suite_add_tcase(s, tc_j);
 
 	return s;
