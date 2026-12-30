@@ -41,6 +41,27 @@ static bool fail_client_rules_load;
 static bool grow_registry_after_count;
 static struct super_block *grown_registry_child;
 static unsigned int registry_directory_sync_calls;
+static unsigned int registry_write_calls;
+static unsigned int short_write_call, interrupted_write_call;
+static unsigned int failed_write_call, zero_write_call;
+
+ssize_t sb_registry_write(int fd, const void *bytes, size_t length)
+{
+	registry_write_calls++;
+	if (registry_write_calls == interrupted_write_call) {
+		errno = EINTR;
+		return -1;
+	}
+	if (registry_write_calls == failed_write_call) {
+		errno = EIO;
+		return -1;
+	}
+	if (registry_write_calls == zero_write_call)
+		return 0;
+	if (registry_write_calls == short_write_call && length > 1)
+		return write(fd, bytes, 1);
+	return write(fd, bytes, length);
+}
 
 void sb_registry_after_count(void)
 {
@@ -78,6 +99,9 @@ static void persist_setup(void)
 	grow_registry_after_count = false;
 	grown_registry_child = NULL;
 	registry_directory_sync_calls = 0;
+	registry_write_calls = 0;
+	short_write_call = interrupted_write_call = 0;
+	failed_write_call = zero_write_call = 0;
 	fs_test_setup();
 	ck_assert_ptr_nonnull(mkdtemp(state_dir));
 }
@@ -299,6 +323,89 @@ START_TEST(test_client_rules_post_rename_sync_failure)
 	ck_assert_int_eq(sb_client_rules_save(state_dir, 42, &empty), 0);
 	ck_assert_uint_eq(registry_directory_sync_calls, 2);
 	ck_assert_int_eq(sb_client_rules_load(state_dir, 42, &empty), 0);
+}
+END_TEST
+
+START_TEST(test_registry_short_write_completion_and_refusal)
+{
+	struct sb_registry_header before, after;
+	char path[512], tmp[516];
+	int fd;
+
+	ck_assert_int_lt(snprintf(path, sizeof(path), "%s/%s", state_dir,
+				  SB_REGISTRY_FILE),
+			 (int)sizeof(path));
+	ck_assert_int_lt(snprintf(tmp, sizeof(tmp), "%s.tmp", path),
+			 (int)sizeof(tmp));
+	ck_assert_int_eq(sb_registry_save(state_dir), 0);
+	fd = open(path, O_RDONLY);
+	ck_assert_int_ge(fd, 0);
+	ck_assert_int_eq(read(fd, &before, sizeof(before)), sizeof(before));
+	ck_assert_int_eq(close(fd), 0);
+
+	registry_write_calls = 0;
+	short_write_call = 1;
+	interrupted_write_call = 2;
+	ck_assert_int_eq(sb_registry_save(state_dir), 0);
+	ck_assert_uint_eq(registry_write_calls, 3);
+	ck_assert_int_eq(sb_registry_load(state_dir), 0);
+	interrupted_write_call = 0;
+
+	for (unsigned int failure = 0; failure < 2; failure++) {
+		registry_write_calls = 0;
+		failed_write_call = failure ? 0 : 2;
+		zero_write_call = failure ? 2 : 0;
+		ck_assert_int_eq(sb_registry_save(state_dir), -EIO);
+		ck_assert_int_eq(access(tmp, F_OK), -1);
+		ck_assert_int_eq(errno, ENOENT);
+		fd = open(path, O_RDONLY);
+		ck_assert_int_ge(fd, 0);
+		ck_assert_int_eq(read(fd, &after, sizeof(after)),
+				 sizeof(after));
+		ck_assert_int_eq(close(fd), 0);
+		ck_assert_mem_eq(&after, &before, sizeof(after));
+	}
+}
+END_TEST
+
+START_TEST(test_client_rules_short_write_completion_and_refusal)
+{
+	struct super_block source = { 0 }, loaded = { 0 };
+	struct sb_client_rule old_rule = { 0 }, next_rule = { 0 };
+	char path[512], tmp[516];
+
+	strncpy(old_rule.scr_match, "old", sizeof(old_rule.scr_match) - 1);
+	strncpy(next_rule.scr_match, "next", sizeof(next_rule.scr_match) - 1);
+	ck_assert_int_lt(snprintf(path, sizeof(path), "%s/sb_42.clients",
+				  state_dir),
+			 (int)sizeof(path));
+	ck_assert_int_lt(snprintf(tmp, sizeof(tmp), "%s.tmp", path),
+			 (int)sizeof(tmp));
+	super_block_set_client_rules(&source, &old_rule, 1);
+	ck_assert_int_eq(sb_client_rules_save(state_dir, 42, &source), 0);
+	super_block_set_client_rules(&source, &next_rule, 1);
+	registry_write_calls = 0;
+	short_write_call = 2;
+	interrupted_write_call = 3;
+	ck_assert_int_eq(sb_client_rules_save(state_dir, 42, &source), 0);
+	ck_assert_uint_eq(registry_write_calls, 4);
+	ck_assert_int_eq(sb_client_rules_load(state_dir, 42, &loaded), 0);
+	ck_assert_str_eq(loaded.sb_client_rules[0].scr_match, "next");
+	interrupted_write_call = 0;
+	super_block_set_client_rules(&source, &old_rule, 1);
+
+	for (unsigned int failure = 0; failure < 2; failure++) {
+		registry_write_calls = 0;
+		failed_write_call = failure ? 0 : 3;
+		zero_write_call = failure ? 3 : 0;
+		ck_assert_int_eq(sb_client_rules_save(state_dir, 42, &source),
+				 -EIO);
+		ck_assert_int_eq(access(tmp, F_OK), -1);
+		ck_assert_int_eq(errno, ENOENT);
+		ck_assert_int_eq(sb_client_rules_load(state_dir, 42, &loaded),
+				 0);
+		ck_assert_str_eq(loaded.sb_client_rules[0].scr_match, "next");
+	}
 }
 END_TEST
 
@@ -1170,6 +1277,9 @@ static Suite *sb_persistence_suite(void)
 	tcase_add_test(tc, test_registry_entries_refuse_trailing_bytes);
 	tcase_add_test(tc, test_registry_post_rename_sync_failure);
 	tcase_add_test(tc, test_client_rules_post_rename_sync_failure);
+	tcase_add_test(tc, test_registry_short_write_completion_and_refusal);
+	tcase_add_test(tc,
+		       test_client_rules_short_write_completion_and_refusal);
 	tcase_add_test(tc, test_client_rules_load_requires_exact_file);
 	tcase_add_test(tc, test_client_rules_persist_before_live_apply);
 	tcase_add_test(tc, test_registry_propagates_client_rules_save_failure);
