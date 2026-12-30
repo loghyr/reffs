@@ -742,18 +742,19 @@ uint64_t sb_registry_alloc_id(const char *state_dir)
 	uint64_t id = sb_next_id++;
 
 	/*
-	 * Persist the incremented counter immediately.  On failure the
-	 * in-core counter still advances, so callers won't reuse id;
-	 * LOG so operators can see that the registry file is out of
-	 * date and investigate before the next server restart.
+	 * Persist the incremented counter immediately. On failure the
+	 * in-core counter still advances, so callers won't reuse id, but
+	 * a persistent caller must not treat that id as issued.
 	 */
 	if (state_dir) {
 		int sret = sb_registry_save(state_dir);
-		if (sret)
+		if (sret) {
 			LOG("sb_registry_save(%s) failed: %d -- in-core "
 			    "counter advanced to %" PRIu32 " but disk "
 			    "registry is stale",
 			    state_dir, sret, sb_next_id);
+			return 0;
+		}
 	}
 
 	return id;
