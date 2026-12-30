@@ -788,8 +788,10 @@ START_TEST(test_cold_mixed_return_inventory)
 	struct fixture f;
 	char names[2][REFFS_V4_IOERR_BATCH_NAME_LEN];
 	char expected[2][REFFS_V4_IOERR_BATCH_NAME_LEN];
+	char outstanding[REFFS_V4_ISSUED_LAYOUT_NAME_LEN];
 	size_t count = 77;
 	bool linked;
+	int fd;
 
 	fixture_init(&f, 2);
 	publish_grant(&f);
@@ -829,6 +831,43 @@ START_TEST(test_cold_mixed_return_inventory)
 	ck_assert_str_eq(names[1], expected[1]);
 	assert_inventory_refused_unchanged(&f, 100, 1);
 	assert_inventory_refused_unchanged(&f, 1, 2);
+
+	/* An outstanding grant is valid inventory even without a return batch. */
+	f.grant.grant_serial++;
+	publish_grant(&f);
+	ck_assert_int_eq(reffs_v4_issued_layout_name_for(
+				 f.grant.file_id, f.grant.grant_serial,
+				 outstanding, sizeof(outstanding)),
+			 0);
+	count = 77;
+	ck_assert_int_eq(reffs_v4_grant_return_scan_at(
+				 stage_dirfd, f.batch.store_id,
+				 f.batch.super_id, f.batch.file_id,
+				 f.batch.inode_no, 100, 4096, names, 2, &count),
+			 0);
+	ck_assert_uint_eq(count, 2);
+	ck_assert_str_eq(names[0], expected[0]);
+	ck_assert_str_eq(names[1], expected[1]);
+	fd = openat(stage_dirfd, outstanding,
+		    O_WRONLY | O_CLOEXEC | O_NOFOLLOW);
+	ck_assert_int_ge(fd, 0);
+	ck_assert_int_eq(pwrite(fd, "X", 1, 0), 1);
+	ck_assert_int_eq(close(fd), 0);
+	assert_inventory_refused_unchanged(&f, 100, 2);
+}
+END_TEST
+
+START_TEST(test_cold_mixed_foreign_grant_refused)
+{
+	struct fixture f;
+	uint8_t file_id[16];
+
+	fixture_init(&f, 1);
+	memcpy(file_id, f.grant.file_id, sizeof(file_id));
+	f.grant.file_id[0] ^= 1;
+	publish_grant(&f);
+	memcpy(f.batch.file_id, file_id, sizeof(file_id));
+	assert_inventory_refused_unchanged(&f, 100, 1);
 }
 END_TEST
 
@@ -907,6 +946,7 @@ int main(void)
 		       test_stage_preserves_partial_files_and_sync_uncertainty);
 	tcase_add_test(stage, test_stage_existing_batch_conflict);
 	tcase_add_test(stage, test_cold_mixed_return_inventory);
+	tcase_add_test(stage, test_cold_mixed_foreign_grant_refused);
 	tcase_add_test(stage, test_cold_mixed_inventory_refusals);
 	tcase_add_test(stage, test_recover_missing_and_changed_files_refuse);
 	tcase_add_test(stage,
