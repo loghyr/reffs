@@ -204,6 +204,70 @@ int reffs_v4_inode_publish_preparing_at(
 	return 0;
 }
 
+int reffs_v4_inode_resume_preparing_at(
+	int dirfd, const char *temp_name, const char *final_name,
+	const struct reffs_v4_inode_record *record, bool *linked)
+{
+	struct reffs_v4_inode_record cold;
+	struct stat source, existing;
+	uint8_t expected_bytes[REFFS_V4_INODE_MAX_LEN];
+	uint8_t cold_bytes[REFFS_V4_INODE_MAX_LEN];
+	size_t expected_len = 0, cold_len = 0;
+	int fd, ret;
+
+	if (dirfd < 0 || !basename_valid(temp_name) ||
+	    !basename_valid(final_name) || !strcmp(temp_name, final_name) ||
+	    !record || !linked)
+		return -EINVAL;
+	*linked = false;
+	if (record->phase != REFFS_V4_INODE_PREPARING)
+		return -EINVAL;
+	ret = reffs_v4_inode_encode(record, expected_bytes,
+				    sizeof(expected_bytes), &expected_len);
+	if (ret)
+		return ret;
+	if (fstatat(dirfd, final_name, &existing, AT_SYMLINK_NOFOLLOW) == 0)
+		return -EEXIST;
+	if (errno != ENOENT)
+		return -errno;
+	ret = reffs_v4_inode_read_at(dirfd, temp_name, record->store_id,
+				     record->super_id, record->inode_no, &cold);
+	if (ret)
+		return ret;
+	ret = reffs_v4_inode_encode(&cold, cold_bytes, sizeof(cold_bytes),
+				    &cold_len);
+	if (ret)
+		return ret;
+	if (expected_len != cold_len ||
+	    memcmp(expected_bytes, cold_bytes, expected_len))
+		return -ESTALE;
+	fd = openat(dirfd, temp_name,
+		    O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+	if (fd < 0)
+		return -errno;
+	if (fstat(fd, &source) < 0)
+		ret = -errno;
+	else if (!S_ISREG(source.st_mode) ||
+		 source.st_size != (off_t)expected_len)
+		ret = -EBADMSG;
+	else if (reffs_v4_inode_sync_file(fd) < 0)
+		ret = -errno;
+	else
+		ret = 0;
+	if (close(fd) < 0 && !ret)
+		ret = -errno;
+	if (ret)
+		return ret;
+	if (linkat(dirfd, temp_name, dirfd, final_name, 0) < 0)
+		return -errno;
+	*linked = true;
+	if (unlinkat(dirfd, temp_name, 0) < 0)
+		return -errno;
+	if (reffs_v4_inode_sync_directory(dirfd) < 0)
+		return -errno;
+	return 0;
+}
+
 int reffs_v4_inode_enable_empty_at(int dirfd, const char *temp_name,
 				   const char *inode_name,
 				   const uint8_t store_id[16],

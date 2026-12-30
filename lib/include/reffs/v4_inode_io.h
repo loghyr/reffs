@@ -45,6 +45,14 @@ int reffs_v4_inode_publish_preparing_at(
 	int dirfd, const char *temp_name, const char *final_name,
 	const struct reffs_v4_inode_record *record, bool *linked);
 
+/* Offline retry of a retained exact PREPARING temp. Revalidate the complete
+ * record, sync that same file, and link it under an absent final name. The
+ * caller serializes the directory and separately validates source identity.
+ * *linked reports post-link visibility even if later steps fail. */
+int reffs_v4_inode_resume_preparing_at(
+	int dirfd, const char *temp_name, const char *final_name,
+	const struct reffs_v4_inode_record *record, bool *linked);
+
 /* Offline only: validate a complete empty candidate retained root before
  * replacing PREPARING with the next-revision ENABLED inode. The caller must
  * serialize all directory users and establish external root ownership.

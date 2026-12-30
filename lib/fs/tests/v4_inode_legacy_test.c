@@ -311,7 +311,7 @@ START_TEST(test_bound_preview_requires_v2_pair_and_native_directory)
 	ck_assert_int_eq(reffs_v4_inode_legacy_stage_at(backend, root_fd,
 							stage_fd, 17,
 							&generated, &linked),
-			 -EEXIST);
+			 -EBADMSG);
 	ck_assert(!linked);
 	for (size_t i = 0; i < sizeof(generated); i++)
 		ck_assert_uint_eq(((uint8_t *)&generated)[i], 0xa5);
@@ -350,6 +350,46 @@ START_TEST(test_bound_preview_requires_v2_pair_and_native_directory)
 			 0);
 	ck_assert(!linked);
 	ck_assert_mem_eq(&generated, &retried, sizeof(generated));
+	ck_assert_int_eq(unlinkat(stage_fd, "ino_17.meta", 0), 0);
+	enabled = generated;
+	enabled.metadata.size++;
+	ck_assert_int_eq(reffs_v4_inode_encode(&enabled, enabled_bytes,
+					       sizeof(enabled_bytes),
+					       &enabled_len),
+			 0);
+	fd = openat(stage_fd, ".ino_17.tmp",
+		    O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+	ck_assert_int_ge(fd, 0);
+	ck_assert_int_eq(write(fd, enabled_bytes, enabled_len),
+			 (ssize_t)enabled_len);
+	ck_assert_int_eq(close(fd), 0);
+	original = retried;
+	ck_assert_int_eq(reffs_v4_inode_legacy_stage_at(backend, root_fd,
+							stage_fd, 17, &retried,
+							&linked),
+			 -ESTALE);
+	ck_assert(!linked);
+	ck_assert_mem_eq(&retried, &original, sizeof(retried));
+	ck_assert_int_eq(unlinkat(stage_fd, ".ino_17.tmp", 0), 0);
+	ck_assert_int_eq(reffs_v4_inode_encode(&generated, enabled_bytes,
+					       sizeof(enabled_bytes),
+					       &enabled_len),
+			 0);
+	fd = openat(stage_fd, ".ino_17.tmp",
+		    O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+	ck_assert_int_ge(fd, 0);
+	ck_assert_int_eq(write(fd, enabled_bytes, enabled_len),
+			 (ssize_t)enabled_len);
+	ck_assert_int_eq(close(fd), 0);
+	linked = false;
+	ck_assert_int_eq(reffs_v4_inode_legacy_stage_at(backend, root_fd,
+							stage_fd, 17, &retried,
+							&linked),
+			 0);
+	ck_assert(linked);
+	ck_assert_mem_eq(&generated, &retried, sizeof(generated));
+	ck_assert_int_eq(faccessat(stage_fd, ".ino_17.tmp", F_OK, 0), -1);
+	ck_assert_int_eq(errno, ENOENT);
 	f.legacy.inode.id_size++;
 	put_legacy(&f, sizeof(f.legacy));
 	original = retried;
