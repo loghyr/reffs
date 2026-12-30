@@ -71,6 +71,35 @@ START_TEST(test_boot_seq_increases)
 }
 END_TEST
 
+START_TEST(test_boot_seq_exhaustion_preserves_persisted_identity)
+{
+	struct server_persistent_state saved, after;
+	struct server_state *ss = server_state_init(
+		state_dir, 2049, reffs_text_case_sensitive, REFFS_STORAGE_RAM);
+
+	ck_assert_ptr_nonnull(ss);
+	server_state_fini(ss);
+	ck_assert_int_eq(server_persist_load(state_dir, &saved), 0);
+	saved.sps_boot_seq = UINT16_MAX - 1;
+	ck_assert_int_eq(server_persist_save(state_dir, &saved), 0);
+
+	ss = server_state_init(state_dir, 2049, reffs_text_case_sensitive,
+			       REFFS_STORAGE_RAM);
+	ck_assert_ptr_nonnull(ss);
+	ck_assert_uint_eq(ss->ss_persist.sps_boot_seq, UINT16_MAX);
+	server_state_fini(ss);
+	ck_assert_int_eq(server_persist_load(state_dir, &saved), 0);
+	ck_assert_uint_eq(saved.sps_boot_seq, UINT16_MAX);
+
+	ck_assert_ptr_null(server_state_init(state_dir, 2049,
+					      reffs_text_case_sensitive,
+					      REFFS_STORAGE_RAM));
+	ck_assert_ptr_null(server_state_find());
+	ck_assert_int_eq(server_persist_load(state_dir, &after), 0);
+	ck_assert_mem_eq(&after, &saved, sizeof(saved));
+}
+END_TEST
+
 /* ------------------------------------------------------------------ */
 /* UUID preserved across restart                                       */
 /* ------------------------------------------------------------------ */
@@ -179,6 +208,8 @@ static Suite *server_persist_suite(void)
 	tc = tcase_create("server_state");
 	tcase_add_checked_fixture(tc, sp_setup, sp_teardown);
 	tcase_add_test(tc, test_boot_seq_increases);
+	tcase_add_test(tc,
+		       test_boot_seq_exhaustion_preserves_persisted_identity);
 	tcase_add_test(tc, test_uuid_preserved);
 	tcase_add_test(tc, test_slot_next_preserved);
 	tcase_add_test(tc, test_clean_shutdown_flag);

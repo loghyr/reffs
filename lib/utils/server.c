@@ -337,6 +337,11 @@ server_state_init(const char *state_path, int port,
 	}
 
 	/* Increment boot_seq and mark dirty before touching any state. */
+	if (ss->ss_persist.sps_boot_seq == UINT16_MAX) {
+		LOG("server_state_init: boot sequence exhausted; persistent "
+		    "state format migration required");
+		goto err_path;
+	}
 	prev_clean_shutdown = ss->ss_persist.sps_clean_shutdown;
 	ss->ss_persist.sps_boot_seq++;
 	ss->ss_persist.sps_clean_shutdown = 0;
