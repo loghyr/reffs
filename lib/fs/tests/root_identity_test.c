@@ -109,6 +109,23 @@ static void assert_probe_refusal(const struct fixture *f, int expected)
 	}
 }
 
+static void assert_transition_refusal(const struct fixture *f, int expected)
+{
+	uuid_t backend, root;
+	enum reffs_root_identity_transition transition = 99;
+
+	memset(backend, 0xa5, sizeof(backend));
+	memset(root, 0x5a, sizeof(root));
+	ck_assert_int_eq(reffs_root_identity_probe_transition(
+				 f->backend, backend, root, &transition),
+			 expected);
+	ck_assert_int_eq(transition, 99);
+	for (size_t i = 0; i < sizeof(root); i++) {
+		ck_assert_int_eq(backend[i], 0xa5);
+		ck_assert_int_eq(root[i], 0x5a);
+	}
+}
+
 static void replace_version_with_valid_crc(const char *name, uint32_t version)
 {
 	unsigned char data[44];
@@ -298,6 +315,66 @@ START_TEST(root_identity_offline_version_probe_is_read_only)
 		ck_assert_int_eq(backend[i], 0xa5);
 		ck_assert_int_eq(root[i], 0x5a);
 	}
+	ck_assert_uint_eq(sync_calls, before_sync);
+	fixture_fini(&f);
+}
+END_TEST
+
+START_TEST(root_identity_transition_probe_classifies_ordered_pair)
+{
+	struct fixture f;
+	uuid_t published, backend, root;
+	enum reffs_root_identity_transition transition;
+	char backend_name[128], root_name[128];
+	unsigned int before_sync;
+
+	fixture_init(&f);
+	ck_assert_int_eq(reffs_root_identity_load_or_create(f.backend, f.state,
+							    published),
+			 0);
+	path(backend_name, sizeof(backend_name), &f, "root-backend-id");
+	path(root_name, sizeof(root_name), &f, "root-identity");
+	before_sync = sync_calls;
+	transition = 0;
+	ck_assert_int_eq(reffs_root_identity_probe_transition(
+				 f.backend, backend, root, &transition),
+			 0);
+	ck_assert_int_eq(transition, REFFS_ROOT_IDENTITY_V1_PAIR);
+	ck_assert_int_eq(uuid_compare(root, published), 0);
+
+	replace_version_with_valid_crc(backend_name, 2);
+	transition = 0;
+	ck_assert_int_eq(reffs_root_identity_probe_transition(
+				 f.backend, backend, root, &transition),
+			 0);
+	ck_assert_int_eq(transition, REFFS_ROOT_IDENTITY_BACKEND_V2_ROOT_V1);
+	ck_assert_int_eq(uuid_compare(root, published), 0);
+	ck_assert_int_eq(reffs_root_identity_load_or_create(f.backend, f.state,
+							    published),
+			 -EBADMSG);
+
+	replace_version_with_valid_crc(root_name, 2);
+	transition = 0;
+	ck_assert_int_eq(reffs_root_identity_probe_transition(
+				 f.backend, backend, root, &transition),
+			 0);
+	ck_assert_int_eq(transition, REFFS_ROOT_IDENTITY_V2_PAIR);
+	ck_assert_int_eq(uuid_compare(root, published), 0);
+	ck_assert_int_eq(reffs_root_identity_load_or_create(f.backend, f.state,
+							    published),
+			 -EBADMSG);
+
+	/* A root-first transition is not an approved recovery state. */
+	replace_version_with_valid_crc(backend_name, 1);
+	assert_transition_refusal(&f, -EBADMSG);
+
+	/* Damaged and missing identities are not transition phases. */
+	replace_version_with_valid_crc(backend_name, 2);
+	replace_byte(root_name, 16, read_byte(root_name, 16) ^ 1);
+	assert_transition_refusal(&f, -EBADMSG);
+	replace_byte(root_name, 16, read_byte(root_name, 16) ^ 1);
+	ck_assert_int_eq(unlink(root_name), 0);
+	assert_transition_refusal(&f, -EBADMSG);
 	ck_assert_uint_eq(sync_calls, before_sync);
 	fixture_fini(&f);
 }
@@ -822,6 +899,8 @@ static Suite *root_identity_suite(void)
 	tcase_add_test(core, root_identity_two_starts);
 	tcase_add_test(core, root_identity_probe_reads_without_publication);
 	tcase_add_test(core, root_identity_offline_version_probe_is_read_only);
+	tcase_add_test(core,
+		       root_identity_transition_probe_classifies_ordered_pair);
 	tcase_add_test(core, root_identity_v2_plan_preserves_v1_pair);
 	tcase_add_test(core, root_identity_v2_plan_refuses_changed_or_locked_pair);
 	tcase_add_test(core, root_identity_probe_refuses_partial_and_version);
