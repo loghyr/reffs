@@ -4,6 +4,9 @@
 #ifndef _REFFS_NFS4_V4_RETAINED_COMPLETE_H
 #define _REFFS_NFS4_V4_RETAINED_COMPLETE_H
 
+#include <stddef.h>
+#include <stdint.h>
+
 #include "reffs/v4_native_binding.h"
 #include "reffs/v4_retained_root_codec.h"
 
@@ -15,6 +18,19 @@
 int reffs_v4_retained_complete_inspect_at(
 	const char *backend_path, int state_dirfd, int inode_dirfd,
 	const char *inode_name, uint64_t inode_no, uint32_t max_rows,
+	struct reffs_v4_native_binding *binding_result,
+	struct reffs_v4_inode_record *inode_result,
+	struct reffs_v4_retained_manifest **manifest_result);
+
+/* The caller supplies a trusted inode basename and expected superblock
+ * number. A V2 handle is only a lookup key; its unkeyed digest is not
+ * admission authority. The complete root and the handle's identities,
+ * including the birth UUID, must both validate. On any refusal, all
+ * outputs remain unchanged. No production GETFH/PUTFH path calls this. */
+int reffs_v4_retained_complete_resolve_handle_at(
+	const char *backend_path, int state_dirfd, int inode_dirfd,
+	const char *inode_name, const uint8_t *handle_bytes, size_t handle_len,
+	uint64_t superblock_no, uint32_t max_rows,
 	struct reffs_v4_native_binding *binding_result,
 	struct reffs_v4_inode_record *inode_result,
 	struct reffs_v4_retained_manifest **manifest_result);

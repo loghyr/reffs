@@ -9,9 +9,11 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "nfs4/v4_retained_complete.h"
 #include "nfs4/v4_retained_generation_file.h"
+#include "reffs/filehandle_v2.h"
 #include "reffs/v4_retained_root_file.h"
 
 static bool nonzero_id(const uint8_t id[16])
@@ -93,4 +95,43 @@ int reffs_v4_retained_complete_inspect_at(
 out:
 	reffs_v4_retained_manifest_free(manifest);
 	return ret;
+}
+
+int reffs_v4_retained_complete_resolve_handle_at(
+	const char *backend_path, int state_dirfd, int inode_dirfd,
+	const char *inode_name, const uint8_t *handle_bytes, size_t handle_len,
+	uint64_t superblock_no, uint32_t max_rows,
+	struct reffs_v4_native_binding *binding_result,
+	struct reffs_v4_inode_record *inode_result,
+	struct reffs_v4_retained_manifest **manifest_result)
+{
+	struct reffs_v4_retained_manifest *manifest = NULL;
+	struct reffs_v4_native_binding binding;
+	struct reffs_v4_inode_record inode;
+	struct reffs_filehandle_v2 handle;
+	int ret;
+
+	if (!handle_bytes || !superblock_no || !binding_result ||
+	    !inode_result || !manifest_result)
+		return -EINVAL;
+	ret = reffs_filehandle_v2_decode(handle_bytes, handle_len, &handle);
+	if (ret)
+		return ret;
+	if (handle.superblock_no != superblock_no)
+		return -EBADMSG;
+	ret = reffs_v4_retained_complete_inspect_at(
+		backend_path, state_dirfd, inode_dirfd, inode_name,
+		handle.inode_no, max_rows, &binding, &inode, &manifest);
+	if (ret)
+		return ret;
+	if (memcmp(handle.store_id, binding.store_id, 16) ||
+	    memcmp(handle.filesystem_id, binding.super_id, 16) ||
+	    memcmp(handle.birth_id, inode.file_id, 16)) {
+		reffs_v4_retained_manifest_free(manifest);
+		return -EBADMSG;
+	}
+	*binding_result = binding;
+	*inode_result = inode;
+	*manifest_result = manifest;
+	return 0;
 }
