@@ -74,7 +74,7 @@ reffsd_LDADD = $(LDADD)
 reffs_probe1_clnt_SOURCES = probe1_client.c
 reffs_probe1_clnt_LDADD = $(LDADD)
 
-reffs_registry_tool_SOURCES = reffs_registry_tool.c
+reffs_registry_tool_SOURCES = reffs_registry_tool.c reffs_registry_counter.c
 reffs_registry_tool_LDADD = $(LDADD)
 
 check_PROGRAMS = probe1_native_scope_test
@@ -86,6 +86,14 @@ probe1_native_scope_test_LDADD = \
 	$(top_builddir)/lib/fs/tests/libreffs_fs_test.la \
 	$(top_builddir)/lib/tests/libreffs_test.la \
 	$(LDADD) $(CHECK_LIBS)
+
+if HAVE_ROCKSDB
+check_PROGRAMS += reffs_registry_counter_test
+TESTS += reffs_registry_counter_test
+reffs_registry_counter_test_SOURCES = \
+	reffs_registry_counter_test.c reffs_registry_counter.c
+reffs_registry_counter_test_LDADD = $(LDADD) $(CHECK_LIBS) $(ROCKSDB_LIBS)
+endif
 
 bin_PROGRAMS = \
 	reffsd \
