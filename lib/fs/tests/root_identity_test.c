@@ -15,6 +15,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -36,6 +37,7 @@ struct fixture {
 
 static unsigned int sync_calls;
 static unsigned int fail_sync_call;
+static uint32_t test_crc(const unsigned char *data, size_t len);
 
 int reffs_root_identity_sync_directory(int dirfd)
 {
@@ -91,6 +93,147 @@ static unsigned char read_byte(const char *name, off_t offset)
 	ck_assert_int_eq(close(fd), 0);
 	return value;
 }
+
+static void assert_probe_refusal(const struct fixture *f, int expected)
+{
+	uuid_t backend, root;
+
+	memset(backend, 0xa5, sizeof(backend));
+	memset(root, 0x5a, sizeof(root));
+	ck_assert_int_eq(reffs_root_identity_probe(f->backend, backend, root),
+			 expected);
+	for (size_t i = 0; i < sizeof(backend); i++) {
+		ck_assert_int_eq(backend[i], 0xa5);
+		ck_assert_int_eq(root[i], 0x5a);
+	}
+}
+
+static void replace_version_with_valid_crc(const char *name, uint32_t version)
+{
+	unsigned char data[44];
+	uint32_t encoded;
+	int fd = open(name, O_RDWR);
+
+	ck_assert_int_ge(fd, 0);
+	ck_assert_int_eq(read(fd, data, sizeof(data)), sizeof(data));
+	encoded = htonl(version);
+	memcpy(data + 4, &encoded, sizeof(encoded));
+	encoded = htonl(test_crc(data, sizeof(data) - sizeof(encoded)));
+	memcpy(data + sizeof(data) - sizeof(encoded), &encoded,
+	       sizeof(encoded));
+	ck_assert_int_eq(pwrite(fd, data, sizeof(data), 0), sizeof(data));
+	ck_assert_int_eq(close(fd), 0);
+}
+
+START_TEST(root_identity_probe_reads_without_publication)
+{
+	struct fixture f;
+	uuid_t published, backend, root;
+	unsigned char before_backend[44], before_root[44], after[44];
+	char name[128];
+	unsigned int before_sync;
+	int fd;
+
+	fixture_init(&f);
+	assert_probe_refusal(&f, -ENOENT);
+	ck_assert_int_lt(snprintf(name, sizeof(name), "%s/sb_1", f.backend),
+			 (int)sizeof(name));
+	ck_assert_int_eq(access(name, F_OK), -1);
+	ck_assert_int_eq(errno, ENOENT);
+	ck_assert_int_eq(reffs_root_identity_load_or_create(f.backend, f.state,
+							    published),
+			 0);
+	path(name, sizeof(name), &f, "root-backend-id");
+	fd = open(name, O_RDONLY);
+	ck_assert_int_ge(fd, 0);
+	ck_assert_int_eq(read(fd, before_backend, sizeof(before_backend)),
+			 sizeof(before_backend));
+	ck_assert_int_eq(close(fd), 0);
+	path(name, sizeof(name), &f, "root-identity");
+	fd = open(name, O_RDONLY);
+	ck_assert_int_ge(fd, 0);
+	ck_assert_int_eq(read(fd, before_root, sizeof(before_root)),
+			 sizeof(before_root));
+	ck_assert_int_eq(close(fd), 0);
+	before_sync = sync_calls;
+	ck_assert_int_eq(reffs_root_identity_probe(f.backend, backend, root),
+			 0);
+	ck_assert_int_eq(sync_calls, before_sync);
+	ck_assert_int_eq(memcmp(backend, before_backend + 8, sizeof(backend)),
+			 0);
+	ck_assert_int_eq(uuid_compare(root, published), 0);
+	ck_assert_int_eq(memcmp(root, before_root + 24, sizeof(root)), 0);
+	fd = open(name, O_RDONLY);
+	ck_assert_int_ge(fd, 0);
+	ck_assert_int_eq(read(fd, after, sizeof(after)), sizeof(after));
+	ck_assert_int_eq(memcmp(after, before_root, sizeof(after)), 0);
+	ck_assert_int_eq(close(fd), 0);
+	path(name, sizeof(name), &f, "root-backend-id");
+	fd = open(name, O_RDONLY);
+	ck_assert_int_ge(fd, 0);
+	ck_assert_int_eq(read(fd, after, sizeof(after)), sizeof(after));
+	ck_assert_int_eq(memcmp(after, before_backend, sizeof(after)), 0);
+	ck_assert_int_eq(close(fd), 0);
+	fixture_fini(&f);
+}
+END_TEST
+
+START_TEST(root_identity_probe_refuses_partial_and_version)
+{
+	struct fixture f;
+	uuid_t ignored;
+	char name[128];
+
+	fixture_init(&f);
+	ck_assert_int_eq(reffs_root_identity_load_or_create(f.backend, f.state,
+							    ignored),
+			 0);
+	path(name, sizeof(name), &f, "root-identity");
+	replace_version_with_valid_crc(name, 2);
+	assert_probe_refusal(&f, -EBADMSG);
+	fixture_fini(&f);
+
+	fixture_init(&f);
+	ck_assert_int_eq(reffs_root_identity_load_or_create(f.backend, f.state,
+							    ignored),
+			 0);
+	path(name, sizeof(name), &f, "root-identity");
+	ck_assert_int_eq(unlink(name), 0);
+	assert_probe_refusal(&f, -EBADMSG);
+	fixture_fini(&f);
+
+	fixture_init(&f);
+	ck_assert_int_eq(reffs_root_identity_load_or_create(f.backend, f.state,
+							    ignored),
+			 0);
+	path(name, sizeof(name), &f, "root-backend-id");
+	ck_assert_int_eq(unlink(name), 0);
+	assert_probe_refusal(&f, -EBADMSG);
+	fixture_fini(&f);
+}
+END_TEST
+
+START_TEST(root_identity_probe_refuses_locked_pair)
+{
+	struct fixture f;
+	uuid_t ignored;
+	char name[128];
+	int dirfd;
+
+	fixture_init(&f);
+	ck_assert_int_eq(reffs_root_identity_load_or_create(f.backend, f.state,
+							    ignored),
+			 0);
+	ck_assert_int_lt(snprintf(name, sizeof(name), "%s/sb_1", f.backend),
+			 (int)sizeof(name));
+	dirfd = open(name, O_RDONLY | O_DIRECTORY);
+	ck_assert_int_ge(dirfd, 0);
+	ck_assert_int_eq(flock(dirfd, LOCK_EX | LOCK_NB), 0);
+	assert_probe_refusal(&f, -EBUSY);
+	ck_assert_int_eq(close(dirfd), 0);
+	fixture_fini(&f);
+}
+END_TEST
 
 static uint32_t test_crc(const unsigned char *data, size_t len)
 {
@@ -333,6 +476,7 @@ START_TEST(root_identity_rejects_unsupported_and_conflict)
 	ck_assert_int_ge(fd, 0);
 	ck_assert_int_eq(write(fd, record, sizeof(record)), sizeof(record));
 	close(fd);
+	assert_probe_refusal(&b, -EXDEV);
 	ck_assert_int_eq(reffs_root_identity_load_or_create(b.backend, b.state,
 							    second),
 			 -EXDEV);
@@ -441,6 +585,9 @@ static Suite *root_identity_suite(void)
 	TCase *core = tcase_create("record and restart");
 
 	tcase_add_test(core, root_identity_two_starts);
+	tcase_add_test(core, root_identity_probe_reads_without_publication);
+	tcase_add_test(core, root_identity_probe_refuses_partial_and_version);
+	tcase_add_test(core, root_identity_probe_refuses_locked_pair);
 	tcase_add_test(core, root_identity_rejects_damage);
 	tcase_add_test(core, root_identity_rejects_damage_from_zero);
 	tcase_add_test(core, root_identity_retry_syncs_published_records);
