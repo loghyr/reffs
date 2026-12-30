@@ -135,6 +135,95 @@ static void read_identity_bytes(const char *name, unsigned char data[44])
 	ck_assert_int_eq(close(fd), 0);
 }
 
+static void assert_v2_plan_refusal(const struct fixture *f, int expected)
+{
+	struct reffs_root_identity_v2_plan plan;
+
+	memset(&plan, 0xa5, sizeof(plan));
+	ck_assert_int_eq(reffs_root_identity_plan_v2(f->backend, &plan),
+			 expected);
+	for (size_t i = 0; i < sizeof(plan); i++)
+		ck_assert_int_eq(((unsigned char *)&plan)[i], 0xa5);
+}
+
+START_TEST(root_identity_v2_plan_preserves_v1_pair)
+{
+	struct fixture f;
+	struct reffs_root_identity_v2_plan plan;
+	uuid_t published, backend, root;
+	unsigned char before[2][44], after[44], expected[44];
+	const char *names[] = { "root-backend-id", "root-identity" };
+	char name[128];
+	uint32_t value, version = 0;
+	unsigned int before_sync;
+
+	fixture_init(&f);
+	ck_assert_int_eq(reffs_root_identity_load_or_create(f.backend, f.state,
+						    published), 0);
+	for (size_t i = 0; i < 2; i++) {
+		path(name, sizeof(name), &f, names[i]);
+		read_identity_bytes(name, before[i]);
+	}
+	before_sync = sync_calls;
+	ck_assert_int_eq(reffs_root_identity_plan_v2(f.backend, &plan), 0);
+	ck_assert_uint_eq(sync_calls, before_sync);
+	for (size_t i = 0; i < 2; i++) {
+		const unsigned char *planned = i ? plan.root : plan.backend;
+
+		memcpy(expected, before[i], sizeof(expected));
+		value = htonl(2);
+		memcpy(expected + 4, &value, sizeof(value));
+		value = htonl(test_crc(expected, sizeof(expected) - 4));
+		memcpy(expected + sizeof(expected) - 4, &value,
+		       sizeof(value));
+		ck_assert_int_eq(memcmp(planned, expected, sizeof(expected)), 0);
+		path(name, sizeof(name), &f, names[i]);
+		read_identity_bytes(name, after);
+		ck_assert_int_eq(memcmp(after, before[i], sizeof(after)), 0);
+	}
+	/* The planned bytes form a matching V2 pair if later published. */
+	ck_assert_int_eq(memcmp(plan.backend + 8, plan.root + 8, 32), 0);
+	ck_assert_int_eq(reffs_root_identity_probe_version(
+				 f.backend, backend, root, &version), 0);
+	ck_assert_uint_eq(version, 1);
+	ck_assert_int_eq(uuid_compare(root, published), 0);
+	fixture_fini(&f);
+}
+END_TEST
+
+START_TEST(root_identity_v2_plan_refuses_changed_or_locked_pair)
+{
+	struct fixture f;
+	uuid_t published;
+	char name[128];
+	int dirfd;
+
+	fixture_init(&f);
+	ck_assert_int_eq(reffs_root_identity_load_or_create(f.backend, f.state,
+						    published), 0);
+	path(name, sizeof(name), &f, "root-backend-id");
+	replace_version_with_valid_crc(name, 2);
+	assert_v2_plan_refusal(&f, -EBADMSG);
+	replace_version_with_valid_crc(name, 1);
+	path(name, sizeof(name), &f, "root-identity");
+	replace_byte(name, 16, read_byte(name, 16) ^ 1);
+	assert_v2_plan_refusal(&f, -EBADMSG);
+	fixture_fini(&f);
+
+	fixture_init(&f);
+	ck_assert_int_eq(reffs_root_identity_load_or_create(f.backend, f.state,
+						    published), 0);
+	ck_assert_int_lt(snprintf(name, sizeof(name), "%s/sb_1", f.backend),
+			 (int)sizeof(name));
+	dirfd = open(name, O_RDONLY | O_DIRECTORY);
+	ck_assert_int_ge(dirfd, 0);
+	ck_assert_int_eq(flock(dirfd, LOCK_EX | LOCK_NB), 0);
+	assert_v2_plan_refusal(&f, -EBUSY);
+	ck_assert_int_eq(close(dirfd), 0);
+	fixture_fini(&f);
+}
+END_TEST
+
 START_TEST(root_identity_offline_version_probe_is_read_only)
 {
 	struct fixture f;
@@ -733,6 +822,8 @@ static Suite *root_identity_suite(void)
 	tcase_add_test(core, root_identity_two_starts);
 	tcase_add_test(core, root_identity_probe_reads_without_publication);
 	tcase_add_test(core, root_identity_offline_version_probe_is_read_only);
+	tcase_add_test(core, root_identity_v2_plan_preserves_v1_pair);
+	tcase_add_test(core, root_identity_v2_plan_refuses_changed_or_locked_pair);
 	tcase_add_test(core, root_identity_probe_refuses_partial_and_version);
 	tcase_add_test(core, root_identity_refuses_nonregular_record_promptly);
 	tcase_add_test(core, root_identity_probe_refuses_locked_pair);

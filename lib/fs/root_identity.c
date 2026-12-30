@@ -64,14 +64,21 @@ static uint32_t get_u32(const unsigned char *src)
 	return ntohl(value);
 }
 
-static void encode(unsigned char *data, size_t len, uint32_t magic,
-		   const uuid_t backend_uuid, const uuid_t root_uuid)
+static void encode_version(unsigned char *data, size_t len, uint32_t magic,
+			   uint32_t version, const uuid_t backend_uuid,
+			   const uuid_t root_uuid)
 {
 	put_u32(data, magic);
-	put_u32(data + 4, ID_VERSION);
+	put_u32(data + 4, version);
 	memcpy(data + 8, backend_uuid, sizeof(uuid_t));
 	memcpy(data + 24, root_uuid, sizeof(uuid_t));
 	put_u32(data + len - 4, record_crc(data, len - 4));
+}
+
+static void encode(unsigned char *data, size_t len, uint32_t magic,
+		   const uuid_t backend_uuid, const uuid_t root_uuid)
+{
+	encode_version(data, len, magic, ID_VERSION, backend_uuid, root_uuid);
 }
 
 static int read_record_version(int dirfd, const char *name,
@@ -306,6 +313,26 @@ int reffs_root_identity_probe_version(const char *backend_path,
 				      uint32_t *version)
 {
 	return probe_pair(backend_path, backend_uuid, root_uuid, true, version);
+}
+
+int reffs_root_identity_plan_v2(
+	const char *backend_path, struct reffs_root_identity_v2_plan *plan)
+{
+	struct reffs_root_identity_v2_plan staged;
+	uuid_t backend_uuid, root_uuid;
+	int ret;
+
+	if (!plan)
+		return -EINVAL;
+	ret = probe_pair(backend_path, backend_uuid, root_uuid, false, NULL);
+	if (ret)
+		return ret;
+	encode_version(staged.backend, sizeof(staged.backend), BACKEND_MAGIC,
+		       ID_CANDIDATE_VERSION, backend_uuid, root_uuid);
+	encode_version(staged.root, sizeof(staged.root), ROOT_MAGIC,
+		       ID_CANDIDATE_VERSION, backend_uuid, root_uuid);
+	*plan = staged;
+	return 0;
 }
 
 int reffs_root_identity_load_or_create(const char *backend_path,

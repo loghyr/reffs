@@ -29,6 +29,18 @@ int reffs_root_identity_probe_version(const char *backend_path,
 				      uuid_t root_uuid,
 				      uint32_t *version);
 
+/* A read-only candidate for an explicit, externally serialized V1-to-V2
+ * transition. The planner never publishes these bytes or admits V4 I/O.
+ */
+#define REFFS_ROOT_IDENTITY_RECORD_SIZE 44U
+struct reffs_root_identity_v2_plan {
+	unsigned char backend[REFFS_ROOT_IDENTITY_RECORD_SIZE];
+	unsigned char root[REFFS_ROOT_IDENTITY_RECORD_SIZE];
+};
+
+int reffs_root_identity_plan_v2(
+	const char *backend_path, struct reffs_root_identity_v2_plan *plan);
+
 /* Internal identity-directory sync boundary; overridden by its fault test. */
 int reffs_root_identity_sync_directory(int dirfd);
 
