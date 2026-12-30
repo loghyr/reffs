@@ -15,6 +15,9 @@
 #include <stdatomic.h>
 #include <pthread.h>
 #include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <sys/stat.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -31,6 +34,28 @@ static int (*original_state_save)(void *,
 				 const struct server_persistent_state *);
 static bool fail_one_state_save;
 static bool fail_one_directory_sync;
+static bool short_record_read;
+static bool interrupted_record_read;
+static bool interrupted_eof_read;
+
+ssize_t reffs_server_persist_read_record(int fd, void *buf, size_t len)
+{
+	if (interrupted_record_read) {
+		interrupted_record_read = false;
+		errno = EINTR;
+		return -1;
+	}
+	if (short_record_read && len > 1) {
+		short_record_read = false;
+		return read(fd, buf, len / 2);
+	}
+	if (interrupted_eof_read && len == 1) {
+		interrupted_eof_read = false;
+		errno = EINTR;
+		return -1;
+	}
+	return read(fd, buf, len);
+}
 
 int reffs_server_persist_sync_directory(int dirfd)
 {
@@ -123,6 +148,56 @@ START_TEST(test_boot_seq_exhaustion_preserves_persisted_identity)
 	ck_assert_ptr_null(server_state_find());
 	ck_assert_int_eq(server_persist_load(state_dir, &after), 0);
 	ck_assert_mem_eq(&after, &saved, sizeof(saved));
+}
+END_TEST
+
+START_TEST(test_server_record_exact_read_and_unchanged_refusals)
+{
+	struct server_persistent_state saved, readback, sentinel;
+	struct server_state *ss = server_state_init(
+		state_dir, 2049, reffs_text_case_sensitive, REFFS_STORAGE_RAM);
+	char path[256];
+	int fd;
+
+	ck_assert_ptr_nonnull(ss);
+	server_state_fini(ss);
+	ck_assert_int_eq(server_persist_load(state_dir, &saved), 0);
+	short_record_read = true;
+	interrupted_record_read = true;
+	interrupted_eof_read = true;
+	ck_assert_int_eq(server_persist_load(state_dir, &readback), 0);
+	ck_assert(!short_record_read);
+	ck_assert(!interrupted_record_read);
+	ck_assert(!interrupted_eof_read);
+	ck_assert_mem_eq(&readback, &saved, sizeof(saved));
+
+	ck_assert_int_lt(snprintf(path, sizeof(path), "%s/server_state",
+				 state_dir), (int)sizeof(path));
+	fd = open(path, O_WRONLY | O_CLOEXEC);
+	ck_assert_int_ge(fd, 0);
+	ck_assert_int_eq(ftruncate(fd, sizeof(saved) - 1), 0);
+	ck_assert_int_eq(close(fd), 0);
+	memset(&sentinel, 0xa5, sizeof(sentinel));
+	readback = sentinel;
+	ck_assert_int_eq(server_persist_load(state_dir, &readback), -EINVAL);
+	ck_assert_mem_eq(&readback, &sentinel, sizeof(sentinel));
+
+	ck_assert_int_eq(server_persist_save(state_dir, &saved), 0);
+	fd = open(path, O_WRONLY | O_CLOEXEC);
+	ck_assert_int_ge(fd, 0);
+	ck_assert_int_eq(ftruncate(fd, sizeof(saved) + 1), 0);
+	ck_assert_int_eq(close(fd), 0);
+	readback = sentinel;
+	ck_assert_int_eq(server_persist_load(state_dir, &readback), -EINVAL);
+	ck_assert_mem_eq(&readback, &sentinel, sizeof(sentinel));
+	ck_assert_int_eq(server_persist_save(state_dir, &saved), 0);
+	ck_assert_int_eq(unlink(path), 0);
+	ck_assert_int_eq(mkfifo(path, 0600), 0);
+	readback = sentinel;
+	ck_assert_int_eq(server_persist_load(state_dir, &readback), -EINVAL);
+	ck_assert_mem_eq(&readback, &sentinel, sizeof(sentinel));
+	ck_assert_int_eq(unlink(path), 0);
+	ck_assert_int_eq(server_persist_save(state_dir, &saved), 0);
 }
 END_TEST
 
@@ -351,6 +426,7 @@ static Suite *server_persist_suite(void)
 	tcase_add_test(tc, test_boot_seq_increases);
 	tcase_add_test(tc,
 		       test_boot_seq_exhaustion_preserves_persisted_identity);
+	tcase_add_test(tc, test_server_record_exact_read_and_unchanged_refusals);
 	tcase_add_test(tc, test_client_slot_exhaustion_preserves_sentinel);
 	tcase_add_test(tc, test_failed_slot_save_consumes_slot);
 	tcase_add_test(tc, test_uncertain_postrename_sync_consumes_slot);
