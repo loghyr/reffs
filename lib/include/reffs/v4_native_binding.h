@@ -57,9 +57,10 @@ int reffs_v4_native_binding_publish_preparing_at(
 	const struct reffs_v4_native_binding *record, bool *linked);
 
 /* Offline, externally serialized PREPARING -> ENABLED transition for an
- * already ENABLED empty inode root. An exact ENABLED retry resyncs the final
- * marker. The caller must own both directories for the entire operation and
- * dispose of an abandoned temporary file explicitly. enabled_visible reports
+ * already ENABLED empty inode root. An exact retained temporary file is
+ * verified and resynced; a conflicting or damaged one is left untouched. An
+ * exact ENABLED retry resyncs the final marker. The caller must own both
+ * directories for the entire operation. enabled_visible reports
  * a visible final marker even if a later sync or readback fails; it is not a
  * durability receipt or production I/O permission.
  */

@@ -177,14 +177,15 @@ static int checked_root_ids(const char *backend_path, uint8_t store_id[16],
 	return 0;
 }
 
-static int read_exact_at(int dirfd, uint8_t bytes[REFFS_V4_NATIVE_BINDING_LEN])
+static int read_exact_at(int dirfd, const char *name,
+			 uint8_t bytes[REFFS_V4_NATIVE_BINDING_LEN])
 {
 	struct stat before, after;
 	uint8_t extra;
 	size_t done = 0;
 	int fd, ret = 0;
 
-	fd = openat(dirfd, REFFS_V4_NATIVE_BINDING_NAME,
+	fd = openat(dirfd, name,
 		    O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
 	if (fd < 0)
 		return -errno;
@@ -253,7 +254,7 @@ int reffs_v4_native_binding_read_at(const char *backend_path, int state_dirfd,
 	ret = checked_root_ids(backend_path, store_id, super_id);
 	if (ret)
 		return ret;
-	ret = read_exact_at(state_dirfd, bytes);
+	ret = read_exact_at(state_dirfd, REFFS_V4_NATIVE_BINDING_NAME, bytes);
 	if (ret)
 		return ret;
 	ret = reffs_v4_native_binding_decode(bytes, sizeof(bytes), &decoded);
@@ -467,6 +468,32 @@ static bool same_empty_root(const struct empty_root_proof *a,
 	       !memcmp(a->manifest, b->manifest, a->manifest_length);
 }
 
+static int sync_exact_temp(int dirfd, const char *name,
+			   const uint8_t expected[REFFS_V4_NATIVE_BINDING_LEN])
+{
+	uint8_t bytes[REFFS_V4_NATIVE_BINDING_LEN];
+	int fd, ret;
+
+	ret = read_exact_at(dirfd, name, bytes);
+	if (ret)
+		return ret;
+	if (memcmp(bytes, expected, sizeof(bytes)))
+		return -EEXIST;
+	fd = openat(dirfd, name,
+		    O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+	if (fd < 0)
+		return -errno;
+	ret = reffs_v4_native_binding_sync_file(fd) ? -errno : 0;
+	if (close(fd) && !ret)
+		ret = -errno;
+	if (ret)
+		return ret;
+	ret = read_exact_at(dirfd, name, bytes);
+	if (ret)
+		return ret;
+	return memcmp(bytes, expected, sizeof(bytes)) ? -ESTALE : 0;
+}
+
 int reffs_v4_native_binding_enable_empty_at(
 	const char *backend_path, int state_dirfd, int inode_dirfd,
 	const char *inode_name, uint64_t inode_no, const char *temp_name,
@@ -530,13 +557,17 @@ int reffs_v4_native_binding_enable_empty_at(
 		return ret;
 	fd = openat(state_dirfd, temp_name,
 		    O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);
-	if (fd < 0)
-		return -errno;
-	ret = write_full(fd, enabled_bytes, sizeof(enabled_bytes));
-	if (!ret && reffs_v4_native_binding_sync_file(fd))
-		ret = -errno;
-	if (close(fd) && !ret)
-		ret = -errno;
+	if (fd < 0) {
+		if (errno != EEXIST)
+			return -errno;
+		ret = sync_exact_temp(state_dirfd, temp_name, enabled_bytes);
+	} else {
+		ret = write_full(fd, enabled_bytes, sizeof(enabled_bytes));
+		if (!ret && reffs_v4_native_binding_sync_file(fd))
+			ret = -errno;
+		if (close(fd) && !ret)
+			ret = -errno;
+	}
 	if (ret)
 		return ret; /* Retain uncertain temp bytes for explicit disposition. */
 	ret = reffs_v4_native_binding_read_at(backend_path, state_dirfd,
