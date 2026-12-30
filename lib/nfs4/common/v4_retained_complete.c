@@ -48,6 +48,8 @@ static int check_references(int dirfd,
 			free(bytes);
 			if (ret)
 				return ret == -ENOENT ? -EBADMSG : ret;
+			if (decoded.algorithm != manifest->checksum_algorithm)
+				return -EBADMSG;
 		}
 	}
 	return 0;
