@@ -121,6 +121,38 @@ static void write_registry(struct fixture *f, size_t length)
 	ck_assert_int_eq(close(fd), 0);
 }
 
+static void write_v1_registry(struct fixture *f, uint8_t digest[32])
+{
+	struct sb_registry_header header = {
+		.srh_magic = SB_REGISTRY_MAGIC,
+		.srh_version = SB_REGISTRY_VERSION,
+		.srh_count = 2,
+		.srh_next_id = 19,
+	};
+	uint8_t bytes[sizeof(header) + sizeof(f->entries)];
+	int fd;
+
+	memcpy(bytes, &header, sizeof(header));
+	memcpy(bytes + sizeof(header), f->entries, sizeof(f->entries));
+	ck_assert_ptr_nonnull(SHA256(bytes, sizeof(bytes), digest));
+	fd = openat(f->dirfd, "superblocks.registry",
+		    O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+	ck_assert_int_ge(fd, 0);
+	ck_assert_int_eq(write(fd, bytes, sizeof(bytes)), sizeof(bytes));
+	ck_assert_int_eq(close(fd), 0);
+}
+
+static bool fail_marker_dirsync;
+
+int reffs_v2_registry_marker_sync_directory(int dirfd)
+{
+	if (fail_marker_dirsync) {
+		errno = EIO;
+		return -1;
+	}
+	return fsync(dirfd);
+}
+
 static void assert_unpublished(const struct sb_registry_entry *entries,
 			       const struct reffs_v2_registry_policy_ref *refs,
 			       uint32_t count, uint32_t next_id)
@@ -334,6 +366,95 @@ START_TEST(test_cold_file_refusals_do_not_publish)
 }
 END_TEST
 
+START_TEST(test_synthetic_v1_to_v2_marker_publication)
+{
+	struct fixture f;
+	struct sb_registry_entry entries[2] = { 0 };
+	struct reffs_v2_registry_policy_ref refs[2] = { 0 };
+	uint8_t old_digest[32];
+	uint32_t count = 0, next_id = 0;
+	bool replaced = false;
+
+	fixture_init(&f);
+	publish_policy(&f, 0);
+	publish_policy(&f, 1);
+	write_v1_registry(&f, old_digest);
+	ck_assert_int_eq(reffs_v2_registry_publish_fixture_at(f.dirfd,
+				"registry-stage", old_digest,
+				f.bytes, f.length, &replaced), 0);
+	ck_assert(replaced);
+	ck_assert_int_eq(faccessat(f.dirfd, "registry-stage", F_OK, 0), -1);
+	ck_assert_int_eq(errno, ENOENT);
+	ck_assert_int_eq(reffs_v2_registry_read_join_at(f.dirfd,
+				entries, refs, 2, &count, &next_id), 0);
+	ck_assert_uint_eq(count, 2);
+	ck_assert_uint_eq(next_id, 19);
+	ck_assert_uint_eq(entries[1].sre_id, 18);
+	ck_assert_int_eq(sb_registry_load(f.path), -EINVAL);
+	fixture_done(&f);
+}
+END_TEST
+
+START_TEST(test_marker_preflight_and_post_replace_uncertainty)
+{
+	struct fixture f;
+	struct sb_registry_entry entries[2] = { 0 };
+	struct reffs_v2_registry_policy_ref refs[2] = { 0 };
+	uint8_t old_digest[32], wrong_digest[32];
+	uint32_t count = 0, next_id = 0;
+	bool replaced = true;
+
+	fixture_init(&f);
+	publish_policy(&f, 0);
+	write_v1_registry(&f, old_digest);
+	ck_assert_int_eq(reffs_v2_registry_publish_fixture_at(f.dirfd,
+				"registry-stage", old_digest,
+				f.bytes, f.length, &replaced), -ENOENT);
+	ck_assert(!replaced);
+	ck_assert_int_eq(faccessat(f.dirfd, "registry-stage", F_OK, 0), -1);
+	ck_assert_int_eq(errno, ENOENT);
+	publish_policy(&f, 1);
+	memcpy(wrong_digest, old_digest, sizeof(wrong_digest));
+	wrong_digest[0] ^= 1;
+	ck_assert_int_eq(reffs_v2_registry_publish_fixture_at(f.dirfd,
+				"registry-stage", wrong_digest,
+				f.bytes, f.length, &replaced), -EBADMSG);
+	ck_assert(!replaced);
+	fail_marker_dirsync = true;
+	ck_assert_int_eq(reffs_v2_registry_publish_fixture_at(f.dirfd,
+				"registry-stage", old_digest,
+				f.bytes, f.length, &replaced), -EIO);
+	fail_marker_dirsync = false;
+	ck_assert(replaced);
+	ck_assert_int_eq(reffs_v2_registry_read_join_at(f.dirfd,
+				entries, refs, 2, &count, &next_id), 0);
+	ck_assert_uint_eq(count, 2);
+	ck_assert_uint_eq(next_id, 19);
+	fixture_done(&f);
+}
+END_TEST
+
+START_TEST(test_marker_native_snapshot_mismatch_refused)
+{
+	struct fixture f;
+	uint8_t old_digest[32];
+	bool replaced = true;
+
+	fixture_init(&f);
+	publish_policy(&f, 0);
+	publish_policy(&f, 1);
+	f.entries[1].sre_id = 20; /* V1 has a different native entry. */
+	write_v1_registry(&f, old_digest);
+	ck_assert_int_eq(reffs_v2_registry_publish_fixture_at(f.dirfd,
+				"registry-stage", old_digest,
+				f.bytes, f.length, &replaced), -EBADMSG);
+	ck_assert(!replaced);
+	ck_assert_int_eq(faccessat(f.dirfd, "registry-stage", F_OK, 0), -1);
+	ck_assert_int_eq(errno, ENOENT);
+	fixture_done(&f);
+}
+END_TEST
+
 int main(void)
 {
 	Suite *suite = suite_create("v2_registry_codec");
@@ -347,6 +468,9 @@ int main(void)
 	tcase_add_test(tc, test_empty_policy_needs_no_sidecar);
 	tcase_add_test(tc, test_cold_file_read_and_full_join);
 	tcase_add_test(tc, test_cold_file_refusals_do_not_publish);
+	tcase_add_test(tc, test_synthetic_v1_to_v2_marker_publication);
+	tcase_add_test(tc, test_marker_preflight_and_post_replace_uncertainty);
+	tcase_add_test(tc, test_marker_native_snapshot_mismatch_refused);
 	suite_add_tcase(suite, tc);
 	runner = srunner_create(suite);
 	srunner_run_all(runner, CK_NORMAL);
