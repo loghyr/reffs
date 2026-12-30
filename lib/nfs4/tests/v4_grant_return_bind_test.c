@@ -28,6 +28,16 @@
 static char stage_directory[] = "/home/loghyr/obj/reffs-v4-grant-stage-XXXXXX";
 static int stage_dirfd;
 static bool fail_batch_directory_sync;
+static bool fail_receipt_directory_sync;
+
+int reffs_v4_ioerr_receipt_sync_directory(int dirfd)
+{
+	if (fail_receipt_directory_sync) {
+		errno = EIO;
+		return -1;
+	}
+	return fsync(dirfd);
+}
 
 int reffs_v4_ioerr_batch_sync_directory(int dirfd)
 {
@@ -46,6 +56,7 @@ static void stage_setup(void)
 	stage_dirfd = open(stage_directory, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
 	ck_assert_int_ge(stage_dirfd, 0);
 	fail_batch_directory_sync = false;
+	fail_receipt_directory_sync = false;
 }
 
 static void stage_teardown(void)
@@ -897,6 +908,66 @@ START_TEST(test_prepare_stage_cold_one_two_and_thirty_two)
 }
 END_TEST
 
+START_TEST(test_prepare_stage_receipt_sync_retry)
+{
+	struct fixture f;
+	struct reffs_v4_ioerr_batch batch, before, recovered;
+	struct reffs_v4_ioerr_receipt receipt, cold;
+	uint8_t seal[32], cold_seal[32];
+	uint8_t unchanged_receipt[sizeof(receipt)];
+	char batch_name[REFFS_V4_IOERR_BATCH_NAME_LEN];
+	bool linked = true;
+
+	fixture_init(&f, 1);
+	publish_grant(&f);
+	batch = f.batch;
+	batch.grant_serial = 0;
+	batch.receipt_count = 0;
+	batch.receipt_seals = NULL;
+	memset(batch.raw_body_digest, 0, sizeof(batch.raw_body_digest));
+	before = batch;
+	memset(&receipt, 0xa5, sizeof(receipt));
+	memset(unchanged_receipt, 0xa5, sizeof(unchanged_receipt));
+	memset(seal, 0xa5, sizeof(seal));
+	ck_assert_int_eq(reffs_v4_ioerr_batch_name(&f.batch, batch_name,
+						   sizeof(batch_name)),
+			 0);
+	fail_receipt_directory_sync = true;
+	ck_assert_int_eq(reffs_v4_grant_return_prepare_stage_at(
+				 stage_dirfd, "receipt-sync", &f.grant, 1,
+				 f.raw_body, f.raw_length, &batch, &receipt, 1,
+				 seal, sizeof(seal), &linked),
+			 -EIO);
+	ck_assert(!linked); /* receipt visible, batch not linked */
+	ck_assert_mem_eq(&batch, &before, sizeof(batch));
+	ck_assert_mem_eq(&receipt, unchanged_receipt, sizeof(receipt));
+	ck_assert_uint_eq(seal[0], 0xa5);
+	assert_receipt_exists(&f.receipts[0]);
+	ck_assert_int_eq(faccessat(stage_dirfd, batch_name, F_OK, 0), -1);
+	ck_assert_int_eq(errno, ENOENT);
+
+	fail_receipt_directory_sync = false;
+	linked = false;
+	ck_assert_int_eq(reffs_v4_grant_return_prepare_stage_at(
+				 stage_dirfd, "receipt-retry", &f.grant, 1,
+				 f.raw_body, f.raw_length, &batch, &receipt, 1,
+				 seal, sizeof(seal), &linked),
+			 0);
+	ck_assert(linked);
+	ck_assert_mem_eq(&receipt, &f.receipts[0], sizeof(receipt));
+	ck_assert_mem_eq(seal, f.seals, sizeof(seal));
+	ck_assert_int_eq(reffs_v4_grant_return_recover_at(
+				 stage_dirfd, batch_name, batch.store_id,
+				 batch.super_id, batch.file_id, batch.inode_no,
+				 4096, &recovered, cold_seal, sizeof(cold_seal),
+				 &cold, 1),
+			 0);
+	ck_assert_uint_eq(recovered.receipt_count, 1);
+	ck_assert_mem_eq(cold_seal, seal, sizeof(seal));
+	ck_assert_mem_eq(&cold, &receipt, sizeof(cold));
+}
+END_TEST
+
 START_TEST(test_prepare_stage_refusal_and_link_uncertainty)
 {
 	struct fixture f;
@@ -1473,6 +1544,7 @@ int main(void)
 	tcase_add_checked_fixture(stage, stage_setup, stage_teardown);
 	tcase_add_test(stage, test_stage_cold_one_two_and_exact_retry);
 	tcase_add_test(stage, test_prepare_stage_cold_one_two_and_thirty_two);
+	tcase_add_test(stage, test_prepare_stage_receipt_sync_retry);
 	tcase_add_test(stage, test_prepare_stage_refusal_and_link_uncertainty);
 	tcase_add_test(stage, test_select_from_sealed_grant_inventory);
 	tcase_add_test(stage, test_stage_refuses_before_publication);
