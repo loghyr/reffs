@@ -1168,6 +1168,72 @@ int reffs_v4_return_directory_publish_grant_joined_offline(
 		state_path, file, discovered, directory);
 }
 
+int reffs_v4_return_directory_next_grant_serial_joined(
+	const struct reffs_v4_native_root_owner *root,
+	const char *backend_path, const char *state_path,
+	const struct reffs_v4_retained_file_child *file,
+	const struct reffs_v4_return_child *discovered,
+	const struct reffs_v4_return_directory *directory,
+	size_t max_entries, size_t max_batch_bytes, size_t max_grants,
+	uint64_t *next_serial)
+{
+	struct reffs_v4_retained_owner selected;
+	struct reffs_v4_issued_layout *grants = NULL;
+	char (*names)[REFFS_V4_IOERR_BATCH_NAME_LEN] = NULL;
+	bool *accepted = NULL;
+	uint8_t *bodies = NULL;
+	size_t batches = 0, found = 0;
+	uint64_t planned;
+	int ret;
+
+	if (!root || !file || !file->manifest || !discovered || !directory ||
+	    !next_serial || !max_entries || max_entries > 1024 ||
+	    !max_grants || max_grants > 1024)
+		return -EINVAL;
+	names = calloc(max_entries, sizeof(*names));
+	accepted = calloc(max_entries, sizeof(*accepted));
+	grants = calloc(max_grants, sizeof(*grants));
+	bodies = calloc(max_grants, REFFS_V4_ISSUED_LAYOUT_MAX_BODY);
+	if (!names || !accepted || !grants || !bodies) {
+		ret = -ENOMEM;
+		goto out_free;
+	}
+	ret = reffs_v4_return_directory_recheck_joined(root, backend_path,
+		state_path, file, discovered, directory);
+	if (ret)
+		goto out_free;
+	selected.native = *root;
+	selected.native.inode = file->inode;
+	selected.manifest = file->manifest;
+	ret = reffs_v4_return_directory_inventory(&selected, backend_path,
+		state_path, directory, max_entries, max_batch_bytes,
+		names, accepted, max_entries, &batches);
+	if (ret)
+		goto out_free;
+	ret = reffs_v4_issued_layout_scan_at(directory->dirfd,
+		root->binding.store_id, root->binding.super_id,
+		file->inode.file_id, file->inode.inode_no,
+		grants, max_grants, bodies,
+		max_grants * REFFS_V4_ISSUED_LAYOUT_MAX_BODY, &found);
+	if (ret)
+		goto out_free;
+	if (found && grants[found - 1].grant_serial == UINT64_MAX) {
+		ret = -EOVERFLOW;
+		goto out_free;
+	}
+	planned = found ? grants[found - 1].grant_serial + 1 : 1;
+	ret = reffs_v4_return_directory_recheck_joined(root, backend_path,
+		state_path, file, discovered, directory);
+	if (!ret)
+		*next_serial = planned;
+out_free:
+	free(bodies);
+	free(grants);
+	free(accepted);
+	free(names);
+	return ret;
+}
+
 int reffs_v4_return_directory_accept_offline(
 	const struct reffs_v4_retained_owner *owner,
 	const char *backend_path, const char *state_path,

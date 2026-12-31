@@ -243,6 +243,19 @@ int reffs_v4_return_directory_publish_grant_joined_offline(
 	const char *temp_name, const struct reffs_v4_issued_layout *grant,
 	size_t max_entries, bool *linked);
 
+/* Read-only offline plan from the complete retained grant set for one exact
+ * file/return join. The caller must retain every issued record and serialize
+ * the child through later publication. Refusal leaves *next_serial unchanged;
+ * success does not allocate a serial or authorize a live LAYOUTGET. */
+int reffs_v4_return_directory_next_grant_serial_joined(
+	const struct reffs_v4_native_root_owner *root,
+	const char *backend_path, const char *state_path,
+	const struct reffs_v4_retained_file_child *file,
+	const struct reffs_v4_return_child *discovered,
+	const struct reffs_v4_return_directory *directory,
+	size_t max_entries, size_t max_batch_bytes, size_t max_grants,
+	uint64_t *next_serial);
+
 struct reffs_v4_return_acceptance {
 	char batch_name[REFFS_V4_IOERR_BATCH_NAME_LEN];
 	uint64_t grant_serial;
