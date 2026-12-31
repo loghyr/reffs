@@ -203,6 +203,61 @@ START_TEST(test_root_v2_selected_identity_join)
 }
 END_TEST
 
+START_TEST(test_root_v2_directory_parent_transition)
+{
+	struct reffs_v4_rocksdb_root_inode_v2 before = fixture();
+	struct reffs_v4_rocksdb_root_inode_v2 after = before;
+
+	after.inode.revision++;
+	after.inode.metadata.nlink++;
+	after.inode.metadata.changeid++;
+	after.inode.metadata.times[2].seconds++;
+	after.inode.metadata.times[3].nanoseconds++;
+	ck_assert_int_eq(
+		reffs_v4_rocksdb_root_inode_v2_directory_transition(
+			&before, &after), 0);
+	/* Equal wall times are legitimate when the clock has not ticked. */
+	after.inode.metadata.times[2] = before.inode.metadata.times[2];
+	after.inode.metadata.times[3] = before.inode.metadata.times[3];
+	ck_assert_int_eq(
+		reffs_v4_rocksdb_root_inode_v2_directory_transition(
+			&before, &after), 0);
+}
+END_TEST
+
+START_TEST(test_root_v2_directory_parent_transition_refusals)
+{
+	for (unsigned int mode = 0; mode < 13; mode++) {
+		struct reffs_v4_rocksdb_root_inode_v2 before = fixture();
+		struct reffs_v4_rocksdb_root_inode_v2 after = before;
+
+		after.inode.revision++;
+		after.inode.metadata.nlink++;
+		after.inode.metadata.changeid++;
+		switch (mode) {
+		case 0: after.inode.store_id[0] ^= 1; break;
+		case 1: after.inode.revision++; break;
+		case 2: after.inode.metadata.nlink--; break;
+		case 3: after.inode.metadata.changeid++; break;
+		case 4: after.inode.metadata.uid++; break;
+		case 5: after.inode.metadata.times[0].seconds++; break;
+		case 6: after.inode.metadata.times[2].seconds--; break;
+		case 7: after.inode.metadata.times[3].seconds--; break;
+		case 8: before.inode.metadata.times[2].nanoseconds = 1;
+			break;
+		case 9: after.inode.phase = REFFS_V4_ROCKSDB_DIR_PREPARING;
+			break;
+		case 10: before.inode.revision = UINT64_MAX; break;
+		case 11: before.inode.metadata.nlink = UINT32_MAX; break;
+		default: before.inode.metadata.changeid = UINT64_MAX;
+		}
+		ck_assert_int_ne(
+			reffs_v4_rocksdb_root_inode_v2_directory_transition(
+				&before, &after), 0);
+	}
+}
+END_TEST
+
 int main(void)
 {
 	Suite *suite = suite_create("v4_rocksdb_root_inode_v2");
@@ -213,6 +268,8 @@ int main(void)
 	tcase_add_test(tc, test_root_v2_vector_and_roundtrip);
 	tcase_add_test(tc, test_root_v2_refusals_preserve_outputs);
 	tcase_add_test(tc, test_root_v2_selected_identity_join);
+	tcase_add_test(tc, test_root_v2_directory_parent_transition);
+	tcase_add_test(tc, test_root_v2_directory_parent_transition_refusals);
 	suite_add_tcase(suite, tc);
 	srunner_run_all(runner, CK_NORMAL);
 	failures = srunner_ntests_failed(runner);
