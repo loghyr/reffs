@@ -46,8 +46,9 @@ struct reffs_v4_retained_file_identity {
 
 /* Offline root-wide discovery of complete ENABLED per-file roots. All
  * non-dot root entries count toward max_entries. A malformed file child,
- * incomplete selected root, legacy top-level inode/CURRENT, or short output
- * refuses the entire result. The caller serializes the root and all children
+ * incomplete selected root, duplicate birth UUID, legacy top-level
+ * inode/CURRENT, or short output refuses the entire result. The caller
+ * serializes the root and all children
  * throughout; this does not admit production I/O. */
 int reffs_v4_retained_file_discover_store(
 	const struct reffs_v4_native_root_owner *root,
