@@ -14,6 +14,7 @@
 #include <openssl/sha.h>
 
 #include "nfsv42_xdr.h"
+#include "nfs4/chunk_checksum.h"
 #include "nfs4/v4_grant_return_bind.h"
 
 #define MAX_ISSUED_MEMBERS 32U
@@ -133,7 +134,8 @@ static int issued_members(const struct reffs_v4_issued_layout *grant,
 		    servers > MAX_ISSUED_MEMBERS - count ||
 		    coding != grant->encoding ||
 		    striping != FFV2_STRIPING_DENSE || unit < 64 ||
-		    !client_id || !checksum || servers != 1 ||
+		    !client_id || !checksum ||
+		    chunk_checksum_expected_len(checksum) < 0 || servers != 1 ||
 		    (coding == FFV2_ENCODING_PASSTHROUGH &&
 		     (data != 1 || parity != mirrors - 1)) ||
 		    (coding == FFV2_ENCODING_REPLICATED &&
