@@ -8,6 +8,7 @@
 
 #include "reffs/v4_rocksdb_binding.h"
 #include "reffs/v4_rocksdb_birth.h"
+#include "reffs/v4_rocksdb_birth_index.h"
 
 /* Candidate names for disposable offline V4 namespace fixtures only. */
 #define REFFS_V4_ROCKSDB_NS_FAMILY "v4-namespace-binding-1"
@@ -23,6 +24,14 @@
 int reffs_v4_rocksdb_namespace_probe_offline(
 	const char *state_dir,
 	uint8_t out[REFFS_V4_ROCKSDB_BINDING_LEN]);
+
+/* Read one exact candidate reservation value from the existing namespace
+ * V4 family. The caller must externally pin that DB and independently
+ * validate its namespace binding, index key and returned value. No writer,
+ * allocator or admission action is performed. */
+int reffs_v4_rocksdb_birth_index_probe_offline(
+	const char *state_dir, const uint8_t birth_id[16],
+	uint8_t out[REFFS_V4_ROCKSDB_BIRTH_INDEX_LEN]);
 
 /* Analogous disposable per-SB probe. It does not create sb_<id> or open a
  * service backend. The caller must externally hold the directory and DB

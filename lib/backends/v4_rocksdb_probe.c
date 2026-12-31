@@ -128,6 +128,31 @@ int reffs_v4_rocksdb_namespace_probe_offline(
 		REFFS_V4_ROCKSDB_BINDING_LEN);
 }
 
+int reffs_v4_rocksdb_birth_index_probe_offline(
+	const char *state_dir, const uint8_t birth_id[16],
+	uint8_t out[REFFS_V4_ROCKSDB_BIRTH_INDEX_LEN])
+{
+	static const char *names[] = {
+		"default", "registry", "clients", "incarnations",
+		REFFS_V4_ROCKSDB_NS_FAMILY,
+	};
+	uint8_t key[REFFS_V4_ROCKSDB_BIRTH_INDEX_KEY_LEN];
+	char path[PATH_MAX];
+	int n, ret;
+
+	if (!state_dir || !*state_dir || !out)
+		return -EINVAL;
+	ret = reffs_v4_rocksdb_birth_index_key_encode(birth_id, key);
+	if (ret)
+		return ret;
+	n = snprintf(path, sizeof(path), "%s/namespace.rocksdb", state_dir);
+	if (n < 0 || (size_t)n >= sizeof(path))
+		return -ENAMETOOLONG;
+	return probe_existing_binding(path, names, 5,
+		(const char *)key, sizeof(key), out,
+		REFFS_V4_ROCKSDB_BIRTH_INDEX_LEN);
+}
+
 int reffs_v4_rocksdb_sb_probe_offline(
 	const char *backend_path, uint64_t sb_id,
 	uint8_t out[REFFS_V4_ROCKSDB_SB_BINDING_LEN])
