@@ -178,3 +178,23 @@ int reffs_v4_rocksdb_birth_join(
 		return -EBADMSG;
 	return 0;
 }
+
+int reffs_v4_rocksdb_birth_regular_file_join(
+	const struct reffs_v4_rocksdb_binding *namespace_record,
+	const struct reffs_v4_rocksdb_sb_binding *sb_record,
+	uint64_t expected_sb_id, const uint8_t expected_sb_uuid[16],
+	uint64_t expected_inode_no, const uint8_t expected_birth_id[16],
+	const struct reffs_v4_rocksdb_birth *birth,
+	const struct reffs_v4_inode_record *inode)
+{
+	int ret;
+
+	ret = reffs_v4_rocksdb_birth_join(namespace_record, sb_record,
+		expected_sb_id, expected_sb_uuid, expected_inode_no,
+		expected_birth_id, birth);
+	if (ret)
+		return ret;
+	return reffs_v4_rocksdb_inode_identity_check(namespace_record,
+		sb_record, expected_sb_id, expected_sb_uuid,
+		expected_inode_no, expected_birth_id, inode);
+}
