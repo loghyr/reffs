@@ -7,6 +7,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "reffs/v4_inode_codec.h"
+
 #define REFFS_V4_ROCKSDB_BINDING_LEN 128U
 #define REFFS_V4_ROCKSDB_SB_BINDING_LEN 160U
 /* The V1 registry loader accepts up to 4096 listed SBs; add the root SB. */
@@ -86,5 +88,15 @@ int reffs_v4_rocksdb_snapshot_validate(
 	const struct reffs_v4_rocksdb_record_slice *sb_bytes,
 	size_t sb_count, const struct reffs_v4_rocksdb_expected_sb *expected,
 	size_t expected_count, struct reffs_v4_rocksdb_binding *result);
+
+/* Identity-only join for one decoded V4 regular-file inode. The expected
+ * birth UUID must come from an independently checked authority, such as a
+ * future versioned filehandle. No database value or handle is selected here. */
+int reffs_v4_rocksdb_inode_identity_check(
+	const struct reffs_v4_rocksdb_binding *namespace_record,
+	const struct reffs_v4_rocksdb_sb_binding *sb_record,
+	uint64_t expected_sb_id, const uint8_t expected_sb_uuid[16],
+	uint64_t expected_inode_no, const uint8_t expected_file_id[16],
+	const struct reffs_v4_inode_record *inode);
 
 #endif
