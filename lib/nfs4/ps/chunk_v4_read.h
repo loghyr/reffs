@@ -33,4 +33,24 @@ int ps_v4_read_prefix_materialize(const CHUNK_READ4res *response,
 	chunk_guard4 *guards_out, size_t guard_capacity,
 	struct ps_v4_read_prefix *result);
 
+enum ps_v4_read_action {
+	PS_V4_READ_DONE,
+	PS_V4_READ_CONTINUE,
+	PS_V4_READ_WAIT,
+};
+
+struct ps_v4_read_next {
+	enum ps_v4_read_action action;
+	uint64_t offset;
+	uint32_t remaining;
+};
+
+/* Decide the next request after a verified prefix. WAIT means the caller
+ * must use bounded backoff, timeout and recovery limits before retrying the
+ * same range. DONE carries no next request. EOF is passed through from the
+ * data server; reconciliation against a current file-size view belongs to
+ * the caller. On refusal, *next is unchanged. */
+int ps_v4_read_next_plan(uint64_t request_offset, uint32_t requested_count,
+	const struct ps_v4_read_prefix *prefix, struct ps_v4_read_next *next);
+
 #endif
