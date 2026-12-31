@@ -760,6 +760,8 @@ START_TEST(native_binding_complete_retained_root_inspection)
 	char predecessor_name[REFFS_V4_RETAINED_GENERATION_NAME_LEN];
 	char displaced_state[80];
 	char displaced_return[80];
+	char inventory_names[1][REFFS_V4_IOERR_BATCH_NAME_LEN];
+	bool inventory_accepted[1];
 	uint8_t binding_bytes[REFFS_V4_NATIVE_BINDING_LEN];
 	uint8_t object_bytes[256];
 	uint8_t handle_bytes[REFFS_FILEHANDLE_V2_LEN];
@@ -878,6 +880,27 @@ START_TEST(native_binding_complete_retained_root_inspection)
 		retained_owner.native.inode.inode_no, 0, 4096,
 		NULL, 0, &return_count), 0);
 	ck_assert_uint_eq(return_count, 0);
+	memset(inventory_names, 0xa5, sizeof(inventory_names));
+	inventory_accepted[0] = true;
+	return_count = 77;
+	ck_assert_int_eq(reffs_v4_return_directory_inventory(
+		&retained_owner, f.backend, f.state, &return_dir, 0, 4096,
+		inventory_names, inventory_accepted, 1, &return_count), 0);
+	ck_assert_uint_eq(return_count, 0);
+	ck_assert_uint_eq((unsigned char)inventory_names[0][0], 0xa5);
+	ck_assert(inventory_accepted[0]);
+	fd = openat(return_dir.dirfd, "unexpected", O_WRONLY | O_CREAT | O_EXCL,
+		    0600);
+	ck_assert_int_ge(fd, 0);
+	ck_assert_int_eq(close(fd), 0);
+	return_count = 77;
+	ck_assert_int_eq(reffs_v4_return_directory_inventory(
+		&retained_owner, f.backend, f.state, &return_dir, 1, 4096,
+		inventory_names, inventory_accepted, 1, &return_count), -EBADMSG);
+	ck_assert_uint_eq(return_count, 77);
+	ck_assert_uint_eq((unsigned char)inventory_names[0][0], 0xa5);
+	ck_assert(inventory_accepted[0]);
+	ck_assert_int_eq(unlinkat(return_dir.dirfd, "unexpected", 0), 0);
 	ck_assert_int_eq(reffs_v4_return_directory_recheck(
 		&retained_owner, f.backend, f.state, &return_dir), 0);
 	linked = true;
@@ -894,6 +917,12 @@ START_TEST(native_binding_complete_retained_root_inspection)
 	ck_assert_int_eq(mkdirat(f.state_dirfd, return_dir.name, 0700), 0);
 	ck_assert_int_eq(reffs_v4_return_directory_recheck(
 		&retained_owner, f.backend, f.state, &return_dir), -EXDEV);
+	ck_assert_int_eq(reffs_v4_return_directory_inventory(
+		&retained_owner, f.backend, f.state, &return_dir, 1, 4096,
+		inventory_names, inventory_accepted, 1, &return_count), -EXDEV);
+	ck_assert_uint_eq(return_count, 77);
+	ck_assert_uint_eq((unsigned char)inventory_names[0][0], 0xa5);
+	ck_assert(inventory_accepted[0]);
 	ck_assert_int_eq(unlinkat(f.state_dirfd, return_dir.name,
 				     AT_REMOVEDIR), 0);
 	ck_assert_int_eq(renameat(f.state_dirfd, displaced_return,
