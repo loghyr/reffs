@@ -8,6 +8,7 @@
 #include <errno.h>
 #include <stdint.h>
 #include <string.h>
+#include <sys/stat.h>
 
 #include <check.h>
 #include <openssl/sha.h>
@@ -452,6 +453,50 @@ START_TEST(test_rocksdb_snapshot_refuses_damage_without_result)
 }
 END_TEST
 
+START_TEST(test_rocksdb_inode_birth_identity_join)
+{
+	struct reffs_v4_rocksdb_binding ns = fixture();
+	struct reffs_v4_rocksdb_sb_binding sb = sb_fixture();
+	struct reffs_v4_inode_record inode = { 0 }, decoded = { 0 };
+	uint8_t bytes[REFFS_V4_INODE_MAX_LEN], wrong_file[16];
+	size_t written = 0;
+
+	memcpy(inode.store_id, ns.store_id, 16);
+	memcpy(inode.super_id, sb.sb_uuid, 16);
+	for (unsigned int i = 0; i < 16; i++)
+		inode.file_id[i] = i + 0xa1;
+	inode.inode_no = 17;
+	inode.revision = 2; /* Per-inode revision is not the namespace revision. */
+	inode.phase = REFFS_V4_INODE_PREPARING;
+	inode.metadata.nlink = 1;
+	inode.metadata.mode = S_IFREG | 0640;
+	ck_assert_int_eq(reffs_v4_inode_encode(&inode, bytes,
+		sizeof(bytes), &written), 0);
+	ck_assert_int_eq(reffs_v4_inode_decode(bytes, written, &decoded), 0);
+	ck_assert_int_eq(reffs_v4_rocksdb_inode_identity_check(&ns, &sb,
+		1, ns.root_sb_id, 17, inode.file_id, &decoded), 0);
+	memcpy(wrong_file, inode.file_id, 16);
+	wrong_file[0] ^= 1;
+	ck_assert_int_eq(reffs_v4_rocksdb_inode_identity_check(&ns, &sb,
+		1, ns.root_sb_id, 17, wrong_file, &decoded), -EBADMSG);
+	ck_assert_int_eq(reffs_v4_rocksdb_inode_identity_check(&ns, &sb,
+		1, ns.root_sb_id, 18, inode.file_id, &decoded), -EBADMSG);
+	decoded.super_id[0] ^= 1;
+	ck_assert_int_eq(reffs_v4_rocksdb_inode_identity_check(&ns, &sb,
+		1, ns.root_sb_id, 17, inode.file_id, &decoded), -EBADMSG);
+	decoded.super_id[0] ^= 1;
+	decoded.store_id[0] ^= 1;
+	ck_assert_int_eq(reffs_v4_rocksdb_inode_identity_check(&ns, &sb,
+		1, ns.root_sb_id, 17, inode.file_id, &decoded), -EBADMSG);
+	decoded.store_id[0] ^= 1;
+	decoded.phase = REFFS_V4_INODE_ENABLED;
+	ck_assert_int_eq(reffs_v4_rocksdb_inode_identity_check(&ns, &sb,
+		1, ns.root_sb_id, 17, inode.file_id, &decoded), 0);
+	ck_assert_int_eq(reffs_v4_rocksdb_inode_identity_check(&ns, &sb,
+		1, ns.root_sb_id, 17, NULL, &decoded), -EINVAL);
+}
+END_TEST
+
 static Suite *binding_suite(void)
 {
 	Suite *suite = suite_create("V4 RocksDB namespace binding codec");
@@ -468,6 +513,7 @@ static Suite *binding_suite(void)
 	tcase_add_test(core, test_rocksdb_sb_binding_set_refuses_invalid_registry);
 	tcase_add_test(core, test_rocksdb_snapshot_validates_raw_complete_set);
 	tcase_add_test(core, test_rocksdb_snapshot_refuses_damage_without_result);
+	tcase_add_test(core, test_rocksdb_inode_birth_identity_join);
 	suite_add_tcase(suite, core);
 	return suite;
 }

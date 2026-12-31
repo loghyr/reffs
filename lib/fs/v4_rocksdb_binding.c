@@ -335,3 +335,31 @@ out:
 	free(records);
 	return ret;
 }
+
+int reffs_v4_rocksdb_inode_identity_check(
+	const struct reffs_v4_rocksdb_binding *namespace_record,
+	const struct reffs_v4_rocksdb_sb_binding *sb_record,
+	uint64_t expected_sb_id, const uint8_t expected_sb_uuid[16],
+	uint64_t expected_inode_no, const uint8_t expected_file_id[16],
+	const struct reffs_v4_inode_record *inode)
+{
+	int ret;
+
+	if (!inode || !expected_inode_no || !expected_file_id ||
+	    !nonzero_id(expected_file_id))
+		return -EINVAL;
+	ret = reffs_v4_rocksdb_sb_binding_join(namespace_record, sb_record,
+		expected_sb_id, expected_sb_uuid);
+	if (ret)
+		return ret;
+	if (!inode->inode_no || !inode->revision ||
+	    !nonzero_id(inode->file_id) ||
+	    (inode->phase != REFFS_V4_INODE_PREPARING &&
+	     inode->phase != REFFS_V4_INODE_ENABLED) ||
+	    memcmp(inode->store_id, namespace_record->store_id, 16) ||
+	    memcmp(inode->super_id, sb_record->sb_uuid, 16) ||
+	    memcmp(inode->file_id, expected_file_id, 16) ||
+	    inode->inode_no != expected_inode_no)
+		return -EBADMSG;
+	return 0;
+}
