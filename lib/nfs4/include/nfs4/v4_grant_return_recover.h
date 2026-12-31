@@ -26,7 +26,9 @@ int reffs_v4_grant_return_recover_at(
 	size_t receipts_capacity);
 
 /* Read-only cold inventory of one caller-serialized, per-file directory
- * containing issued grants, receipts, batches, and acceptance outcomes.
+ * containing an optional checked scope marker, issued grants, receipts,
+ * batches, and acceptance outcomes. The owner-bound inventory requires the
+ * marker separately and checks its state ID against the retained root.
  * max_entries bounds all
  * non-dot names, including outstanding grants. Every batch is joined to
  * its grant and receipts; each acceptance outcome joins its exact batch.

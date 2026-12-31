@@ -39,6 +39,7 @@ struct fixture {
 static unsigned int file_sync_calls, dir_sync_calls;
 static unsigned int fail_file_sync_call, fail_dir_sync_call;
 static unsigned int return_dir_sync_calls, fail_return_dir_sync_call;
+static unsigned int scope_dir_sync_calls, fail_scope_dir_sync_call;
 static unsigned int replace_calls, fail_replace_call;
 static struct fixture *mutate_binding_on_sync;
 static struct fixture *mutate_root_on_sync;
@@ -47,6 +48,16 @@ int reffs_v4_return_directory_sync_dir(int dirfd)
 {
 	return_dir_sync_calls++;
 	if (return_dir_sync_calls == fail_return_dir_sync_call) {
+		errno = EIO;
+		return -1;
+	}
+	return fsync(dirfd);
+}
+
+int reffs_v4_return_scope_sync_directory(int dirfd)
+{
+	scope_dir_sync_calls++;
+	if (scope_dir_sync_calls == fail_scope_dir_sync_call) {
 		errno = EIO;
 		return -1;
 	}
@@ -744,6 +755,8 @@ START_TEST(native_binding_complete_retained_root_inspection)
 	static const uint8_t payload[] = { 0x41, 0x42, 0x43 };
 	struct reffs_v4_retained_owner retained_owner, competing_owner;
 	struct reffs_v4_return_directory return_dir, other_dir, prior_dir;
+	struct reffs_v4_return_scope return_scope;
+	struct reffs_v4_return_scope saved_scope;
 	struct reffs_v4_retained_generation generation = { 0 };
 	struct reffs_v4_retained_manifest *manifest = (void *)1;
 	struct reffs_v4_native_binding binding, saved_binding;
@@ -763,6 +776,8 @@ START_TEST(native_binding_complete_retained_root_inspection)
 	char inventory_names[1][REFFS_V4_IOERR_BATCH_NAME_LEN];
 	bool inventory_accepted[1];
 	uint8_t binding_bytes[REFFS_V4_NATIVE_BINDING_LEN];
+	uint8_t scope_bytes[REFFS_V4_RETURN_SCOPE_LEN];
+	uint8_t wrong_state[16];
 	uint8_t object_bytes[256];
 	uint8_t handle_bytes[REFFS_FILEHANDLE_V2_LEN];
 	uuid_t held_store, held_root;
@@ -884,7 +899,73 @@ START_TEST(native_binding_complete_retained_root_inspection)
 	inventory_accepted[0] = true;
 	return_count = 77;
 	ck_assert_int_eq(reffs_v4_return_directory_inventory(
-		&retained_owner, f.backend, f.state, &return_dir, 0, 4096,
+		&retained_owner, f.backend, f.state, &return_dir, 1, 4096,
+		inventory_names, inventory_accepted, 1, &return_count), -ENOENT);
+	ck_assert_uint_eq(return_count, 77);
+	fail_scope_dir_sync_call = scope_dir_sync_calls + 1;
+	linked = false;
+	ck_assert_int_eq(reffs_v4_return_directory_publish_scope(
+		&retained_owner, f.backend, f.state, &return_dir,
+		".scope.tmp", &linked), -EIO);
+	ck_assert(linked);
+	fail_scope_dir_sync_call = 0;
+	linked = true;
+	ck_assert_int_eq(reffs_v4_return_directory_publish_scope(
+		&retained_owner, f.backend, f.state, &return_dir,
+		".scope.tmp", &linked), 0);
+	ck_assert(!linked);
+	ck_assert_int_eq(reffs_v4_return_scope_read_at(
+		return_dir.dirfd, retained_owner.native.binding.store_id,
+		retained_owner.native.binding.super_id,
+		retained_owner.native.binding.state_id,
+		retained_owner.native.inode.file_id,
+		retained_owner.native.inode.inode_no, &return_scope), 0);
+	ck_assert_mem_eq(return_scope.state_id,
+		retained_owner.native.binding.state_id, 16);
+	saved_scope = return_scope;
+	saved_scope.state_id[0] ^= 1;
+	linked = true;
+	ck_assert_int_eq(reffs_v4_return_scope_publish_at(
+		return_dir.dirfd, ".scope.conflict", &saved_scope, &linked),
+		-EEXIST);
+	ck_assert(!linked);
+	ck_assert_int_eq(reffs_v4_return_scope_encode(&return_scope,
+							 scope_bytes), 0);
+	memset(&saved_scope, 0xa5, sizeof(saved_scope));
+	scope_bytes[17] ^= 1;
+	ck_assert_int_eq(reffs_v4_return_scope_decode(
+		scope_bytes, sizeof(scope_bytes), &saved_scope), -EBADMSG);
+	for (size_t i = 0; i < sizeof(saved_scope); i++)
+		ck_assert_uint_eq(((const uint8_t *)&saved_scope)[i], 0xa5);
+	fd = openat(return_dir.dirfd, REFFS_V4_RETURN_SCOPE_NAME,
+		    O_WRONLY | O_CLOEXEC | O_NOFOLLOW);
+	ck_assert_int_ge(fd, 0);
+	ck_assert_int_eq(pwrite(fd, scope_bytes + 17, 1, 17), 1);
+	ck_assert_int_eq(close(fd), 0);
+	return_count = 77;
+	ck_assert_int_eq(reffs_v4_return_directory_inventory(
+		&retained_owner, f.backend, f.state, &return_dir, 1, 4096,
+		inventory_names, inventory_accepted, 1, &return_count), -EBADMSG);
+	ck_assert_uint_eq(return_count, 77);
+	ck_assert_uint_eq((unsigned char)inventory_names[0][0], 0xa5);
+	ck_assert(inventory_accepted[0]);
+	scope_bytes[17] ^= 1;
+	fd = openat(return_dir.dirfd, REFFS_V4_RETURN_SCOPE_NAME,
+		    O_WRONLY | O_CLOEXEC | O_NOFOLLOW);
+	ck_assert_int_ge(fd, 0);
+	ck_assert_int_eq(pwrite(fd, scope_bytes + 17, 1, 17), 1);
+	ck_assert_int_eq(close(fd), 0);
+	memcpy(wrong_state, retained_owner.native.binding.state_id, 16);
+	wrong_state[0] ^= 1;
+	ck_assert_int_eq(reffs_v4_return_scope_read_at(
+		return_dir.dirfd, retained_owner.native.binding.store_id,
+		retained_owner.native.binding.super_id, wrong_state,
+		retained_owner.native.inode.file_id,
+		retained_owner.native.inode.inode_no, &saved_scope), -EXDEV);
+	for (size_t i = 0; i < sizeof(saved_scope); i++)
+		ck_assert_uint_eq(((const uint8_t *)&saved_scope)[i], 0xa5);
+	ck_assert_int_eq(reffs_v4_return_directory_inventory(
+		&retained_owner, f.backend, f.state, &return_dir, 1, 4096,
 		inventory_names, inventory_accepted, 1, &return_count), 0);
 	ck_assert_uint_eq(return_count, 0);
 	ck_assert_uint_eq((unsigned char)inventory_names[0][0], 0xa5);
@@ -895,7 +976,7 @@ START_TEST(native_binding_complete_retained_root_inspection)
 	ck_assert_int_eq(close(fd), 0);
 	return_count = 77;
 	ck_assert_int_eq(reffs_v4_return_directory_inventory(
-		&retained_owner, f.backend, f.state, &return_dir, 1, 4096,
+		&retained_owner, f.backend, f.state, &return_dir, 2, 4096,
 		inventory_names, inventory_accepted, 1, &return_count), -EBADMSG);
 	ck_assert_uint_eq(return_count, 77);
 	ck_assert_uint_eq((unsigned char)inventory_names[0][0], 0xa5);
@@ -929,6 +1010,8 @@ START_TEST(native_binding_complete_retained_root_inspection)
 				     f.state_dirfd, return_dir.name), 0);
 	ck_assert_int_eq(reffs_v4_return_directory_recheck(
 		&retained_owner, f.backend, f.state, &return_dir), 0);
+	ck_assert_int_eq(unlinkat(return_dir.dirfd,
+		REFFS_V4_RETURN_SCOPE_NAME, 0), 0);
 	ck_assert_int_eq(reffs_v4_return_directory_close(&return_dir), 0);
 	ck_assert_int_eq(unlinkat(f.state_dirfd, return_dir.name,
 				     AT_REMOVEDIR), 0);
