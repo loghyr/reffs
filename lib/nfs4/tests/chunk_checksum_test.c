@@ -946,6 +946,93 @@ START_TEST(test_v4_checksum_plan_refusal_keeps_outputs)
 }
 END_TEST
 
+START_TEST(test_v4_read_plan_verifies_stored_then_covers_current_guard)
+{
+	uint8_t payload[3] = { 0xaa, 0xbb, 0xcc };
+	struct reffs_v4_retained_generation joined = {
+		.guard_gen = 7,
+		.guard_client = 8,
+		.owner_cohort = 9,
+		.owner_client = 10,
+		.owner_id = 11,
+		.payload_id = 12,
+		.algorithm = CHECKSUM_ALG_CRC32,
+		.payload = payload,
+		.payload_len = sizeof(payload),
+	};
+	chunk_guard4 stored = { .cg_gen_id = 7, .cg_client_id = 8 };
+	chunk_guard4 current = { .cg_gen_id = 17, .cg_client_id = 18 };
+	chunk_owner4 owner = { .co_cohort_id = 9, .co_client_id = 10,
+		.co_id = 11 };
+	struct reffs_v4_read_entry_plan result, sentinel;
+	uint8_t expected[64];
+	uint32_t expected_len = 0;
+
+	ck_assert_int_eq(chunk_checksum_generation_digest(
+		CHECKSUM_ALG_CRC32, &stored, &owner, 12, payload,
+		sizeof(payload), joined.checksum, &joined.checksum_len), 0);
+	ck_assert_int_eq(reffs_v4_checksum_plan_read_generation(&joined,
+		&current, CHECKSUM_ALG_CRC32, &result), 0);
+	ck_assert_int_eq(result.status, NFS4_OK);
+	ck_assert_ptr_eq(result.payload, payload);
+	ck_assert_uint_eq(result.effective_len, sizeof(payload));
+	ck_assert_uint_eq(result.current_guard.cg_gen_id, 17);
+	ck_assert_uint_eq(result.response_checksum_len, 4);
+	ck_assert_int_eq(chunk_checksum_generation_digest(
+		CHECKSUM_ALG_CRC32, &current, &owner, 12, payload,
+		sizeof(payload), expected, &expected_len), 0);
+	ck_assert_mem_eq(result.response_checksum, expected, 4);
+	ck_assert_int_ne(memcmp(result.response_checksum, joined.checksum, 4), 0);
+	sentinel = result;
+	payload[0] ^= 1;
+	ck_assert_int_eq(reffs_v4_checksum_plan_read_generation(&joined,
+		&current, CHECKSUM_ALG_CRC32, &result), -EBADMSG);
+	ck_assert_mem_eq(&result, &sentinel, sizeof(result));
+	payload[0] ^= 1;
+	ck_assert_int_eq(reffs_v4_checksum_plan_read_generation(&joined,
+		&current, CHECKSUM_ALG_SHA256, &result), -EINVAL);
+	ck_assert_mem_eq(&result, &sentinel, sizeof(result));
+}
+END_TEST
+
+START_TEST(test_v4_read_plan_hole_is_exact_and_bounded)
+{
+	uint8_t payload[5], before[5];
+	struct reffs_v4_read_entry_plan result, sentinel;
+	chunk_guard4 zero_guard = { 0 };
+	chunk_owner4 zero_owner = { 0 };
+	uint8_t expected[64], zeros[5] = { 0 };
+	uint32_t expected_len = 0;
+
+	memset(payload, 0xa5, sizeof(payload));
+	memset(&result, 0xa5, sizeof(result));
+	memcpy(before, payload, sizeof(payload));
+	sentinel = result;
+	ck_assert_int_eq(reffs_v4_checksum_plan_read_hole(
+		CHUNK_MAX_PAYLOAD_BYTES + 1, CHECKSUM_ALG_CRC32,
+		payload, sizeof(payload), &result), -EMSGSIZE);
+	ck_assert_mem_eq(payload, before, sizeof(payload));
+	ck_assert_mem_eq(&result, &sentinel, sizeof(result));
+	ck_assert_int_eq(reffs_v4_checksum_plan_read_hole(
+		5, CHECKSUM_ALG_CRC32, payload, 4, &result), -ENOSPC);
+	ck_assert_mem_eq(payload, before, sizeof(payload));
+	ck_assert_mem_eq(&result, &sentinel, sizeof(result));
+	ck_assert_int_eq(reffs_v4_checksum_plan_read_hole(
+		5, CHECKSUM_ALG_CRC32, payload, sizeof(payload),
+		&result), 0);
+	ck_assert_int_eq(result.status, NFS4ERR_NOENT);
+	ck_assert_uint_eq(result.effective_len, 5);
+	ck_assert_ptr_eq(result.payload, payload);
+	ck_assert_mem_eq(payload, zeros, sizeof(payload));
+	ck_assert_uint_eq(result.owner.co_client_id, 0);
+	ck_assert_uint_eq(result.current_guard.cg_client_id, 0);
+	ck_assert_int_eq(chunk_checksum_generation_digest(
+		CHECKSUM_ALG_CRC32, &zero_guard, &zero_owner, 0, zeros,
+		sizeof(zeros), expected, &expected_len), 0);
+	ck_assert_mem_eq(result.response_checksum, expected, 4);
+}
+END_TEST
+
 static Suite *chunk_checksum_suite(void)
 {
 	Suite *suite = suite_create("chunk_checksum");
@@ -965,6 +1052,9 @@ static Suite *chunk_checksum_suite(void)
 	tcase_add_test(test_case, test_v4_checksum_plan_multichunk_and_binding);
 	tcase_add_test(test_case, test_v4_checksum_plan_absent_checksums_and_repair);
 	tcase_add_test(test_case, test_v4_checksum_plan_refusal_keeps_outputs);
+	tcase_add_test(test_case,
+		       test_v4_read_plan_verifies_stored_then_covers_current_guard);
+	tcase_add_test(test_case, test_v4_read_plan_hole_is_exact_and_bounded);
 	suite_add_tcase(suite, test_case);
 	return suite;
 }

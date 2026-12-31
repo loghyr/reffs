@@ -179,3 +179,89 @@ int reffs_v4_checksum_plan_repair(const CHUNK_WRITE_REPAIR4args *args,
 	return plan(&v, accepted_guards, guard_count, stored_algorithm,
 		entries, entry_capacity, entry_count, success_count);
 }
+
+int reffs_v4_checksum_plan_read_generation(
+	const struct reffs_v4_retained_generation *joined,
+	const chunk_guard4 *current_guard, uint32_t layout_algorithm,
+	struct reffs_v4_read_entry_plan *result)
+{
+	struct reffs_v4_read_entry_plan staged = { 0 };
+	chunk_guard4 stored_guard;
+	checksum4 stored_checksum;
+	int ret;
+
+	if (!joined || !current_guard || !result || !joined->payload ||
+	    !joined->payload_len ||
+	    joined->payload_len > CHUNK_MAX_PAYLOAD_BYTES ||
+	    joined->algorithm != layout_algorithm ||
+	    chunk_checksum_expected_len(layout_algorithm) < 0 ||
+	    joined->checksum_len !=
+		(uint32_t)chunk_checksum_expected_len(layout_algorithm))
+		return -EINVAL;
+	stored_guard = (chunk_guard4) {
+		.cg_gen_id = joined->guard_gen,
+		.cg_client_id = joined->guard_client,
+	};
+	staged.owner = (chunk_owner4) {
+		.co_cohort_id = joined->owner_cohort,
+		.co_client_id = joined->owner_client,
+		.co_id = joined->owner_id,
+	};
+	stored_checksum = (checksum4) {
+		.cs_algorithm = joined->algorithm,
+		.cs_value = {
+			.cs_value_len = joined->checksum_len,
+			.cs_value_val = (char *)joined->checksum,
+		},
+	};
+	ret = chunk_checksum_generation_verify(&stored_checksum, &stored_guard,
+		&staged.owner, joined->payload_id, joined->payload,
+		joined->payload_len);
+	if (ret)
+		return ret;
+	staged.status = NFS4_OK;
+	staged.current_guard = *current_guard;
+	staged.payload_id = joined->payload_id;
+	staged.payload = joined->payload;
+	staged.effective_len = joined->payload_len;
+	ret = chunk_checksum_generation_digest(layout_algorithm, current_guard,
+		&staged.owner, staged.payload_id, staged.payload,
+		staged.effective_len, staged.response_checksum,
+		&staged.response_checksum_len);
+	if (!ret)
+		*result = staged;
+	return ret;
+}
+
+int reffs_v4_checksum_plan_read_hole(uint32_t nominal_len,
+	uint32_t layout_algorithm, uint8_t *payload, size_t payload_capacity,
+	struct reffs_v4_read_entry_plan *result)
+{
+	struct reffs_v4_read_entry_plan staged = { 0 };
+	uint8_t *zeros;
+	int ret;
+
+	if (!result || !payload || !nominal_len ||
+	    chunk_checksum_expected_len(layout_algorithm) < 0)
+		return -EINVAL;
+	if (nominal_len > CHUNK_MAX_PAYLOAD_BYTES)
+		return -EMSGSIZE;
+	if (payload_capacity < nominal_len)
+		return -ENOSPC;
+	zeros = calloc(nominal_len, 1);
+	if (!zeros)
+		return -ENOMEM;
+	ret = chunk_checksum_generation_digest(layout_algorithm,
+		&staged.current_guard, &staged.owner, 0, zeros,
+		nominal_len, staged.response_checksum,
+		&staged.response_checksum_len);
+	if (!ret) {
+		memset(payload, 0, nominal_len);
+		staged.status = NFS4ERR_NOENT;
+		staged.payload = payload;
+		staged.effective_len = nominal_len;
+		*result = staged;
+	}
+	free(zeros);
+	return ret;
+}
