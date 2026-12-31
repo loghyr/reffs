@@ -150,3 +150,28 @@ int reffs_v4_rocksdb_sb_probe_offline(
 		sizeof(REFFS_V4_ROCKSDB_SB_KEY) - 1, out,
 		REFFS_V4_ROCKSDB_SB_BINDING_LEN);
 }
+
+int reffs_v4_rocksdb_birth_probe_offline(
+	const char *backend_path, uint64_t sb_id, uint64_t inode_no,
+	uint8_t out[REFFS_V4_ROCKSDB_BIRTH_LEN])
+{
+	static const char *names[] = {
+		"default", "inodes", "dirs", "symlinks",
+		"layouts", "chunks", REFFS_V4_ROCKSDB_SB_FAMILY,
+	};
+	uint8_t key[REFFS_V4_ROCKSDB_BIRTH_KEY_LEN];
+	char path[PATH_MAX];
+	int n, ret;
+
+	if (!backend_path || !out || !*backend_path || !sb_id || !inode_no)
+		return -EINVAL;
+	ret = reffs_v4_rocksdb_birth_key_encode(inode_no, key);
+	if (ret)
+		return ret;
+	n = snprintf(path, sizeof(path), "%s/sb_%" PRIu64 "/md.rocksdb",
+		backend_path, sb_id);
+	if (n < 0 || (size_t)n >= sizeof(path))
+		return -ENAMETOOLONG;
+	return probe_existing_binding(path, names, 7, (const char *)key,
+		sizeof(key), out, REFFS_V4_ROCKSDB_BIRTH_LEN);
+}

@@ -17,6 +17,7 @@
 #include <rocksdb/c.h>
 
 #include "reffs/v4_rocksdb_binding.h"
+#include "reffs/v4_rocksdb_birth.h"
 #include "reffs/v4_rocksdb_probe.h"
 
 static const char *family_names[] = {
@@ -30,8 +31,8 @@ static const char *sb_family_names[] = {
 	REFFS_V4_ROCKSDB_SB_FAMILY, "unrecognized-extra-family",
 };
 
-static void fixture_put(const char *path, const char *const *names,
-			size_t nfamilies,
+static void fixture_put_key(const char *path, const char *const *names,
+			size_t nfamilies, const char *key, size_t key_length,
 			const uint8_t *value, size_t length)
 {
 	rocksdb_column_family_handle_t *handles[8] = { 0 };
@@ -53,8 +54,7 @@ static void fixture_put(const char *path, const char *const *names,
 	if (value) {
 		rocksdb_writeoptions_set_sync(wopts, 1);
 		rocksdb_put_cf(db, wopts, handles[nfamilies - 1],
-			REFFS_V4_ROCKSDB_NS_KEY,
-			sizeof(REFFS_V4_ROCKSDB_NS_KEY) - 1,
+			key, key_length,
 			(const char *)value, length, &err);
 		ck_assert_ptr_null(err);
 	}
@@ -63,6 +63,15 @@ static void fixture_put(const char *path, const char *const *names,
 	rocksdb_close(db);
 	rocksdb_writeoptions_destroy(wopts);
 	rocksdb_options_destroy(opts);
+}
+
+static void fixture_put(const char *path, const char *const *names,
+			size_t nfamilies,
+			const uint8_t *value, size_t length)
+{
+	fixture_put_key(path, names, nfamilies,
+		REFFS_V4_ROCKSDB_NS_KEY,
+		sizeof(REFFS_V4_ROCKSDB_NS_KEY) - 1, value, length);
 }
 
 START_TEST(test_offline_probe_requires_existing_family_and_exact_value)
@@ -133,6 +142,79 @@ START_TEST(test_offline_probe_requires_existing_family_and_exact_value)
 	rocksdb_destroy_db(opts, path, &err);
 	ck_assert_ptr_null(err);
 	rocksdb_options_destroy(opts);
+	ck_assert_int_eq(rmdir(temp), 0);
+}
+END_TEST
+
+START_TEST(test_offline_birth_probe_exact_existing_key)
+{
+	char temp[] = "/tmp/reffs-v4-rocksdb-birth-XXXXXX";
+	char sbdir[PATH_MAX], path[PATH_MAX];
+	struct reffs_v4_rocksdb_birth birth = { 0 }, decoded = { 0 };
+	uint8_t key[REFFS_V4_ROCKSDB_BIRTH_KEY_LEN];
+	uint8_t value[REFFS_V4_ROCKSDB_BIRTH_LEN], out[sizeof(value)];
+	rocksdb_options_t *opts;
+	char *err = NULL;
+	int n;
+
+	ck_assert_ptr_nonnull(mkdtemp(temp));
+	n = snprintf(sbdir, sizeof(sbdir), "%s/sb_1", temp);
+	ck_assert(n > 0 && (size_t)n < sizeof(sbdir));
+	n = snprintf(path, sizeof(path), "%s/md.rocksdb", sbdir);
+	ck_assert(n > 0 && (size_t)n < sizeof(path));
+	memset(out, 0xa5, sizeof(out));
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_probe_offline(temp, 1,
+		0, out), -EINVAL);
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_probe_offline(NULL, 1,
+		7, out), -EINVAL);
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_probe_offline(temp, 1,
+		7, NULL), -EINVAL);
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_probe_offline(temp, 1,
+		7, out), -EIO);
+	ck_assert_int_eq(access(sbdir, F_OK), -1);
+	ck_assert_int_eq(errno, ENOENT);
+	ck_assert_int_eq(mkdir(sbdir, 0700), 0);
+	fixture_put(path, sb_family_names, 7, NULL, 0);
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_probe_offline(temp, 1,
+		7, out), -EBADMSG);
+	for (unsigned int i = 0; i < 16; i++) {
+		birth.store_id[i] = i + 1;
+		birth.sb_uuid[i] = i + 0x41;
+		birth.birth_id[i] = i + 0x81;
+	}
+	birth.sb_id = 1;
+	birth.inode_no = 7;
+	birth.revision = 1;
+	birth.phase = REFFS_V4_ROCKSDB_BIRTH_PREPARING;
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_key_encode(7, key), 0);
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_encode(&birth, value), 0);
+	fixture_put_key(path, sb_family_names, 7, (const char *)key,
+		sizeof(key), value, sizeof(value));
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_probe_offline(temp, 1,
+		7, out), 0);
+	ck_assert_mem_eq(out, value, sizeof(value));
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_decode(out,
+		sizeof(out), &decoded), 0);
+	ck_assert_mem_eq(&decoded, &birth, sizeof(birth));
+	memset(out, 0xa5, sizeof(out));
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_probe_offline(temp, 1,
+		8, out), -EBADMSG);
+	for (unsigned int i = 0; i < sizeof(out); i++)
+		ck_assert_uint_eq(out[i], 0xa5);
+	fixture_put_key(path, sb_family_names, 7, (const char *)key,
+		sizeof(key), value, sizeof(value) - 1);
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_probe_offline(temp, 1,
+		7, out), -EBADMSG);
+	for (unsigned int i = 0; i < sizeof(out); i++)
+		ck_assert_uint_eq(out[i], 0xa5);
+	fixture_put(path, sb_family_names, 8, NULL, 0);
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_probe_offline(temp, 1,
+		7, out), -EBADMSG);
+	opts = rocksdb_options_create();
+	rocksdb_destroy_db(opts, path, &err);
+	ck_assert_ptr_null(err);
+	rocksdb_options_destroy(opts);
+	ck_assert_int_eq(rmdir(sbdir), 0);
 	ck_assert_int_eq(rmdir(temp), 0);
 }
 END_TEST
@@ -281,6 +363,7 @@ static Suite *probe_suite(void)
 		test_offline_sb_probe_requires_exact_existing_family_set);
 	tcase_add_test(core,
 		test_offline_probe_snapshot_rejects_cross_db_identity_mismatch);
+	tcase_add_test(core, test_offline_birth_probe_exact_existing_key);
 	suite_add_tcase(suite, core);
 	return suite;
 }
