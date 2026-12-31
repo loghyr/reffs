@@ -2195,6 +2195,7 @@ START_TEST(native_return_acceptance_held_owner_and_cold_outcome)
 	ffv2_file_info4 info = { 0 };
 	uint8_t body[REFFS_V4_ISSUED_LAYOUT_MAX_BODY];
 	char manifest_name[REFFS_V4_RETAINED_MANIFEST_NAME_LEN];
+	char grant_name[REFFS_V4_ISSUED_LAYOUT_NAME_LEN];
 	char second_grant_name[REFFS_V4_ISSUED_LAYOUT_NAME_LEN];
 	char handle = 1;
 	struct fixture f;
@@ -2255,6 +2256,25 @@ START_TEST(native_return_acceptance_held_owner_and_cold_outcome)
 	grant.body_len = xdr_getpos(&xdr);
 	xdr_destroy(&xdr);
 	grant.body = body;
+	ck_assert_int_eq(reffs_v4_issued_layout_name(&grant, grant_name,
+						 sizeof(grant_name)), 0);
+	grant.body_len--;
+	linked = true;
+	ck_assert_int_eq(reffs_v4_return_directory_publish_grant_offline(
+		&owner, f.backend, f.state, &directory,
+		".grant-short-body", &grant, 16, &linked), -EBADMSG);
+	ck_assert(!linked);
+	grant.body_len++;
+	grant.encoding = FFV2_ENCODING_XOR_PARITY;
+	linked = true;
+	ck_assert_int_eq(reffs_v4_return_directory_publish_grant_offline(
+		&owner, f.backend, f.state, &directory,
+		".grant-unsupported", &grant, 16, &linked), -EOPNOTSUPP);
+	ck_assert(!linked);
+	grant.encoding = FFV2_ENCODING_REPLICATED;
+	ck_assert_int_eq(fstatat(directory.dirfd, grant_name,
+					&(struct stat){ 0 }, AT_SYMLINK_NOFOLLOW), -1);
+	ck_assert_int_eq(errno, ENOENT);
 	grant.file_id[0] ^= 1;
 	linked = true;
 	ck_assert_int_eq(reffs_v4_return_directory_publish_grant_offline(

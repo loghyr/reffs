@@ -15,6 +15,7 @@
 
 #include "nfs4/v4_return_directory.h"
 #include "nfs4/v4_grant_return_stage.h"
+#include "nfs4/v4_grant_return_bind.h"
 #include "nfs4/v4_issued_layout_io.h"
 #include "nfs4/v4_return_outcome.h"
 
@@ -283,6 +284,9 @@ int reffs_v4_return_directory_publish_grant_offline(
 	    memcmp(grant->file_id, owner->native.inode.file_id, 16) ||
 	    grant->inode_no != owner->native.inode.inode_no)
 		return -EINVAL;
+	ret = reffs_v4_issued_layout_body_supported(grant);
+	if (ret)
+		return ret;
 	ret = reffs_v4_issued_layout_encode(grant, expected,
 					    sizeof(expected), &expected_len);
 	if (ret)

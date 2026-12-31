@@ -168,6 +168,17 @@ static int issued_members(const struct reffs_v4_issued_layout *grant,
 	return 0;
 }
 
+int reffs_v4_issued_layout_body_supported(
+	const struct reffs_v4_issued_layout *grant)
+{
+	struct member members[MAX_ISSUED_MEMBERS];
+	size_t member_count;
+
+	if (!grant)
+		return -EINVAL;
+	return issued_members(grant, members, &member_count);
+}
+
 static bool member_matches(const struct member *members, size_t count,
 			   const uint8_t deviceid[16],
 			   const uint8_t stateid[16])
