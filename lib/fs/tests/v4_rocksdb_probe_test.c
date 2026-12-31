@@ -2797,6 +2797,64 @@ START_TEST(test_disposable_directory_v2_prewrite_inventory)
 }
 END_TEST
 
+START_TEST(test_disposable_directory_v2_prepare_cuts)
+{
+	for (unsigned int mode = 0; mode < 4; mode++) {
+		struct prepare_fixture f = { 0 };
+		struct reffs_v4_rocksdb_directory_inode prepared, cold;
+		uint8_t root_bytes[REFFS_V4_ROCKSDB_ROOT_V2_MAX_LEN];
+		uint8_t index_bytes[REFFS_V4_ROCKSDB_BIRTH_INDEX_LEN];
+		struct reffs_v4_rocksdb_birth_index observed;
+		size_t root_len;
+		int expected = mode == 0 ? 0 : -EIO;
+
+		prepare_fixture_init(&f);
+		root_len = prepare_fixture_set_root_v2(&f, root_bytes,
+			false);
+		ck_assert_int_eq(reffs_v4_rocksdb_reservation_owner_open_disposable(
+			f.temp, &f.ns, 2, &f.owner), 0);
+		prepared = prepared_directory(&f);
+		ck_assert_int_eq(reffs_v4_rocksdb_directory_v2_prepare_disposable(
+			f.owner, &f.sb, &f.parent, &f.child, &prepared,
+			&f.edge, root_bytes, root_len,
+			(enum reffs_v4_rocksdb_directory_v2_prepare_fault)mode),
+			expected);
+		if (mode)
+			ck_assert_int_eq(
+				reffs_v4_rocksdb_directory_v2_prepare_disposable(
+					f.owner, &f.sb, &f.parent, &f.child,
+					&prepared, &f.edge, root_bytes, root_len,
+					REFFS_V4_ROCKSDB_DIR_V2_PREPARE_NO_FAULT),
+				-EIO);
+		reffs_v4_rocksdb_reservation_owner_close_disposable(f.owner);
+		f.owner = NULL;
+		ck_assert_int_eq(reffs_v4_rocksdb_reservation_owner_open_disposable(
+			f.temp, &f.ns, 2, &f.owner), 0);
+		ck_assert_int_eq(reffs_v4_rocksdb_birth_index_probe_offline(
+			f.temp, f.child.birth_id, index_bytes), 0);
+		ck_assert_int_eq(reffs_v4_rocksdb_birth_index_decode(index_bytes,
+			sizeof(index_bytes), &observed), 0);
+		ck_assert_uint_eq(observed.phase,
+			REFFS_V4_ROCKSDB_BIRTH_RESERVED);
+		if (mode == 1) {
+			ck_assert_int_eq(
+				reffs_v4_rocksdb_directory_v2_prewrite_inventory_disposable(
+					f.owner, &f.sb, &f.parent, &f.child,
+					root_bytes, root_len), 0);
+		} else {
+			ck_assert_int_eq(
+				reffs_v4_rocksdb_one_directory_inventory_disposable(
+					f.owner, &f.sb, &f.parent, &f.child,
+					&f.edge, root_bytes, root_len,
+					REFFS_V4_ROCKSDB_CHILD_PREPARED,
+					&cold), 0);
+			ck_assert_mem_eq(&cold, &prepared, sizeof(prepared));
+		}
+		prepare_fixture_destroy(&f);
+	}
+}
+END_TEST
+
 START_TEST(test_disposable_publish_directory_success)
 {
 	struct prepare_fixture f = { 0 };
@@ -3135,6 +3193,7 @@ static Suite *probe_suite(void)
 	tcase_add_test(core, test_disposable_nested_refusal_controls);
 	tcase_add_test(core, test_disposable_publish_directory_success);
 	tcase_add_test(core, test_disposable_directory_v2_prewrite_inventory);
+	tcase_add_test(core, test_disposable_directory_v2_prepare_cuts);
 	tcase_add_test(core, test_disposable_directory_inventory_root_v2);
 	tcase_add_test(core, test_disposable_publish_directory_cut_states);
 	tcase_add_test(core,

@@ -2414,13 +2414,17 @@ static int directory_prepare_write_locked(
 	const uint8_t *inode_bytes, size_t inode_len,
 	const uint8_t birth_bytes[REFFS_V4_ROCKSDB_BIRTH_LEN],
 	const uint8_t *edge_bytes, size_t edge_len,
-	const uint8_t edge_key[REFFS_V4_ROCKSDB_EDGE_KEY_LEN])
+	const uint8_t edge_key[REFFS_V4_ROCKSDB_EDGE_KEY_LEN],
+	const uint8_t *root_bytes, size_t root_len,
+	const uint8_t root_birth_bytes[REFFS_V4_ROCKSDB_BIRTH_LEN])
 {
 	struct prepare_db rw = { .sbdirfd = -1, .dbdirfd = -1 };
 	rocksdb_writebatch_t *batch = NULL;
 	uint8_t sb_bytes[REFFS_V4_ROCKSDB_SB_BINDING_LEN];
 	uint8_t inode_key[ROCKSDB_KEY_INO_SIZE];
+	uint8_t root_key[ROCKSDB_KEY_INO_SIZE];
 	uint8_t birth_key[REFFS_V4_ROCKSDB_BIRTH_KEY_LEN];
+	uint8_t root_birth_key[REFFS_V4_ROCKSDB_BIRTH_KEY_LEN];
 	char sb_name[32], *err = NULL;
 	int ret;
 
@@ -2431,6 +2435,17 @@ static int directory_prepare_write_locked(
 		birth_key);
 	if (ret)
 		return ret;
+	if (root_bytes) {
+		if (!root_birth_bytes ||
+		    root_len < REFFS_V4_ROCKSDB_ROOT_V2_MIN_LEN ||
+		    root_len > REFFS_V4_ROCKSDB_ROOT_V2_MAX_LEN)
+			return -EINVAL;
+		ret = reffs_v4_rocksdb_birth_key_encode(root->inode_no,
+			root_birth_key);
+		if (ret)
+			return ret;
+		rocksdb_key_ino(root_key, root->inode_no);
+	}
 	rocksdb_key_ino(inode_key, child->inode_no);
 	ret = prepare_db_open(owner, child->sb_id, false, &rw, sb_name);
 	if (ret)
@@ -2440,7 +2455,16 @@ static int directory_prepare_write_locked(
 		sb_bytes, sizeof(sb_bytes), false);
 	if (ret)
 		goto out;
-	ret = prepare_parent_read(&rw, &owner->binding, sb, root);
+	if (root_bytes) {
+		ret = prepare_get(&rw, 1, root_key, sizeof(root_key),
+			root_bytes, root_len, false);
+		if (!ret)
+			ret = prepare_get(&rw, 6, root_birth_key,
+				sizeof(root_birth_key), root_birth_bytes,
+				REFFS_V4_ROCKSDB_BIRTH_LEN, false);
+	} else {
+		ret = prepare_parent_read(&rw, &owner->binding, sb, root);
+	}
 	if (ret)
 		goto out;
 	ret = prepare_get(&rw, 1, inode_key, sizeof(inode_key),
@@ -2483,6 +2507,141 @@ out:
 	prepare_db_close(&rw);
 	if (err)
 		rocksdb_free(err);
+	return ret;
+}
+
+int reffs_v4_rocksdb_directory_v2_prepare_disposable(
+	struct reffs_v4_rocksdb_reservation_owner *owner,
+	const struct reffs_v4_rocksdb_sb_binding *sb,
+	const struct reffs_v4_rocksdb_birth_index *root,
+	const struct reffs_v4_rocksdb_birth_index *child,
+	const struct reffs_v4_rocksdb_directory_inode *prepared,
+	const struct reffs_v4_rocksdb_edge *edge,
+	const uint8_t *root_bytes, size_t root_len,
+	enum reffs_v4_rocksdb_directory_v2_prepare_fault fault)
+{
+	struct reffs_v4_rocksdb_root_inode_v2 root_v2;
+	struct reffs_v4_rocksdb_directory_inode cold;
+	struct reffs_v4_rocksdb_birth birth = { 0 };
+	uint8_t inode_bytes[REFFS_V4_ROCKSDB_DIR_INODE_MAX_LEN];
+	uint8_t cold_bytes[REFFS_V4_ROCKSDB_DIR_INODE_MAX_LEN];
+	uint8_t edge_bytes[REFFS_V4_ROCKSDB_EDGE_MAX_LEN];
+	uint8_t child_birth_bytes[REFFS_V4_ROCKSDB_BIRTH_LEN];
+	uint8_t root_birth_bytes[REFFS_V4_ROCKSDB_BIRTH_LEN];
+	uint8_t edge_key[REFFS_V4_ROCKSDB_EDGE_KEY_LEN];
+	size_t inode_len, cold_len, edge_len;
+	int ret;
+
+	if (!owner || !sb || !root || !child || !prepared || !edge ||
+	    !root_bytes ||
+	    root_len < REFFS_V4_ROCKSDB_ROOT_V2_MIN_LEN ||
+	    root_len > REFFS_V4_ROCKSDB_ROOT_V2_MAX_LEN ||
+	    fault < REFFS_V4_ROCKSDB_DIR_V2_PREPARE_NO_FAULT ||
+	    fault > REFFS_V4_ROCKSDB_DIR_V2_PREPARE_FAIL_READBACK)
+		return -EINVAL;
+	ret = pthread_mutex_lock(&owner->op_mutex);
+	if (ret)
+		return -ret;
+	if (owner->poisoned) {
+		ret = -EIO;
+		goto out;
+	}
+	if (owner->binding.phase != REFFS_V4_ROCKSDB_PREPARING ||
+	    root->phase != REFFS_V4_ROCKSDB_BIRTH_PUBLISHED ||
+	    child->phase != REFFS_V4_ROCKSDB_BIRTH_RESERVED ||
+	    prepared->phase != REFFS_V4_ROCKSDB_DIR_PREPARING ||
+	    edge->phase != REFFS_V4_ROCKSDB_EDGE_PREPARING ||
+	    prepared->metadata.parent_ino != root->inode_no ||
+	    memcmp(root->birth_id, sb->selected_root_id, 16)) {
+		ret = -EINVAL;
+		goto out;
+	}
+	ret = reffs_v4_rocksdb_root_inode_v2_decode(root_bytes,
+		root_len, &root_v2);
+	if (ret)
+		goto out;
+	ret = reffs_v4_rocksdb_root_inode_v2_join(&owner->binding, sb,
+		root, &root_v2);
+	if (ret || root_v2.inode.metadata.nlink != 2) {
+		ret = -EBADMSG;
+		goto out;
+	}
+	ret = reffs_v4_rocksdb_edge_key_encode(root->birth_id,
+		edge->cookie, edge_key);
+	if (ret)
+		goto out;
+	ret = reffs_v4_rocksdb_directory_inode_join(&owner->binding,
+		sb, root, child, edge_key, edge, prepared);
+	if (ret)
+		goto out;
+	ret = reffs_v4_rocksdb_directory_inode_encode(prepared,
+		inode_bytes, sizeof(inode_bytes), &inode_len);
+	if (ret)
+		goto out;
+	ret = reffs_v4_rocksdb_edge_encode(edge, edge_bytes,
+		sizeof(edge_bytes), &edge_len);
+	if (ret)
+		goto out;
+	memcpy(birth.store_id, root->store_id, 16);
+	memcpy(birth.sb_uuid, root->sb_uuid, 16);
+	memcpy(birth.birth_id, root->birth_id, 16);
+	birth.sb_id = root->sb_id;
+	birth.inode_no = root->inode_no;
+	birth.revision = root_v2.inode.revision;
+	birth.phase = REFFS_V4_ROCKSDB_BIRTH_ENABLED;
+	ret = reffs_v4_rocksdb_birth_encode(&birth, root_birth_bytes);
+	if (ret)
+		goto out;
+	memcpy(birth.store_id, child->store_id, 16);
+	memcpy(birth.sb_uuid, child->sb_uuid, 16);
+	memcpy(birth.birth_id, child->birth_id, 16);
+	birth.sb_id = child->sb_id;
+	birth.inode_no = child->inode_no;
+	birth.revision = prepared->revision;
+	birth.phase = REFFS_V4_ROCKSDB_BIRTH_PREPARING;
+	ret = reffs_v4_rocksdb_birth_encode(&birth, child_birth_bytes);
+	if (ret)
+		goto out;
+	ret = directory_prewrite_inventory_locked(owner, sb, root, child,
+		root_bytes, root_len);
+	if (ret)
+		goto poison;
+	if (fault == REFFS_V4_ROCKSDB_DIR_V2_PREPARE_FAIL_BEFORE_WRITE) {
+		ret = -EIO;
+		goto poison;
+	}
+	ret = directory_prepare_write_locked(owner, sb, root, child,
+		inode_bytes, inode_len, child_birth_bytes,
+		edge_bytes, edge_len, edge_key, root_bytes, root_len,
+		root_birth_bytes);
+	if (ret)
+		goto poison;
+	if (fault == REFFS_V4_ROCKSDB_DIR_V2_PREPARE_FAIL_AFTER_WRITE) {
+		ret = -EIO;
+		goto poison;
+	}
+	ret = inventory_child_locked(owner, sb, root, child, edge,
+		root_bytes, root_len, REFFS_V4_ROCKSDB_CHILD_PREPARED,
+		true, &cold);
+	if (ret)
+		goto poison;
+	ret = reffs_v4_rocksdb_directory_inode_encode(&cold,
+		cold_bytes, sizeof(cold_bytes), &cold_len);
+	if (ret || cold_len != inode_len ||
+	    memcmp(cold_bytes, inode_bytes, inode_len)) {
+		ret = -EBADMSG;
+		goto poison;
+	}
+	if (fault == REFFS_V4_ROCKSDB_DIR_V2_PREPARE_FAIL_READBACK) {
+		ret = -EIO;
+		goto poison;
+	}
+	ret = 0;
+	goto out;
+poison:
+	owner->poisoned = true;
+out:
+	pthread_mutex_unlock(&owner->op_mutex);
 	return ret;
 }
 
@@ -3038,7 +3197,7 @@ static int publish_directory_locked(
 	ret = directory_prepare_write_locked(owner, sb, root, child,
 		prepared_inode_bytes, prepared_inode_len,
 		prepared_birth_bytes, prepared_edge_bytes,
-		prepared_edge_len, edge_key);
+		prepared_edge_len, edge_key, NULL, 0, NULL);
 	if (ret)
 		goto poison;
 	if (fault == REFFS_V4_ROCKSDB_DIR_PUBLISH_FAIL_AFTER_PREPARE) {
