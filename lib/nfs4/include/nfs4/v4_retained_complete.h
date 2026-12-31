@@ -10,6 +10,26 @@
 #include "reffs/v4_native_binding.h"
 #include "reffs/v4_retained_root_codec.h"
 
+/* Offline owner of a fully checked selected retained root. The native owner
+ * holds the V2 root lock and exact backend/state directories until close.
+ * The manifest is caller-owned through this object. Neither this handle nor
+ * an ENABLED disk marker admits production I/O. */
+struct reffs_v4_retained_owner {
+	struct reffs_v4_native_root_owner native;
+	struct reffs_v4_retained_manifest *manifest;
+};
+
+/* Open a complete root under the held native lock. All referenced generation
+ * objects must validate before *owner changes. The state directory is the
+ * inode/manifest/object directory for this provisional offline layout. */
+int reffs_v4_retained_owner_open(
+	const char *backend_path, const char *state_path,
+	const char *inode_name, uint64_t inode_no, uint32_t max_rows,
+	struct reffs_v4_retained_owner *owner);
+
+/* Release the manifest and all held descriptors, root lock last. */
+int reffs_v4_retained_owner_close(struct reffs_v4_retained_owner *owner);
+
 /* Read-only cold inspection of one selected provisional V4 root and every
  * referenced immutable generation. The caller externally serializes and
  * retains both directories for the entire call. The returned manifest is

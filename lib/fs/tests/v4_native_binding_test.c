@@ -729,6 +729,7 @@ END_TEST
 START_TEST(native_binding_complete_retained_root_inspection)
 {
 	static const uint8_t payload[] = { 0x41, 0x42, 0x43 };
+	struct reffs_v4_retained_owner retained_owner, competing_owner;
 	struct reffs_v4_retained_generation generation = { 0 };
 	struct reffs_v4_retained_manifest *manifest = (void *)1;
 	struct reffs_v4_native_binding binding, saved_binding;
@@ -743,6 +744,7 @@ START_TEST(native_binding_complete_retained_root_inspection)
 	char generation_name[REFFS_V4_RETAINED_GENERATION_NAME_LEN];
 	char successor_name[REFFS_V4_RETAINED_GENERATION_NAME_LEN];
 	char predecessor_name[REFFS_V4_RETAINED_GENERATION_NAME_LEN];
+	char displaced_state[80];
 	uint8_t binding_bytes[REFFS_V4_NATIVE_BINDING_LEN];
 	uint8_t object_bytes[256];
 	uint8_t handle_bytes[REFFS_FILEHANDLE_V2_LEN];
@@ -826,6 +828,30 @@ START_TEST(native_binding_complete_retained_root_inspection)
 	ck_assert_uint_eq(manifest->count, 1);
 	ck_assert_uint_eq(manifest->rows[0].visible_id[0], 1);
 	reffs_v4_retained_manifest_free(manifest);
+	ck_assert_int_eq(reffs_v4_retained_owner_open(
+		f.backend, f.state, "inode", 17, 1, &retained_owner), 0);
+	ck_assert_uint_eq(retained_owner.manifest->count, 1);
+	ck_assert_uint_eq(retained_owner.manifest->rows[0].visible_id[0], 1);
+	ck_assert_int_lt(snprintf(displaced_state, sizeof(displaced_state),
+				  "%s.displaced", f.state),
+			 (int)sizeof(displaced_state));
+	ck_assert_int_eq(rename(f.state, displaced_state), 0);
+	ck_assert_int_eq(mkdir(f.state, 0700), 0);
+	ck_assert_int_eq(reffs_v4_native_root_owner_recheck(
+		&retained_owner.native, f.backend, f.state), -EXDEV);
+	ck_assert_int_eq(rmdir(f.state), 0);
+	ck_assert_int_eq(rename(displaced_state, f.state), 0);
+	ck_assert_int_eq(reffs_v4_native_root_owner_recheck(
+		&retained_owner.native, f.backend, f.state), 0);
+	memset(&competing_owner, 0xa5, sizeof(competing_owner));
+	ck_assert_int_ne(reffs_v4_retained_owner_open(
+		f.backend, f.state, "inode", 17, 1, &competing_owner), 0);
+	for (size_t i = 0; i < sizeof(competing_owner); i++)
+		ck_assert_uint_eq(((const uint8_t *)&competing_owner)[i], 0xa5);
+	ck_assert_int_eq(reffs_v4_retained_owner_close(&retained_owner), 0);
+	ck_assert_int_eq(reffs_v4_retained_owner_open(
+		f.backend, f.state, "inode", 17, 1, &retained_owner), 0);
+	ck_assert_int_eq(reffs_v4_retained_owner_close(&retained_owner), 0);
 	memcpy(handle.store_id, f.record.store_id, 16);
 	memcpy(handle.filesystem_id, f.record.super_id, 16);
 	handle.birth_id[0] = 0x51;
@@ -921,6 +947,11 @@ START_TEST(native_binding_complete_retained_root_inspection)
 				 f.backend, f.state_dirfd, f.state_dirfd,
 				 "inode", 17, 1, &binding, &inode, &manifest),
 			 -EBADMSG);
+	memset(&competing_owner, 0xa5, sizeof(competing_owner));
+	ck_assert_int_ne(reffs_v4_retained_owner_open(
+		f.backend, f.state, "inode", 17, 1, &competing_owner), 0);
+	for (size_t i = 0; i < sizeof(competing_owner); i++)
+		ck_assert_uint_eq(((const uint8_t *)&competing_owner)[i], 0xa5);
 	ck_assert_mem_eq(&binding, &saved_binding, sizeof(binding));
 	ck_assert_mem_eq(&inode, &saved_inode, sizeof(inode));
 	ck_assert_ptr_eq(manifest, (void *)1);
@@ -991,6 +1022,11 @@ START_TEST(native_binding_complete_retained_root_inspection)
 	ck_assert_mem_eq(&binding, &saved_binding, sizeof(binding));
 	ck_assert_mem_eq(&inode, &saved_inode, sizeof(inode));
 	ck_assert_ptr_eq(manifest, (void *)1);
+	memset(&competing_owner, 0xa5, sizeof(competing_owner));
+	ck_assert_int_ne(reffs_v4_retained_owner_open(
+		f.backend, f.state, "inode", 17, 1, &competing_owner), 0);
+	for (size_t i = 0; i < sizeof(competing_owner); i++)
+		ck_assert_uint_eq(((const uint8_t *)&competing_owner)[i], 0xa5);
 	generation.generation_id[0] = 2;
 	generation.predecessor_id[0] = 1;
 	ck_assert_int_eq(reffs_v4_retained_generation_encode(
