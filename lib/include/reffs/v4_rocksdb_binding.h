@@ -9,6 +9,8 @@
 
 #define REFFS_V4_ROCKSDB_BINDING_LEN 128U
 #define REFFS_V4_ROCKSDB_SB_BINDING_LEN 160U
+/* The V1 registry loader accepts up to 4096 listed SBs; add the root SB. */
+#define REFFS_V4_ROCKSDB_MAX_SUPERBLOCKS 4097U
 #define REFFS_V4_ROCKSDB_PREPARING 1U
 #define REFFS_V4_ROCKSDB_ENABLED 2U
 
@@ -36,6 +38,11 @@ struct reffs_v4_rocksdb_sb_binding {
 	uint64_t revision;
 };
 
+struct reffs_v4_rocksdb_expected_sb {
+	uint64_t sb_id;
+	uint8_t sb_uuid[16];
+};
+
 /* Fixed 128-byte big-endian record. Refusal leaves the output untouched. */
 int reffs_v4_rocksdb_binding_encode(
 	const struct reffs_v4_rocksdb_binding *record,
@@ -57,5 +64,14 @@ int reffs_v4_rocksdb_sb_binding_join(
 	const struct reffs_v4_rocksdb_binding *namespace_record,
 	const struct reffs_v4_rocksdb_sb_binding *sb_record,
 	uint64_t expected_sb_id, const uint8_t expected_sb_uuid[16]);
+
+/* Bounded, order-independent comparison of decoded records to the caller's
+ * selected registry set. The registry and records must be independently
+ * validated and held stable by the caller; a match does not admit I/O. */
+int reffs_v4_rocksdb_sb_binding_set_check(
+	const struct reffs_v4_rocksdb_binding *namespace_record,
+	const struct reffs_v4_rocksdb_sb_binding *records, size_t record_count,
+	const struct reffs_v4_rocksdb_expected_sb *expected,
+	size_t expected_count);
 
 #endif

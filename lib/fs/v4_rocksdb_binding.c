@@ -250,3 +250,48 @@ int reffs_v4_rocksdb_sb_binding_join(
 		return -EBADMSG;
 	return 0;
 }
+
+int reffs_v4_rocksdb_sb_binding_set_check(
+	const struct reffs_v4_rocksdb_binding *namespace_record,
+	const struct reffs_v4_rocksdb_sb_binding *records, size_t record_count,
+	const struct reffs_v4_rocksdb_expected_sb *expected,
+	size_t expected_count)
+{
+	bool root_expected = false;
+
+	if (!namespace_record || !records || !expected ||
+	    !binding_valid(namespace_record) || !expected_count ||
+	    expected_count > REFFS_V4_ROCKSDB_MAX_SUPERBLOCKS ||
+	    record_count > REFFS_V4_ROCKSDB_MAX_SUPERBLOCKS)
+		return -EINVAL;
+	if (record_count != expected_count)
+		return -EBADMSG;
+	for (size_t i = 0; i < expected_count; i++) {
+		size_t found = 0;
+		int ret;
+
+		if (!expected[i].sb_id || !nonzero_id(expected[i].sb_uuid))
+			return -EINVAL;
+		if (expected[i].sb_id == 1)
+			root_expected = true;
+		for (size_t j = 0; j < i; j++) {
+			if (expected[i].sb_id == expected[j].sb_id ||
+			    !memcmp(expected[i].sb_uuid,
+				    expected[j].sb_uuid, 16))
+				return -EINVAL;
+		}
+		for (size_t j = 0; j < record_count; j++) {
+			if (records[j].sb_id != expected[i].sb_id)
+				continue;
+			found++;
+			ret = reffs_v4_rocksdb_sb_binding_join(
+				namespace_record, &records[j], expected[i].sb_id,
+				expected[i].sb_uuid);
+			if (ret)
+				return -EBADMSG;
+		}
+		if (found != 1)
+			return -EBADMSG;
+	}
+	return root_expected ? 0 : -EINVAL;
+}

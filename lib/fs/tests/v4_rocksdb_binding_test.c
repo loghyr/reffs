@@ -307,6 +307,79 @@ START_TEST(test_rocksdb_sb_binding_join_refuses_mismatch)
 }
 END_TEST
 
+START_TEST(test_rocksdb_sb_binding_set_requires_complete_registry)
+{
+	struct reffs_v4_rocksdb_binding ns = fixture();
+	struct reffs_v4_rocksdb_sb_binding records[3];
+	struct reffs_v4_rocksdb_expected_sb expected[3] = { 0 };
+
+	records[2] = sb_fixture();
+	expected[0].sb_id = 1;
+	memcpy(expected[0].sb_uuid, records[2].sb_uuid, 16);
+	for (unsigned int i = 0; i < 2; i++) {
+		records[i] = sb_fixture();
+		records[i].sb_id = i + 3;
+		records[i].sb_uuid[0] = i + 0x81;
+		records[i].selected_root_id[0] = i + 0x91;
+		expected[i + 1].sb_id = records[i].sb_id;
+		memcpy(expected[i + 1].sb_uuid, records[i].sb_uuid, 16);
+	}
+	ck_assert_int_eq(reffs_v4_rocksdb_sb_binding_set_check(&ns,
+		records, 3, expected, 3), 0);
+	ck_assert_int_eq(reffs_v4_rocksdb_sb_binding_set_check(&ns,
+		records, 2, expected, 3), -EBADMSG);
+	records[0].sb_id = 4; /* Duplicate 4; selected 3 is absent. */
+	ck_assert_int_eq(reffs_v4_rocksdb_sb_binding_set_check(&ns,
+		records, 3, expected, 3), -EBADMSG);
+	records[0].sb_id = 3;
+	records[0].state_id[0] ^= 1;
+	ck_assert_int_eq(reffs_v4_rocksdb_sb_binding_set_check(&ns,
+		records, 3, expected, 3), -EBADMSG);
+	records[0].state_id[0] ^= 1;
+	expected[1].sb_uuid[0] ^= 1;
+	ck_assert_int_eq(reffs_v4_rocksdb_sb_binding_set_check(&ns,
+		records, 3, expected, 3), -EBADMSG);
+}
+END_TEST
+
+START_TEST(test_rocksdb_sb_binding_set_refuses_invalid_registry)
+{
+	struct reffs_v4_rocksdb_binding ns = fixture();
+	struct reffs_v4_rocksdb_sb_binding records[2];
+	struct reffs_v4_rocksdb_expected_sb expected[2] = { 0 };
+
+	records[0] = sb_fixture();
+	records[1] = sb_fixture();
+	records[1].sb_id = 3;
+	records[1].sb_uuid[0] = 0x81;
+	expected[0].sb_id = 1;
+	memcpy(expected[0].sb_uuid, records[0].sb_uuid, 16);
+	expected[1].sb_id = 3;
+	memcpy(expected[1].sb_uuid, records[1].sb_uuid, 16);
+	ck_assert_int_eq(reffs_v4_rocksdb_sb_binding_set_check(&ns,
+		records, 2, expected, 2), 0);
+	expected[1].sb_id = 1; /* Duplicate registry number. */
+	ck_assert_int_eq(reffs_v4_rocksdb_sb_binding_set_check(&ns,
+		records, 2, expected, 2), -EINVAL);
+	expected[1].sb_id = 3;
+	memcpy(expected[1].sb_uuid, expected[0].sb_uuid, 16);
+	ck_assert_int_eq(reffs_v4_rocksdb_sb_binding_set_check(&ns,
+		records, 2, expected, 2), -EINVAL);
+	memcpy(expected[1].sb_uuid, records[1].sb_uuid, 16);
+	records[0].sb_id = 2;
+	expected[0].sb_id = 2; /* A selected set without its root. */
+	ck_assert_int_eq(reffs_v4_rocksdb_sb_binding_set_check(&ns,
+		records, 2, expected, 2), -EINVAL);
+	records[0].sb_id = 1;
+	expected[0].sb_id = 1;
+	ck_assert_int_eq(reffs_v4_rocksdb_sb_binding_set_check(&ns,
+		records, 2, expected, 0), -EINVAL);
+	ck_assert_int_eq(reffs_v4_rocksdb_sb_binding_set_check(&ns,
+		records, 2, expected,
+		REFFS_V4_ROCKSDB_MAX_SUPERBLOCKS + 1), -EINVAL);
+}
+END_TEST
+
 static Suite *binding_suite(void)
 {
 	Suite *suite = suite_create("V4 RocksDB namespace binding codec");
@@ -319,6 +392,8 @@ static Suite *binding_suite(void)
 	tcase_add_test(core, test_rocksdb_sb_binding_fixed_vector_and_join);
 	tcase_add_test(core, test_rocksdb_sb_binding_refuses_damage_and_invalid_fields);
 	tcase_add_test(core, test_rocksdb_sb_binding_join_refuses_mismatch);
+	tcase_add_test(core, test_rocksdb_sb_binding_set_requires_complete_registry);
+	tcase_add_test(core, test_rocksdb_sb_binding_set_refuses_invalid_registry);
 	suite_add_tcase(suite, core);
 	return suite;
 }
