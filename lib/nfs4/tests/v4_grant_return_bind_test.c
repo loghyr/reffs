@@ -1395,6 +1395,8 @@ START_TEST(test_cold_mixed_return_inventory)
 	char names[2][REFFS_V4_IOERR_BATCH_NAME_LEN];
 	char expected[2][REFFS_V4_IOERR_BATCH_NAME_LEN];
 	char outstanding[REFFS_V4_ISSUED_LAYOUT_NAME_LEN];
+	bool accepted[2] = { true, true };
+	char accepted_batch[REFFS_V4_IOERR_BATCH_NAME_LEN];
 	size_t count = 77;
 	bool linked;
 	int fd;
@@ -1420,6 +1422,12 @@ START_TEST(test_cold_mixed_return_inventory)
 	ck_assert_int_eq(reffs_v4_ioerr_batch_name(&f.batch, expected[1],
 						   sizeof(expected[1])),
 			 0);
+	memcpy(accepted_batch, expected[0], sizeof(accepted_batch));
+	ck_assert_int_eq(reffs_v4_return_outcome_publish_at(
+		stage_dirfd, "inventory-accept-first", accepted_batch,
+		f.batch.store_id, f.batch.super_id, f.batch.file_id,
+		f.batch.inode_no, 4096, &linked), 0);
+	ck_assert(linked);
 	ck_assert_int_eq(reffs_v4_grant_return_scan_at(
 				 stage_dirfd, f.batch.store_id,
 				 f.batch.super_id, f.batch.file_id,
@@ -1435,6 +1443,14 @@ START_TEST(test_cold_mixed_return_inventory)
 	}
 	ck_assert_str_eq(names[0], expected[0]);
 	ck_assert_str_eq(names[1], expected[1]);
+	count = 77;
+	ck_assert_int_eq(reffs_v4_grant_return_scan_with_outcomes_at(
+		stage_dirfd, f.batch.store_id, f.batch.super_id,
+		f.batch.file_id, f.batch.inode_no, 100, 4096,
+		names, accepted, 2, &count), 0);
+	ck_assert_uint_eq(count, 2);
+	ck_assert_int_eq(accepted[0], !strcmp(names[0], accepted_batch));
+	ck_assert_int_eq(accepted[1], !strcmp(names[1], accepted_batch));
 	assert_inventory_refused_unchanged(&f, 100, 1);
 	assert_inventory_refused_unchanged(&f, 1, 2);
 
@@ -1587,6 +1603,64 @@ static void stage_outcome_fixture(struct fixture *f, unsigned int count,
 	ck_assert_int_eq(reffs_v4_return_outcome_name(batch_name, outcome_name),
 			 0);
 }
+
+START_TEST(test_return_outcome_cold_inventory)
+{
+	struct fixture f;
+	char batch_name[REFFS_V4_IOERR_BATCH_NAME_LEN];
+	char outcome_name[REFFS_V4_RETURN_OUTCOME_NAME_LEN];
+	char names[1][REFFS_V4_IOERR_BATCH_NAME_LEN];
+	bool accepted[1] = { true };
+	bool linked = false;
+	size_t count = 77;
+	int fd;
+
+	stage_outcome_fixture(&f, 1, batch_name, outcome_name);
+	ck_assert_int_eq(reffs_v4_grant_return_scan_with_outcomes_at(
+		stage_dirfd, f.batch.store_id, f.batch.super_id,
+		f.batch.file_id, f.batch.inode_no, 4, 4096,
+		names, accepted, 1, &count), 0);
+	ck_assert_uint_eq(count, 1);
+	ck_assert_str_eq(names[0], batch_name);
+	ck_assert(!accepted[0]);
+	ck_assert_int_eq(reffs_v4_return_outcome_publish_at(
+		stage_dirfd, "inventory-outcome", batch_name,
+		f.batch.store_id, f.batch.super_id, f.batch.file_id,
+		f.batch.inode_no, 4096, &linked), 0);
+	ck_assert(linked);
+	count = 77;
+	ck_assert_int_eq(reffs_v4_grant_return_scan_at(
+		stage_dirfd, f.batch.store_id, f.batch.super_id,
+		f.batch.file_id, f.batch.inode_no, 5, 4096,
+		names, 1, &count), 0);
+	ck_assert_uint_eq(count, 1);
+	ck_assert_str_eq(names[0], batch_name);
+	accepted[0] = false;
+	count = 77;
+	ck_assert_int_eq(reffs_v4_grant_return_scan_with_outcomes_at(
+		stage_dirfd, f.batch.store_id, f.batch.super_id,
+		f.batch.file_id, f.batch.inode_no, 5, 4096,
+		names, accepted, 1, &count), 0);
+	ck_assert_uint_eq(count, 1);
+	ck_assert(accepted[0]);
+	fd = openat(stage_dirfd, outcome_name,
+		    O_WRONLY | O_CLOEXEC | O_NOFOLLOW);
+	ck_assert_int_ge(fd, 0);
+	ck_assert_int_eq(pwrite(fd, "X", 1, 0), 1);
+	ck_assert_int_eq(close(fd), 0);
+	memset(names, 0xa5, sizeof(names));
+	accepted[0] = false;
+	count = 77;
+	ck_assert_int_ne(reffs_v4_grant_return_scan_with_outcomes_at(
+		stage_dirfd, f.batch.store_id, f.batch.super_id,
+		f.batch.file_id, f.batch.inode_no, 5, 4096,
+		names, accepted, 1, &count), 0);
+	ck_assert_uint_eq(count, 77);
+	ck_assert(!accepted[0]);
+	for (size_t i = 0; i < sizeof(names); i++)
+		ck_assert_uint_eq(((const uint8_t *)names)[i], 0xa5);
+}
+END_TEST
 
 START_TEST(test_return_outcome_cold_join_and_retry)
 {
@@ -1756,6 +1830,7 @@ int main(void)
 	tcase_add_test(stage, test_recover_small_output_refuses_unchanged);
 	suite_add_tcase(suite, stage);
 	tcase_add_checked_fixture(outcome, stage_setup, stage_teardown);
+	tcase_add_test(outcome, test_return_outcome_cold_inventory);
 	tcase_add_test(outcome, test_return_outcome_cold_join_and_retry);
 	tcase_add_test(outcome,
 		       test_return_outcome_requires_batch_and_reports_uncertainty);

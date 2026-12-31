@@ -19,6 +19,7 @@
 #include "nfs4/v4_ioerr_batch_io.h"
 #include "nfs4/v4_ioerr_receipt_io.h"
 #include "nfs4/v4_issued_layout_io.h"
+#include "nfs4/v4_return_outcome.h"
 
 #define MAX_RECOVER_RECEIPTS 32U
 
@@ -114,6 +115,18 @@ static bool grant_name(const char *name)
 	return true;
 }
 
+static bool outcome_name(const char *name)
+{
+	if (strncmp(name, "accept-", 7) || strlen(name) != 75 ||
+	    strcmp(name + 71, ".rec"))
+		return false;
+	for (size_t i = 7; i < 71; i++)
+		if (!((name[i] >= '0' && name[i] <= '9') ||
+		      (name[i] >= 'a' && name[i] <= 'f')))
+			return false;
+	return true;
+}
+
 static int validate_grant_at(int dirfd, const char *name,
 			     const uint8_t store_id[16],
 			     const uint8_t super_id[16],
@@ -136,25 +149,29 @@ static int validate_grant_at(int dirfd, const char *name,
 					      body, sizeof(body));
 }
 
-int reffs_v4_grant_return_scan_at(
+static int grant_return_scan_at(
 	int dirfd, const uint8_t store_id[16], const uint8_t super_id[16],
 	const uint8_t file_id[16], uint64_t inode_no, size_t max_entries,
 	size_t max_batch_bytes,
 	char (*names_out)[REFFS_V4_IOERR_BATCH_NAME_LEN], size_t capacity,
-	size_t *count)
+	bool *accepted_out, size_t *count)
 {
 	char (*batches)[REFFS_V4_IOERR_BATCH_NAME_LEN] = NULL;
 	char (*receipt_names)[REFFS_V4_IOERR_RECEIPT_NAME_LEN] = NULL;
+	char (*outcome_names)[REFFS_V4_RETURN_OUTCOME_NAME_LEN] = NULL;
 	bool *receipt_seen = NULL;
+	bool *accepted = NULL;
 	struct dirent *entry;
 	DIR *directory;
-	size_t batch_count = 0, receipt_count = 0, receipt_capacity;
+	size_t batch_count = 0, receipt_count = 0, outcome_count = 0;
+	size_t receipt_capacity;
 	size_t entries = 0;
 	int scanfd, ret = 0;
 
 	if (dirfd < 0 || !store_id || !super_id || !file_id || !inode_no ||
 	    !count || (capacity && !names_out) || capacity > SIZE_MAX / 32 ||
 	    capacity > SIZE_MAX / sizeof(*batches) ||
+	    capacity > SIZE_MAX / sizeof(*outcome_names) ||
 	    capacity * 32 > SIZE_MAX / sizeof(*receipt_names))
 		return -EINVAL;
 	receipt_capacity = capacity * 32;
@@ -162,8 +179,12 @@ int reffs_v4_grant_return_scan_at(
 		batches = calloc(capacity, sizeof(*batches));
 		receipt_names =
 			calloc(receipt_capacity, sizeof(*receipt_names));
+		outcome_names = calloc(capacity, sizeof(*outcome_names));
 		receipt_seen = calloc(receipt_capacity, sizeof(*receipt_seen));
-		if (!batches || !receipt_names || !receipt_seen) {
+		if (accepted_out)
+			accepted = calloc(capacity, sizeof(*accepted));
+		if (!batches || !receipt_names || !outcome_names ||
+		    !receipt_seen || (accepted_out && !accepted)) {
 			ret = -ENOMEM;
 			goto out;
 		}
@@ -208,6 +229,13 @@ int reffs_v4_grant_return_scan_at(
 			}
 			memcpy(receipt_names[receipt_count++], entry->d_name,
 			       75);
+		} else if (outcome_name(entry->d_name)) {
+			if (outcome_count == capacity) {
+				ret = -ENOSPC;
+				break;
+			}
+			memcpy(outcome_names[outcome_count++], entry->d_name,
+			       REFFS_V4_RETURN_OUTCOME_NAME_LEN);
 		} else {
 			if (!grant_name(entry->d_name)) {
 				ret = -EBADMSG;
@@ -261,14 +289,82 @@ int reffs_v4_grant_return_scan_at(
 			goto out;
 		}
 	}
+	for (size_t i = 0; i < outcome_count; i++) {
+		struct reffs_v4_ioerr_receipt receipts[MAX_RECOVER_RECEIPTS];
+		struct reffs_v4_ioerr_batch batch;
+		uint8_t seals[MAX_RECOVER_RECEIPTS * 32];
+		char expected_batch[REFFS_V4_IOERR_BATCH_NAME_LEN];
+		bool found = false;
+
+		memcpy(expected_batch, "batch-", 6);
+		memcpy(expected_batch + 6, outcome_names[i] + 7, 64);
+		memcpy(expected_batch + 70, ".rec", 5);
+		for (size_t j = 0; j < batch_count; j++) {
+			if (!strcmp(expected_batch, batches[j])) {
+				found = true;
+				break;
+			}
+		}
+		if (!found) {
+			ret = -EBADMSG;
+			goto out;
+		}
+		ret = reffs_v4_return_outcome_read_at(
+			dirfd, outcome_names[i], store_id, super_id,
+			file_id, inode_no, max_batch_bytes, &batch,
+			seals, sizeof(seals), receipts, MAX_RECOVER_RECEIPTS);
+		if (ret)
+			goto out;
+	}
 	if (batch_count > 1)
 		qsort(batches, batch_count, sizeof(*batches), compare_names);
+	for (size_t i = 0; accepted_out && i < batch_count; i++) {
+		char expected[REFFS_V4_RETURN_OUTCOME_NAME_LEN];
+
+		ret = reffs_v4_return_outcome_name(batches[i], expected);
+		if (ret)
+			goto out;
+		for (size_t j = 0; j < outcome_count; j++)
+			if (!strcmp(expected, outcome_names[j]))
+				accepted[i] = true;
+	}
 	if (batch_count)
 		memcpy(names_out, batches, batch_count * sizeof(*batches));
+	if (accepted_out && batch_count)
+		memcpy(accepted_out, accepted,
+		       batch_count * sizeof(*accepted_out));
 	*count = batch_count;
 out:
+	free(accepted);
 	free(receipt_seen);
 	free(receipt_names);
+	free(outcome_names);
 	free(batches);
 	return ret;
+}
+
+int reffs_v4_grant_return_scan_at(
+	int dirfd, const uint8_t store_id[16], const uint8_t super_id[16],
+	const uint8_t file_id[16], uint64_t inode_no, size_t max_entries,
+	size_t max_batch_bytes,
+	char (*names_out)[REFFS_V4_IOERR_BATCH_NAME_LEN], size_t capacity,
+	size_t *count)
+{
+	return grant_return_scan_at(dirfd, store_id, super_id, file_id,
+				    inode_no, max_entries, max_batch_bytes,
+				    names_out, capacity, NULL, count);
+}
+
+int reffs_v4_grant_return_scan_with_outcomes_at(
+	int dirfd, const uint8_t store_id[16], const uint8_t super_id[16],
+	const uint8_t file_id[16], uint64_t inode_no, size_t max_entries,
+	size_t max_batch_bytes,
+	char (*names_out)[REFFS_V4_IOERR_BATCH_NAME_LEN], bool *accepted_out,
+	size_t capacity, size_t *count)
+{
+	if (capacity && !accepted_out)
+		return -EINVAL;
+	return grant_return_scan_at(dirfd, store_id, super_id, file_id,
+				    inode_no, max_entries, max_batch_bytes,
+				    names_out, capacity, accepted_out, count);
 }
