@@ -2704,6 +2704,90 @@ START_TEST(native_return_directory_discovers_scoped_children)
 }
 END_TEST
 
+START_TEST(native_retained_file_child_exact_join)
+{
+	static const char child_name[] =
+		"file-0000000000000011-51000000000000000000000000000000";
+	static const char wrong_name[] =
+		"file-0000000000000011-52000000000000000000000000000000";
+	struct reffs_v4_retained_file_child child, before;
+	struct reffs_v4_retained_owner owner;
+	char manifest_name[REFFS_V4_RETAINED_MANIFEST_NAME_LEN];
+	char displaced[80];
+	uint8_t wrong_id[16];
+	struct fixture f;
+	int dirfd;
+
+	fixture_init(&f, true);
+	make_enabled_empty_root(&f, manifest_name);
+	ck_assert_int_eq(reffs_v4_retained_owner_open(f.backend, f.state,
+		"inode", 17, 0, &owner), 0);
+	ck_assert_int_eq(mkdirat(f.state_dirfd, child_name, 0700), 0);
+	dirfd = openat(f.state_dirfd, child_name,
+		O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+	ck_assert_int_ge(dirfd, 0);
+	ck_assert_int_eq(renameat(f.state_dirfd, "inode", dirfd, "inode"), 0);
+	ck_assert_int_eq(renameat(f.state_dirfd, "CURRENT", dirfd, "CURRENT"), 0);
+	ck_assert_int_eq(renameat(f.state_dirfd, manifest_name,
+		dirfd, manifest_name), 0);
+	memset(&child, 0xa5, sizeof(child));
+	before = child;
+	memcpy(wrong_id, owner.native.inode.file_id, sizeof(wrong_id));
+	wrong_id[0] ^= 3;
+	ck_assert_int_eq(reffs_v4_retained_file_child_open(&owner.native,
+		f.backend, f.state, 17, wrong_id, 0, &child), -ENOENT);
+	ck_assert_mem_eq(&child, &before, sizeof(child));
+	ck_assert_int_eq(renameat(f.state_dirfd, child_name,
+		f.state_dirfd, wrong_name), 0);
+	ck_assert_int_eq(reffs_v4_retained_file_child_open(&owner.native,
+		f.backend, f.state, 17, wrong_id, 0, &child), -EXDEV);
+	ck_assert_mem_eq(&child, &before, sizeof(child));
+	ck_assert_int_eq(renameat(f.state_dirfd, wrong_name,
+		f.state_dirfd, child_name), 0);
+	ck_assert_int_eq(renameat(dirfd, "CURRENT", dirfd,
+		".held-current"), 0);
+	ck_assert_int_eq(reffs_v4_retained_file_child_open(&owner.native,
+		f.backend, f.state, 17, owner.native.inode.file_id,
+		0, &child), -EBADMSG);
+	ck_assert_mem_eq(&child, &before, sizeof(child));
+	ck_assert_int_eq(renameat(dirfd, ".held-current", dirfd,
+		"CURRENT"), 0);
+	ck_assert_int_eq(reffs_v4_retained_file_child_open(&owner.native,
+		f.backend, f.state, 17, owner.native.inode.file_id,
+		0, &child), 0);
+	ck_assert_str_eq(child.name, child_name);
+	ck_assert_uint_eq(child.inode.inode_no, 17);
+	ck_assert_mem_eq(child.inode.file_id, owner.native.inode.file_id, 16);
+	ck_assert_uint_eq(child.manifest->sequence, 1);
+	ck_assert_int_eq(reffs_v4_retained_file_child_recheck(&owner.native,
+		f.backend, f.state, &child), 0);
+	ck_assert_int_lt(snprintf(displaced, sizeof(displaced), "%s.moved",
+		child_name), (int)sizeof(displaced));
+	ck_assert_int_eq(renameat(f.state_dirfd, child_name,
+		f.state_dirfd, displaced), 0);
+	ck_assert_int_eq(mkdirat(f.state_dirfd, child_name, 0700), 0);
+	ck_assert_int_eq(reffs_v4_retained_file_child_recheck(&owner.native,
+		f.backend, f.state, &child), -EXDEV);
+	ck_assert_int_eq(unlinkat(f.state_dirfd, child_name,
+		AT_REMOVEDIR), 0);
+	ck_assert_int_eq(renameat(f.state_dirfd, displaced,
+		f.state_dirfd, child_name), 0);
+	ck_assert_int_eq(reffs_v4_retained_file_child_recheck(&owner.native,
+		f.backend, f.state, &child), 0);
+	ck_assert_int_eq(reffs_v4_retained_file_child_close(&child), 0);
+	ck_assert_int_eq(renameat(dirfd, "inode", f.state_dirfd, "inode"), 0);
+	ck_assert_int_eq(renameat(dirfd, "CURRENT", f.state_dirfd, "CURRENT"), 0);
+	ck_assert_int_eq(renameat(dirfd, manifest_name,
+		f.state_dirfd, manifest_name), 0);
+	ck_assert_int_eq(close(dirfd), 0);
+	ck_assert_int_eq(unlinkat(f.state_dirfd, child_name,
+		AT_REMOVEDIR), 0);
+	ck_assert_int_eq(reffs_v4_retained_owner_close(&owner), 0);
+	remove_empty_root(&f, manifest_name);
+	fixture_fini(&f);
+}
+END_TEST
+
 static Suite *suite(void)
 {
 	Suite *s = suite_create("V4 native root state binding");
@@ -2739,6 +2823,7 @@ static Suite *suite(void)
 	tcase_add_test(core,
 		       native_return_acceptance_held_owner_and_cold_outcome);
 	tcase_add_test(core, native_return_directory_discovers_scoped_children);
+	tcase_add_test(core, native_retained_file_child_exact_join);
 	suite_add_tcase(s, core);
 	return s;
 }

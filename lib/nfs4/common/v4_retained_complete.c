@@ -11,6 +11,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include "nfs4/v4_retained_complete.h"
@@ -28,6 +29,122 @@ static void close_partial_owner(struct reffs_v4_retained_owner *owner)
 		close(owner->native.backend_dirfd);
 	if (owner->native.root_dirfd >= 0)
 		close(owner->native.root_dirfd);
+}
+
+static int file_child_name(uint64_t inode_no, const uint8_t file_id[16],
+	char name[REFFS_V4_RETAINED_FILE_CHILD_NAME_LEN])
+{
+	static const char hex[] = "0123456789abcdef";
+	uint8_t any = 0;
+
+	if (!inode_no || !file_id || !name)
+		return -EINVAL;
+	memcpy(name, "file-", 5);
+	for (unsigned int i = 0; i < 16; i++) {
+		name[5 + i] = hex[(inode_no >> (60 - 4 * i)) & 15];
+		name[22 + i * 2] = hex[file_id[i] >> 4];
+		name[23 + i * 2] = hex[file_id[i] & 15];
+		any |= file_id[i];
+	}
+	if (!any)
+		return -EINVAL;
+	name[21] = '-';
+	name[54] = '\0';
+	return 0;
+}
+
+int reffs_v4_retained_file_child_recheck(
+	const struct reffs_v4_native_root_owner *root,
+	const char *backend_path, const char *state_path,
+	const struct reffs_v4_retained_file_child *child)
+{
+	char expected[REFFS_V4_RETAINED_FILE_CHILD_NAME_LEN];
+	struct stat selected, held;
+	int ret;
+
+	if (!root || !child || child->dirfd < 0 || !child->manifest)
+		return -EINVAL;
+	ret = file_child_name(child->inode.inode_no, child->inode.file_id,
+			      expected);
+	if (ret)
+		return ret;
+	if (memcmp(child->name, expected, sizeof(expected)))
+		return -EXDEV;
+	ret = reffs_v4_native_root_owner_recheck(root, backend_path,
+						 state_path);
+	if (ret)
+		return ret;
+	if (fstatat(root->state_dirfd, expected, &selected,
+		    AT_SYMLINK_NOFOLLOW) || fstat(child->dirfd, &held))
+		return -errno;
+	if (!S_ISDIR(selected.st_mode) || !S_ISDIR(held.st_mode) ||
+	    selected.st_dev != held.st_dev || selected.st_ino != held.st_ino)
+		return -EXDEV;
+	return 0;
+}
+
+int reffs_v4_retained_file_child_open(
+	const struct reffs_v4_native_root_owner *root,
+	const char *backend_path, const char *state_path,
+	uint64_t inode_no, const uint8_t file_id[16], uint32_t max_rows,
+	struct reffs_v4_retained_file_child *child)
+{
+	struct reffs_v4_retained_file_child opened = { .dirfd = -1 };
+	struct reffs_v4_native_binding binding;
+	int ret;
+
+	if (!root || !child || !backend_path || !state_path ||
+	    root->root_dirfd < 0 || root->state_dirfd < 0 ||
+	    root->binding.phase != REFFS_V4_NATIVE_ENABLED)
+		return -EINVAL;
+	ret = file_child_name(inode_no, file_id, opened.name);
+	if (ret)
+		return ret;
+	ret = reffs_v4_native_root_owner_recheck(root, backend_path,
+						 state_path);
+	if (ret)
+		return ret;
+	opened.dirfd = openat(root->state_dirfd, opened.name,
+			      O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+	if (opened.dirfd < 0)
+		return -errno;
+	ret = reffs_v4_retained_complete_inspect_held_at(
+		backend_path, root->root_dirfd, root->state_dirfd,
+		opened.dirfd, "inode", inode_no, max_rows,
+		&binding, &opened.inode, &opened.manifest);
+	if (ret)
+		goto out;
+	if (memcmp(binding.store_id, root->binding.store_id, 16) ||
+	    memcmp(binding.super_id, root->binding.super_id, 16) ||
+	    memcmp(binding.state_id, root->binding.state_id, 16) ||
+	    memcmp(opened.inode.file_id, file_id, 16)) {
+		ret = -EXDEV;
+		goto out;
+	}
+	ret = reffs_v4_retained_file_child_recheck(root, backend_path,
+						  state_path, &opened);
+	if (ret)
+		goto out;
+	*child = opened;
+	return 0;
+out:
+	reffs_v4_retained_manifest_free(opened.manifest);
+	close(opened.dirfd);
+	return ret;
+}
+
+int reffs_v4_retained_file_child_close(
+	struct reffs_v4_retained_file_child *child)
+{
+	int ret;
+
+	if (!child || child->dirfd < 0 || !child->manifest)
+		return -EINVAL;
+	reffs_v4_retained_manifest_free(child->manifest);
+	child->manifest = NULL;
+	ret = close(child->dirfd) ? -errno : 0;
+	child->dirfd = -1;
+	return ret;
 }
 
 int reffs_v4_retained_owner_open(
