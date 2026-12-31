@@ -55,6 +55,7 @@ const char *__asan_default_options(void)
 #include "reffs/sb_registry.h"
 #include "reffs/client_persist.h"
 #include "reffs/super_block.h"
+#include "reffs/v4_rocksdb_probe.h"
 #include "fs_test_harness.h"
 #include "nfsv42_xdr.h"
 #include "../../backends/rocksdb_keys.h"
@@ -1194,6 +1195,71 @@ END_TEST
 /* Namespace database tests                                            */
 /* ------------------------------------------------------------------ */
 
+START_TEST(test_rocksdb_ns_v4_family_refuses_v1_init)
+{
+	const char *names[] = { "default", "registry", "clients",
+		"incarnations", REFFS_V4_ROCKSDB_NS_FAMILY };
+	rocksdb_column_family_handle_t *handles[5] = { 0 };
+	const rocksdb_options_t *cf_opts[5];
+	const struct persist_ops *ops = NULL;
+	rocksdb_options_t *opts;
+	rocksdb_writeoptions_t *wopts;
+	rocksdb_readoptions_t *ropts;
+	rocksdb_t *db;
+	char path[PATH_MAX], *err = NULL, *value;
+	void *ctx = NULL;
+	size_t value_len;
+	int n;
+
+	ck_assert_int_eq(rocksdb_namespace_init(state_dir, &ops, &ctx), 0);
+	ops->fini(ctx);
+	ops = NULL;
+	ctx = NULL;
+	n = snprintf(path, sizeof(path), "%s/namespace.rocksdb", state_dir);
+	ck_assert(n > 0 && (size_t)n < sizeof(path));
+	opts = rocksdb_options_create();
+	wopts = rocksdb_writeoptions_create();
+	ropts = rocksdb_readoptions_create();
+	rocksdb_options_set_create_missing_column_families(opts, 1);
+	rocksdb_writeoptions_set_sync(wopts, 1);
+	for (size_t i = 0; i < 5; i++)
+		cf_opts[i] = opts;
+	db = rocksdb_open_column_families(opts, path, 5, names,
+		cf_opts, handles, &err);
+	ck_assert_ptr_null(err);
+	ck_assert_ptr_nonnull(db);
+	rocksdb_put_cf(db, wopts, handles[4], REFFS_V4_ROCKSDB_NS_KEY,
+		sizeof(REFFS_V4_ROCKSDB_NS_KEY) - 1, "V4", 2, &err);
+	ck_assert_ptr_null(err);
+	for (size_t i = 0; i < 5; i++) {
+		rocksdb_column_family_handle_destroy(handles[i]);
+		handles[i] = NULL;
+	}
+	rocksdb_close(db);
+	ck_assert_int_eq(rocksdb_namespace_init(state_dir, &ops, &ctx), -EIO);
+	ck_assert_ptr_null(ops);
+	ck_assert_ptr_null(ctx);
+	db = rocksdb_open_column_families(opts, path, 5, names,
+		cf_opts, handles, &err);
+	ck_assert_ptr_null(err);
+	ck_assert_ptr_nonnull(db);
+	value = rocksdb_get_cf(db, ropts, handles[4],
+		REFFS_V4_ROCKSDB_NS_KEY,
+		sizeof(REFFS_V4_ROCKSDB_NS_KEY) - 1, &value_len, &err);
+	ck_assert_ptr_null(err);
+	ck_assert_ptr_nonnull(value);
+	ck_assert_uint_eq(value_len, 2);
+	ck_assert_int_eq(memcmp(value, "V4", 2), 0);
+	rocksdb_free(value);
+	for (size_t i = 0; i < 5; i++)
+		rocksdb_column_family_handle_destroy(handles[i]);
+	rocksdb_close(db);
+	rocksdb_readoptions_destroy(ropts);
+	rocksdb_writeoptions_destroy(wopts);
+	rocksdb_options_destroy(opts);
+}
+END_TEST
+
 /* Set and inspect the saved counter while the namespace context is closed. */
 static char *namespace_registry_header_value(const void *replacement,
 					     size_t replacement_len,
@@ -1576,6 +1642,7 @@ static Suite *rocksdb_suite(void)
 	tc = tcase_create("namespace");
 	tcase_add_checked_fixture(tc, rdb_setup, rdb_teardown);
 	tcase_add_test(tc, test_rocksdb_ns_server_state);
+	tcase_add_test(tc, test_rocksdb_ns_v4_family_refuses_v1_init);
 	tcase_add_test(tc, test_rocksdb_ns_server_state_fresh);
 	tcase_add_test(tc, test_rocksdb_ns_incarnation_roundtrip);
 	tcase_add_test(tc, test_rocksdb_ns_client_identity);
