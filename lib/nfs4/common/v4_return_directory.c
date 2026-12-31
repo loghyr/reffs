@@ -573,6 +573,55 @@ out_free:
 	return ret;
 }
 
+int reffs_v4_return_directory_obligations_joined(
+	const struct reffs_v4_native_root_owner *root,
+	const char *backend_path, const char *state_path,
+	const struct reffs_v4_retained_file_child *file,
+	const struct reffs_v4_return_child *discovered,
+	const struct reffs_v4_return_directory *directory, size_t max_entries,
+	size_t max_batch_bytes, struct reffs_v4_repair_obligation *out,
+	size_t capacity, size_t *count)
+{
+	struct reffs_v4_repair_obligation *staged = NULL;
+	struct reffs_v4_retained_owner selected;
+	size_t staged_capacity, found = 0;
+	int ret;
+
+	if (!root || !file || !file->manifest || !count || !max_entries ||
+	    max_entries > 1024 || (capacity && !out) ||
+	    capacity > SIZE_MAX / sizeof(*staged))
+		return -EINVAL;
+	staged_capacity = capacity < max_entries * 32 ? capacity :
+						 max_entries * 32;
+	if (staged_capacity) {
+		staged = calloc(staged_capacity, sizeof(*staged));
+		if (!staged)
+			return -ENOMEM;
+	}
+	ret = reffs_v4_return_directory_recheck_joined(root, backend_path,
+		state_path, file, discovered, directory);
+	if (ret)
+		goto out_free;
+	selected.native = *root;
+	selected.native.inode = file->inode;
+	selected.manifest = file->manifest;
+	ret = reffs_v4_return_directory_obligations(
+		&selected, backend_path, state_path, directory, max_entries,
+		max_batch_bytes, staged, staged_capacity, &found);
+	if (ret)
+		goto out_free;
+	ret = reffs_v4_return_directory_recheck_joined(root, backend_path,
+		state_path, file, discovered, directory);
+	if (ret)
+		goto out_free;
+	if (found)
+		memcpy(out, staged, found * sizeof(*out));
+	*count = found;
+out_free:
+	free(staged);
+	return ret;
+}
+
 int reffs_v4_return_directory_publish_scope(
 	const struct reffs_v4_retained_owner *owner, const char *backend_path,
 	const char *state_path,
