@@ -19,7 +19,16 @@
 #include "nfs4/v4_retained_generation_file.h"
 #include "reffs/filehandle_v2.h"
 #include "reffs/root_identity.h"
+#include "reffs/v4_inode_io.h"
 #include "reffs/v4_retained_root_file.h"
+
+#define INITIAL_MANIFEST_LEN \
+	(REFFS_V4_RETAINED_MANIFEST_HEADER + REFFS_V4_RETAINED_MANIFEST_SEAL)
+
+__attribute__((weak)) int reffs_v4_retained_file_sync_root(int dirfd)
+{
+	return fsync(dirfd);
+}
 
 static void close_partial_owner(struct reffs_v4_retained_owner *owner)
 {
@@ -300,6 +309,104 @@ int reffs_v4_retained_file_discover_store(
 out:
 	free(staged);
 	return ret;
+}
+
+int reffs_v4_retained_file_child_publish_empty_offline(
+	const struct reffs_v4_native_root_owner *root,
+	const char *backend_path, const char *state_path,
+	const struct reffs_v4_inode_record *preparing_inode,
+	const struct reffs_v4_retained_manifest *manifest,
+	bool *created_visible, struct reffs_v4_retained_file_child *child)
+{
+	uint8_t manifest_bytes[INITIAL_MANIFEST_LEN];
+	char name[REFFS_V4_RETAINED_FILE_CHILD_NAME_LEN];
+	struct stat selected, held;
+	size_t manifest_length = 0;
+	bool linked, manifest_linked, current_linked, renamed;
+	int fd = -1, ret;
+
+	if (created_visible)
+		*created_visible = false;
+	if (!root || root->state_dirfd < 0 || root->root_dirfd < 0 ||
+	    root->binding.phase != REFFS_V4_NATIVE_ENABLED ||
+	    !backend_path || !state_path || !preparing_inode || !manifest ||
+	    !created_visible || !child ||
+	    preparing_inode->phase != REFFS_V4_INODE_PREPARING ||
+	    manifest->count || manifest->high_water ||
+	    memcmp(preparing_inode->store_id, root->binding.store_id, 16) ||
+	    memcmp(preparing_inode->super_id, root->binding.super_id, 16) ||
+	    memcmp(manifest->store_id, preparing_inode->store_id, 16) ||
+	    memcmp(manifest->super_id, preparing_inode->super_id, 16) ||
+	    memcmp(manifest->file_id, preparing_inode->file_id, 16) ||
+	    manifest->inode_no != preparing_inode->inode_no)
+		return -EINVAL;
+	ret = file_child_name(preparing_inode->inode_no,
+		preparing_inode->file_id, name);
+	if (ret)
+		return ret;
+	ret = reffs_v4_retained_manifest_encode(manifest, manifest_bytes,
+					       sizeof(manifest_bytes),
+					       &manifest_length);
+	if (ret)
+		return ret;
+	if (manifest_length != sizeof(manifest_bytes))
+		return -EBADMSG;
+	ret = reffs_v4_native_root_owner_recheck(root, backend_path,
+						 state_path);
+	if (ret)
+		return ret;
+	if (fstatat(root->state_dirfd, "inode", &selected,
+		    AT_SYMLINK_NOFOLLOW) == 0)
+		return -EOPNOTSUPP;
+	if (errno != ENOENT)
+		return -errno;
+	if (fstatat(root->state_dirfd, "CURRENT", &selected,
+		    AT_SYMLINK_NOFOLLOW) == 0)
+		return -EOPNOTSUPP;
+	if (errno != ENOENT)
+		return -errno;
+	if (mkdirat(root->state_dirfd, name, 0700))
+		return -errno;
+	*created_visible = true;
+	if (reffs_v4_retained_file_sync_root(root->state_dirfd))
+		return -errno;
+	fd = openat(root->state_dirfd, name,
+		    O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+	if (fd < 0)
+		return -errno;
+	if (fstat(fd, &held) ||
+	    fstatat(root->state_dirfd, name, &selected,
+		    AT_SYMLINK_NOFOLLOW)) {
+		ret = -errno;
+		goto out;
+	}
+	if (!S_ISDIR(selected.st_mode) || held.st_dev != selected.st_dev ||
+	    held.st_ino != selected.st_ino) {
+		ret = -EXDEV;
+		goto out;
+	}
+	ret = reffs_v4_inode_publish_preparing_at(
+		fd, ".v4-inode-preparing", "inode", preparing_inode, &linked);
+	if (ret)
+		goto out;
+	ret = reffs_v4_retained_root_publish_initial_at(
+		fd, "inode", ".v4-manifest-initial", ".v4-current-initial",
+		root->binding.store_id, root->binding.super_id,
+		preparing_inode->inode_no, manifest_bytes,
+		manifest_length, &manifest_linked, &current_linked);
+	if (ret)
+		goto out;
+	ret = reffs_v4_inode_enable_empty_at(
+		fd, ".v4-inode-enabled", "inode", root->binding.store_id,
+		root->binding.super_id, preparing_inode->inode_no, 0, &renamed);
+out:
+	if (close(fd) && !ret)
+		ret = -errno;
+	if (ret)
+		return ret;
+	return reffs_v4_retained_file_child_open(
+		root, backend_path, state_path, preparing_inode->inode_no,
+		preparing_inode->file_id, 0, child);
 }
 
 int reffs_v4_retained_owner_open(
