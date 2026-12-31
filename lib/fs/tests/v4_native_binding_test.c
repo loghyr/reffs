@@ -2399,6 +2399,10 @@ START_TEST(native_return_acceptance_held_owner_and_cold_outcome)
 		"file-0000000000000012-52000000000000000000000000000000";
 	struct reffs_v4_store_obligation store_obligations[5], store_before[5];
 	struct reffs_v4_return_child store_children[2];
+	struct reffs_v4_retained_file_identity file_children[2], file_before[2];
+	struct reffs_v4_inode_record second_inode;
+	uint8_t second_inode_bytes[REFFS_V4_INODE_MAX_LEN];
+	size_t second_inode_length;
 	struct reffs_v4_return_scope orphan_scope = { 0 };
 	char second_manifest_name[REFFS_V4_RETAINED_MANIFEST_NAME_LEN];
 	size_t found;
@@ -2845,6 +2849,22 @@ START_TEST(native_return_acceptance_held_owner_and_cold_outcome)
 		".second-scope", &orphan_scope, &linked), 0);
 	ck_assert(linked);
 	found = 777;
+	ck_assert_int_eq(reffs_v4_retained_file_discover_store(
+		&owner.native, f.backend, f.state, 64, 0,
+		file_children, 2, &found), 0);
+	ck_assert_uint_eq(found, 2);
+	ck_assert_str_eq(file_children[0].name, file_child_name);
+	ck_assert_str_eq(file_children[1].name, second_file_name);
+	ck_assert_uint_eq(file_children[0].inode_no, 17);
+	ck_assert_uint_eq(file_children[1].inode_no, 18);
+	memcpy(file_before, file_children, sizeof(file_before));
+	found = 777;
+	ck_assert_int_eq(reffs_v4_retained_file_discover_store(
+		&owner.native, f.backend, f.state, 64, 0,
+		file_children, 1, &found), -ENOSPC);
+	ck_assert_uint_eq(found, 777);
+	ck_assert_mem_eq(file_children, file_before, sizeof(file_before));
+	found = 777;
 	ck_assert_int_eq(reffs_v4_return_directory_discover_store(
 		&owner.native, f.backend, f.state, 64, store_children, 2,
 		&found), 0);
@@ -2909,6 +2929,12 @@ START_TEST(native_return_acceptance_held_owner_and_cold_outcome)
 	ck_assert_int_eq(renameat(second_file_fd, "CURRENT",
 		second_file_fd, ".held-current"), 0);
 	found = 777;
+	ck_assert_int_eq(reffs_v4_retained_file_discover_store(
+		&owner.native, f.backend, f.state, 64, 0,
+		file_children, 2, &found), -EBADMSG);
+	ck_assert_uint_eq(found, 777);
+	ck_assert_mem_eq(file_children, file_before, sizeof(file_before));
+	found = 777;
 	ck_assert_int_eq(reffs_v4_return_directory_obligations_store(
 		&owner.native, f.backend, f.state, 64, 2, 0, 16,
 		REFFS_V4_IOERR_BATCH_FIXED_LEN + 32 * 32,
@@ -2918,6 +2944,71 @@ START_TEST(native_return_acceptance_held_owner_and_cold_outcome)
 		sizeof(store_before));
 	ck_assert_int_eq(renameat(second_file_fd, ".held-current",
 		second_file_fd, "CURRENT"), 0);
+	found = 777;
+	ck_assert_int_eq(reffs_v4_retained_file_discover_store(
+		&owner.native, f.backend, f.state, 64, 0,
+		file_children, 2, &found), 0);
+	ck_assert_uint_eq(found, 2);
+	ck_assert_mem_eq(file_children, file_before, sizeof(file_before));
+	ck_assert_int_eq(reffs_v4_inode_read_at(second_file_fd, "inode",
+		owner.native.binding.store_id, owner.native.binding.super_id,
+		18, &second_inode), 0);
+	second_inode.phase = REFFS_V4_INODE_PREPARING;
+	ck_assert_int_eq(reffs_v4_inode_encode(&second_inode,
+		second_inode_bytes, sizeof(second_inode_bytes),
+		&second_inode_length), 0);
+	put_file_at(second_file_fd, "inode", second_inode_bytes,
+		second_inode_length);
+	found = 777;
+	ck_assert_int_eq(reffs_v4_retained_file_discover_store(
+		&owner.native, f.backend, f.state, 64, 0,
+		file_children, 2, &found), -EAGAIN);
+	ck_assert_uint_eq(found, 777);
+	ck_assert_mem_eq(file_children, file_before, sizeof(file_before));
+	second_inode.phase = REFFS_V4_INODE_ENABLED;
+	ck_assert_int_eq(reffs_v4_inode_encode(&second_inode,
+		second_inode_bytes, sizeof(second_inode_bytes),
+		&second_inode_length), 0);
+	put_file_at(second_file_fd, "inode", second_inode_bytes,
+		second_inode_length);
+	second_inode.file_id[0] = 0x53;
+	ck_assert_int_eq(reffs_v4_inode_encode(&second_inode,
+		second_inode_bytes, sizeof(second_inode_bytes),
+		&second_inode_length), 0);
+	put_file_at(second_file_fd, "inode", second_inode_bytes,
+		second_inode_length);
+	found = 777;
+	ck_assert_int_ne(reffs_v4_retained_file_discover_store(
+		&owner.native, f.backend, f.state, 64, 0,
+		file_children, 2, &found), 0);
+	ck_assert_uint_eq(found, 777);
+	ck_assert_mem_eq(file_children, file_before, sizeof(file_before));
+	second_inode.file_id[0] = 0x52;
+	ck_assert_int_eq(reffs_v4_inode_encode(&second_inode,
+		second_inode_bytes, sizeof(second_inode_bytes),
+		&second_inode_length), 0);
+	put_file_at(second_file_fd, "inode", second_inode_bytes,
+		second_inode_length);
+	put_file_at(f.state_dirfd, "CURRENT", (const uint8_t *)"x", 1);
+	found = 777;
+	ck_assert_int_eq(reffs_v4_retained_file_discover_store(
+		&owner.native, f.backend, f.state, 64, 0,
+		file_children, 2, &found), -EOPNOTSUPP);
+	ck_assert_uint_eq(found, 777);
+	ck_assert_mem_eq(file_children, file_before, sizeof(file_before));
+	ck_assert_int_eq(unlinkat(f.state_dirfd, "CURRENT", 0), 0);
+	ck_assert_int_eq(mkdirat(f.state_dirfd,
+		"file-0000000000000013-5300000000000000000000000000000A",
+		0700), 0);
+	found = 777;
+	ck_assert_int_eq(reffs_v4_retained_file_discover_store(
+		&owner.native, f.backend, f.state, 64, 0,
+		file_children, 2, &found), -EBADMSG);
+	ck_assert_uint_eq(found, 777);
+	ck_assert_mem_eq(file_children, file_before, sizeof(file_before));
+	ck_assert_int_eq(unlinkat(f.state_dirfd,
+		"file-0000000000000013-5300000000000000000000000000000A",
+		AT_REMOVEDIR), 0);
 	found = 777;
 	ck_assert_int_eq(reffs_v4_return_directory_obligations_store(
 		&owner.native, f.backend, f.state, 64, 2, 0, 16,
