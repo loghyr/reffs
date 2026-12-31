@@ -22,7 +22,9 @@
 #include "nfs4/chunk_checksum.h"
 #include "nfs4/v4_grant_return_bind.h"
 #include "nfs4/v4_grant_return_recover.h"
+#include "nfs4/v4_grant_return_stage.h"
 #include "nfs4/v4_issued_layout_io.h"
+#include "nfs4/v4_ioerr_receipt_io.h"
 #include "nfs4/v4_retained_complete.h"
 #include "nfs4/v4_retained_generation_file.h"
 #include "nfs4/v4_return_directory.h"
@@ -2365,7 +2367,11 @@ START_TEST(native_return_acceptance_held_owner_and_cold_outcome)
 	struct reffs_v4_return_acceptance result, before, duplicated;
 	struct reffs_v4_issued_layout grant = { 0 };
 	struct reffs_v4_issued_layout bad_grant;
+	struct reffs_v4_issued_layout second_file_grant;
 	struct reffs_v4_ioerr_batch proposed = { 0 };
+	struct reffs_v4_ioerr_batch second_file_batch;
+	struct reffs_v4_ioerr_receipt second_file_receipt;
+	uint8_t second_file_seals[32];
 	ffv2_layout4 layout = { 0 };
 	ffv2_mirror4 mirror = { 0 };
 	ffv2_stripes4 stripe = { 0 };
@@ -2376,6 +2382,10 @@ START_TEST(native_return_acceptance_held_owner_and_cold_outcome)
 	char grant_name[REFFS_V4_ISSUED_LAYOUT_NAME_LEN];
 	char bad_grant_name[REFFS_V4_ISSUED_LAYOUT_NAME_LEN];
 	char second_grant_name[REFFS_V4_ISSUED_LAYOUT_NAME_LEN];
+	char second_file_grant_name[REFFS_V4_ISSUED_LAYOUT_NAME_LEN];
+	char second_file_batch_name[REFFS_V4_IOERR_BATCH_NAME_LEN];
+	char second_file_receipt_name[REFFS_V4_IOERR_RECEIPT_NAME_LEN];
+	char second_file_outcome_name[REFFS_V4_RETURN_OUTCOME_NAME_LEN];
 	char names[16][REFFS_V4_IOERR_BATCH_NAME_LEN];
 	bool accepted[16];
 	struct reffs_v4_repair_obligation obligations[4], obligation_before[4];
@@ -2387,7 +2397,7 @@ START_TEST(native_return_acceptance_held_owner_and_cold_outcome)
 		"return-0000000000000012-52000000000000000000000000000000";
 	static const char second_file_name[] =
 		"file-0000000000000012-52000000000000000000000000000000";
-	struct reffs_v4_store_obligation store_obligations[4], store_before[4];
+	struct reffs_v4_store_obligation store_obligations[5], store_before[5];
 	struct reffs_v4_return_child store_children[2];
 	struct reffs_v4_return_scope orphan_scope = { 0 };
 	char second_manifest_name[REFFS_V4_RETAINED_MANIFEST_NAME_LEN];
@@ -2841,12 +2851,59 @@ START_TEST(native_return_acceptance_held_owner_and_cold_outcome)
 	ck_assert_uint_eq(found, 2);
 	ck_assert_str_eq(store_children[0].name, directory.name);
 	ck_assert_str_eq(store_children[1].name, orphan_name);
+	second_file_grant = grant;
+	second_file_grant.file_id[0] = 0x52;
+	second_file_grant.inode_no = 18;
+	second_file_grant.grant_serial = 11;
+	ck_assert_int_eq(reffs_v4_issued_layout_name(&second_file_grant,
+		second_file_grant_name, sizeof(second_file_grant_name)), 0);
+	ck_assert_int_eq(reffs_v4_issued_layout_publish_at(orphan_fd,
+		".second-grant", &second_file_grant, &linked), 0);
+	ck_assert(linked);
+	second_file_batch = proposed;
+	second_file_batch.file_id[0] = 0x52;
+	second_file_batch.inode_no = 18;
+	second_file_batch.grant_serial = 0;
+	memcpy(second_file_batch.stateid, second_file_grant.stateid, 16);
+	ck_assert_int_eq(reffs_v4_grant_return_prepare_stage_at(orphan_fd,
+		".second-report", &second_file_grant, 1, raw_body,
+		sizeof(raw_body), &second_file_batch, &second_file_receipt, 1,
+		second_file_seals, sizeof(second_file_seals), &batch_linked), 0);
+	ck_assert(batch_linked);
+	ck_assert_int_eq(reffs_v4_ioerr_batch_name(&second_file_batch,
+		second_file_batch_name, sizeof(second_file_batch_name)), 0);
+	ck_assert_int_eq(reffs_v4_return_outcome_publish_at(orphan_fd,
+		".second-outcome", second_file_batch_name,
+		second_file_batch.store_id, second_file_batch.super_id,
+		second_file_batch.file_id, second_file_batch.inode_no,
+		REFFS_V4_IOERR_BATCH_FIXED_LEN + 32 * 32,
+		&outcome_linked), 0);
+	ck_assert(outcome_linked);
+	ck_assert_int_eq(reffs_v4_ioerr_receipt_name(&second_file_receipt,
+		second_file_receipt_name,
+		sizeof(second_file_receipt_name)), 0);
+	ck_assert_int_eq(reffs_v4_return_outcome_name(
+		second_file_batch_name, second_file_outcome_name), 0);
 	found = 777;
 	ck_assert_int_eq(reffs_v4_return_directory_obligations_store(
 		&owner.native, f.backend, f.state, 64, 2, 0, 16,
 		REFFS_V4_IOERR_BATCH_FIXED_LEN + 32 * 32,
-		store_obligations, 4, &found), 0);
-	ck_assert_uint_eq(found, 4);
+		store_obligations, 5, &found), 0);
+	ck_assert_uint_eq(found, 5);
+	ck_assert_mem_eq(store_obligations, store_before,
+		4 * sizeof(*store_before));
+	ck_assert_uint_eq(store_obligations[4].scope.inode_no, 18);
+	ck_assert_mem_eq(store_obligations[4].obligation.report.file_id,
+		second_file_grant.file_id, 16);
+	ck_assert_str_eq(store_obligations[4].obligation.batch_name,
+		second_file_batch_name);
+	memcpy(store_before, store_obligations, sizeof(store_before));
+	found = 777;
+	ck_assert_int_eq(reffs_v4_return_directory_obligations_store(
+		&owner.native, f.backend, f.state, 64, 2, 0, 16,
+		REFFS_V4_IOERR_BATCH_FIXED_LEN + 32 * 32,
+		store_obligations, 4, &found), -ENOSPC);
+	ck_assert_uint_eq(found, 777);
 	ck_assert_mem_eq(store_obligations, store_before,
 		sizeof(store_before));
 	ck_assert_int_eq(renameat(second_file_fd, "CURRENT",
@@ -2855,7 +2912,7 @@ START_TEST(native_return_acceptance_held_owner_and_cold_outcome)
 	ck_assert_int_eq(reffs_v4_return_directory_obligations_store(
 		&owner.native, f.backend, f.state, 64, 2, 0, 16,
 		REFFS_V4_IOERR_BATCH_FIXED_LEN + 32 * 32,
-		store_obligations, 4, &found), -EBADMSG);
+		store_obligations, 5, &found), -EBADMSG);
 	ck_assert_uint_eq(found, 777);
 	ck_assert_mem_eq(store_obligations, store_before,
 		sizeof(store_before));
@@ -2865,8 +2922,14 @@ START_TEST(native_return_acceptance_held_owner_and_cold_outcome)
 	ck_assert_int_eq(reffs_v4_return_directory_obligations_store(
 		&owner.native, f.backend, f.state, 64, 2, 0, 16,
 		REFFS_V4_IOERR_BATCH_FIXED_LEN + 32 * 32,
-		store_obligations, 4, &found), 0);
-	ck_assert_uint_eq(found, 4);
+		store_obligations, 5, &found), 0);
+	ck_assert_uint_eq(found, 5);
+	ck_assert_mem_eq(store_obligations, store_before,
+		sizeof(store_before));
+	ck_assert_int_eq(unlinkat(orphan_fd, second_file_outcome_name, 0), 0);
+	ck_assert_int_eq(unlinkat(orphan_fd, second_file_batch_name, 0), 0);
+	ck_assert_int_eq(unlinkat(orphan_fd, second_file_receipt_name, 0), 0);
+	ck_assert_int_eq(unlinkat(orphan_fd, second_file_grant_name, 0), 0);
 	ck_assert_int_eq(unlinkat(orphan_fd,
 		REFFS_V4_RETURN_SCOPE_NAME, 0), 0);
 	ck_assert_int_eq(close(orphan_fd), 0);
