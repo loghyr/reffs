@@ -42,6 +42,30 @@ int reffs_v4_checksum_plan_repair(const CHUNK_WRITE_REPAIR4args *args,
 		size_t entry_capacity, size_t *entry_count,
 		size_t *success_count);
 
+struct reffs_v4_write_result_entry {
+	nfsstat4 status;
+	bool activated;
+	chunk_owner4 owner;
+};
+
+/* Materialize post-store outcomes, not checksum preflight predictions. The
+ * caller must supply one entry per requested chunk and a store-issued
+ * stability/verifier pair. The response budget covers this operation's XDR
+ * result; the COMPOUND caller must account for its other bytes separately
+ * and call the size preflight below before any storage mutation. The
+ * preflight's -EMSGSIZE maps to operation-wide REP_TOO_BIG with the void
+ * error arm. A negative materialization result leaves *result untouched;
+ * it never changes a completed store outcome into a protocol error. Free
+ * each successful materialized result below. */
+int reffs_v4_checksum_plan_write_wire_budget(size_t count,
+	uint64_t response_budget);
+int reffs_v4_checksum_plan_write_wire(
+	const struct reffs_v4_write_result_entry *entries, size_t count,
+	stable_how4 requested, stable_how4 committed,
+	const uint8_t verifier[NFS4_VERIFIER_SIZE], uint64_t response_budget,
+	CHUNK_WRITE4res *result);
+void reffs_v4_checksum_plan_write_wire_free(CHUNK_WRITE4res *result);
+
 struct reffs_v4_read_entry_plan {
 	nfsstat4 status;
 	chunk_owner4 owner;

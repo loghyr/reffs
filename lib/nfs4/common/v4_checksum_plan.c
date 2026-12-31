@@ -201,6 +201,99 @@ int reffs_v4_checksum_plan_repair(const CHUNK_WRITE_REPAIR4args *args,
 		entries, entry_capacity, entry_count, success_count);
 }
 
+void reffs_v4_checksum_plan_write_wire_free(CHUNK_WRITE4res *result)
+{
+	CHUNK_WRITE4resok *ok;
+
+	if (!result)
+		return;
+	if (result->cwr_status == NFS4_OK) {
+		ok = &result->CHUNK_WRITE4res_u.cwr_resok4;
+		free(ok->cwr_block_status.cwr_block_status_val);
+		free(ok->cwr_block_activated.cwr_block_activated_val);
+		free(ok->cwr_owners.cwr_owners_val);
+	}
+	memset(result, 0, sizeof(*result));
+}
+
+int reffs_v4_checksum_plan_write_wire_budget(size_t count,
+	uint64_t response_budget)
+{
+	if (count > CHUNK_MAX_CHUNKS_PER_OP)
+		return -EINVAL;
+	if (response_budget < 4)
+		return -ENOSPC;
+	/* status, stability, verifier, count, three lengths, then three
+	 * co-indexed fixed-width elements per requested chunk. */
+	return 32 + count * 24 > response_budget ? -EMSGSIZE : 0;
+}
+
+int reffs_v4_checksum_plan_write_wire(
+	const struct reffs_v4_write_result_entry *entries, size_t count,
+	stable_how4 requested, stable_how4 committed,
+	const uint8_t verifier[NFS4_VERIFIER_SIZE], uint64_t response_budget,
+	CHUNK_WRITE4res *result)
+{
+	CHUNK_WRITE4res staged = { .cwr_status = NFS4_OK };
+	CHUNK_WRITE4resok *ok = &staged.CHUNK_WRITE4res_u.cwr_resok4;
+	uint32_t successes = 0;
+	u_long size;
+	int ret = -EINVAL;
+
+	if (!result || !verifier || count > CHUNK_MAX_CHUNKS_PER_OP ||
+	    (count && !entries) || requested < UNSTABLE4 ||
+	    requested > FILE_SYNC4 || committed < requested ||
+	    committed > FILE_SYNC4)
+		return -EINVAL;
+	ret = reffs_v4_checksum_plan_write_wire_budget(count, response_budget);
+	if (ret)
+		return ret;
+	for (size_t i = 0; i < count; i++) {
+		if (!entries[i].owner.co_client_id ||
+		    entries[i].owner.co_client_id == UINT32_MAX ||
+		    (entries[i].status != NFS4_OK && entries[i].activated))
+			return -EINVAL;
+		if (entries[i].status == NFS4_OK)
+			successes++;
+	}
+	ok->cwr_count = successes;
+	ok->cwr_committed = committed;
+	memcpy(ok->cwr_writeverf, verifier, sizeof(ok->cwr_writeverf));
+	ok->cwr_block_status.cwr_block_status_len = count;
+	ok->cwr_block_activated.cwr_block_activated_len = count;
+	ok->cwr_owners.cwr_owners_len = count;
+	if (count) {
+		ok->cwr_block_status.cwr_block_status_val =
+			calloc(count, sizeof(*ok->cwr_block_status.cwr_block_status_val));
+		ok->cwr_block_activated.cwr_block_activated_val =
+			calloc(count, sizeof(*ok->cwr_block_activated.cwr_block_activated_val));
+		ok->cwr_owners.cwr_owners_val =
+			calloc(count, sizeof(*ok->cwr_owners.cwr_owners_val));
+		if (!ok->cwr_block_status.cwr_block_status_val ||
+		    !ok->cwr_block_activated.cwr_block_activated_val ||
+		    !ok->cwr_owners.cwr_owners_val) {
+			ret = -ENOMEM;
+			goto out;
+		}
+	}
+	for (size_t i = 0; i < count; i++) {
+		ok->cwr_block_status.cwr_block_status_val[i] = entries[i].status;
+		ok->cwr_block_activated.cwr_block_activated_val[i] =
+			entries[i].activated;
+		ok->cwr_owners.cwr_owners_val[i] = entries[i].owner;
+	}
+	size = xdr_sizeof((xdrproc_t)xdr_CHUNK_WRITE4res, &staged);
+	if (size != 32 + count * 24) {
+		ret = -EBADMSG;
+		goto out;
+	}
+	*result = staged;
+	return 0;
+out:
+	reffs_v4_checksum_plan_write_wire_free(&staged);
+	return ret;
+}
+
 int reffs_v4_checksum_plan_read_generation(
 	const struct reffs_v4_retained_generation *joined,
 	const chunk_guard4 *current_guard, uint32_t layout_algorithm,
