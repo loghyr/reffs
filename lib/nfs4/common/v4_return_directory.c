@@ -221,6 +221,80 @@ out:
 	return ret;
 }
 
+int reffs_v4_return_directory_obligations(
+	const struct reffs_v4_retained_owner *owner, const char *backend_path,
+	const char *state_path,
+	const struct reffs_v4_return_directory *directory, size_t max_entries,
+	size_t max_batch_bytes, struct reffs_v4_repair_obligation *out,
+	size_t capacity, size_t *count)
+{
+	struct reffs_v4_repair_obligation *staged = NULL;
+	char (*names)[REFFS_V4_IOERR_BATCH_NAME_LEN] = NULL;
+	bool *accepted = NULL;
+	size_t found = 0, used = 0, staged_capacity;
+	int ret;
+
+	if (!count || !max_entries || max_entries > 1024 ||
+	    (capacity && !out))
+		return -EINVAL;
+	staged_capacity = capacity < max_entries * 32 ? capacity :
+						 max_entries * 32;
+	names = calloc(max_entries, sizeof(*names));
+	accepted = calloc(max_entries, sizeof(*accepted));
+	if (staged_capacity)
+		staged = calloc(staged_capacity, sizeof(*staged));
+	if (!names || !accepted || (staged_capacity && !staged)) {
+		ret = -ENOMEM;
+		goto out_free;
+	}
+	ret = reffs_v4_return_directory_inventory(owner, backend_path,
+		state_path, directory, max_entries, max_batch_bytes,
+		names, accepted, max_entries, &found);
+	if (ret)
+		goto out_free;
+	for (size_t i = 0; i < found; i++) {
+		struct reffs_v4_ioerr_receipt reports[32];
+		struct reffs_v4_ioerr_batch batch;
+		uint8_t seals[32 * 32];
+		char outcome[REFFS_V4_RETURN_OUTCOME_NAME_LEN];
+
+		if (!accepted[i])
+			continue;
+		ret = reffs_v4_return_outcome_name(names[i], outcome);
+		if (ret)
+			goto out_free;
+		ret = reffs_v4_return_outcome_read_at(directory->dirfd,
+			outcome, owner->native.binding.store_id,
+			owner->native.binding.super_id,
+			owner->native.inode.file_id,
+			owner->native.inode.inode_no, max_batch_bytes, &batch,
+			seals, sizeof(seals), reports, 32);
+		if (ret)
+			goto out_free;
+		if (batch.receipt_count > staged_capacity - used) {
+			ret = -ENOSPC;
+			goto out_free;
+		}
+		for (uint32_t j = 0; j < batch.receipt_count; j++) {
+			memcpy(staged[used].batch_name, names[i],
+			       sizeof(staged[used].batch_name));
+			staged[used++].report = reports[j];
+		}
+	}
+	ret = reffs_v4_return_directory_recheck(owner, backend_path,
+						 state_path, directory);
+	if (ret)
+		goto out_free;
+	if (used)
+		memcpy(out, staged, used * sizeof(*out));
+	*count = used;
+out_free:
+	free(staged);
+	free(accepted);
+	free(names);
+	return ret;
+}
+
 int reffs_v4_return_directory_publish_scope(
 	const struct reffs_v4_retained_owner *owner, const char *backend_path,
 	const char *state_path,
