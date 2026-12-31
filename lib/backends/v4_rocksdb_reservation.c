@@ -1,0 +1,545 @@
+/* SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> */
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+
+#ifdef HAVE_CONFIG_H
+#include "config.h" /* IWYU pragma: keep */
+#endif
+
+#include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <pthread.h>
+#include <stdbool.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/file.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include <rocksdb/c.h>
+
+#include "reffs/v4_rocksdb_birth_counter.h"
+#include "reffs/v4_rocksdb_probe.h"
+#include "reffs/v4_rocksdb_reservation.h"
+
+static const char *const namespace_families[5] = {
+	"default", "registry", "clients", "incarnations",
+	REFFS_V4_ROCKSDB_NS_FAMILY,
+};
+
+struct reffs_v4_rocksdb_reservation_owner {
+	char *state_dir;
+	char db_path[PATH_MAX];
+	int dirfd;
+	int dbdirfd;
+	struct stat state_identity;
+	struct stat db_identity;
+	struct reffs_v4_rocksdb_binding binding;
+	struct reffs_v4_rocksdb_birth_index *records;
+	size_t max_records;
+	pthread_mutex_t op_mutex;
+	bool mutex_ready;
+	bool poisoned;
+};
+
+struct reservation_db {
+	rocksdb_t *db;
+	rocksdb_options_t *opts;
+	rocksdb_readoptions_t *ropts;
+	rocksdb_writeoptions_t *wopts;
+	rocksdb_column_family_handle_t *handles[5];
+};
+
+static bool same_file(const struct stat *left, const struct stat *right)
+{
+	return left->st_dev == right->st_dev &&
+	       left->st_ino == right->st_ino &&
+	       S_ISDIR(right->st_mode);
+}
+
+static int disposable_marker_check(int dirfd)
+{
+	static const char expected[] =
+		REFFS_V4_ROCKSDB_DISPOSABLE_MARKER_CONTENT;
+	char bytes[sizeof(expected) - 1];
+	struct stat st;
+	int fd, ret = -EBADMSG;
+
+	fd = openat(dirfd, REFFS_V4_ROCKSDB_DISPOSABLE_MARKER,
+		O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+	if (fd < 0)
+		return -errno;
+	if (fstat(fd, &st) || !S_ISREG(st.st_mode) ||
+	    st.st_uid != geteuid() || (st.st_mode & 077) ||
+	    st.st_size != sizeof(expected) - 1)
+		goto out;
+	if (pread(fd, bytes, sizeof(bytes), 0) == sizeof(bytes) &&
+	    !memcmp(bytes, expected, sizeof(bytes)))
+		ret = 0;
+out:
+	close(fd);
+	return ret;
+}
+
+static int owner_path_check(
+	const struct reffs_v4_rocksdb_reservation_owner *owner)
+{
+	struct stat held_state, path_state, held_db, path_db;
+	int ret;
+
+	ret = disposable_marker_check(owner->dirfd);
+	if (ret)
+		return ret;
+
+	if (fstat(owner->dirfd, &held_state) ||
+	    stat(owner->state_dir, &path_state) ||
+	    fstat(owner->dbdirfd, &held_db) ||
+	    fstatat(owner->dirfd, "namespace.rocksdb", &path_db,
+		    AT_SYMLINK_NOFOLLOW))
+		return -ESTALE;
+	if (!same_file(&owner->state_identity, &held_state) ||
+	    !same_file(&owner->state_identity, &path_state) ||
+	    !same_file(&owner->db_identity, &held_db) ||
+	    !same_file(&owner->db_identity, &path_db))
+		return -ESTALE;
+	return 0;
+}
+
+static int owner_scan(struct reffs_v4_rocksdb_reservation_owner *owner,
+		      size_t *count,
+		      struct reffs_v4_rocksdb_birth_counter *counter)
+{
+	int ret = owner_path_check(owner);
+
+	if (ret)
+		return ret;
+	ret = reffs_v4_rocksdb_birth_counter_inventory_probe_offline(
+		owner->state_dir, &owner->binding, owner->max_records,
+		owner->records, count, counter);
+	if (ret)
+		return ret;
+	return owner_path_check(owner);
+}
+
+void reffs_v4_rocksdb_reservation_owner_close_disposable(
+	struct reffs_v4_rocksdb_reservation_owner *owner)
+{
+	if (!owner)
+		return;
+	if (owner->dbdirfd >= 0)
+		close(owner->dbdirfd);
+	if (owner->dirfd >= 0)
+		close(owner->dirfd);
+	if (owner->mutex_ready)
+		pthread_mutex_destroy(&owner->op_mutex);
+	free(owner->records);
+	free(owner->state_dir);
+	free(owner);
+}
+
+int reffs_v4_rocksdb_reservation_owner_open_disposable(
+	const char *state_dir,
+	const struct reffs_v4_rocksdb_binding *expected_binding,
+	size_t max_records,
+	struct reffs_v4_rocksdb_reservation_owner **owner_out)
+{
+	struct reffs_v4_rocksdb_reservation_owner *owner = NULL;
+	struct reffs_v4_rocksdb_birth_counter counter;
+	uint8_t binding_bytes[REFFS_V4_ROCKSDB_BINDING_LEN];
+	size_t count;
+	int n, ret;
+
+	if (!state_dir || !*state_dir || !expected_binding || !owner_out ||
+	    !max_records || max_records > SIZE_MAX / sizeof(*owner->records))
+		return -EINVAL;
+	ret = reffs_v4_rocksdb_binding_encode(expected_binding,
+		binding_bytes);
+	if (ret)
+		return ret;
+	owner = calloc(1, sizeof(*owner));
+	if (!owner)
+		return -ENOMEM;
+	owner->dirfd = owner->dbdirfd = -1;
+	ret = pthread_mutex_init(&owner->op_mutex, NULL);
+	if (ret) {
+		ret = -ret;
+		goto out;
+	}
+	owner->mutex_ready = true;
+	owner->state_dir = realpath(state_dir, NULL);
+	if (!owner->state_dir) {
+		ret = -errno;
+		goto out;
+	}
+	owner->dirfd = open(owner->state_dir,
+		O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+	if (owner->dirfd < 0) {
+		ret = -errno;
+		goto out;
+	}
+	if (fstat(owner->dirfd, &owner->state_identity)) {
+		ret = -errno;
+		goto out;
+	}
+	if (owner->state_identity.st_uid != geteuid() ||
+	    (owner->state_identity.st_mode & 077)) {
+		ret = -EACCES;
+		goto out;
+	}
+	if (flock(owner->dirfd, LOCK_EX | LOCK_NB)) {
+		ret = errno == EWOULDBLOCK ? -EBUSY : -errno;
+		goto out;
+	}
+	ret = disposable_marker_check(owner->dirfd);
+	if (ret)
+		goto out;
+	owner->dbdirfd = openat(owner->dirfd, "namespace.rocksdb",
+		O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+	if (owner->dbdirfd < 0) {
+		ret = -errno;
+		goto out;
+	}
+	if (fstat(owner->dbdirfd, &owner->db_identity)) {
+		ret = -errno;
+		goto out;
+	}
+	n = snprintf(owner->db_path, sizeof(owner->db_path),
+		"%s/namespace.rocksdb", owner->state_dir);
+	if (n < 0 || (size_t)n >= sizeof(owner->db_path)) {
+		ret = -ENAMETOOLONG;
+		goto out;
+	}
+	owner->binding = *expected_binding;
+	owner->max_records = max_records;
+	owner->records = calloc(max_records, sizeof(*owner->records));
+	if (!owner->records) {
+		ret = -ENOMEM;
+		goto out;
+	}
+	ret = owner_scan(owner, &count, &counter);
+	if (ret)
+		goto out;
+	*owner_out = owner;
+	return 0;
+out:
+	reffs_v4_rocksdb_reservation_owner_close_disposable(owner);
+	return ret;
+}
+
+static void reservation_db_close(struct reservation_db *rw)
+{
+	for (size_t i = 0; i < 5; i++)
+		if (rw->handles[i])
+			rocksdb_column_family_handle_destroy(rw->handles[i]);
+	if (rw->db)
+		rocksdb_close(rw->db);
+	if (rw->wopts)
+		rocksdb_writeoptions_destroy(rw->wopts);
+	if (rw->ropts)
+		rocksdb_readoptions_destroy(rw->ropts);
+	if (rw->opts)
+		rocksdb_options_destroy(rw->opts);
+	memset(rw, 0, sizeof(*rw));
+}
+
+static int reservation_db_open(
+	const struct reffs_v4_rocksdb_reservation_owner *owner,
+	struct reservation_db *rw)
+{
+	const rocksdb_options_t *cf_opts[5];
+	char **listed = NULL;
+	char *err = NULL;
+	size_t listed_count = 0;
+	bool seen[5] = { false };
+	int ret = -EIO;
+
+	rw->opts = rocksdb_options_create();
+	rw->ropts = rocksdb_readoptions_create();
+	rw->wopts = rocksdb_writeoptions_create();
+	if (!rw->opts || !rw->ropts || !rw->wopts)
+		return -ENOMEM;
+	rocksdb_options_set_create_if_missing(rw->opts, 0);
+	rocksdb_options_set_create_missing_column_families(rw->opts, 0);
+	rocksdb_writeoptions_set_sync(rw->wopts, 1);
+	listed = rocksdb_list_column_families(rw->opts, owner->db_path,
+		&listed_count, &err);
+	if (err || !listed)
+		goto out;
+	if (listed_count != 5) {
+		ret = -EBADMSG;
+		goto out;
+	}
+	for (size_t i = 0; i < listed_count; i++) {
+		bool found = false;
+
+		for (size_t j = 0; j < 5; j++) {
+			if (!strcmp(listed[i], namespace_families[j]) &&
+			    !seen[j]) {
+				seen[j] = true;
+				found = true;
+				break;
+			}
+		}
+		if (!found) {
+			ret = -EBADMSG;
+			goto out;
+		}
+	}
+	for (size_t i = 0; i < 5; i++)
+		cf_opts[i] = rw->opts;
+	rw->db = rocksdb_open_column_families(rw->opts, owner->db_path, 5,
+		namespace_families, cf_opts, rw->handles, &err);
+	if (err || !rw->db)
+		goto out;
+	ret = 0;
+out:
+	if (listed)
+		rocksdb_list_column_families_destroy(listed, listed_count);
+	if (err)
+		rocksdb_free(err);
+	return ret;
+}
+
+static int reservation_db_verify_prewrite(struct reservation_db *rw,
+	const struct reffs_v4_rocksdb_reservation_owner *owner,
+	const struct reffs_v4_rocksdb_birth_counter *counter,
+	const uint8_t key[REFFS_V4_ROCKSDB_BIRTH_INDEX_KEY_LEN])
+{
+	uint8_t expected[REFFS_V4_ROCKSDB_BIRTH_COUNTER_LEN];
+	uint8_t binding[REFFS_V4_ROCKSDB_BINDING_LEN];
+	char *err = NULL, *value = NULL;
+	size_t length = 0;
+	int ret;
+
+	ret = reffs_v4_rocksdb_binding_encode(&owner->binding, binding);
+	if (ret)
+		return ret;
+	value = rocksdb_get_cf(rw->db, rw->ropts, rw->handles[4],
+		REFFS_V4_ROCKSDB_NS_KEY,
+		sizeof(REFFS_V4_ROCKSDB_NS_KEY) - 1, &length, &err);
+	if (err) {
+		ret = -EIO;
+		goto out;
+	}
+	if (!value || length != sizeof(binding) ||
+	    memcmp(value, binding, sizeof(binding))) {
+		ret = -EBADMSG;
+		goto out;
+	}
+	rocksdb_free(value);
+	value = NULL;
+	ret = reffs_v4_rocksdb_birth_counter_encode(counter, expected);
+	if (ret)
+		return ret;
+	value = rocksdb_get_cf(rw->db, rw->ropts, rw->handles[4],
+		REFFS_V4_ROCKSDB_BIRTH_COUNTER_KEY,
+		sizeof(REFFS_V4_ROCKSDB_BIRTH_COUNTER_KEY) - 1,
+		&length, &err);
+	if (err) {
+		ret = -EIO;
+		goto out;
+	}
+	if (!value || length != sizeof(expected) ||
+	    memcmp(value, expected, sizeof(expected))) {
+		ret = -EBADMSG;
+		goto out;
+	}
+	rocksdb_free(value);
+	value = rocksdb_get_cf(rw->db, rw->ropts, rw->handles[4],
+		(const char *)key, REFFS_V4_ROCKSDB_BIRTH_INDEX_KEY_LEN,
+		&length, &err);
+	if (err) {
+		ret = -EIO;
+		goto out;
+	}
+	ret = value ? -EEXIST : 0;
+out:
+	if (value)
+		rocksdb_free(value);
+	if (err)
+		rocksdb_free(err);
+	return ret;
+}
+
+static bool request_matches(
+	const struct reffs_v4_rocksdb_reservation_request *request,
+	const struct reffs_v4_rocksdb_birth_index *record)
+{
+	return record->phase == REFFS_V4_ROCKSDB_BIRTH_RESERVED &&
+	       !memcmp(record->store_id, request->store_id, 16) &&
+	       !memcmp(record->sb_uuid, request->sb_uuid, 16) &&
+	       !memcmp(record->birth_id, request->birth_id, 16) &&
+	       record->sb_id == request->sb_id &&
+	       record->inode_no == request->inode_no;
+}
+
+static bool nonzero_id(const uint8_t id[16])
+{
+	uint8_t any = 0;
+
+	for (size_t i = 0; i < 16; i++)
+		any |= id[i];
+	return any != 0;
+}
+
+static int reserve_birth_locked(
+	struct reffs_v4_rocksdb_reservation_owner *owner,
+	const struct reffs_v4_rocksdb_reservation_request *request,
+	enum reffs_v4_rocksdb_reservation_test_fault fault,
+	struct reffs_v4_rocksdb_birth_index *result)
+{
+	struct reffs_v4_rocksdb_birth_counter counter, observed_counter;
+	struct reffs_v4_rocksdb_birth_index intended = { 0 };
+	struct reservation_db rw = { 0 };
+	rocksdb_writebatch_t *batch = NULL;
+	uint8_t key[REFFS_V4_ROCKSDB_BIRTH_INDEX_KEY_LEN];
+	uint8_t counter_bytes[REFFS_V4_ROCKSDB_BIRTH_COUNTER_LEN];
+	uint8_t index_bytes[REFFS_V4_ROCKSDB_BIRTH_INDEX_LEN];
+	char *err = NULL;
+	size_t count, observed_count;
+	int ret;
+
+	if (!owner || !request || !result ||
+	    fault < REFFS_V4_ROCKSDB_RESERVE_NO_FAULT ||
+	    fault > REFFS_V4_ROCKSDB_RESERVE_FAIL_READBACK ||
+	    !nonzero_id(request->store_id) ||
+	    !nonzero_id(request->sb_uuid) ||
+	    !nonzero_id(request->birth_id) ||
+	    !request->sb_id || !request->inode_no ||
+	    memcmp(request->store_id, owner->binding.store_id, 16))
+		return -EINVAL;
+	if (owner->poisoned)
+		return -EIO;
+	ret = owner_scan(owner, &count, &counter);
+	if (ret)
+		goto poison;
+	for (size_t i = 0; i < count; i++) {
+		if (memcmp(owner->records[i].birth_id, request->birth_id, 16))
+			continue;
+		if (!request_matches(request, &owner->records[i]))
+			return -EEXIST;
+		*result = owner->records[i];
+		return 0;
+	}
+	if (count == owner->max_records)
+		return -E2BIG;
+	if (counter.high_water == UINT64_MAX)
+		return -EOVERFLOW;
+	memcpy(intended.store_id, request->store_id, 16);
+	memcpy(intended.sb_uuid, request->sb_uuid, 16);
+	memcpy(intended.birth_id, request->birth_id, 16);
+	intended.sb_id = request->sb_id;
+	intended.inode_no = request->inode_no;
+	intended.allocation_serial = counter.high_water + 1;
+	intended.phase = REFFS_V4_ROCKSDB_BIRTH_RESERVED;
+	ret = reffs_v4_rocksdb_birth_index_key_encode(request->birth_id,
+		key);
+	if (ret)
+		return ret;
+	ret = reffs_v4_rocksdb_birth_index_encode(&intended, index_bytes);
+	if (ret)
+		return ret;
+	counter.high_water = intended.allocation_serial;
+	ret = reffs_v4_rocksdb_birth_counter_encode(&counter, counter_bytes);
+	if (ret)
+		return ret;
+	if (fault == REFFS_V4_ROCKSDB_RESERVE_FAIL_BEFORE_WRITE) {
+		ret = -EIO;
+		goto poison;
+	}
+	ret = owner_path_check(owner);
+	if (ret)
+		goto poison;
+	ret = reservation_db_open(owner, &rw);
+	if (ret)
+		goto poison;
+	ret = owner_path_check(owner);
+	if (ret)
+		goto poison;
+	/* The prewrite state is the previous counter and an absent UUID. */
+	counter.high_water--;
+	ret = reservation_db_verify_prewrite(&rw, owner, &counter, key);
+	if (ret)
+		goto poison;
+	ret = owner_path_check(owner);
+	if (ret)
+		goto poison;
+	batch = rocksdb_writebatch_create();
+	if (!batch) {
+		ret = -ENOMEM;
+		goto poison;
+	}
+	rocksdb_writebatch_put_cf(batch, rw.handles[4],
+		REFFS_V4_ROCKSDB_BIRTH_COUNTER_KEY,
+		sizeof(REFFS_V4_ROCKSDB_BIRTH_COUNTER_KEY) - 1,
+		(const char *)counter_bytes, sizeof(counter_bytes));
+	rocksdb_writebatch_put_cf(batch, rw.handles[4],
+		(const char *)key, sizeof(key),
+		(const char *)index_bytes, sizeof(index_bytes));
+	rocksdb_write(rw.db, rw.wopts, batch, &err);
+	if (err) {
+		ret = -EIO;
+		goto poison;
+	}
+	rocksdb_writebatch_destroy(batch);
+	batch = NULL;
+	reservation_db_close(&rw);
+	ret = owner_path_check(owner);
+	if (ret)
+		goto poison;
+	if (fault == REFFS_V4_ROCKSDB_RESERVE_FAIL_AFTER_WRITE) {
+		ret = -EIO;
+		goto poison;
+	}
+	ret = owner_scan(owner, &observed_count, &observed_counter);
+	if (!ret && fault == REFFS_V4_ROCKSDB_RESERVE_FAIL_READBACK)
+		ret = -EIO;
+	if (ret)
+		goto poison;
+	if (observed_counter.high_water != intended.allocation_serial ||
+	    memcmp(observed_counter.store_id, intended.store_id, 16) ||
+	    observed_count != count + 1) {
+		ret = -EBADMSG;
+		goto poison;
+	}
+	for (size_t i = 0; i < observed_count; i++) {
+		if (memcmp(owner->records[i].birth_id, intended.birth_id, 16))
+			continue;
+		if (!request_matches(request, &owner->records[i]) ||
+		    owner->records[i].allocation_serial !=
+			intended.allocation_serial) {
+			ret = -EBADMSG;
+			goto poison;
+		}
+		*result = owner->records[i];
+		return 0;
+	}
+	ret = -EBADMSG;
+poison:
+	owner->poisoned = true;
+	if (batch)
+		rocksdb_writebatch_destroy(batch);
+	reservation_db_close(&rw);
+	if (err)
+		rocksdb_free(err);
+	return ret;
+}
+
+int reffs_v4_rocksdb_reserve_birth_disposable(
+	struct reffs_v4_rocksdb_reservation_owner *owner,
+	const struct reffs_v4_rocksdb_reservation_request *request,
+	enum reffs_v4_rocksdb_reservation_test_fault fault,
+	struct reffs_v4_rocksdb_birth_index *result)
+{
+	int ret;
+
+	if (!owner)
+		return -EINVAL;
+	ret = pthread_mutex_lock(&owner->op_mutex);
+	if (ret)
+		return -ret;
+	ret = reserve_birth_locked(owner, request, fault, result);
+	pthread_mutex_unlock(&owner->op_mutex);
+	return ret;
+}
