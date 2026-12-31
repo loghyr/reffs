@@ -162,11 +162,11 @@ int reffs_v4_rocksdb_birth_index_probe_offline(
 		REFFS_V4_ROCKSDB_BIRTH_INDEX_LEN);
 }
 
-int reffs_v4_rocksdb_birth_index_inventory_probe_offline(
+static int birth_index_inventory_probe_offline(
 	const char *state_dir,
 	const struct reffs_v4_rocksdb_binding *expected_binding,
 	size_t max_records, struct reffs_v4_rocksdb_birth_index *records,
-	size_t *count_out)
+	size_t *count_out, struct reffs_v4_rocksdb_birth_counter *counter_out)
 {
 	static const char *const names[] = {
 		"default", "registry", "clients", "incarnations",
@@ -185,6 +185,7 @@ int reffs_v4_rocksdb_birth_index_inventory_probe_offline(
 	char *err = NULL;
 	char path[PATH_MAX];
 	uint8_t binding[REFFS_V4_ROCKSDB_BINDING_LEN];
+	struct reffs_v4_rocksdb_birth_counter staged_counter = { 0 };
 	size_t listed_count = 0, count = 0;
 	bool seen[5] = { false };
 	int n, ret;
@@ -274,6 +275,30 @@ int reffs_v4_rocksdb_birth_index_inventory_probe_offline(
 		}
 	}
 	rocksdb_iter_next(it);
+	if (counter_out) {
+		size_t key_length, value_length;
+		const char *key, *value;
+
+		if (!rocksdb_iter_valid(it)) {
+			ret = -EBADMSG;
+			goto check_iter_error;
+		}
+		key = rocksdb_iter_key(it, &key_length);
+		value = rocksdb_iter_value(it, &value_length);
+		if (key_length !=
+		    sizeof(REFFS_V4_ROCKSDB_BIRTH_COUNTER_KEY) - 1 ||
+		    memcmp(key, REFFS_V4_ROCKSDB_BIRTH_COUNTER_KEY,
+			   key_length) ||
+		    reffs_v4_rocksdb_birth_counter_decode(
+			    (const uint8_t *)value, value_length,
+			    &staged_counter) ||
+		    memcmp(staged_counter.store_id,
+			   expected_binding->store_id, 16)) {
+			ret = -EBADMSG;
+			goto check_iter_error;
+		}
+		rocksdb_iter_next(it);
+	}
 	while (rocksdb_iter_valid(it)) {
 		uint8_t key_birth_id[16];
 		size_t key_length, value_length;
@@ -296,6 +321,8 @@ int reffs_v4_rocksdb_birth_index_inventory_probe_offline(
 		    memcmp(staged[count].birth_id, key_birth_id, 16) ||
 		    memcmp(staged[count].store_id,
 			   expected_binding->store_id, 16) ||
+		    (counter_out && staged[count].allocation_serial >
+			    staged_counter.high_water) ||
 		    (count && memcmp(staged[count - 1].birth_id,
 				     key_birth_id, 16) >= 0)) {
 			ret = -EBADMSG;
@@ -322,6 +349,8 @@ check_iter_error:
 	if (!ret) {
 		memcpy(records, staged, count * sizeof(*records));
 		*count_out = count;
+		if (counter_out)
+			*counter_out = staged_counter;
 	}
 out:
 	if (it)
@@ -344,6 +373,28 @@ out:
 	free(staged);
 	free(serials);
 	return ret;
+}
+
+int reffs_v4_rocksdb_birth_index_inventory_probe_offline(
+	const char *state_dir,
+	const struct reffs_v4_rocksdb_binding *expected_binding,
+	size_t max_records, struct reffs_v4_rocksdb_birth_index *records,
+	size_t *count_out)
+{
+	return birth_index_inventory_probe_offline(state_dir, expected_binding,
+		max_records, records, count_out, NULL);
+}
+
+int reffs_v4_rocksdb_birth_counter_inventory_probe_offline(
+	const char *state_dir,
+	const struct reffs_v4_rocksdb_binding *expected_binding,
+	size_t max_records, struct reffs_v4_rocksdb_birth_index *records,
+	size_t *count_out, struct reffs_v4_rocksdb_birth_counter *counter_out)
+{
+	if (!counter_out)
+		return -EINVAL;
+	return birth_index_inventory_probe_offline(state_dir, expected_binding,
+		max_records, records, count_out, counter_out);
 }
 
 int reffs_v4_rocksdb_sb_probe_offline(

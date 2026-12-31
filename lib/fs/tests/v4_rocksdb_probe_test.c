@@ -651,6 +651,150 @@ START_TEST(test_offline_birth_index_and_sidecar_join_two_databases)
 }
 END_TEST
 
+START_TEST(test_offline_birth_counter_inventory_one_snapshot)
+{
+	char temp[] = "/tmp/reffs-v4-rocksdb-counter-scan-XXXXXX";
+	char ns_path[PATH_MAX];
+	struct reffs_v4_rocksdb_binding ns = { 0 };
+	struct reffs_v4_rocksdb_birth_counter counter = { 0 };
+	struct reffs_v4_rocksdb_birth_counter result, sentinel;
+	struct reffs_v4_rocksdb_birth_index index = { 0 }, inventory[3];
+	uint8_t ns_bytes[REFFS_V4_ROCKSDB_BINDING_LEN];
+	uint8_t counter_bytes[REFFS_V4_ROCKSDB_BIRTH_COUNTER_LEN];
+	uint8_t index_bytes[REFFS_V4_ROCKSDB_BIRTH_INDEX_LEN];
+	uint8_t index_key[REFFS_V4_ROCKSDB_BIRTH_INDEX_KEY_LEN];
+	rocksdb_options_t *opts;
+	char *err = NULL;
+	size_t count = 99;
+	int n;
+
+	ck_assert_ptr_nonnull(mkdtemp(temp));
+	n = snprintf(ns_path, sizeof(ns_path), "%s/namespace.rocksdb", temp);
+	ck_assert(n > 0 && (size_t)n < sizeof(ns_path));
+	for (unsigned int i = 0; i < 16; i++) {
+		ns.store_id[i] = i + 1;
+		ns.state_id[i] = i + 0x21;
+		ns.root_sb_id[i] = i + 0x41;
+		index.sb_uuid[i] = i + 0x61;
+		index.birth_id[i] = i + 0x81;
+	}
+	ns.revision = ns.boot_incarnation = 1;
+	ns.phase = REFFS_V4_ROCKSDB_PREPARING;
+	memcpy(counter.store_id, ns.store_id, 16);
+	memcpy(index.store_id, ns.store_id, 16);
+	index.sb_id = 3;
+	index.inode_no = 7;
+	index.allocation_serial = 11;
+	index.phase = REFFS_V4_ROCKSDB_BIRTH_RESERVED;
+	ck_assert_int_eq(reffs_v4_rocksdb_binding_encode(&ns,
+		ns_bytes), 0);
+	fixture_put(ns_path, family_names, 5, ns_bytes, sizeof(ns_bytes));
+	memset(&result, 0xa5, sizeof(result));
+	sentinel = result;
+	memset(inventory, 0xa5, sizeof(inventory));
+	ck_assert_int_eq(
+		reffs_v4_rocksdb_birth_counter_inventory_probe_offline(
+			temp, &ns, 2, inventory, &count, &result),
+		-EBADMSG);
+	ck_assert_mem_eq(&result, &sentinel, sizeof(result));
+	ck_assert_uint_eq(count, 99);
+	counter.high_water = 11;
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_counter_encode(&counter,
+		counter_bytes), 0);
+	fixture_put_key(ns_path, family_names, 5,
+		REFFS_V4_ROCKSDB_BIRTH_COUNTER_KEY,
+		sizeof(REFFS_V4_ROCKSDB_BIRTH_COUNTER_KEY) - 1,
+		counter_bytes, sizeof(counter_bytes));
+	ck_assert_int_eq(
+		reffs_v4_rocksdb_birth_counter_inventory_probe_offline(
+			temp, &ns, 2, inventory, &count, &result), 0);
+	ck_assert_uint_eq(count, 0);
+	ck_assert_uint_eq(result.high_water, 11);
+	ck_assert_mem_eq(result.store_id, ns.store_id, 16);
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_index_key_encode(
+		index.birth_id, index_key), 0);
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_index_encode(&index,
+		index_bytes), 0);
+	fixture_put_key(ns_path, family_names, 5,
+		(const char *)index_key, sizeof(index_key),
+		index_bytes, sizeof(index_bytes));
+	ck_assert_int_eq(
+		reffs_v4_rocksdb_birth_counter_inventory_probe_offline(
+			temp, &ns, 2, inventory, &count, &result), 0);
+	ck_assert_uint_eq(count, 1);
+	ck_assert_mem_eq(inventory[0].birth_id, index.birth_id, 16);
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_index_inventory_probe_offline(
+		temp, &ns, 2, inventory, &count), -EBADMSG);
+	counter.high_water = 10;
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_counter_encode(&counter,
+		counter_bytes), 0);
+	fixture_put_key(ns_path, family_names, 5,
+		REFFS_V4_ROCKSDB_BIRTH_COUNTER_KEY,
+		sizeof(REFFS_V4_ROCKSDB_BIRTH_COUNTER_KEY) - 1,
+		counter_bytes, sizeof(counter_bytes));
+	memset(&result, 0xa5, sizeof(result));
+	sentinel = result;
+	memset(inventory, 0xa5, sizeof(inventory));
+	count = 99;
+	ck_assert_int_eq(
+		reffs_v4_rocksdb_birth_counter_inventory_probe_offline(
+			temp, &ns, 2, inventory, &count, &result),
+		-EBADMSG);
+	ck_assert_mem_eq(&result, &sentinel, sizeof(result));
+	ck_assert_uint_eq(count, 99);
+	for (size_t i = 0; i < sizeof(inventory); i++)
+		ck_assert_uint_eq(((uint8_t *)inventory)[i], 0xa5);
+	counter.high_water = 12;
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_counter_encode(&counter,
+		counter_bytes), 0);
+	fixture_put_key(ns_path, family_names, 5,
+		REFFS_V4_ROCKSDB_BIRTH_COUNTER_KEY,
+		sizeof(REFFS_V4_ROCKSDB_BIRTH_COUNTER_KEY) - 1,
+		counter_bytes, sizeof(counter_bytes));
+	index.birth_id[0]++;
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_index_key_encode(
+		index.birth_id, index_key), 0);
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_index_encode(&index,
+		index_bytes), 0);
+	fixture_put_key(ns_path, family_names, 5,
+		(const char *)index_key, sizeof(index_key),
+		index_bytes, sizeof(index_bytes));
+	ck_assert_int_eq(
+		reffs_v4_rocksdb_birth_counter_inventory_probe_offline(
+			temp, &ns, 2, inventory, &count, &result),
+		-EBADMSG);
+	ck_assert_mem_eq(&result, &sentinel, sizeof(result));
+	ck_assert_uint_eq(count, 99);
+	index.allocation_serial = 12;
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_index_encode(&index,
+		index_bytes), 0);
+	fixture_put_key(ns_path, family_names, 5,
+		(const char *)index_key, sizeof(index_key),
+		index_bytes, sizeof(index_bytes));
+	ck_assert_int_eq(
+		reffs_v4_rocksdb_birth_counter_inventory_probe_offline(
+			temp, &ns, 1, inventory, &count, &result),
+		-E2BIG);
+	ck_assert_mem_eq(&result, &sentinel, sizeof(result));
+	ck_assert_uint_eq(count, 99);
+	ck_assert_int_eq(
+		reffs_v4_rocksdb_birth_counter_inventory_probe_offline(
+			temp, &ns, 2, inventory, &count, &result), 0);
+	ck_assert_uint_eq(count, 2);
+	fixture_put_key(ns_path, family_names, 5, "zz-extra", 8,
+		counter_bytes, sizeof(counter_bytes));
+	ck_assert_int_eq(
+		reffs_v4_rocksdb_birth_counter_inventory_probe_offline(
+			temp, &ns, 3, inventory, &count, &result),
+		-EBADMSG);
+	opts = rocksdb_options_create();
+	rocksdb_destroy_db(opts, ns_path, &err);
+	ck_assert_ptr_null(err);
+	rocksdb_options_destroy(opts);
+	ck_assert_int_eq(rmdir(temp), 0);
+}
+END_TEST
+
 START_TEST(test_offline_sb_probe_requires_exact_existing_family_set)
 {
 	char temp[] = "/tmp/reffs-v4-rocksdb-sb-probe-XXXXXX";
@@ -800,6 +944,7 @@ static Suite *probe_suite(void)
 	tcase_add_test(core, test_offline_birth_index_probe_exact_existing_key);
 	tcase_add_test(core,
 		test_offline_birth_index_and_sidecar_join_two_databases);
+	tcase_add_test(core, test_offline_birth_counter_inventory_one_snapshot);
 	tcase_add_test(core, test_current_v1_six_family_open_refuses_v4_sidecar);
 	suite_add_tcase(suite, core);
 	return suite;
