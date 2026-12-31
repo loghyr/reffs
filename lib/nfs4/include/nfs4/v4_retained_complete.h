@@ -35,6 +35,13 @@ struct reffs_v4_retained_file_identity {
 	char name[REFFS_V4_RETAINED_FILE_CHILD_NAME_LEN];
 	uint64_t inode_no;
 	uint8_t file_id[16];
+	/* Copied from the completely checked selected manifest. This snapshot
+	 * does not pin a later version or admit production format selection. */
+	uint8_t manifest_id[16];
+	uint64_t manifest_sequence;
+	uint64_t high_water;
+	uint32_t nominal_stride;
+	uint32_t checksum_algorithm;
 };
 
 /* Offline root-wide discovery of complete ENABLED per-file roots. All
