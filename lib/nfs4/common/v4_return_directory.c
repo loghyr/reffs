@@ -819,6 +819,35 @@ int reffs_v4_return_directory_publish_scope(
 						 state_path, directory);
 }
 
+int reffs_v4_return_directory_publish_scope_file_offline(
+	const struct reffs_v4_native_root_owner *root,
+	const char *backend_path, const char *state_path,
+	const struct reffs_v4_retained_file_child *file,
+	const struct reffs_v4_return_directory *directory,
+	const char *temp_name, bool *linked)
+{
+	struct reffs_v4_retained_owner selected;
+	int ret;
+
+	if (linked)
+		*linked = false;
+	if (!root || !file || !file->manifest || !directory || !linked)
+		return -EINVAL;
+	ret = reffs_v4_retained_file_child_recheck(root, backend_path,
+		state_path, file);
+	if (ret)
+		return ret;
+	selected.native = *root;
+	selected.native.inode = file->inode;
+	selected.manifest = file->manifest;
+	ret = reffs_v4_return_directory_publish_scope(&selected,
+		backend_path, state_path, directory, temp_name, linked);
+	if (ret)
+		return ret;
+	return reffs_v4_retained_file_child_recheck(root, backend_path,
+		state_path, file);
+}
+
 int reffs_v4_return_directory_publish_grant_offline(
 	const struct reffs_v4_retained_owner *owner,
 	const char *backend_path, const char *state_path,

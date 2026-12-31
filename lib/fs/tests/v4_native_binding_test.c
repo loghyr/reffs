@@ -2370,8 +2370,10 @@ START_TEST(native_return_acceptance_held_owner_and_cold_outcome)
 	};
 	uint8_t duplicate_body[4 + 2 * (sizeof(raw_body) - 8) + 4];
 	struct reffs_v4_retained_owner owner;
+	struct reffs_v4_retained_owner second_scope_owner;
 	struct reffs_v4_return_directory directory;
 	struct reffs_v4_return_directory joined;
+	struct reffs_v4_return_directory second_scope_directory;
 	struct reffs_v4_retained_file_child file_child;
 	struct reffs_v4_retained_file_child second_file_child;
 	struct reffs_v4_return_directory second_joined;
@@ -2876,13 +2878,38 @@ START_TEST(native_return_acceptance_held_owner_and_cold_outcome)
 	ck_assert_int_ge(second_file_fd, 0);
 	put_empty_file_child_root(second_file_fd, &owner.native.binding,
 		18, 0x52, 0x62, second_manifest_name);
+	ck_assert_int_eq(reffs_v4_retained_file_child_open(&owner.native,
+		f.backend, f.state, 18, orphan_scope.file_id, 0,
+		&second_file_child), 0);
+	second_scope_owner.native = owner.native;
+	second_scope_owner.native.inode = second_file_child.inode;
+	second_scope_owner.manifest = second_file_child.manifest;
 	ck_assert_int_eq(mkdirat(f.state_dirfd, orphan_name, 0700), 0);
 	orphan_fd = openat(f.state_dirfd, orphan_name,
 		O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
 	ck_assert_int_ge(orphan_fd, 0);
-	ck_assert_int_eq(reffs_v4_return_scope_publish_at(orphan_fd,
-		".second-scope", &orphan_scope, &linked), 0);
+	ck_assert_int_eq(reffs_v4_return_directory_open(&second_scope_owner,
+		f.backend, f.state, false, &second_scope_directory,
+		&created_visible), 0);
+	ck_assert(!created_visible);
+	linked = true;
+	ck_assert_int_ne(reffs_v4_return_directory_publish_scope_file_offline(
+		&owner.native, f.backend, f.state, &file_child,
+		&second_scope_directory, ".second-scope", &linked), 0);
+	ck_assert(!linked);
+	ck_assert_int_eq(faccessat(orphan_fd, REFFS_V4_RETURN_SCOPE_NAME,
+		F_OK, 0), -1);
+	ck_assert_int_eq(errno, ENOENT);
+	ck_assert_int_eq(reffs_v4_return_directory_publish_scope_file_offline(
+		&owner.native, f.backend, f.state, &second_file_child,
+		&second_scope_directory, ".second-scope", &linked), 0);
 	ck_assert(linked);
+	ck_assert_int_eq(reffs_v4_return_directory_publish_scope_file_offline(
+		&owner.native, f.backend, f.state, &second_file_child,
+		&second_scope_directory, ".second-scope", &linked), 0);
+	ck_assert(!linked);
+	ck_assert_int_eq(reffs_v4_return_directory_close(
+		&second_scope_directory), 0);
 	found = 777;
 	ck_assert_int_eq(reffs_v4_retained_file_discover_store(
 		&owner.native, f.backend, f.state, 64, 0,
@@ -2912,9 +2939,6 @@ START_TEST(native_return_acceptance_held_owner_and_cold_outcome)
 	second_file_grant.grant_serial = 11;
 	ck_assert_int_eq(reffs_v4_issued_layout_name(&second_file_grant,
 		second_file_grant_name, sizeof(second_file_grant_name)), 0);
-	ck_assert_int_eq(reffs_v4_retained_file_child_open(&owner.native,
-		f.backend, f.state, 18, second_file_grant.file_id, 0,
-		&second_file_child), 0);
 	ck_assert_int_eq(reffs_v4_return_directory_open_joined(&owner.native,
 		f.backend, f.state, &second_file_child, &store_children[1],
 		&second_joined), 0);
