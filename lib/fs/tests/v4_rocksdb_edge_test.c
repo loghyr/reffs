@@ -206,6 +206,132 @@ START_TEST(test_edge_independent_identity_join)
 }
 END_TEST
 
+static void set_fixture(struct reffs_v4_rocksdb_binding *ns,
+	struct reffs_v4_rocksdb_sb_binding *sb,
+	struct reffs_v4_rocksdb_birth_index *parent,
+	struct reffs_v4_rocksdb_edge_member members[2])
+{
+	struct reffs_v4_rocksdb_edge edge = fixture();
+
+	memcpy(ns->store_id, edge.store_id, 16);
+	memcpy(ns->root_sb_id, edge.sb_uuid, 16);
+	for (unsigned int i = 0; i < 16; i++)
+		ns->state_id[i] = i + 0x81;
+	ns->revision = ns->boot_incarnation = 1;
+	ns->phase = REFFS_V4_ROCKSDB_PREPARING;
+	memcpy(sb->store_id, ns->store_id, 16);
+	memcpy(sb->state_id, ns->state_id, 16);
+	memcpy(sb->sb_uuid, edge.sb_uuid, 16);
+	memcpy(sb->selected_root_id, edge.parent_birth_id, 16);
+	sb->sb_id = sb->revision = 1;
+	memcpy(parent->store_id, ns->store_id, 16);
+	memcpy(parent->sb_uuid, sb->sb_uuid, 16);
+	memcpy(parent->birth_id, sb->selected_root_id, 16);
+	parent->sb_id = 1;
+	parent->inode_no = edge.parent_inode_no;
+	parent->allocation_serial = 1;
+	parent->phase = REFFS_V4_ROCKSDB_BIRTH_PUBLISHED;
+	for (unsigned int i = 0; i < 2; i++) {
+		members[i].edge = edge;
+		members[i].edge.cookie += i;
+		members[i].edge.child_inode_no += i;
+		members[i].edge.child_birth_id[0] += i;
+		members[i].edge.name[0] += i;
+		memcpy(members[i].child.store_id, edge.store_id, 16);
+		memcpy(members[i].child.sb_uuid, edge.sb_uuid, 16);
+		memcpy(members[i].child.birth_id,
+			members[i].edge.child_birth_id, 16);
+		members[i].child.sb_id = 1;
+		members[i].child.inode_no =
+			members[i].edge.child_inode_no;
+		members[i].child.allocation_serial = i + 2;
+		members[i].child.phase = REFFS_V4_ROCKSDB_BIRTH_RESERVED;
+		ck_assert_int_eq(reffs_v4_rocksdb_edge_key_encode(
+			parent->birth_id, members[i].edge.cookie,
+			members[i].key), 0);
+	}
+}
+
+START_TEST(test_edge_set_accepts_distinct_siblings)
+{
+	struct reffs_v4_rocksdb_binding ns = { 0 };
+	struct reffs_v4_rocksdb_sb_binding sb = { 0 };
+	struct reffs_v4_rocksdb_birth_index parent = { 0 };
+	struct reffs_v4_rocksdb_edge_member members[2] = { 0 }, swap;
+	size_t validated = 99;
+
+	set_fixture(&ns, &sb, &parent, members);
+	ck_assert_int_eq(reffs_v4_rocksdb_edge_set_join(&ns, &sb,
+		&parent, members, 2, &validated), 0);
+	ck_assert_uint_eq(validated, 2);
+	members[1].child.phase = REFFS_V4_ROCKSDB_BIRTH_PUBLISHED;
+	members[1].edge.phase = REFFS_V4_ROCKSDB_EDGE_ENABLED;
+	swap = members[0];
+	members[0] = members[1];
+	members[1] = swap;
+	validated = 99;
+	ck_assert_int_eq(reffs_v4_rocksdb_edge_set_join(&ns, &sb,
+		&parent, members, 2, &validated), 0);
+	ck_assert_uint_eq(validated, 2);
+}
+END_TEST
+
+START_TEST(test_edge_set_refuses_duplicate_and_bad_phases)
+{
+	struct reffs_v4_rocksdb_binding ns = { 0 };
+	struct reffs_v4_rocksdb_sb_binding sb = { 0 };
+	struct reffs_v4_rocksdb_birth_index parent = { 0 };
+	struct reffs_v4_rocksdb_edge_member members[2] = { 0 };
+	size_t validated = 99;
+
+	set_fixture(&ns, &sb, &parent, members);
+	members[1].edge.cookie = members[0].edge.cookie;
+	ck_assert_int_eq(reffs_v4_rocksdb_edge_key_encode(parent.birth_id,
+		members[1].edge.cookie, members[1].key), 0);
+	ck_assert_int_eq(reffs_v4_rocksdb_edge_set_join(&ns, &sb,
+		&parent, members, 2, &validated), -EBADMSG);
+	ck_assert_uint_eq(validated, 99);
+	set_fixture(&ns, &sb, &parent, members);
+	memcpy(members[1].edge.name, members[0].edge.name,
+		members[0].edge.name_len);
+	ck_assert_int_eq(reffs_v4_rocksdb_edge_set_join(&ns, &sb,
+		&parent, members, 2, &validated), -EBADMSG);
+	set_fixture(&ns, &sb, &parent, members);
+	memcpy(members[1].child.birth_id, members[0].child.birth_id, 16);
+	memcpy(members[1].edge.child_birth_id,
+		members[0].edge.child_birth_id, 16);
+	ck_assert_int_eq(reffs_v4_rocksdb_edge_set_join(&ns, &sb,
+		&parent, members, 2, &validated), -EBADMSG);
+	set_fixture(&ns, &sb, &parent, members);
+	members[1].child.inode_no = members[0].child.inode_no;
+	members[1].edge.child_inode_no = members[0].edge.child_inode_no;
+	ck_assert_int_eq(reffs_v4_rocksdb_edge_set_join(&ns, &sb,
+		&parent, members, 2, &validated), -EBADMSG);
+	set_fixture(&ns, &sb, &parent, members);
+	members[1].child.allocation_serial =
+		members[0].child.allocation_serial;
+	ck_assert_int_eq(reffs_v4_rocksdb_edge_set_join(&ns, &sb,
+		&parent, members, 2, &validated), -EBADMSG);
+	set_fixture(&ns, &sb, &parent, members);
+	members[1].child.phase = REFFS_V4_ROCKSDB_BIRTH_PUBLISHED;
+	ck_assert_int_eq(reffs_v4_rocksdb_edge_set_join(&ns, &sb,
+		&parent, members, 2, &validated), -EBADMSG);
+	set_fixture(&ns, &sb, &parent, members);
+	parent.birth_id[0]++;
+	ck_assert_int_eq(reffs_v4_rocksdb_edge_set_join(&ns, &sb,
+		&parent, members, 2, &validated), -EBADMSG);
+	set_fixture(&ns, &sb, &parent, members);
+	members[1].key[0] = 'X';
+	ck_assert_int_eq(reffs_v4_rocksdb_edge_set_join(&ns, &sb,
+		&parent, members, 2, &validated), -EBADMSG);
+	set_fixture(&ns, &sb, &parent, members);
+	ck_assert_int_eq(reffs_v4_rocksdb_edge_set_join(&ns, &sb,
+		&parent, members, REFFS_V4_ROCKSDB_EDGE_SET_MAX + 1,
+		&validated), -EINVAL);
+	ck_assert_uint_eq(validated, 99);
+}
+END_TEST
+
 int main(void)
 {
 	Suite *suite = suite_create("v4_rocksdb_edge");
@@ -216,6 +342,8 @@ int main(void)
 	tcase_add_test(tc, test_edge_key_and_value);
 	tcase_add_test(tc, test_edge_refusals_preserve_outputs);
 	tcase_add_test(tc, test_edge_independent_identity_join);
+	tcase_add_test(tc, test_edge_set_accepts_distinct_siblings);
+	tcase_add_test(tc, test_edge_set_refuses_duplicate_and_bad_phases);
 	suite_add_tcase(suite, tc);
 	srunner_run_all(runner, CK_NORMAL);
 	failures = srunner_ntests_failed(runner);

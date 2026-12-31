@@ -15,6 +15,7 @@
 #define REFFS_V4_ROCKSDB_EDGE_MAX_LEN 399U
 #define REFFS_V4_ROCKSDB_EDGE_PREPARING 1U
 #define REFFS_V4_ROCKSDB_EDGE_ENABLED 2U
+#define REFFS_V4_ROCKSDB_EDGE_SET_MAX 64U
 
 /* Provisional per-SB V4-family relationship, not a V1 dirs-CF value.
  * No service lookup or production admission consumes this record. */
@@ -58,5 +59,21 @@ int reffs_v4_rocksdb_edge_identity_join(
 	const struct reffs_v4_rocksdb_birth_index *child_index,
 	const uint8_t *edge_key, size_t edge_key_length,
 	const struct reffs_v4_rocksdb_edge *edge);
+
+struct reffs_v4_rocksdb_edge_member {
+	struct reffs_v4_rocksdb_birth_index child;
+	struct reffs_v4_rocksdb_edge edge;
+	uint8_t key[REFFS_V4_ROCKSDB_EDGE_KEY_LEN];
+};
+
+/* Pure bounded sibling-set check over independently retained index, key and
+ * edge values. This does not establish that a database snapshot is complete
+ * or authorize lookup, recovery, or production admission. */
+int reffs_v4_rocksdb_edge_set_join(
+	const struct reffs_v4_rocksdb_binding *namespace_record,
+	const struct reffs_v4_rocksdb_sb_binding *sb_record,
+	const struct reffs_v4_rocksdb_birth_index *parent,
+	const struct reffs_v4_rocksdb_edge_member *members, size_t count,
+	size_t *validated_count);
 
 #endif

@@ -266,3 +266,67 @@ int reffs_v4_rocksdb_edge_identity_join(
 		return -EBADMSG;
 	return 0;
 }
+
+int reffs_v4_rocksdb_edge_set_join(
+	const struct reffs_v4_rocksdb_binding *namespace_record,
+	const struct reffs_v4_rocksdb_sb_binding *sb_record,
+	const struct reffs_v4_rocksdb_birth_index *parent,
+	const struct reffs_v4_rocksdb_edge_member *members, size_t count,
+	size_t *validated_count)
+{
+	uint8_t encoded_index[REFFS_V4_ROCKSDB_BIRTH_INDEX_LEN];
+	int ret;
+
+	if (!namespace_record || !sb_record || !parent || !members ||
+	    !validated_count || !count ||
+	    count > REFFS_V4_ROCKSDB_EDGE_SET_MAX)
+		return -EINVAL;
+	ret = reffs_v4_rocksdb_sb_binding_join(namespace_record, sb_record,
+		parent->sb_id, parent->sb_uuid);
+	if (ret)
+		return ret;
+	ret = reffs_v4_rocksdb_birth_index_encode(parent, encoded_index);
+	if (ret)
+		return ret;
+	if (parent->phase != REFFS_V4_ROCKSDB_BIRTH_PUBLISHED ||
+	    memcmp(parent->store_id, namespace_record->store_id, 16) ||
+	    memcmp(parent->birth_id, sb_record->selected_root_id, 16))
+		return -EBADMSG;
+	for (size_t i = 0; i < count; i++) {
+		const struct reffs_v4_rocksdb_edge_member *member =
+			&members[i];
+
+		ret = reffs_v4_rocksdb_birth_index_encode(&member->child,
+			encoded_index);
+		if (ret)
+			return ret;
+		ret = reffs_v4_rocksdb_edge_identity_join(namespace_record,
+			sb_record, parent->sb_id, parent->sb_uuid,
+			parent->inode_no, parent->birth_id, &member->child,
+			member->key, sizeof(member->key), &member->edge);
+		if (ret)
+			return ret;
+		if (member->child.inode_no == parent->inode_no ||
+		    !memcmp(member->child.birth_id, parent->birth_id, 16) ||
+		    member->child.allocation_serial ==
+			parent->allocation_serial)
+			return -EBADMSG;
+		for (size_t j = 0; j < i; j++) {
+			const struct reffs_v4_rocksdb_edge_member *prior =
+				&members[j];
+
+			if (member->edge.cookie == prior->edge.cookie ||
+			    (member->edge.name_len == prior->edge.name_len &&
+			     !memcmp(member->edge.name, prior->edge.name,
+				member->edge.name_len)) ||
+			    !memcmp(member->child.birth_id,
+				prior->child.birth_id, 16) ||
+			    member->child.inode_no == prior->child.inode_no ||
+			    member->child.allocation_serial ==
+				prior->child.allocation_serial)
+				return -EBADMSG;
+		}
+	}
+	*validated_count = count;
+	return 0;
+}
