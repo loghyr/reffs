@@ -24,6 +24,36 @@ struct reffs_v4_native_binding {
 	uint16_t phase;
 };
 
+/* Offline owner of one checked empty V4 native root. The directory fds pin
+ * the inspected objects, and root_dirfd retains the cooperative V2 root
+ * lock until close. Never copy a live owner or use it to admit service I/O:
+ * older binaries do not honor this lock and production V4 inode loading is
+ * not wired. Callers must use the held fds for subsequent offline work. */
+struct reffs_v4_native_root_owner {
+	int backend_dirfd;
+	int root_dirfd;
+	int state_dirfd;
+	struct reffs_v4_native_binding binding;
+	struct reffs_v4_inode_record inode;
+};
+
+/* Open and validate a complete ENABLED empty root, retaining the checked
+ * backend, root and state directories. On refusal *owner is unchanged. */
+int reffs_v4_native_root_owner_open_empty(
+	const char *backend_path, const char *state_path,
+	const char *inode_name, uint64_t inode_no,
+	struct reffs_v4_native_root_owner *owner);
+
+/* Snapshot path check for a held owner. A match is not a production lifetime
+ * proof: subsequent offline operations must continue through the held fds. */
+int reffs_v4_native_root_owner_recheck(
+	const struct reffs_v4_native_root_owner *owner,
+	const char *backend_path, const char *state_path);
+
+/* Close every held descriptor, releasing the root lock last. */
+int reffs_v4_native_root_owner_close(
+	struct reffs_v4_native_root_owner *owner);
+
 int reffs_v4_native_binding_encode(const struct reffs_v4_native_binding *record,
 				   uint8_t out[REFFS_V4_NATIVE_BINDING_LEN]);
 int reffs_v4_native_binding_decode(const uint8_t *bytes, size_t length,

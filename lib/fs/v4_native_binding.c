@@ -412,6 +412,139 @@ int reffs_v4_native_binding_inspect_empty_held_state_at(
 		inode_no, binding_result, inode_result);
 }
 
+static int same_directory(int first, int second)
+{
+	struct stat a, b;
+
+	if (fstat(first, &a) || fstat(second, &b))
+		return -errno;
+	if (!S_ISDIR(a.st_mode) || !S_ISDIR(b.st_mode))
+		return -ENOTDIR;
+	return a.st_dev == b.st_dev && a.st_ino == b.st_ino ? 0 : -EXDEV;
+}
+
+int reffs_v4_native_root_owner_recheck(
+	const struct reffs_v4_native_root_owner *owner,
+	const char *backend_path, const char *state_path)
+{
+	int backend = -1, root = -1, state = -1, ret;
+
+	if (!owner || !backend_path || !*backend_path || !state_path ||
+	    !*state_path || owner->backend_dirfd < 0 ||
+	    owner->root_dirfd < 0 || owner->state_dirfd < 0)
+		return -EINVAL;
+	backend = open(backend_path, O_RDONLY | O_DIRECTORY | O_CLOEXEC |
+				     O_NOFOLLOW);
+	if (backend < 0)
+		return -errno;
+	ret = same_directory(backend, owner->backend_dirfd);
+	if (ret)
+		goto out;
+	root = openat(backend, "sb_1", O_RDONLY | O_DIRECTORY | O_CLOEXEC |
+					     O_NOFOLLOW);
+	if (root < 0) {
+		ret = -errno;
+		goto out;
+	}
+	ret = same_directory(root, owner->root_dirfd);
+	if (ret)
+		goto out;
+	state = open(state_path, O_RDONLY | O_DIRECTORY | O_CLOEXEC |
+				  O_NOFOLLOW);
+	if (state < 0) {
+		ret = -errno;
+		goto out;
+	}
+	ret = same_directory(state, owner->state_dirfd);
+out:
+	if (state >= 0 && close(state) && !ret)
+		ret = -errno;
+	if (root >= 0 && close(root) && !ret)
+		ret = -errno;
+	if (close(backend) && !ret)
+		ret = -errno;
+	return ret;
+}
+
+int reffs_v4_native_root_owner_open_empty(
+	const char *backend_path, const char *state_path,
+	const char *inode_name, uint64_t inode_no,
+	struct reffs_v4_native_root_owner *owner)
+{
+	struct reffs_v4_native_root_owner held = {
+		.backend_dirfd = -1, .root_dirfd = -1, .state_dirfd = -1
+	};
+	uuid_t backend_id, root_id;
+	int ret;
+
+	if (!owner || !backend_path || !*backend_path || !state_path ||
+	    !*state_path || !inode_name || !*inode_name)
+		return -EINVAL;
+	ret = reffs_root_identity_hold_v2_offline(backend_path, backend_id,
+						root_id, &held.root_dirfd);
+	if (ret)
+		return ret;
+	held.backend_dirfd = open(backend_path,
+		O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+	if (held.backend_dirfd < 0) {
+		ret = -errno;
+		goto out;
+	}
+	held.state_dirfd = open(state_path,
+		O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+	if (held.state_dirfd < 0) {
+		ret = -errno;
+		goto out;
+	}
+	ret = reffs_v4_native_root_owner_recheck(&held, backend_path,
+						state_path);
+	if (ret)
+		goto out;
+	ret = reffs_v4_native_binding_inspect_empty_held_state_at(
+		backend_path, held.root_dirfd, state_path, held.state_dirfd,
+		held.state_dirfd, inode_name, inode_no, &held.binding,
+		&held.inode);
+	if (ret)
+		goto out;
+	if (memcmp(held.binding.store_id, backend_id, 16) ||
+	    memcmp(held.binding.super_id, root_id, 16)) {
+		ret = -EXDEV;
+		goto out;
+	}
+	*owner = held;
+	return 0;
+out:
+	if (held.state_dirfd >= 0)
+		close(held.state_dirfd);
+	if (held.backend_dirfd >= 0)
+		close(held.backend_dirfd);
+	if (held.root_dirfd >= 0)
+		close(held.root_dirfd);
+	return ret;
+}
+
+int reffs_v4_native_root_owner_close(
+	struct reffs_v4_native_root_owner *owner)
+{
+	int ret = 0, close_ret;
+
+	if (!owner || owner->backend_dirfd < 0 || owner->root_dirfd < 0 ||
+	    owner->state_dirfd < 0)
+		return -EINVAL;
+	if (close(owner->state_dirfd))
+		ret = -errno;
+	owner->state_dirfd = -1;
+	close_ret = close(owner->backend_dirfd);
+	if (close_ret && !ret)
+		ret = -errno;
+	owner->backend_dirfd = -1;
+	close_ret = close(owner->root_dirfd);
+	if (close_ret && !ret)
+		ret = -errno;
+	owner->root_dirfd = -1;
+	return ret;
+}
+
 static bool basename_valid(const char *name)
 {
 	return name && *name && strcmp(name, ".") && strcmp(name, "..") &&

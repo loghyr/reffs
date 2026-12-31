@@ -1501,6 +1501,145 @@ START_TEST(native_binding_held_state_path_identity)
 }
 END_TEST
 
+static void make_enabled_empty_root(struct fixture *f,
+	char manifest_name[REFFS_V4_RETAINED_MANIFEST_NAME_LEN])
+{
+	uuid_t store, root;
+	bool visible = false;
+	int held;
+
+	ck_assert_int_eq(reffs_root_identity_hold_v2_offline(f->backend, store,
+							 root, &held), 0);
+	put_empty_root(f, REFFS_V4_INODE_ENABLED, manifest_name);
+	ck_assert_int_eq(reffs_v4_native_binding_publish_preparing_held_at(
+		f->backend, held, f->state_dirfd, ".binding.tmp",
+		&f->record, &visible), 0);
+	ck_assert(visible);
+	visible = false;
+	ck_assert_int_eq(reffs_v4_native_binding_enable_empty_held_at(
+		f->backend, held, f->state_dirfd, f->state_dirfd,
+		"inode", 17, ".enable.tmp", f->record.state_id,
+		&visible), 0);
+	ck_assert(visible);
+	ck_assert_int_eq(close(held), 0);
+}
+
+START_TEST(native_root_owner_holds_lock_until_close)
+{
+	struct fixture f;
+	struct reffs_v4_native_root_owner owner, second, before;
+	char manifest_name[REFFS_V4_RETAINED_MANIFEST_NAME_LEN];
+
+	fixture_init(&f, true);
+	make_enabled_empty_root(&f, manifest_name);
+	ck_assert_int_eq(reffs_v4_native_root_owner_open_empty(
+		f.backend, f.state, "inode", 17, &owner), 0);
+	ck_assert_int_ge(owner.backend_dirfd, 0);
+	ck_assert_int_ge(owner.root_dirfd, 0);
+	ck_assert_int_ge(owner.state_dirfd, 0);
+	ck_assert_mem_eq(owner.binding.store_id, f.record.store_id, 16);
+	ck_assert_uint_eq(owner.binding.phase, REFFS_V4_NATIVE_ENABLED);
+	ck_assert_uint_eq(owner.inode.phase, REFFS_V4_INODE_ENABLED);
+	ck_assert_int_eq(reffs_v4_native_root_owner_recheck(
+		&owner, f.backend, f.state), 0);
+	memset(&second, 0xa5, sizeof(second));
+	before = second;
+	ck_assert_int_eq(reffs_v4_native_root_owner_open_empty(
+		f.backend, f.state, "inode", 17, &second), -EBUSY);
+	ck_assert_mem_eq(&second, &before, sizeof(second));
+	ck_assert_int_eq(reffs_v4_native_root_owner_close(&owner), 0);
+	ck_assert_int_eq(reffs_v4_native_root_owner_open_empty(
+		f.backend, f.state, "inode", 17, &second), 0);
+	ck_assert_int_eq(reffs_v4_native_root_owner_close(&second), 0);
+	remove_empty_root(&f, manifest_name);
+	fixture_fini(&f);
+}
+END_TEST
+
+START_TEST(native_root_owner_detects_state_path_replacement)
+{
+	struct fixture f;
+	struct reffs_v4_native_root_owner owner;
+	struct reffs_v4_native_binding binding;
+	char manifest_name[REFFS_V4_RETAINED_MANIFEST_NAME_LEN];
+	char moved[sizeof(f.state) + 8];
+	char moved_backend[sizeof(f.backend) + 8];
+
+	fixture_init(&f, true);
+	make_enabled_empty_root(&f, manifest_name);
+	ck_assert_int_eq(reffs_v4_native_root_owner_open_empty(
+		f.backend, f.state, "inode", 17, &owner), 0);
+	ck_assert_int_lt(snprintf(moved, sizeof(moved), "%s-moved", f.state),
+			 (int)sizeof(moved));
+	ck_assert_int_eq(rename(f.state, moved), 0);
+	ck_assert_int_eq(mkdir(f.state, 0700), 0);
+	ck_assert_int_eq(reffs_v4_native_root_owner_recheck(
+		&owner, f.backend, f.state), -EXDEV);
+	ck_assert_int_eq(reffs_v4_native_binding_read_held_at(
+		f.backend, owner.root_dirfd, owner.state_dirfd, &binding), 0);
+	ck_assert_mem_eq(binding.state_id, f.record.state_id, 16);
+	ck_assert_int_eq(rmdir(f.state), 0);
+	ck_assert_int_eq(rename(moved, f.state), 0);
+	ck_assert_int_eq(reffs_v4_native_root_owner_recheck(
+		&owner, f.backend, f.state), 0);
+	ck_assert_int_lt(snprintf(moved_backend, sizeof(moved_backend),
+				  "%s-moved", f.backend),
+			 (int)sizeof(moved_backend));
+	ck_assert_int_eq(rename(f.backend, moved_backend), 0);
+	ck_assert_int_eq(mkdir(f.backend, 0700), 0);
+	ck_assert_int_eq(reffs_v4_native_root_owner_recheck(
+		&owner, f.backend, f.state), -EXDEV);
+	ck_assert_int_eq(rmdir(f.backend), 0);
+	ck_assert_int_eq(rename(moved_backend, f.backend), 0);
+	ck_assert_int_eq(reffs_v4_native_root_owner_recheck(
+		&owner, f.backend, f.state), 0);
+	ck_assert_int_eq(reffs_v4_native_root_owner_close(&owner), 0);
+	remove_empty_root(&f, manifest_name);
+	fixture_fini(&f);
+}
+END_TEST
+
+START_TEST(native_root_owner_refuses_v1_without_publishing)
+{
+	struct fixture f;
+	struct reffs_v4_native_root_owner owner, before;
+
+	fixture_init(&f, false);
+	memset(&owner, 0x5a, sizeof(owner));
+	before = owner;
+	ck_assert_int_eq(reffs_v4_native_root_owner_open_empty(
+		f.backend, f.state, "inode", 17, &owner), -EAGAIN);
+	ck_assert_mem_eq(&owner, &before, sizeof(owner));
+	fixture_fini(&f);
+}
+END_TEST
+
+START_TEST(native_root_owner_refuses_damaged_binding_and_releases_lock)
+{
+	struct fixture f;
+	struct reffs_v4_native_root_owner owner, before;
+	char manifest_name[REFFS_V4_RETAINED_MANIFEST_NAME_LEN];
+	uint8_t damaged[REFFS_V4_NATIVE_BINDING_LEN] = { 0 };
+	uuid_t store, root;
+	int held;
+
+	fixture_init(&f, true);
+	make_enabled_empty_root(&f, manifest_name);
+	put_file_at(f.state_dirfd, REFFS_V4_NATIVE_BINDING_NAME,
+		    damaged, sizeof(damaged));
+	memset(&owner, 0x5a, sizeof(owner));
+	before = owner;
+	ck_assert_int_ne(reffs_v4_native_root_owner_open_empty(
+		f.backend, f.state, "inode", 17, &owner), 0);
+	ck_assert_mem_eq(&owner, &before, sizeof(owner));
+	ck_assert_int_eq(reffs_root_identity_hold_v2_offline(f.backend, store,
+							 root, &held), 0);
+	ck_assert_int_eq(close(held), 0);
+	remove_empty_root(&f, manifest_name);
+	fixture_fini(&f);
+}
+END_TEST
+
 static Suite *suite(void)
 {
 	Suite *s = suite_create("V4 native root state binding");
@@ -1524,6 +1663,11 @@ static Suite *suite(void)
 	tcase_add_test(core, native_binding_complete_offline_empty_transition);
 	tcase_add_test(core, native_binding_held_root_offline_transition);
 	tcase_add_test(core, native_binding_held_state_path_identity);
+	tcase_add_test(core, native_root_owner_holds_lock_until_close);
+	tcase_add_test(core, native_root_owner_detects_state_path_replacement);
+	tcase_add_test(core, native_root_owner_refuses_v1_without_publishing);
+	tcase_add_test(core,
+		       native_root_owner_refuses_damaged_binding_and_releases_lock);
 	suite_add_tcase(s, core);
 	return s;
 }
