@@ -207,6 +207,13 @@ static int compare_file_identity(const void *left, const void *right)
 	return strcmp(a->name, b->name);
 }
 
+static int compare_file_birth(const void *left, const void *right)
+{
+	const struct reffs_v4_retained_file_identity *a = left, *b = right;
+
+	return memcmp(a->file_id, b->file_id, sizeof(a->file_id));
+}
+
 int reffs_v4_retained_file_discover_store(
 	const struct reffs_v4_native_root_owner *root,
 	const char *backend_path, const char *state_path,
@@ -307,8 +314,17 @@ int reffs_v4_retained_file_discover_store(
 						 state_path);
 	if (ret)
 		goto out;
-	if (found > 1)
+	if (found > 1) {
+		qsort(staged, found, sizeof(*staged), compare_file_birth);
+		for (size_t i = 1; i < found; i++) {
+			if (!memcmp(staged[i - 1].file_id, staged[i].file_id,
+			    sizeof(staged[i].file_id))) {
+				ret = -EBADMSG;
+				goto out;
+			}
+		}
 		qsort(staged, found, sizeof(*staged), compare_file_identity);
+	}
 	if (found)
 		memcpy(out, staged, found * sizeof(*out));
 	*count = found;

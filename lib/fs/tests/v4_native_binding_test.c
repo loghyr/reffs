@@ -1859,13 +1859,16 @@ START_TEST(native_store_inventory_keeps_per_file_profile)
 		"file-0000000000000011-51000000000000000000000000000000";
 	static const char second_name[] =
 		"file-0000000000000012-52000000000000000000000000000000";
-	struct reffs_v4_retained_file_identity files[2], before[2];
+	static const char duplicate_name[] =
+		"file-0000000000000013-51000000000000000000000000000000";
+	struct reffs_v4_retained_file_identity files[3], before[3];
 	struct reffs_v4_native_root_owner owner;
 	char first_manifest[REFFS_V4_RETAINED_MANIFEST_NAME_LEN];
 	char second_manifest[REFFS_V4_RETAINED_MANIFEST_NAME_LEN];
+	char duplicate_manifest[REFFS_V4_RETAINED_MANIFEST_NAME_LEN];
 	struct fixture f;
 	size_t count = 77;
-	int first_fd, second_fd;
+	int first_fd, second_fd, duplicate_fd;
 
 	fixture_init(&f, true);
 	make_enabled_empty_root(&f, first_manifest);
@@ -1910,6 +1913,28 @@ START_TEST(native_store_inventory_keeps_per_file_profile)
 	ck_assert_int_eq(reffs_v4_retained_file_discover_store(&owner,
 		f.backend, f.state, 3, 0, files, 1, &count), -ENOSPC);
 	ck_assert_uint_eq(count, 77);
+	ck_assert_mem_eq(files, before, sizeof(files));
+	ck_assert_int_eq(mkdirat(f.state_dirfd, duplicate_name, 0700), 0);
+	duplicate_fd = openat(f.state_dirfd, duplicate_name,
+		O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+	ck_assert_int_ge(duplicate_fd, 0);
+	put_empty_file_child_root(duplicate_fd, &f.record, 19, 0x51, 0x63,
+		1024, CHECKSUM_ALG_CRC32, duplicate_manifest);
+	count = 77;
+	ck_assert_int_eq(reffs_v4_retained_file_discover_store(&owner,
+		f.backend, f.state, 4, 0, files, 3, &count), -EBADMSG);
+	ck_assert_uint_eq(count, 77);
+	ck_assert_mem_eq(files, before, sizeof(files));
+	ck_assert_int_eq(unlinkat(duplicate_fd, "inode", 0), 0);
+	ck_assert_int_eq(unlinkat(duplicate_fd, "CURRENT", 0), 0);
+	ck_assert_int_eq(unlinkat(duplicate_fd, duplicate_manifest, 0), 0);
+	ck_assert_int_eq(close(duplicate_fd), 0);
+	ck_assert_int_eq(unlinkat(f.state_dirfd, duplicate_name,
+		AT_REMOVEDIR), 0);
+	count = 77;
+	ck_assert_int_eq(reffs_v4_retained_file_discover_store(&owner,
+		f.backend, f.state, 3, 0, files, 2, &count), 0);
+	ck_assert_uint_eq(count, 2);
 	ck_assert_mem_eq(files, before, sizeof(files));
 	ck_assert_int_eq(reffs_v4_native_root_owner_close(&owner), 0);
 	ck_assert_int_eq(unlinkat(first_fd, "inode", 0), 0);
