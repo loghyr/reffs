@@ -65,6 +65,18 @@ static int validate_node(
 			return -EBADMSG;
 		revision = node->inode.root.revision;
 		break;
+	case REFFS_V4_ROCKSDB_COLD_ROOT_V2:
+		ret = reffs_v4_rocksdb_root_inode_v2_encode(
+			&node->inode.root_v2, encoded_inode,
+			sizeof(encoded_inode), &written);
+		if (ret)
+			return -EBADMSG;
+		ret = reffs_v4_rocksdb_root_inode_v2_join(namespace_record,
+			sb_record, &node->index, &node->inode.root_v2);
+		if (ret)
+			return -EBADMSG;
+		revision = node->inode.root_v2.inode.revision;
+		break;
 	case REFFS_V4_ROCKSDB_COLD_DIRECTORY:
 		ret = reffs_v4_rocksdb_directory_inode_encode(
 			&node->inode.directory, encoded_inode,
@@ -110,14 +122,15 @@ int reffs_v4_rocksdb_cold_tree_join(
 	    !node_count || node_count > REFFS_V4_ROCKSDB_COLD_TREE_MAX_NODES ||
 	    edge_count != node_count - 1 || (edge_count && !edges))
 		return -EINVAL;
-	if (nodes[0].kind != REFFS_V4_ROCKSDB_COLD_ROOT ||
+	if ((nodes[0].kind != REFFS_V4_ROCKSDB_COLD_ROOT &&
+	     nodes[0].kind != REFFS_V4_ROCKSDB_COLD_ROOT_V2) ||
 	    memcmp(nodes[0].index.birth_id,
 		sb_record->selected_root_id, 16))
 		return -EBADMSG;
 	for (size_t i = 0; i < node_count; i++) {
 		parent_of[i] = node_count;
-		if ((i && nodes[i].kind == REFFS_V4_ROCKSDB_COLD_ROOT) ||
-		    (!i && nodes[i].kind != REFFS_V4_ROCKSDB_COLD_ROOT))
+		if (i && (nodes[i].kind == REFFS_V4_ROCKSDB_COLD_ROOT ||
+		    nodes[i].kind == REFFS_V4_ROCKSDB_COLD_ROOT_V2))
 			return -EBADMSG;
 		ret = validate_node(namespace_record, sb_record, &nodes[i]);
 		if (ret)
@@ -196,6 +209,29 @@ int reffs_v4_rocksdb_cold_tree_join(
 			current = parent_of[current];
 		}
 		if (current || depth > node_count)
+			return -EBADMSG;
+	}
+	/* Root V1 is a legacy identity-only fixture without changeid or a
+	 * checked parent update. V2 and non-root directories can enforce the
+	 * single-parent, no-hardlink prototype's direct-subdirectory count. */
+	for (size_t i = 0; i < node_count; i++) {
+		uint32_t expected_nlink = 2;
+		uint32_t actual_nlink;
+
+		if (nodes[i].kind == REFFS_V4_ROCKSDB_COLD_ROOT)
+			continue;
+		if (nodes[i].kind != REFFS_V4_ROCKSDB_COLD_ROOT_V2 &&
+		    nodes[i].kind != REFFS_V4_ROCKSDB_COLD_DIRECTORY)
+			continue;
+		for (size_t child = 1; child < node_count; child++)
+			if (parent_of[child] == i &&
+			    nodes[child].kind == REFFS_V4_ROCKSDB_COLD_DIRECTORY)
+				expected_nlink++;
+		actual_nlink = nodes[i].kind ==
+			REFFS_V4_ROCKSDB_COLD_ROOT_V2 ?
+			nodes[i].inode.root_v2.inode.metadata.nlink :
+			nodes[i].inode.directory.metadata.nlink;
+		if (actual_nlink != expected_nlink)
 			return -EBADMSG;
 	}
 	*validated_nodes = node_count;
