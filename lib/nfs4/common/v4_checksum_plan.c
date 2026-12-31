@@ -95,7 +95,6 @@ static int plan(const struct request_view *v,
 			.co_client_id = v->client_id,
 			.co_id = v->co_ids[i],
 		};
-		e->assigned_guard = accepted_guards[i];
 		e->effective_len = len;
 		if (v->checksums_len) {
 			ret = chunk_checksum_request_verify(&v->checksums[i],
@@ -109,6 +108,7 @@ static int plan(const struct request_view *v,
 			if (ret)
 				goto out;
 		}
+		e->assigned_guard = accepted_guards[i];
 		ret = chunk_checksum_generation_digest(stored_algorithm,
 			&e->assigned_guard, &e->owner, v->payload_id,
 			v->payload + offset, len, e->stored_checksum,

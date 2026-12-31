@@ -845,6 +845,8 @@ START_TEST(test_v4_checksum_plan_multichunk_and_binding)
 	ck_assert_uint_eq(successes, 2);
 	ck_assert_int_eq(out[0].status, NFS4_OK);
 	ck_assert_int_eq(out[1].status, NFS4ERR_IO);
+	ck_assert_uint_eq(out[1].assigned_guard.cg_gen_id, 0);
+	ck_assert_uint_eq(out[1].assigned_guard.cg_client_id, 0);
 	ck_assert_uint_eq(out[1].stored_checksum_len, 0);
 	ck_assert_int_eq(out[2].status, NFS4_OK);
 	values[1][0] ^= 1;
@@ -1070,6 +1072,7 @@ START_TEST(test_v4_write_retained_read_flow)
 	ck_assert_uint_eq(successes, 2);
 	ck_assert_int_eq(planned[0].status, NFS4_OK);
 	ck_assert_int_eq(planned[1].status, NFS4ERR_IO);
+	ck_assert_uint_eq(planned[1].assigned_guard.cg_gen_id, 0);
 	ck_assert_uint_eq(planned[1].stored_checksum_len, 0);
 	ck_assert_int_eq(planned[2].status, NFS4_OK);
 	for (unsigned int i = 0; i < 16; i++) {
