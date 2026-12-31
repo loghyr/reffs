@@ -256,6 +256,82 @@ int reffs_v4_return_directory_publish_scope(
 						 state_path, directory);
 }
 
+int reffs_v4_return_directory_publish_grant_offline(
+	const struct reffs_v4_retained_owner *owner,
+	const char *backend_path, const char *state_path,
+	const struct reffs_v4_return_directory *directory,
+	const char *temp_name, const struct reffs_v4_issued_layout *grant,
+	size_t max_entries, bool *linked)
+{
+	struct reffs_v4_issued_layout joined;
+	char (*names)[REFFS_V4_IOERR_BATCH_NAME_LEN] = NULL;
+	char grant_name[REFFS_V4_ISSUED_LAYOUT_NAME_LEN];
+	uint8_t expected[REFFS_V4_ISSUED_LAYOUT_MAX_LEN];
+	uint8_t actual[REFFS_V4_ISSUED_LAYOUT_MAX_LEN];
+	uint8_t body[REFFS_V4_ISSUED_LAYOUT_MAX_BODY];
+	size_t expected_len, actual_len, found;
+	bool *accepted = NULL;
+	int ret;
+
+	if (linked)
+		*linked = false;
+	if (!owner_valid(owner) || !backend_path || !state_path ||
+	    !directory || !temp_name || !grant || !linked ||
+	    !max_entries || max_entries > 1024 ||
+	    memcmp(grant->store_id, owner->native.binding.store_id, 16) ||
+	    memcmp(grant->super_id, owner->native.binding.super_id, 16) ||
+	    memcmp(grant->file_id, owner->native.inode.file_id, 16) ||
+	    grant->inode_no != owner->native.inode.inode_no)
+		return -EINVAL;
+	ret = reffs_v4_issued_layout_encode(grant, expected,
+					    sizeof(expected), &expected_len);
+	if (ret)
+		return ret;
+	ret = reffs_v4_issued_layout_name(grant, grant_name,
+						 sizeof(grant_name));
+	if (ret)
+		return ret;
+	names = calloc(max_entries, sizeof(*names));
+	accepted = calloc(max_entries, sizeof(*accepted));
+	if (!names || !accepted) {
+		ret = -ENOMEM;
+		goto out;
+	}
+	ret = reffs_v4_return_directory_inventory(owner, backend_path,
+		state_path, directory, max_entries,
+		REFFS_V4_IOERR_BATCH_FIXED_LEN + 32 * 32,
+		names, accepted, max_entries, &found);
+	if (ret)
+		goto out;
+	ret = reffs_v4_issued_layout_publish_at(directory->dirfd,
+						temp_name, grant, linked);
+	if (ret)
+		goto out;
+	ret = reffs_v4_issued_layout_read_at(directory->dirfd,
+		grant_name, grant->store_id, grant->super_id, grant->file_id,
+		grant->inode_no, grant->grant_serial, &joined, body,
+		sizeof(body));
+	if (ret)
+		goto out;
+	ret = reffs_v4_issued_layout_encode(&joined, actual,
+					  sizeof(actual), &actual_len);
+	if (ret)
+		goto out;
+	if (actual_len != expected_len ||
+	    memcmp(expected, actual, actual_len)) {
+		ret = -EBADMSG;
+		goto out;
+	}
+	ret = reffs_v4_return_directory_inventory(owner, backend_path,
+		state_path, directory, max_entries,
+		REFFS_V4_IOERR_BATCH_FIXED_LEN + 32 * 32,
+		names, accepted, max_entries, &found);
+out:
+	free(accepted);
+	free(names);
+	return ret;
+}
+
 int reffs_v4_return_directory_accept_offline(
 	const struct reffs_v4_retained_owner *owner,
 	const char *backend_path, const char *state_path,
