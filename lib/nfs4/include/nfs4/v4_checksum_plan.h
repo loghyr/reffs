@@ -28,7 +28,8 @@ struct reffs_v4_checksum_entry {
  * checksum mismatch is a successful plan with NFS4ERR_IO for that entry;
  * no stored digest is published for that entry. An absent checksum array
  * still produces stored-generation digests. This is not a wire result or
- * an authorization to write. */
+ * an authorization to write. An empty payload is a successful zero-entry
+ * plan and permits NULL entry, guard, owner-ID and payload arrays. */
 int reffs_v4_checksum_plan_write(const CHUNK_WRITE4args *args,
 		const chunk_guard4 *accepted_guards, size_t guard_count,
 		uint32_t stored_algorithm, struct reffs_v4_checksum_entry *entries,

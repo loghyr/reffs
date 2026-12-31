@@ -31,15 +31,16 @@ static int validate_request(const struct request_view *v,
 	uint32_t n;
 	int expected_len = chunk_checksum_expected_len(stored_algorithm);
 
-	if (!v || !v->guard || !v->co_ids || !v->payload ||
-	    !accepted_guards || expected_len < 0 ||
+	if (!v || !v->guard || expected_len < 0 ||
 	    !v->client_id || v->client_id == UINT32_MAX ||
 	    !v->chunk_size || v->chunk_size > CHUNK_MAX_PAYLOAD_BYTES ||
-	    !v->payload_len || v->payload_len > CHUNK_MAX_PAYLOAD_BYTES)
+	    v->payload_len > CHUNK_MAX_PAYLOAD_BYTES ||
+	    (v->payload_len && !v->payload))
 		return -EINVAL;
 	n = v->payload_len / v->chunk_size +
 		(v->payload_len % v->chunk_size != 0);
-	if (!n || n > CHUNK_MAX_CHUNKS_PER_OP ||
+	if (n > CHUNK_MAX_CHUNKS_PER_OP ||
+	    (n && (!v->co_ids || !accepted_guards)) ||
 	    v->co_ids_len != n || guard_count != n || entry_capacity < n ||
 	    (v->checksums_len != 0 && v->checksums_len != n) ||
 	    (v->checksums_len && !v->checksums))
@@ -74,12 +75,19 @@ static int plan(const struct request_view *v,
 	uint32_t n;
 	int ret;
 
-	if (!entries || !entry_count || !success_count)
+	if (!entry_count || !success_count)
 		return -EINVAL;
 	ret = validate_request(v, accepted_guards, guard_count,
 			stored_algorithm, entry_capacity, &n);
 	if (ret)
 		return ret;
+	if (!n) {
+		*entry_count = 0;
+		*success_count = 0;
+		return 0;
+	}
+	if (!entries)
+		return -EINVAL;
 	staged = calloc(n, sizeof(*staged));
 	if (!staged)
 		return -ENOMEM;

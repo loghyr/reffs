@@ -959,6 +959,38 @@ START_TEST(test_v4_checksum_plan_refusal_keeps_outputs)
 }
 END_TEST
 
+START_TEST(test_v4_checksum_plan_empty_payload)
+{
+	CHUNK_WRITE4args write = {
+		.cwa_client_id = 23,
+		.cwa_chunk_size = 3,
+	};
+	CHUNK_WRITE_REPAIR4args repair = {
+		.cwra_client_id = 23,
+		.cwra_chunk_size = 3,
+	};
+	size_t count = 77, successes = 88;
+
+	ck_assert_int_eq(reffs_v4_checksum_plan_write(&write, NULL, 0,
+		CHECKSUM_ALG_CRC32, NULL, 0, &count, &successes), 0);
+	ck_assert_uint_eq(count, 0);
+	ck_assert_uint_eq(successes, 0);
+	count = 77;
+	successes = 88;
+	ck_assert_int_eq(reffs_v4_checksum_plan_repair(&repair, NULL, 0,
+		CHECKSUM_ALG_CRC32, NULL, 0, &count, &successes), 0);
+	ck_assert_uint_eq(count, 0);
+	ck_assert_uint_eq(successes, 0);
+	write.cwa_chunk_size = CHUNK_MAX_PAYLOAD_BYTES + 1;
+	count = 77;
+	successes = 88;
+	ck_assert_int_eq(reffs_v4_checksum_plan_write(&write, NULL, 0,
+		CHECKSUM_ALG_CRC32, NULL, 0, &count, &successes), -EINVAL);
+	ck_assert_uint_eq(count, 77);
+	ck_assert_uint_eq(successes, 88);
+}
+END_TEST
+
 START_TEST(test_v4_read_plan_verifies_stored_then_covers_current_guard)
 {
 	uint8_t payload[3] = { 0xaa, 0xbb, 0xcc };
@@ -1131,6 +1163,7 @@ static Suite *chunk_checksum_suite(void)
 	tcase_add_test(test_case, test_v4_checksum_plan_multichunk_and_binding);
 	tcase_add_test(test_case, test_v4_checksum_plan_absent_checksums_and_repair);
 	tcase_add_test(test_case, test_v4_checksum_plan_refusal_keeps_outputs);
+	tcase_add_test(test_case, test_v4_checksum_plan_empty_payload);
 	tcase_add_test(test_case,
 		       test_v4_read_plan_verifies_stored_then_covers_current_guard);
 	tcase_add_test(test_case, test_v4_read_plan_hole_is_exact_and_bounded);
