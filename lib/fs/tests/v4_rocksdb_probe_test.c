@@ -1894,6 +1894,34 @@ START_TEST(test_disposable_one_child_inventory_iterator_error_dominates)
 }
 END_TEST
 
+static void prepare_fixture_write_child(struct prepare_fixture *f);
+
+START_TEST(test_disposable_child_classifier_iterator_error_dominates)
+{
+	struct prepare_fixture f = { 0 };
+	struct reffs_v4_inode_record result, sentinel;
+	enum reffs_v4_rocksdb_child_inventory_state state = 99;
+
+	prepare_fixture_init(&f);
+	prepare_fixture_write_child(&f);
+	memset(&result, 0xa5, sizeof(result));
+	sentinel = result;
+	iter_error_calls = 0;
+	inject_iter_error_skip = 2; /* Two namespace scans, then per-SB. */
+	injected_iter_errors = 0;
+	inject_iter_error = true;
+	ck_assert_int_eq(reffs_v4_rocksdb_classify_child_disposable(
+		f.owner, &f.sb, &f.parent, &f.child, &f.edge,
+		f.root_bytes, sizeof(f.root_bytes), &state, &result), -EIO);
+	inject_iter_error = false;
+	inject_iter_error_skip = 0;
+	ck_assert_uint_eq(injected_iter_errors, 1);
+	ck_assert_int_eq(state, 99);
+	ck_assert_mem_eq(&result, &sentinel, sizeof(result));
+	prepare_fixture_destroy(&f);
+}
+END_TEST
+
 static void prepare_fixture_write_child(struct prepare_fixture *f)
 {
 	struct reffs_v4_rocksdb_birth prepared = { 0 };
@@ -1962,6 +1990,7 @@ START_TEST(test_disposable_publish_child_refuses_reverse_order)
 	struct reffs_v4_rocksdb_birth_index published;
 	struct reffs_v4_rocksdb_edge enabled_edge;
 	struct reffs_v4_inode_record cold, sentinel;
+	enum reffs_v4_rocksdb_child_inventory_state state = 99;
 	uint8_t key[REFFS_V4_ROCKSDB_BIRTH_INDEX_KEY_LEN];
 	uint8_t bytes[REFFS_V4_ROCKSDB_BIRTH_INDEX_LEN];
 
@@ -1989,6 +2018,16 @@ START_TEST(test_disposable_publish_child_refuses_reverse_order)
 		f.root_bytes, sizeof(f.root_bytes),
 		REFFS_V4_ROCKSDB_CHILD_PUBLISHED, &cold), -EBADMSG);
 	ck_assert_mem_eq(&cold, &sentinel, sizeof(cold));
+	reffs_v4_rocksdb_reservation_owner_close_disposable(f.owner);
+	f.owner = NULL;
+	ck_assert_int_eq(
+		reffs_v4_rocksdb_reservation_owner_open_disposable(
+			f.temp, &f.ns, 2, &f.owner), 0);
+	ck_assert_int_eq(reffs_v4_rocksdb_classify_child_disposable(
+		f.owner, &f.sb, &f.parent, &f.child, &f.edge,
+		f.root_bytes, sizeof(f.root_bytes), &state, &cold), -EBADMSG);
+	ck_assert_int_eq(state, 99);
+	ck_assert_mem_eq(&cold, &sentinel, sizeof(cold));
 	prepare_fixture_destroy(&f);
 }
 END_TEST
@@ -2011,6 +2050,7 @@ START_TEST(test_disposable_publish_child_stops_have_exact_states)
 		struct reffs_v4_rocksdb_edge expected_edge;
 		struct reffs_v4_inode_record cold = { 0 };
 		enum reffs_v4_rocksdb_child_inventory_state state;
+		enum reffs_v4_rocksdb_child_inventory_state classified = 99;
 
 		prepare_fixture_init(&f);
 		prepare_fixture_write_child(&f);
@@ -2044,6 +2084,15 @@ START_TEST(test_disposable_publish_child_stops_have_exact_states)
 				f.owner, &f.sb, &f.parent, &expected_child,
 				&expected_edge, f.root_bytes,
 				sizeof(f.root_bytes), state, &cold), 0);
+		ck_assert_uint_eq(cold.phase,
+			i == 0 ? REFFS_V4_INODE_PREPARING :
+				 REFFS_V4_INODE_ENABLED);
+		memset(&cold, 0xa5, sizeof(cold));
+		ck_assert_int_eq(reffs_v4_rocksdb_classify_child_disposable(
+			f.owner, &f.sb, &f.parent, &f.child, &f.edge,
+			f.root_bytes, sizeof(f.root_bytes), &classified,
+			&cold), 0);
+		ck_assert_int_eq(classified, state);
 		ck_assert_uint_eq(cold.phase,
 			i == 0 ? REFFS_V4_INODE_PREPARING :
 				 REFFS_V4_INODE_ENABLED);
@@ -2086,6 +2135,8 @@ static Suite *probe_suite(void)
 	tcase_add_test(core, test_disposable_one_child_inventory_refuses_bad_set);
 	tcase_add_test(core,
 		test_disposable_one_child_inventory_iterator_error_dominates);
+	tcase_add_test(core,
+		test_disposable_child_classifier_iterator_error_dominates);
 	tcase_add_test(core, test_disposable_publish_child_ordered_success);
 	tcase_add_test(core, test_disposable_publish_child_refuses_reverse_order);
 	tcase_add_test(core, test_disposable_publish_child_stops_have_exact_states);

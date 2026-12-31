@@ -1479,6 +1479,126 @@ int reffs_v4_rocksdb_one_child_inventory_disposable(
 	return ret;
 }
 
+int reffs_v4_rocksdb_classify_child_disposable(
+	struct reffs_v4_rocksdb_reservation_owner *owner,
+	const struct reffs_v4_rocksdb_sb_binding *sb,
+	const struct reffs_v4_rocksdb_birth_index *parent,
+	const struct reffs_v4_rocksdb_birth_index *reserved_child,
+	const struct reffs_v4_rocksdb_edge *preparing_edge,
+	const uint8_t *root_bytes, size_t root_len,
+	enum reffs_v4_rocksdb_child_inventory_state *state,
+	struct reffs_v4_inode_record *inode)
+{
+	struct reffs_v4_rocksdb_birth_counter counter;
+	struct reffs_v4_rocksdb_birth_index observed_child;
+	struct reffs_v4_rocksdb_edge observed_edge, expected_edge;
+	struct reffs_v4_inode_record observed_inode;
+	struct prepare_db rw = { .sbdirfd = -1, .dbdirfd = -1 };
+	enum reffs_v4_rocksdb_child_inventory_state observed_state;
+	uint8_t edge_key[REFFS_V4_ROCKSDB_EDGE_KEY_LEN];
+	char sb_name[32], *err = NULL, *value = NULL;
+	size_t count, length = 0;
+	int ret;
+
+	if (!owner || !sb || !parent || !reserved_child || !preparing_edge ||
+	    !root_bytes || !state || !inode ||
+	    reserved_child->phase != REFFS_V4_ROCKSDB_BIRTH_RESERVED ||
+	    preparing_edge->phase != REFFS_V4_ROCKSDB_EDGE_PREPARING)
+		return -EINVAL;
+	ret = pthread_mutex_lock(&owner->op_mutex);
+	if (ret)
+		return -ret;
+	if (owner->poisoned) {
+		ret = -EIO;
+		goto out;
+	}
+	ret = owner_scan(owner, &count, &counter);
+	if (ret)
+		goto poison;
+	if (count != 2) {
+		ret = -EBADMSG;
+		goto poison;
+	}
+	observed_child = *reserved_child;
+	for (size_t i = 0; i < count; i++) {
+		if (!memcmp(owner->records[i].birth_id,
+		    reserved_child->birth_id, 16)) {
+			observed_child.phase = owner->records[i].phase;
+			break;
+		}
+	}
+	if ((observed_child.phase != REFFS_V4_ROCKSDB_BIRTH_RESERVED &&
+	     observed_child.phase != REFFS_V4_ROCKSDB_BIRTH_PUBLISHED) ||
+	    prepare_index_check(owner, count, parent, &observed_child)) {
+		ret = -EBADMSG;
+		goto poison;
+	}
+	ret = owner_pin_sb(owner, reserved_child->sb_id);
+	if (ret)
+		goto poison;
+	ret = reffs_v4_rocksdb_edge_key_encode(parent->birth_id,
+		preparing_edge->cookie, edge_key);
+	if (ret)
+		goto poison;
+	ret = prepare_db_open(owner, reserved_child->sb_id, true,
+		&rw, sb_name);
+	if (ret)
+		goto poison;
+	value = rocksdb_get_cf(rw.db, rw.ropts, rw.handles[6],
+		(const char *)edge_key, sizeof(edge_key), &length, &err);
+	if (err) {
+		ret = -EIO;
+		goto poison;
+	}
+	if (!value || length > REFFS_V4_ROCKSDB_EDGE_MAX_LEN) {
+		ret = -EBADMSG;
+		goto poison;
+	}
+	ret = reffs_v4_rocksdb_edge_decode((const uint8_t *)value,
+		length, &observed_edge);
+	if (ret)
+		goto poison;
+	ret = prepare_path_check(owner, &rw, sb_name);
+	if (ret)
+		goto poison;
+	rocksdb_free(value);
+	value = NULL;
+	prepare_db_close(&rw);
+	if (observed_child.phase == REFFS_V4_ROCKSDB_BIRTH_RESERVED &&
+	    observed_edge.phase == REFFS_V4_ROCKSDB_EDGE_PREPARING)
+		observed_state = REFFS_V4_ROCKSDB_CHILD_PREPARED;
+	else if (observed_child.phase == REFFS_V4_ROCKSDB_BIRTH_RESERVED &&
+		 observed_edge.phase == REFFS_V4_ROCKSDB_EDGE_ENABLED)
+		observed_state = REFFS_V4_ROCKSDB_CHILD_SB_ENABLED;
+	else if (observed_child.phase == REFFS_V4_ROCKSDB_BIRTH_PUBLISHED &&
+		 observed_edge.phase == REFFS_V4_ROCKSDB_EDGE_ENABLED)
+		observed_state = REFFS_V4_ROCKSDB_CHILD_PUBLISHED;
+	else {
+		ret = -EBADMSG;
+		goto poison;
+	}
+	expected_edge = *preparing_edge;
+	expected_edge.phase = observed_edge.phase;
+	ret = inventory_child_locked(owner, sb, parent, &observed_child,
+		&expected_edge, root_bytes, root_len, observed_state,
+		&observed_inode);
+	if (ret)
+		goto poison;
+	*state = observed_state;
+	*inode = observed_inode;
+	goto out;
+poison:
+	owner->poisoned = true;
+out:
+	if (value)
+		rocksdb_free(value);
+	if (err)
+		rocksdb_free(err);
+	prepare_db_close(&rw);
+	pthread_mutex_unlock(&owner->op_mutex);
+	return ret;
+}
+
 static int reservation_get_expected(struct reservation_db *rw,
 	const void *key, size_t key_len,
 	const uint8_t *expected, size_t expected_len)
