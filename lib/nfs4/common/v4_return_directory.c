@@ -717,6 +717,72 @@ out_free:
 	return ret;
 }
 
+int reffs_v4_store_cold_inventory(
+	const struct reffs_v4_native_root_owner *root,
+	const char *backend_path, const char *state_path,
+	const struct reffs_v4_store_cold_limits *limits,
+	struct reffs_v4_retained_file_identity *files, size_t file_capacity,
+	size_t *file_count, struct reffs_v4_store_obligation *obligations,
+	size_t obligation_capacity, size_t *obligation_count)
+{
+	struct reffs_v4_retained_file_identity *staged_files = NULL;
+	struct reffs_v4_store_obligation *staged_obligations = NULL;
+	size_t file_slots, found_files = 0, found_obligations = 0;
+	int ret;
+
+	if (!root || !backend_path || !state_path || !limits || !file_count ||
+	    !obligation_count || file_count == obligation_count ||
+	    (file_capacity && !files) ||
+	    (obligation_capacity && !obligations) ||
+	    file_capacity > 65536 || obligation_capacity > 65536 ||
+	    limits->max_file_children > 65536 ||
+	    !limits->max_return_children ||
+	    limits->max_return_children > 1024)
+		return -EINVAL;
+	file_slots = file_capacity < limits->max_file_children ?
+		file_capacity : limits->max_file_children;
+	if (file_slots) {
+		staged_files = calloc(file_slots, sizeof(*staged_files));
+		if (!staged_files)
+			return -ENOMEM;
+	}
+	if (obligation_capacity) {
+		staged_obligations = calloc(obligation_capacity,
+					    sizeof(*staged_obligations));
+		if (!staged_obligations) {
+			ret = -ENOMEM;
+			goto out;
+		}
+	}
+	ret = reffs_v4_retained_file_discover_store(
+		root, backend_path, state_path, limits->max_state_entries,
+		limits->max_rows, staged_files, file_slots, &found_files);
+	if (ret)
+		goto out;
+	ret = reffs_v4_return_directory_obligations_store(
+		root, backend_path, state_path, limits->max_state_entries,
+		limits->max_return_children, limits->max_rows,
+		limits->max_return_entries, limits->max_batch_bytes,
+		staged_obligations, obligation_capacity, &found_obligations);
+	if (ret)
+		goto out;
+	ret = reffs_v4_native_root_owner_recheck(root, backend_path,
+						 state_path);
+	if (ret)
+		goto out;
+	if (found_files)
+		memcpy(files, staged_files, found_files * sizeof(*files));
+	if (found_obligations)
+		memcpy(obligations, staged_obligations,
+		       found_obligations * sizeof(*obligations));
+	*file_count = found_files;
+	*obligation_count = found_obligations;
+out:
+	free(staged_obligations);
+	free(staged_files);
+	return ret;
+}
+
 int reffs_v4_return_directory_publish_scope(
 	const struct reffs_v4_retained_owner *owner, const char *backend_path,
 	const char *state_path,
