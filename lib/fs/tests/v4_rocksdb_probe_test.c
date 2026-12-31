@@ -6,6 +6,7 @@
 #endif
 
 #include <errno.h>
+#include <dlfcn.h>
 #include <limits.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -31,6 +32,27 @@ static const char *sb_family_names[] = {
 	"default", "inodes", "dirs", "symlinks", "layouts", "chunks",
 	REFFS_V4_ROCKSDB_SB_FAMILY, "unrecognized-extra-family",
 };
+
+/* This executable interposes only the RocksDB iterator-error query. All
+ * normal calls delegate to the real library; one focused control injects an
+ * error after a valid scan to check that staged outputs are not published. */
+static bool inject_iter_error;
+static unsigned int injected_iter_errors;
+
+void rocksdb_iter_get_error(const rocksdb_iterator_t *it, char **errptr)
+{
+	void (*real_get_error)(const rocksdb_iterator_t *, char **);
+
+	real_get_error = (void (*)(const rocksdb_iterator_t *, char **))
+		dlsym(RTLD_NEXT, "rocksdb_iter_get_error");
+	ck_assert(real_get_error != NULL);
+	real_get_error(it, errptr);
+	if (inject_iter_error && !*errptr) {
+		*errptr = strdup("synthetic iterator error");
+		ck_assert_ptr_nonnull(*errptr);
+		injected_iter_errors++;
+	}
+}
 
 static void fixture_put_key_at(const char *path, const char *const *names,
 			size_t nfamilies, size_t target_family,
@@ -781,6 +803,20 @@ START_TEST(test_offline_birth_counter_inventory_one_snapshot)
 		reffs_v4_rocksdb_birth_counter_inventory_probe_offline(
 			temp, &ns, 2, inventory, &count, &result), 0);
 	ck_assert_uint_eq(count, 2);
+	memset(&result, 0xa5, sizeof(result));
+	sentinel = result;
+	memset(inventory, 0xa5, sizeof(inventory));
+	count = 99;
+	inject_iter_error = true;
+	ck_assert_int_eq(
+		reffs_v4_rocksdb_birth_counter_inventory_probe_offline(
+			temp, &ns, 2, inventory, &count, &result), -EIO);
+	inject_iter_error = false;
+	ck_assert_uint_eq(injected_iter_errors, 1);
+	ck_assert_mem_eq(&result, &sentinel, sizeof(result));
+	ck_assert_uint_eq(count, 99);
+	for (size_t i = 0; i < sizeof(inventory); i++)
+		ck_assert_uint_eq(((uint8_t *)inventory)[i], 0xa5);
 	fixture_put_key(ns_path, family_names, 5, "zz-extra", 8,
 		counter_bytes, sizeof(counter_bytes));
 	ck_assert_int_eq(
