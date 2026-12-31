@@ -236,6 +236,13 @@ static int compare_file_birth(const void *left, const void *right)
 	return memcmp(a->file_id, b->file_id, sizeof(a->file_id));
 }
 
+static int compare_file_inode(const void *left, const void *right)
+{
+	const struct reffs_v4_retained_file_identity *a = left, *b = right;
+
+	return (a->inode_no > b->inode_no) - (a->inode_no < b->inode_no);
+}
+
 int reffs_v4_retained_file_discover_store(
 	const struct reffs_v4_native_root_owner *root,
 	const char *backend_path, const char *state_path,
@@ -341,6 +348,13 @@ int reffs_v4_retained_file_discover_store(
 		for (size_t i = 1; i < found; i++) {
 			if (!memcmp(staged[i - 1].file_id, staged[i].file_id,
 			    sizeof(staged[i].file_id))) {
+				ret = -EBADMSG;
+				goto out;
+			}
+		}
+		qsort(staged, found, sizeof(*staged), compare_file_inode);
+		for (size_t i = 1; i < found; i++) {
+			if (staged[i - 1].inode_no == staged[i].inode_no) {
 				ret = -EBADMSG;
 				goto out;
 			}
