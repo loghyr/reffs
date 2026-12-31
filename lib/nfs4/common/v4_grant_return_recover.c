@@ -136,6 +136,7 @@ static int validate_grant_at(int dirfd, const char *name,
 	struct reffs_v4_issued_layout grant;
 	uint8_t body[REFFS_V4_ISSUED_LAYOUT_MAX_BODY];
 	uint64_t serial = 0;
+	int ret;
 
 	for (size_t i = 39; i < 55; i++) {
 		unsigned int digit = name[i] <= '9' ? name[i] - '0' :
@@ -145,9 +146,10 @@ static int validate_grant_at(int dirfd, const char *name,
 	}
 	if (!serial)
 		return -EBADMSG;
-	return reffs_v4_issued_layout_read_at(dirfd, name, store_id, super_id,
+	ret = reffs_v4_issued_layout_read_at(dirfd, name, store_id, super_id,
 					      file_id, inode_no, serial, &grant,
 					      body, sizeof(body));
+	return ret ? ret : reffs_v4_issued_layout_body_supported(&grant);
 }
 
 static int

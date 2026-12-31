@@ -2187,6 +2187,7 @@ START_TEST(native_return_acceptance_held_owner_and_cold_outcome)
 	struct reffs_v4_return_directory directory;
 	struct reffs_v4_return_acceptance result, before;
 	struct reffs_v4_issued_layout grant = { 0 };
+	struct reffs_v4_issued_layout bad_grant;
 	struct reffs_v4_ioerr_batch proposed = { 0 };
 	ffv2_layout4 layout = { 0 };
 	ffv2_mirror4 mirror = { 0 };
@@ -2196,7 +2197,11 @@ START_TEST(native_return_acceptance_held_owner_and_cold_outcome)
 	uint8_t body[REFFS_V4_ISSUED_LAYOUT_MAX_BODY];
 	char manifest_name[REFFS_V4_RETAINED_MANIFEST_NAME_LEN];
 	char grant_name[REFFS_V4_ISSUED_LAYOUT_NAME_LEN];
+	char bad_grant_name[REFFS_V4_ISSUED_LAYOUT_NAME_LEN];
 	char second_grant_name[REFFS_V4_ISSUED_LAYOUT_NAME_LEN];
+	char names[16][REFFS_V4_IOERR_BATCH_NAME_LEN];
+	bool accepted[16];
+	size_t found;
 	char handle = 1;
 	struct fixture f;
 	bool linked, batch_linked, outcome_linked;
@@ -2256,6 +2261,39 @@ START_TEST(native_return_acceptance_held_owner_and_cold_outcome)
 	grant.body_len = xdr_getpos(&xdr);
 	xdr_destroy(&xdr);
 	grant.body = body;
+	bad_grant = grant;
+	bad_grant.grant_serial = 99;
+	bad_grant.body_len--;
+	ck_assert_int_eq(reffs_v4_issued_layout_name(&bad_grant,
+		bad_grant_name, sizeof(bad_grant_name)), 0);
+	ck_assert_int_eq(reffs_v4_issued_layout_publish_at(directory.dirfd,
+		".grant-retained-bad", &bad_grant, &linked), 0);
+	ck_assert(linked);
+	found = 777;
+	memset(names, 0xa5, sizeof(names));
+	memset(accepted, 0xa5, sizeof(accepted));
+	ck_assert_int_eq(reffs_v4_return_directory_inventory(&owner,
+		f.backend, f.state, &directory, 16,
+		REFFS_V4_IOERR_BATCH_FIXED_LEN + 32 * 32,
+		names, accepted, 16, &found), -EBADMSG);
+	ck_assert_uint_eq(found, 777);
+	ck_assert_int_eq((unsigned char)names[0][0], 0xa5);
+	ck_assert_int_eq(((unsigned char *)accepted)[0], 0xa5);
+	ck_assert_int_eq(unlinkat(directory.dirfd, bad_grant_name, 0), 0);
+	bad_grant.body_len++;
+	bad_grant.encoding = FFV2_ENCODING_XOR_PARITY;
+	ck_assert_int_eq(reffs_v4_issued_layout_publish_at(directory.dirfd,
+		".grant-retained-unsupported", &bad_grant, &linked), 0);
+	ck_assert(linked);
+	found = 777;
+	ck_assert_int_eq(reffs_v4_return_directory_inventory(&owner,
+		f.backend, f.state, &directory, 16,
+		REFFS_V4_IOERR_BATCH_FIXED_LEN + 32 * 32,
+		names, accepted, 16, &found), -EOPNOTSUPP);
+	ck_assert_uint_eq(found, 777);
+	ck_assert_int_eq((unsigned char)names[0][0], 0xa5);
+	ck_assert_int_eq(((unsigned char *)accepted)[0], 0xa5);
+	ck_assert_int_eq(unlinkat(directory.dirfd, bad_grant_name, 0), 0);
 	ck_assert_int_eq(reffs_v4_issued_layout_name(&grant, grant_name,
 						 sizeof(grant_name)), 0);
 	grant.body_len--;
