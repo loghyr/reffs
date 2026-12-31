@@ -2424,6 +2424,9 @@ START_TEST(native_return_acceptance_held_owner_and_cold_outcome)
 		combined_files_before[3];
 	struct reffs_v4_store_obligation combined_obligations[5],
 		combined_obligations_before[5];
+	struct reffs_v4_store_grant cold_grants[4], cold_grants_before[4];
+	uint8_t cold_grant_bodies[4 * REFFS_V4_ISSUED_LAYOUT_MAX_BODY];
+	uint8_t cold_grant_bodies_before[sizeof(cold_grant_bodies)];
 	struct reffs_v4_store_cold_limits cold_limits = {
 		.max_state_entries = 64,
 		.max_file_children = 3,
@@ -3012,6 +3015,57 @@ START_TEST(native_return_acceptance_held_owner_and_cold_outcome)
 	ck_assert(!outcome_linked);
 	ck_assert_str_eq(second_acceptance.batch_name,
 		second_file_batch_name);
+	memset(cold_grants, 0xa5, sizeof(cold_grants));
+	memset(cold_grant_bodies, 0xa5, sizeof(cold_grant_bodies));
+	memcpy(cold_grants_before, cold_grants, sizeof(cold_grants));
+	memcpy(cold_grant_bodies_before, cold_grant_bodies,
+		sizeof(cold_grant_bodies));
+	found = 777;
+	ck_assert_int_eq(reffs_v4_store_grants_cold_inventory(&owner.native,
+		f.backend, f.state, &cold_limits, cold_grants, 3,
+		cold_grant_bodies,
+		3 * REFFS_V4_ISSUED_LAYOUT_MAX_BODY, &found), -ENOSPC);
+	ck_assert_uint_eq(found, 777);
+	ck_assert_mem_eq(cold_grants, cold_grants_before,
+		sizeof(cold_grants));
+	ck_assert_mem_eq(cold_grant_bodies, cold_grant_bodies_before,
+		sizeof(cold_grant_bodies));
+	ck_assert_int_eq(reffs_v4_store_grants_cold_inventory(&owner.native,
+		f.backend, f.state, &cold_limits, cold_grants, 4,
+		cold_grant_bodies, sizeof(cold_grant_bodies), &found), 0);
+	ck_assert_uint_eq(found, 4);
+	for (size_t i = 0; i < found; i++) {
+		ck_assert_ptr_eq(cold_grants[i].grant.body,
+			cold_grant_bodies +
+				i * REFFS_V4_ISSUED_LAYOUT_MAX_BODY);
+		ck_assert_uint_eq(cold_grants[i].grant.body_len,
+			grant.body_len);
+		ck_assert_mem_eq(cold_grants[i].grant.body, body,
+			grant.body_len);
+		ck_assert_uint_eq(cold_grants[i].scope.inode_no,
+			i == 3 ? 18 : 17);
+		ck_assert_uint_eq(cold_grants[i].grant.inode_no,
+			cold_grants[i].scope.inode_no);
+		ck_assert_uint_eq(cold_grants[i].grant.grant_serial, 8 + i);
+		ck_assert_mem_eq(cold_grants[i].grant.file_id,
+			cold_grants[i].scope.file_id, 16);
+	}
+	memcpy(cold_grants_before, cold_grants, sizeof(cold_grants));
+	memcpy(cold_grant_bodies_before, cold_grant_bodies,
+		sizeof(cold_grant_bodies));
+	ck_assert_int_eq(renameat(orphan_fd, second_file_grant_name,
+		orphan_fd, ".grant-held"), 0);
+	found = 777;
+	ck_assert_int_ne(reffs_v4_store_grants_cold_inventory(&owner.native,
+		f.backend, f.state, &cold_limits, cold_grants, 4,
+		cold_grant_bodies, sizeof(cold_grant_bodies), &found), 0);
+	ck_assert_uint_eq(found, 777);
+	ck_assert_mem_eq(cold_grants, cold_grants_before,
+		sizeof(cold_grants));
+	ck_assert_mem_eq(cold_grant_bodies, cold_grant_bodies_before,
+		sizeof(cold_grant_bodies));
+	ck_assert_int_eq(renameat(orphan_fd, ".grant-held", orphan_fd,
+		second_file_grant_name), 0);
 	ck_assert_int_eq(reffs_v4_return_directory_close(&second_joined), 0);
 	ck_assert_int_eq(reffs_v4_retained_file_child_close(
 		&second_file_child), 0);

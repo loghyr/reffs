@@ -163,6 +163,24 @@ int reffs_v4_store_cold_inventory(
 	size_t *file_count, struct reffs_v4_store_obligation *obligations,
 	size_t obligation_capacity, size_t *obligation_count);
 
+struct reffs_v4_store_grant {
+	struct reffs_v4_return_scope scope;
+	struct reffs_v4_issued_layout grant;
+};
+
+/* Offline inventory of all issued grants in scoped return children. Each
+ * grant.body points to its fixed-size caller-owned body slot on success.
+ * The complete child record inventory and exact file/return join are checked
+ * before publication. The caller serializes the store and every child;
+ * refusal leaves outputs, body slots, and *count unchanged. A retained grant
+ * is not proof that its LAYOUTGET reply reached a client. */
+int reffs_v4_store_grants_cold_inventory(
+	const struct reffs_v4_native_root_owner *root,
+	const char *backend_path, const char *state_path,
+	const struct reffs_v4_store_cold_limits *limits,
+	struct reffs_v4_store_grant *out, size_t capacity,
+	uint8_t *body_slots, size_t body_bytes, size_t *count);
+
 int reffs_v4_return_directory_close(struct reffs_v4_return_directory *directory);
 
 /* Publish the directory's exact V4 owner identity before any grant record.
