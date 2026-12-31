@@ -2383,6 +2383,7 @@ START_TEST(native_return_acceptance_held_owner_and_cold_outcome)
 	struct reffs_v4_issued_layout grant = { 0 };
 	struct reffs_v4_issued_layout bad_grant;
 	struct reffs_v4_issued_layout second_file_grant;
+	struct reffs_v4_issued_layout max_serial_grant;
 	struct reffs_v4_ioerr_batch proposed = { 0 };
 	struct reffs_v4_ioerr_batch second_file_batch;
 	struct reffs_v4_ioerr_batch second_file_proposed;
@@ -2399,6 +2400,7 @@ START_TEST(native_return_acceptance_held_owner_and_cold_outcome)
 	char bad_grant_name[REFFS_V4_ISSUED_LAYOUT_NAME_LEN];
 	char second_grant_name[REFFS_V4_ISSUED_LAYOUT_NAME_LEN];
 	char second_file_grant_name[REFFS_V4_ISSUED_LAYOUT_NAME_LEN];
+	char max_serial_grant_name[REFFS_V4_ISSUED_LAYOUT_NAME_LEN];
 	char second_file_batch_name[REFFS_V4_IOERR_BATCH_NAME_LEN];
 	char second_file_receipt_name[REFFS_V4_IOERR_RECEIPT_NAME_LEN];
 	char second_file_outcome_name[REFFS_V4_RETURN_OUTCOME_NAME_LEN];
@@ -2446,6 +2448,7 @@ START_TEST(native_return_acceptance_held_owner_and_cold_outcome)
 	char second_manifest_name[REFFS_V4_RETAINED_MANIFEST_NAME_LEN];
 	size_t found, combined_file_count, combined_obligation_count;
 	size_t snapshot_grant_count;
+	uint64_t next_grant_serial;
 	char handle = 1;
 	struct fixture f;
 	bool linked, batch_linked, outcome_linked, created_visible;
@@ -2965,6 +2968,46 @@ START_TEST(native_return_acceptance_held_owner_and_cold_outcome)
 		&store_children[1], &second_joined, ".second-grant",
 		&second_file_grant, 16, &linked), 0);
 	ck_assert(!linked);
+	next_grant_serial = 777;
+	ck_assert_int_ne(reffs_v4_return_directory_next_grant_serial_joined(
+		&owner.native, f.backend, f.state, &file_child,
+		&store_children[1], &second_joined, 16,
+		REFFS_V4_IOERR_BATCH_FIXED_LEN + 32 * 32, 4,
+		&next_grant_serial), 0);
+	ck_assert_uint_eq(next_grant_serial, 777);
+	ck_assert_int_eq(reffs_v4_return_directory_next_grant_serial_joined(
+		&owner.native, f.backend, f.state, &file_child, &discovered,
+		&joined, 16, REFFS_V4_IOERR_BATCH_FIXED_LEN + 32 * 32, 1,
+		&next_grant_serial), -ENOSPC);
+	ck_assert_uint_eq(next_grant_serial, 777);
+	ck_assert_int_eq(reffs_v4_return_directory_next_grant_serial_joined(
+		&owner.native, f.backend, f.state, &file_child, &discovered,
+		&joined, 16, REFFS_V4_IOERR_BATCH_FIXED_LEN + 32 * 32, 4,
+		&next_grant_serial), 0);
+	ck_assert_uint_eq(next_grant_serial, 11);
+	ck_assert_int_eq(reffs_v4_return_directory_next_grant_serial_joined(
+		&owner.native, f.backend, f.state, &second_file_child,
+		&store_children[1], &second_joined, 16,
+		REFFS_V4_IOERR_BATCH_FIXED_LEN + 32 * 32, 4,
+		&next_grant_serial), 0);
+	ck_assert_uint_eq(next_grant_serial, 12);
+	max_serial_grant = second_file_grant;
+	max_serial_grant.grant_serial = UINT64_MAX;
+	ck_assert_int_eq(reffs_v4_issued_layout_name(&max_serial_grant,
+		max_serial_grant_name, sizeof(max_serial_grant_name)), 0);
+	ck_assert_int_eq(reffs_v4_return_directory_publish_grant_joined_offline(
+		&owner.native, f.backend, f.state, &second_file_child,
+		&store_children[1], &second_joined, ".max-serial-grant",
+		&max_serial_grant, 16, &linked), 0);
+	ck_assert(linked);
+	next_grant_serial = 777;
+	ck_assert_int_eq(reffs_v4_return_directory_next_grant_serial_joined(
+		&owner.native, f.backend, f.state, &second_file_child,
+		&store_children[1], &second_joined, 16,
+		REFFS_V4_IOERR_BATCH_FIXED_LEN + 32 * 32, 4,
+		&next_grant_serial), -EOVERFLOW);
+	ck_assert_uint_eq(next_grant_serial, 777);
+	ck_assert_int_eq(unlinkat(orphan_fd, max_serial_grant_name, 0), 0);
 	second_file_proposed = proposed;
 	second_file_proposed.file_id[0] = 0x52;
 	second_file_proposed.inode_no = 18;
