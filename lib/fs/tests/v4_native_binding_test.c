@@ -263,7 +263,7 @@ static void remove_empty_root(struct fixture *f, const char *manifest_name)
 
 static void put_nonempty_root_roles(struct fixture *f,
 				    const char *manifest_name, bool successor,
-				    bool predecessor)
+				    bool predecessor, uint32_t nominal_stride)
 {
 	struct reffs_v4_retained_manifest *manifest =
 		calloc(1, sizeof(*manifest) + sizeof(manifest->rows[0]));
@@ -281,7 +281,7 @@ static void put_nonempty_root_roles(struct fixture *f,
 	manifest->manifest_id[0] = 0x61;
 	manifest->inode_no = 17;
 	manifest->sequence = 1;
-	manifest->nominal_stride = 4096;
+	manifest->nominal_stride = nominal_stride;
 	manifest->checksum_algorithm = 1;
 	manifest->high_water = 1;
 	manifest->count = 1;
@@ -314,7 +314,7 @@ static void put_nonempty_root_roles(struct fixture *f,
 
 static void put_nonempty_root(struct fixture *f, const char *manifest_name)
 {
-	put_nonempty_root_roles(f, manifest_name, false, false);
+	put_nonempty_root_roles(f, manifest_name, false, false, 4096);
 }
 
 static void put_u16(uint8_t *p, uint16_t value)
@@ -1213,7 +1213,7 @@ START_TEST(native_binding_complete_retained_root_inspection)
 			 0);
 	put_file_at(f.state_dirfd, generation_name, object_bytes,
 		    object_length);
-	put_nonempty_root_roles(&f, manifest_name, true, true);
+	put_nonempty_root_roles(&f, manifest_name, true, true, 4096);
 	manifest = (void *)1;
 	ck_assert_int_eq(reffs_v4_retained_complete_inspect_at(
 				 f.backend, f.state_dirfd, f.state_dirfd,
@@ -1876,6 +1876,70 @@ START_TEST(native_root_owner_refuses_damaged_binding_and_releases_lock)
 }
 END_TEST
 
+START_TEST(native_complete_root_refuses_object_longer_than_stride)
+{
+	static const uint8_t payload[] = { 0x41, 0x42, 0x43 };
+	struct reffs_v4_retained_generation generation = { 0 };
+	struct reffs_v4_retained_manifest *manifest = NULL;
+	struct reffs_v4_native_binding binding, saved_binding;
+	struct reffs_v4_inode_record inode, saved_inode;
+	chunk_guard4 guard = { .cg_gen_id = 7, .cg_client_id = 10 };
+	chunk_owner4 owner = { .co_cohort_id = 9,
+		.co_client_id = 10, .co_id = 11 };
+	uint8_t object_bytes[256];
+	char manifest_name[REFFS_V4_RETAINED_MANIFEST_NAME_LEN];
+	char generation_name[REFFS_V4_RETAINED_GENERATION_NAME_LEN];
+	size_t object_length = 0;
+	struct fixture f;
+
+	fixture_init(&f, true);
+	make_enabled_empty_root(&f, manifest_name);
+	memcpy(generation.store_id, f.record.store_id, 16);
+	memcpy(generation.super_id, f.record.super_id, 16);
+	generation.file_id[0] = 0x51;
+	generation.generation_id[0] = 1;
+	generation.inode_no = 17;
+	generation.guard_gen = guard.cg_gen_id;
+	generation.guard_client = guard.cg_client_id;
+	generation.owner_cohort = owner.co_cohort_id;
+	generation.owner_client = owner.co_client_id;
+	generation.owner_id = owner.co_id;
+	generation.payload_id = 12;
+	generation.algorithm = CHECKSUM_ALG_CRC32;
+	generation.payload = payload;
+	generation.payload_len = sizeof(payload);
+	ck_assert_int_eq(chunk_checksum_generation_digest(
+		generation.algorithm, &guard, &owner, generation.payload_id,
+		payload, sizeof(payload), generation.checksum,
+		&generation.checksum_len), 0);
+	ck_assert_int_eq(reffs_v4_retained_generation_encode(&generation,
+		object_bytes, sizeof(object_bytes), &object_length), 0);
+	ck_assert_int_eq(reffs_v4_retained_generation_name(
+		generation.generation_id, generation_name), 0);
+	put_file_at(f.state_dirfd, generation_name, object_bytes,
+		object_length);
+	put_nonempty_root_roles(&f, manifest_name, false, false, 3);
+	ck_assert_int_eq(reffs_v4_retained_complete_inspect_at(
+		f.backend, f.state_dirfd, f.state_dirfd, "inode", 17, 1,
+		&binding, &inode, &manifest), 0);
+	ck_assert_uint_eq(manifest->nominal_stride, 3);
+	reffs_v4_retained_manifest_free(manifest);
+	saved_binding = binding;
+	saved_inode = inode;
+	put_nonempty_root_roles(&f, manifest_name, false, false, 2);
+	manifest = (void *)1;
+	ck_assert_int_eq(reffs_v4_retained_complete_inspect_at(
+		f.backend, f.state_dirfd, f.state_dirfd, "inode", 17, 1,
+		&binding, &inode, &manifest), -EBADMSG);
+	ck_assert_mem_eq(&binding, &saved_binding, sizeof(binding));
+	ck_assert_mem_eq(&inode, &saved_inode, sizeof(inode));
+	ck_assert_ptr_eq(manifest, (void *)1);
+	ck_assert_int_eq(unlinkat(f.state_dirfd, generation_name, 0), 0);
+	remove_empty_root(&f, manifest_name);
+	fixture_fini(&f);
+}
+END_TEST
+
 static Suite *suite(void)
 {
 	Suite *s = suite_create("V4 native root state binding");
@@ -1904,6 +1968,8 @@ static Suite *suite(void)
 	tcase_add_test(core, native_root_owner_refuses_v1_without_publishing);
 	tcase_add_test(core,
 		       native_root_owner_refuses_damaged_binding_and_releases_lock);
+	tcase_add_test(core,
+		       native_complete_root_refuses_object_longer_than_stride);
 	suite_add_tcase(s, core);
 	return s;
 }
