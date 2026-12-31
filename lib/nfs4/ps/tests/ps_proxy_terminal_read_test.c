@@ -81,6 +81,7 @@ static uint8_t g_mirror_blocks[PASSTHROUGH_K][2][4096];
 static unsigned int g_mirror_stages[PASSTHROUGH_K][2];
 static bool g_mirror_fail_read;
 static bool g_mirror_terminal_read;
+static bool g_refuse_pending_return;
 
 static void reset_fixture(bool terminal, enum layout_variant variant)
 {
@@ -105,6 +106,7 @@ static void reset_fixture(bool terminal, enum layout_variant variant)
 	memset(g_mirror_stages, 0, sizeof(g_mirror_stages));
 	g_mirror_fail_read = false;
 	g_mirror_terminal_read = false;
+	g_refuse_pending_return = false;
 }
 
 /* mds_layout_get itself remains real; supply its successful wire body. */
@@ -558,9 +560,11 @@ int __wrap_mds_layout_return(struct mds_session *ms __attribute__((unused)),
 			     struct mds_file *mf __attribute__((unused)),
 			     const struct authunix_parms *creds
 			     __attribute__((unused)),
-			     struct ec_layout *layout __attribute__((unused)))
+			     struct ec_layout *layout)
 {
 	g_returns++;
+	if (g_refuse_pending_return && layout->el_io_error_pending)
+		return -EOPNOTSUPP;
 	return 0;
 }
 
@@ -845,6 +849,48 @@ START_TEST(test_replicated_read_tolerates_missing_replica)
 	ck_assert_int_eq(memcmp(output, expected, sizeof(output)), 0);
 	ck_assert_uint_eq(g_reads, PASSTHROUGH_K);
 	ck_assert_uint_ge(g_errors, 1);
+}
+END_TEST
+
+START_TEST(test_replicated_range_read_refuses_lost_error_custody)
+{
+	uint8_t output[4096] = { 0 };
+
+	reset_fixture(false, LAYOUT_REPLICATED);
+	g_mirror_fail_read = true;
+	g_refuse_pending_return = true;
+	ck_assert_int_eq(ec_read_encoding_range(
+		&g_mds, "synthetic-passthrough", output,
+		sizeof(output), 0, PASSTHROUGH_K, 0,
+		EC_ENCODING_REPLICATED, LAYOUT4_FLEX_FILES_V2, 4096),
+		-EOPNOTSUPP);
+	ck_assert_uint_eq(g_reads, PASSTHROUGH_K);
+	ck_assert_uint_ge(g_errors, 1);
+	ck_assert_uint_eq(g_returns, 1);
+}
+END_TEST
+
+START_TEST(test_replicated_whole_read_refuses_lost_error_custody)
+{
+	struct mds_file mf = { 0 };
+	char fh = 0x5A;
+	uint8_t output[4096] = { 0 };
+	size_t out_len = 77;
+
+	mf.mf_fh.nfs_fh4_val = &fh;
+	mf.mf_fh.nfs_fh4_len = 1;
+	reset_fixture(false, LAYOUT_REPLICATED);
+	g_mirror_fail_read = true;
+	g_refuse_pending_return = true;
+	ck_assert_int_eq(ec_read_encoding_with_file(
+		&g_mds, &mf, output, sizeof(output), &out_len,
+		PASSTHROUGH_K, 0, EC_ENCODING_REPLICATED,
+		LAYOUT4_FLEX_FILES_V2, 0, 4096, NULL, NULL),
+		-EOPNOTSUPP);
+	ck_assert_uint_eq(out_len, 0);
+	ck_assert_uint_eq(g_reads, PASSTHROUGH_K);
+	ck_assert_uint_ge(g_errors, 1);
+	ck_assert_uint_eq(g_returns, 1);
 }
 END_TEST
 
@@ -1200,6 +1246,8 @@ int main(void)
 	tcase_add_test(tc, test_replicated_partial_write_refuses_missing_guard);
 	tcase_add_test(tc, test_replicated_partial_write_refuses_divergent_replicas);
 	tcase_add_test(tc, test_replicated_read_tolerates_missing_replica);
+	tcase_add_test(tc, test_replicated_range_read_refuses_lost_error_custody);
+	tcase_add_test(tc, test_replicated_whole_read_refuses_lost_error_custody);
 	tcase_add_test(tc, test_replicated_read_preserves_terminal_loss);
 	tcase_add_test(tc, test_replicated_read_tolerates_unconnected_copy);
 	tcase_add_test(tc, test_replicated_read_refuses_no_connected_copy);
