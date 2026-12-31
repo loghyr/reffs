@@ -1123,12 +1123,61 @@ START_TEST(test_disposable_reservation_owner_and_exact_retry)
 	ck_assert_int_eq(reffs_v4_rocksdb_reserve_birth_disposable(owner,
 		&request, REFFS_V4_ROCKSDB_RESERVE_NO_FAULT, &result), 0);
 	ck_assert_uint_eq(result.allocation_serial, 2);
+	request.birth_id[0]++;
+	ck_assert_int_eq(reffs_v4_rocksdb_reserve_birth_disposable(owner,
+		&request, REFFS_V4_ROCKSDB_RESERVE_NO_FAULT, &result),
+		-E2BIG);
 	reffs_v4_rocksdb_reservation_owner_close_disposable(owner);
 	ck_assert_int_eq(
 		reffs_v4_rocksdb_birth_counter_inventory_probe_offline(
 			temp, &binding, 2, inventory, &count, &counter), 0);
 	ck_assert_uint_eq(count, 2);
 	ck_assert_uint_eq(counter.high_water, 2);
+	reservation_fixture_destroy(temp, path);
+}
+END_TEST
+
+START_TEST(test_disposable_reservation_gap_remains_consumed)
+{
+	char temp[] = "/tmp/reffs-v4-reservation-gap-XXXXXX";
+	char path[PATH_MAX];
+	struct reffs_v4_rocksdb_binding binding = { 0 };
+	struct reffs_v4_rocksdb_reservation_request request = { 0 };
+	struct reffs_v4_rocksdb_reservation_owner *owner = NULL;
+	struct reffs_v4_rocksdb_birth_counter counter = { 0 };
+	struct reffs_v4_rocksdb_birth_index result, inventory[1];
+	uint8_t counter_bytes[REFFS_V4_ROCKSDB_BIRTH_COUNTER_LEN];
+	size_t count = 99;
+
+	reservation_fixture_init(temp, path, &binding);
+	memcpy(counter.store_id, binding.store_id, 16);
+	counter.high_water = 7;
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_counter_encode(&counter,
+		counter_bytes), 0);
+	fixture_put_key(path, family_names, 5,
+		REFFS_V4_ROCKSDB_BIRTH_COUNTER_KEY,
+		sizeof(REFFS_V4_ROCKSDB_BIRTH_COUNTER_KEY) - 1,
+		counter_bytes, sizeof(counter_bytes));
+	memcpy(request.store_id, binding.store_id, 16);
+	for (unsigned int i = 0; i < 16; i++) {
+		request.sb_uuid[i] = i + 0x61;
+		request.birth_id[i] = i + 0x81;
+	}
+	request.sb_id = 3;
+	request.inode_no = 7;
+	ck_assert_int_eq(
+		reffs_v4_rocksdb_reservation_owner_open_disposable(
+			temp, &binding, 1, &owner), 0);
+	ck_assert_int_eq(reffs_v4_rocksdb_reserve_birth_disposable(owner,
+		&request, REFFS_V4_ROCKSDB_RESERVE_NO_FAULT, &result), 0);
+	ck_assert_uint_eq(result.allocation_serial, 8);
+	reffs_v4_rocksdb_reservation_owner_close_disposable(owner);
+	ck_assert_int_eq(
+		reffs_v4_rocksdb_birth_counter_inventory_probe_offline(
+			temp, &binding, 1, inventory, &count, &counter), 0);
+	ck_assert_uint_eq(count, 1);
+	ck_assert_uint_eq(counter.high_water, 8);
+	ck_assert_uint_eq(inventory[0].allocation_serial, 8);
 	reservation_fixture_destroy(temp, path);
 }
 END_TEST
@@ -1299,6 +1348,7 @@ static Suite *probe_suite(void)
 	tcase_add_test(core, test_disposable_reservation_failure_poison_and_recovery);
 	tcase_add_test(core,
 		test_disposable_reservation_exhausted_counter_refuses_write);
+	tcase_add_test(core, test_disposable_reservation_gap_remains_consumed);
 	tcase_add_test(core, test_current_v1_six_family_open_refuses_v4_sidecar);
 	suite_add_tcase(suite, core);
 	return suite;
