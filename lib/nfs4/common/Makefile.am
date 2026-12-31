@@ -17,7 +17,8 @@ libreffs_nfs4_common_la_SOURCES = checksum.c v4_generation_codec.c \
 	v4_ioerr_receipt.c v4_ioerr_receipt_io.c \
 	v4_issued_layout.c v4_issued_layout_io.c v4_issued_layout_scan.c \
 	v4_ioerr_batch.c v4_ioerr_batch_io.c v4_grant_return_bind.c \
-	v4_grant_return_stage.c v4_grant_return_recover.c
+	v4_grant_return_stage.c v4_grant_return_recover.c \
+	v4_return_outcome.c
 libreffs_nfs4_common_la_LIBADD = \
 	$(top_builddir)/third_party/blake3/libblake3.la \
 	$(OPENSSL_LIBS) \
