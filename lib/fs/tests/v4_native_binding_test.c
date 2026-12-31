@@ -294,6 +294,7 @@ put_empty_root(struct fixture *f, uint16_t phase,
 static void put_empty_file_child_root(
 	int dirfd, const struct reffs_v4_native_binding *binding,
 	uint64_t inode_no, uint8_t file_byte, uint8_t manifest_byte,
+	uint32_t nominal_stride, uint32_t checksum_algorithm,
 	char manifest_name[REFFS_V4_RETAINED_MANIFEST_NAME_LEN])
 {
 	struct reffs_v4_retained_manifest *manifest = calloc(1,
@@ -324,8 +325,8 @@ static void put_empty_file_child_root(
 	manifest->manifest_id[0] = manifest_byte;
 	manifest->inode_no = inode_no;
 	manifest->sequence = 1;
-	manifest->nominal_stride = 4096;
-	manifest->checksum_algorithm = 1;
+	manifest->nominal_stride = nominal_stride;
+	manifest->checksum_algorithm = checksum_algorithm;
 	ck_assert_int_eq(reffs_v4_retained_manifest_encode(manifest,
 		manifest_bytes, sizeof(manifest_bytes), &manifest_length), 0);
 	memcpy(current.store_id, inode.store_id, 16);
@@ -1852,6 +1853,81 @@ static void make_enabled_empty_root(struct fixture *f,
 	ck_assert_int_eq(close(held), 0);
 }
 
+START_TEST(native_store_inventory_keeps_per_file_profile)
+{
+	static const char first_name[] =
+		"file-0000000000000011-51000000000000000000000000000000";
+	static const char second_name[] =
+		"file-0000000000000012-52000000000000000000000000000000";
+	struct reffs_v4_retained_file_identity files[2], before[2];
+	struct reffs_v4_native_root_owner owner;
+	char first_manifest[REFFS_V4_RETAINED_MANIFEST_NAME_LEN];
+	char second_manifest[REFFS_V4_RETAINED_MANIFEST_NAME_LEN];
+	struct fixture f;
+	size_t count = 77;
+	int first_fd, second_fd;
+
+	fixture_init(&f, true);
+	make_enabled_empty_root(&f, first_manifest);
+	ck_assert_int_eq(mkdirat(f.state_dirfd, first_name, 0700), 0);
+	first_fd = openat(f.state_dirfd, first_name,
+		O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+	ck_assert_int_ge(first_fd, 0);
+	ck_assert_int_eq(renameat(f.state_dirfd, "inode",
+		first_fd, "inode"), 0);
+	ck_assert_int_eq(renameat(f.state_dirfd, "CURRENT",
+		first_fd, "CURRENT"), 0);
+	ck_assert_int_eq(renameat(f.state_dirfd, first_manifest,
+		first_fd, first_manifest), 0);
+	ck_assert_int_eq(mkdirat(f.state_dirfd, second_name, 0700), 0);
+	second_fd = openat(f.state_dirfd, second_name,
+		O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+	ck_assert_int_ge(second_fd, 0);
+	put_empty_file_child_root(second_fd, &f.record, 18, 0x52, 0x62,
+		2048, CHECKSUM_ALG_SHA256, second_manifest);
+	ck_assert_int_eq(reffs_v4_native_root_owner_open_store(f.backend,
+		f.state, &owner), 0);
+	memset(files, 0xa5, sizeof(files));
+	ck_assert_int_eq(reffs_v4_retained_file_discover_store(&owner,
+		f.backend, f.state, 3, 0, files, 2, &count), 0);
+	ck_assert_uint_eq(count, 2);
+	ck_assert_str_eq(files[0].name, first_name);
+	ck_assert_str_eq(files[1].name, second_name);
+	ck_assert_uint_eq(files[0].manifest_id[0], 0x61);
+	ck_assert_uint_eq(files[1].manifest_id[0], 0x62);
+	ck_assert_uint_eq(files[0].manifest_sequence, 1);
+	ck_assert_uint_eq(files[1].manifest_sequence, 1);
+	ck_assert_uint_eq(files[0].nominal_stride, 4096);
+	ck_assert_uint_eq(files[1].nominal_stride, 2048);
+	ck_assert_uint_eq(files[0].checksum_algorithm,
+		CHECKSUM_ALG_CRC32);
+	ck_assert_uint_eq(files[1].checksum_algorithm,
+		CHECKSUM_ALG_SHA256);
+	ck_assert_uint_eq(files[0].high_water, 0);
+	ck_assert_uint_eq(files[1].high_water, 0);
+	memcpy(before, files, sizeof(before));
+	count = 77;
+	ck_assert_int_eq(reffs_v4_retained_file_discover_store(&owner,
+		f.backend, f.state, 3, 0, files, 1, &count), -ENOSPC);
+	ck_assert_uint_eq(count, 77);
+	ck_assert_mem_eq(files, before, sizeof(files));
+	ck_assert_int_eq(reffs_v4_native_root_owner_close(&owner), 0);
+	ck_assert_int_eq(unlinkat(first_fd, "inode", 0), 0);
+	ck_assert_int_eq(unlinkat(first_fd, "CURRENT", 0), 0);
+	ck_assert_int_eq(unlinkat(first_fd, first_manifest, 0), 0);
+	ck_assert_int_eq(close(first_fd), 0);
+	ck_assert_int_eq(unlinkat(f.state_dirfd, first_name,
+		AT_REMOVEDIR), 0);
+	ck_assert_int_eq(unlinkat(second_fd, "inode", 0), 0);
+	ck_assert_int_eq(unlinkat(second_fd, "CURRENT", 0), 0);
+	ck_assert_int_eq(unlinkat(second_fd, second_manifest, 0), 0);
+	ck_assert_int_eq(close(second_fd), 0);
+	ck_assert_int_eq(unlinkat(f.state_dirfd, second_name,
+		AT_REMOVEDIR), 0);
+	fixture_fini(&f);
+}
+END_TEST
+
 START_TEST(native_root_owner_holds_lock_until_close)
 {
 	struct fixture f;
@@ -2899,7 +2975,8 @@ START_TEST(native_return_acceptance_held_owner_and_cold_outcome)
 		O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
 	ck_assert_int_ge(second_file_fd, 0);
 	put_empty_file_child_root(second_file_fd, &owner.native.binding,
-		18, 0x52, 0x62, second_manifest_name);
+		18, 0x52, 0x62, 4096, CHECKSUM_ALG_CRC32,
+		second_manifest_name);
 	ck_assert_int_eq(reffs_v4_retained_file_child_open(&owner.native,
 		f.backend, f.state, 18, orphan_scope.file_id, 0,
 		&second_file_child), 0);
@@ -2941,6 +3018,20 @@ START_TEST(native_return_acceptance_held_owner_and_cold_outcome)
 	ck_assert_str_eq(file_children[1].name, second_file_name);
 	ck_assert_uint_eq(file_children[0].inode_no, 17);
 	ck_assert_uint_eq(file_children[1].inode_no, 18);
+	ck_assert_mem_eq(file_children[0].manifest_id,
+		owner.manifest->manifest_id, 16);
+	ck_assert_mem_eq(file_children[1].manifest_id,
+		second_file_child.manifest->manifest_id, 16);
+	ck_assert_uint_eq(file_children[0].manifest_sequence, 1);
+	ck_assert_uint_eq(file_children[1].manifest_sequence, 1);
+	ck_assert_uint_eq(file_children[0].high_water, 0);
+	ck_assert_uint_eq(file_children[1].high_water, 0);
+	ck_assert_uint_eq(file_children[0].nominal_stride, 4096);
+	ck_assert_uint_eq(file_children[1].nominal_stride, 4096);
+	ck_assert_uint_eq(file_children[0].checksum_algorithm,
+		CHECKSUM_ALG_CRC32);
+	ck_assert_uint_eq(file_children[1].checksum_algorithm,
+		CHECKSUM_ALG_CRC32);
 	memcpy(file_before, file_children, sizeof(file_before));
 	found = 777;
 	ck_assert_int_eq(reffs_v4_retained_file_discover_store(
@@ -3255,6 +3346,13 @@ START_TEST(native_return_acceptance_held_owner_and_cold_outcome)
 	ck_assert_uint_eq(combined_obligation_count, 5);
 	ck_assert_str_eq(combined_files[0].name, file_child_name);
 	ck_assert_str_eq(combined_files[1].name, second_file_name);
+	ck_assert_mem_eq(combined_files[0].manifest_id,
+		file_children[0].manifest_id, 16);
+	ck_assert_mem_eq(combined_files[1].manifest_id,
+		file_children[1].manifest_id, 16);
+	ck_assert_uint_eq(combined_files[0].nominal_stride, 4096);
+	ck_assert_uint_eq(combined_files[1].checksum_algorithm,
+		CHECKSUM_ALG_CRC32);
 	ck_assert_mem_eq(combined_obligations, store_before,
 		sizeof(store_before));
 	memcpy(combined_files_before, combined_files,
@@ -3840,6 +3938,7 @@ static Suite *suite(void)
 	tcase_add_test(core, native_binding_held_root_offline_transition);
 	tcase_add_test(core, native_binding_held_state_path_identity);
 	tcase_add_test(core, native_root_owner_holds_lock_until_close);
+	tcase_add_test(core, native_store_inventory_keeps_per_file_profile);
 	tcase_add_test(core, native_store_owner_survives_missing_selected_inode);
 	tcase_add_test(core, native_root_owner_detects_state_path_replacement);
 	tcase_add_test(core, native_root_owner_refuses_v1_without_publishing);

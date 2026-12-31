@@ -286,6 +286,12 @@ int reffs_v4_retained_file_discover_store(
 			max_rows, &child);
 		if (ret)
 			break;
+		memcpy(identity.manifest_id, child.manifest->manifest_id,
+		       sizeof(identity.manifest_id));
+		identity.manifest_sequence = child.manifest->sequence;
+		identity.high_water = child.manifest->high_water;
+		identity.nominal_stride = child.manifest->nominal_stride;
+		identity.checksum_algorithm = child.manifest->checksum_algorithm;
 		close_ret = reffs_v4_retained_file_child_close(&child);
 		if (close_ret) {
 			ret = close_ret;
