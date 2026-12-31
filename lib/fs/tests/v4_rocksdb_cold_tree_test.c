@@ -150,8 +150,11 @@ START_TEST(test_missing_extra_duplicate_and_identity)
 	struct fixture f;
 
 	init(&f);
-	refuses(&f, 2, 2); /* An edge names an absent index. */
-	refuses(&f, 3, 1); /* An indexed node lacks an incoming edge. */
+	refuses(&f, 2, 2); /* Missing indexed node violates cardinality. */
+	f.edges[1].edge.child_birth_id[0] ^= 1;
+	refuses(&f, 3, 2); /* Full cardinality, unknown child identity. */
+	init(&f);
+	refuses(&f, 3, 1); /* Extra indexed node violates cardinality. */
 	refuses(&f, REFFS_V4_ROCKSDB_COLD_TREE_MAX_NODES + 1, 0);
 	init(&f);
 	f.edges[1] = f.edges[0];
@@ -198,6 +201,14 @@ START_TEST(test_cycle_and_sibling_conflicts)
 	f.nodes[1].inode.directory.metadata.parent_ino = 11;
 	set_edge(&f, 0, 2, 1, 4, "back");
 	set_edge(&f, 1, 1, 2, 5, "forward");
+	ck_assert_int_eq(reffs_v4_rocksdb_directory_inode_join(&f.ns,
+		&f.sb, &f.nodes[2].index, &f.nodes[1].index,
+		f.edges[0].key, &f.edges[0].edge,
+		&f.nodes[1].inode.directory), 0);
+	ck_assert_int_eq(reffs_v4_rocksdb_directory_inode_join(&f.ns,
+		&f.sb, &f.nodes[1].index, &f.nodes[2].index,
+		f.edges[1].key, &f.edges[1].edge,
+		&f.nodes[2].inode.directory), 0);
 	refuses(&f, 3, 2);
 	/* Make two siblings of root, then duplicate their cookie and name. */
 	init(&f);
