@@ -273,6 +273,8 @@ START_TEST(test_manifest_reference_join)
 	memcpy(manifest->super_id, record.super_id, 16);
 	memcpy(manifest->file_id, record.file_id, 16);
 	manifest->inode_no = record.inode_no;
+	manifest->nominal_stride = 3;
+	manifest->checksum_algorithm = CHECKSUM_ALG_CRC32;
 	manifest->high_water = 4;
 	manifest->count = 1;
 	manifest->rows[0].index = record.index;
@@ -284,6 +286,20 @@ START_TEST(test_manifest_reference_join)
 			 0);
 	ck_assert_uint_eq(result.inode_no, 17);
 	result.inode_no = 99;
+	manifest->nominal_stride = 2;
+	ck_assert_int_eq(reffs_v4_retained_generation_join(
+				 manifest, 3, REFFS_V4_RETAINED_VISIBLE, bytes,
+				 length, &result),
+			 -EBADMSG);
+	ck_assert_uint_eq(result.inode_no, 99);
+	manifest->nominal_stride = 3;
+	manifest->checksum_algorithm = CHECKSUM_ALG_CRC32C;
+	ck_assert_int_eq(reffs_v4_retained_generation_join(
+				 manifest, 3, REFFS_V4_RETAINED_VISIBLE, bytes,
+				 length, &result),
+			 -EBADMSG);
+	ck_assert_uint_eq(result.inode_no, 99);
+	manifest->checksum_algorithm = CHECKSUM_ALG_CRC32;
 	ck_assert_int_eq(reffs_v4_retained_generation_join(
 				 manifest, 3, REFFS_V4_RETAINED_SUCCESSOR,
 				 bytes, length, &result),
@@ -320,6 +336,8 @@ START_TEST(test_manifest_successor_and_predecessor_roles)
 	memcpy(manifest->super_id, record.super_id, 16);
 	memcpy(manifest->file_id, record.file_id, 16);
 	manifest->inode_no = record.inode_no;
+	manifest->nominal_stride = 3;
+	manifest->checksum_algorithm = CHECKSUM_ALG_CRC32;
 	manifest->high_water = 4;
 	manifest->count = 1;
 	manifest->rows[0].index = record.index;

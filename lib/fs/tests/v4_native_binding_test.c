@@ -1156,8 +1156,8 @@ START_TEST(native_binding_complete_retained_root_inspection)
 	ck_assert_mem_eq(&inode, &saved_inode, sizeof(inode));
 	ck_assert_ptr_eq(manifest, (void *)1);
 
-	/* The object can be individually valid and identity-joined while its
-	 * checksum algorithm disagrees with the selected per-file manifest. */
+	/* An individually valid object must still agree with the selected
+	 * per-file checksum algorithm at the direct join boundary. */
 	generation.algorithm = CHECKSUM_ALG_SHA256;
 	ck_assert_int_eq(chunk_checksum_generation_digest(
 				 generation.algorithm, &guard, &owner,
@@ -1176,17 +1176,18 @@ START_TEST(native_binding_complete_retained_root_inspection)
 				 f.state_dirfd, "inode", f.record.store_id,
 				 f.record.super_id, 17, 1, &inode, &manifest),
 			 0);
-	uint8_t *joined_bytes = NULL;
-	size_t joined_length = 0;
-	struct reffs_v4_retained_generation joined;
+	uint8_t *joined_bytes = (uint8_t *)1;
+	size_t joined_length = 99;
+	struct reffs_v4_retained_generation joined = { .inode_no = 99 };
 
 	ck_assert_int_eq(reffs_v4_retained_generation_read_join_at(
 				 f.state_dirfd, manifest, 0,
 				 REFFS_V4_RETAINED_VISIBLE, &joined_bytes,
 				 &joined_length, &joined),
-			 0);
-	ck_assert_uint_eq(joined.algorithm, CHECKSUM_ALG_SHA256);
-	free(joined_bytes);
+			 -EBADMSG);
+	ck_assert_ptr_eq(joined_bytes, (uint8_t *)1);
+	ck_assert_uint_eq(joined_length, 99);
+	ck_assert_uint_eq(joined.inode_no, 99);
 	reffs_v4_retained_manifest_free(manifest);
 	saved_inode = inode;
 	manifest = (void *)1;

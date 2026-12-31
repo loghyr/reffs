@@ -17,6 +17,7 @@
 #include <check.h>
 #include <openssl/evp.h>
 
+#include "nfs4/chunk_checksum.h"
 #include "nfs4/v4_retained_generation_file.h"
 
 static bool fail_file_sync, fail_directory_sync;
@@ -87,6 +88,8 @@ static void fixture_init(struct file_fixture *f)
 	memcpy(f->manifest->super_id, decoded.super_id, 16);
 	memcpy(f->manifest->file_id, decoded.file_id, 16);
 	f->manifest->inode_no = decoded.inode_no;
+	f->manifest->nominal_stride = 3;
+	f->manifest->checksum_algorithm = CHECKSUM_ALG_CRC32;
 	f->manifest->high_water = 4;
 	f->manifest->count = 1;
 	f->manifest->rows[0].index = decoded.index;

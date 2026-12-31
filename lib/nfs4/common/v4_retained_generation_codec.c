@@ -271,6 +271,8 @@ int reffs_v4_retained_generation_join(
 	if (ret)
 		return ret;
 	if (tmp.inode_no != manifest->inode_no || tmp.index != index ||
+	    tmp.payload_len > manifest->nominal_stride ||
+	    tmp.algorithm != manifest->checksum_algorithm ||
 	    CRYPTO_memcmp(tmp.store_id, manifest->store_id, 16) ||
 	    CRYPTO_memcmp(tmp.super_id, manifest->super_id, 16) ||
 	    CRYPTO_memcmp(tmp.file_id, manifest->file_id, 16) ||
