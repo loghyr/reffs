@@ -44,6 +44,7 @@ libreffs_fs_la_SOURCES = \
 	v4_rocksdb_birth_counter.c \
 	v4_rocksdb_edge.c \
 	v4_rocksdb_root_inode.c \
+	v4_rocksdb_directory_inode.c \
 	v2_policy_codec.c \
 	v2_policy_io.c \
 	v2_registry_codec.c \
