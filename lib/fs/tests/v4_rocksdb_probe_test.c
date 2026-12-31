@@ -497,6 +497,7 @@ START_TEST(test_offline_birth_index_and_sidecar_join_two_databases)
 	struct reffs_v4_rocksdb_binding ns = { 0 }, read_ns = { 0 };
 	struct reffs_v4_rocksdb_sb_binding sb = { 0 }, read_sb = { 0 };
 	struct reffs_v4_rocksdb_birth_index index = { 0 }, read_index = { 0 };
+	struct reffs_v4_rocksdb_birth_index inventory[2];
 	struct reffs_v4_rocksdb_birth birth = { 0 }, read_birth = { 0 };
 	uint8_t ns_bytes[REFFS_V4_ROCKSDB_BINDING_LEN];
 	uint8_t sb_bytes[REFFS_V4_ROCKSDB_SB_BINDING_LEN];
@@ -508,6 +509,7 @@ START_TEST(test_offline_birth_index_and_sidecar_join_two_databases)
 	uint8_t got_index[sizeof(index_bytes)], got_birth[sizeof(birth_bytes)];
 	rocksdb_options_t *opts;
 	char *err = NULL;
+	size_t inventory_count = 99;
 	int n;
 
 	ck_assert_ptr_nonnull(mkdtemp(temp));
@@ -578,6 +580,10 @@ START_TEST(test_offline_birth_index_and_sidecar_join_two_databases)
 	ck_assert_int_eq(reffs_v4_rocksdb_birth_index_identity_join(&read_ns,
 		&read_sb, 3, sb.sb_uuid, index_key, sizeof(index_key),
 		&read_index, &read_birth), 0);
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_index_inventory_probe_offline(
+		temp, &read_ns, 2, inventory, &inventory_count), 0);
+	ck_assert_uint_eq(inventory_count, 1);
+	ck_assert_mem_eq(inventory[0].birth_id, birth.birth_id, 16);
 	index.birth_id[0] ^= 1;
 	ck_assert_int_eq(reffs_v4_rocksdb_birth_index_encode(&index,
 		index_bytes), 0);
@@ -591,6 +597,36 @@ START_TEST(test_offline_birth_index_and_sidecar_join_two_databases)
 	ck_assert_int_eq(reffs_v4_rocksdb_birth_index_identity_join(&read_ns,
 		&read_sb, 3, sb.sb_uuid, index_key, sizeof(index_key),
 		&read_index, &read_birth), -EBADMSG);
+	memset(inventory, 0xa5, sizeof(inventory));
+	inventory_count = 99;
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_index_inventory_probe_offline(
+		temp, &read_ns, 2, inventory, &inventory_count), -EBADMSG);
+	ck_assert_uint_eq(inventory_count, 99);
+	for (size_t i = 0; i < sizeof(inventory); i++)
+		ck_assert_uint_eq(((uint8_t *)inventory)[i], 0xa5);
+	index.birth_id[0] ^= 1;
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_index_encode(&index,
+		index_bytes), 0);
+	fixture_put_key(ns_path, family_names, 5,
+		(const char *)index_key, sizeof(index_key),
+		index_bytes, sizeof(index_bytes));
+	index.birth_id[0] ^= 2;
+	index.allocation_serial++;
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_index_key_encode(
+		index.birth_id, index_key), 0);
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_index_encode(&index,
+		index_bytes), 0);
+	fixture_put_key(ns_path, family_names, 5,
+		(const char *)index_key, sizeof(index_key),
+		index_bytes, sizeof(index_bytes));
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_index_inventory_probe_offline(
+		temp, &read_ns, 1, inventory, &inventory_count), -E2BIG);
+	ck_assert_uint_eq(inventory_count, 99);
+	for (size_t i = 0; i < sizeof(inventory); i++)
+		ck_assert_uint_eq(((uint8_t *)inventory)[i], 0xa5);
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_index_inventory_probe_offline(
+		temp, &read_ns, 2, inventory, &inventory_count), 0);
+	ck_assert_uint_eq(inventory_count, 2);
 	opts = rocksdb_options_create();
 	rocksdb_destroy_db(opts, sb_path, &err);
 	ck_assert_ptr_null(err);

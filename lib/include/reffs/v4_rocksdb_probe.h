@@ -33,6 +33,17 @@ int reffs_v4_rocksdb_birth_index_probe_offline(
 	const char *state_dir, const uint8_t birth_id[16],
 	uint8_t out[REFFS_V4_ROCKSDB_BIRTH_INDEX_LEN]);
 
+/* One-snapshot, bounded scan of the exact candidate namespace V4 family.
+ * The expected binding must have independent provenance; the caller must
+ * externally hold the DB path and exclude writers. A successful scan only
+ * publishes decoded structural records, not an issuer or admission proof.
+ * Refusal preserves records and count_out. */
+int reffs_v4_rocksdb_birth_index_inventory_probe_offline(
+	const char *state_dir,
+	const struct reffs_v4_rocksdb_binding *expected_binding,
+	size_t max_records, struct reffs_v4_rocksdb_birth_index *records,
+	size_t *count_out);
+
 /* Analogous disposable per-SB probe. It does not create sb_<id> or open a
  * service backend. The caller must externally hold the directory and DB
  * identity stable, and validate the returned bytes before any use. */
