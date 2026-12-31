@@ -117,8 +117,8 @@ static int compare_return_child(const void *left, const void *right)
 	return strcmp(a->name, b->name);
 }
 
-int reffs_v4_return_directory_discover(
-	const struct reffs_v4_retained_owner *owner,
+int reffs_v4_return_directory_discover_store(
+	const struct reffs_v4_native_root_owner *root,
 	const char *backend_path, const char *state_path, size_t max_entries,
 	struct reffs_v4_return_child *out, size_t capacity, size_t *count)
 {
@@ -128,7 +128,10 @@ int reffs_v4_return_directory_discover(
 	size_t entries = 0, found = 0;
 	int fd, ret;
 
-	if (!owner_valid(owner) || !backend_path || !state_path || !count ||
+	if (!root || root->backend_dirfd < 0 || root->root_dirfd < 0 ||
+	    root->state_dirfd < 0 ||
+	    root->binding.phase != REFFS_V4_NATIVE_ENABLED ||
+	    !backend_path || !state_path || !count ||
 	    max_entries > 65536 || capacity > 65536 || (capacity && !out) ||
 	    capacity > SIZE_MAX / sizeof(*staged))
 		return -EINVAL;
@@ -137,12 +140,12 @@ int reffs_v4_return_directory_discover(
 		if (!staged)
 			return -ENOMEM;
 	}
-	ret = reffs_v4_native_root_owner_recheck(&owner->native, backend_path,
+	ret = reffs_v4_native_root_owner_recheck(root, backend_path,
 						 state_path);
 	if (ret)
 		goto out;
 	/* A fresh description does not alter the held state directory offset. */
-	fd = openat(owner->native.state_dirfd, ".",
+	fd = openat(root->state_dirfd, ".",
 		    O_RDONLY | O_DIRECTORY | O_CLOEXEC);
 	if (fd < 0) {
 		ret = -errno;
@@ -182,7 +185,7 @@ int reffs_v4_return_directory_discover(
 			ret = -ENOSPC;
 			break;
 		}
-		if (fstatat(owner->native.state_dirfd, entry->d_name, &before,
+		if (fstatat(root->state_dirfd, entry->d_name, &before,
 			    AT_SYMLINK_NOFOLLOW)) {
 			ret = -errno;
 			break;
@@ -191,7 +194,7 @@ int reffs_v4_return_directory_discover(
 			ret = -EBADMSG;
 			break;
 		}
-		child = openat(owner->native.state_dirfd, entry->d_name,
+		child = openat(root->state_dirfd, entry->d_name,
 			       O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
 		if (child < 0) {
 			ret = -errno;
@@ -204,11 +207,11 @@ int reffs_v4_return_directory_discover(
 			ret = -EXDEV;
 		if (!ret)
 			ret = reffs_v4_return_scope_read_at(
-				child, owner->native.binding.store_id,
-				owner->native.binding.super_id,
-				owner->native.binding.state_id,
+				child, root->binding.store_id,
+				root->binding.super_id,
+				root->binding.state_id,
 				file_id, inode_no, &staged[found].scope);
-		if (!ret && fstatat(owner->native.state_dirfd, entry->d_name,
+		if (!ret && fstatat(root->state_dirfd, entry->d_name,
 					 &after, AT_SYMLINK_NOFOLLOW))
 			ret = -errno;
 		if (!ret && (after.st_dev != held.st_dev ||
@@ -225,7 +228,7 @@ int reffs_v4_return_directory_discover(
 		ret = -errno;
 	if (ret)
 		goto out;
-	ret = reffs_v4_native_root_owner_recheck(&owner->native, backend_path,
+	ret = reffs_v4_native_root_owner_recheck(root, backend_path,
 						 state_path);
 	if (ret)
 		goto out;
@@ -237,6 +240,17 @@ int reffs_v4_return_directory_discover(
 out:
 	free(staged);
 	return ret;
+}
+
+int reffs_v4_return_directory_discover(
+	const struct reffs_v4_retained_owner *owner,
+	const char *backend_path, const char *state_path, size_t max_entries,
+	struct reffs_v4_return_child *out, size_t capacity, size_t *count)
+{
+	if (!owner_valid(owner))
+		return -EINVAL;
+	return reffs_v4_return_directory_discover_store(&owner->native,
+		backend_path, state_path, max_entries, out, capacity, count);
 }
 
 int reffs_v4_return_directory_recheck_joined(
