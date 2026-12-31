@@ -2032,6 +2032,52 @@ START_TEST(test_disposable_publish_child_refuses_reverse_order)
 }
 END_TEST
 
+START_TEST(test_disposable_classifier_refuses_mixed_sb_phase)
+{
+	struct prepare_fixture f = { 0 };
+	struct reffs_v4_rocksdb_birth_index published, sentinel_index;
+	struct reffs_v4_rocksdb_birth birth = { 0 };
+	struct reffs_v4_inode_record cold, sentinel_inode;
+	enum reffs_v4_rocksdb_child_inventory_state state = 99;
+	uint8_t key[REFFS_V4_ROCKSDB_BIRTH_KEY_LEN];
+	uint8_t bytes[REFFS_V4_ROCKSDB_BIRTH_LEN];
+
+	prepare_fixture_init(&f);
+	prepare_fixture_write_child(&f);
+	memset(&published, 0xa5, sizeof(published));
+	sentinel_index = published;
+	ck_assert_int_eq(reffs_v4_rocksdb_publish_child_disposable(f.owner,
+		&f.sb, &f.parent, &f.child, &f.inode, &f.edge,
+		f.root_bytes, sizeof(f.root_bytes),
+		REFFS_V4_ROCKSDB_PUBLISH_FAIL_AFTER_SB, &published), -EIO);
+	ck_assert_mem_eq(&published, &sentinel_index, sizeof(published));
+	reffs_v4_rocksdb_reservation_owner_close_disposable(f.owner);
+	f.owner = NULL;
+	memcpy(birth.store_id, f.child.store_id, 16);
+	memcpy(birth.sb_uuid, f.child.sb_uuid, 16);
+	memcpy(birth.birth_id, f.child.birth_id, 16);
+	birth.sb_id = f.child.sb_id;
+	birth.inode_no = f.child.inode_no;
+	birth.revision = f.inode.revision;
+	birth.phase = REFFS_V4_ROCKSDB_BIRTH_PREPARING;
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_key_encode(
+		f.child.inode_no, key), 0);
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_encode(&birth, bytes), 0);
+	fixture_put_key(f.sb_path, sb_family_names, 7,
+		(const char *)key, sizeof(key), bytes, sizeof(bytes));
+	ck_assert_int_eq(reffs_v4_rocksdb_reservation_owner_open_disposable(
+		f.temp, &f.ns, 2, &f.owner), 0);
+	memset(&cold, 0xa5, sizeof(cold));
+	sentinel_inode = cold;
+	ck_assert_int_eq(reffs_v4_rocksdb_classify_child_disposable(
+		f.owner, &f.sb, &f.parent, &f.child, &f.edge,
+		f.root_bytes, sizeof(f.root_bytes), &state, &cold), -EBADMSG);
+	ck_assert_int_eq(state, 99);
+	ck_assert_mem_eq(&cold, &sentinel_inode, sizeof(cold));
+	prepare_fixture_destroy(&f);
+}
+END_TEST
+
 START_TEST(test_disposable_publish_child_stops_have_exact_states)
 {
 	static const enum reffs_v4_rocksdb_publish_test_fault faults[] = {
@@ -2139,6 +2185,7 @@ static Suite *probe_suite(void)
 		test_disposable_child_classifier_iterator_error_dominates);
 	tcase_add_test(core, test_disposable_publish_child_ordered_success);
 	tcase_add_test(core, test_disposable_publish_child_refuses_reverse_order);
+	tcase_add_test(core, test_disposable_classifier_refuses_mixed_sb_phase);
 	tcase_add_test(core, test_disposable_publish_child_stops_have_exact_states);
 	tcase_add_test(core, test_current_v1_six_family_open_refuses_v4_sidecar);
 	suite_add_tcase(suite, core);
