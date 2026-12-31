@@ -247,8 +247,11 @@ int reffs_v4_rocksdb_edge_identity_join(
 	if (ret)
 		return -EBADMSG;
 	if (!valid_edge(edge) ||
-	    edge->phase != REFFS_V4_ROCKSDB_EDGE_PREPARING ||
-	    child_index->phase != REFFS_V4_ROCKSDB_BIRTH_RESERVED ||
+	    !((child_index->phase == REFFS_V4_ROCKSDB_BIRTH_RESERVED &&
+	       (edge->phase == REFFS_V4_ROCKSDB_EDGE_PREPARING ||
+		edge->phase == REFFS_V4_ROCKSDB_EDGE_ENABLED)) ||
+	      (child_index->phase == REFFS_V4_ROCKSDB_BIRTH_PUBLISHED &&
+	       edge->phase == REFFS_V4_ROCKSDB_EDGE_ENABLED)) ||
 	    memcmp(edge->store_id, namespace_record->store_id, 16) ||
 	    memcmp(edge->sb_uuid, expected_sb_uuid, 16) ||
 	    memcmp(edge->parent_birth_id, expected_parent_birth_id, 16) ||

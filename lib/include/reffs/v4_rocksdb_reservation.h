@@ -92,6 +92,12 @@ int reffs_v4_rocksdb_prepare_child_disposable(
  * The caller's expected edge and sealed root inode bytes are independent of
  * the DB observation. Staged
  * result is published only after iterator errors and namespace recheck. */
+enum reffs_v4_rocksdb_child_inventory_state {
+	REFFS_V4_ROCKSDB_CHILD_PREPARED = 0,
+	REFFS_V4_ROCKSDB_CHILD_SB_ENABLED,
+	REFFS_V4_ROCKSDB_CHILD_PUBLISHED,
+};
+
 int reffs_v4_rocksdb_one_child_inventory_disposable(
 	struct reffs_v4_rocksdb_reservation_owner *owner,
 	const struct reffs_v4_rocksdb_sb_binding *expected_sb,
@@ -99,6 +105,34 @@ int reffs_v4_rocksdb_one_child_inventory_disposable(
 	const struct reffs_v4_rocksdb_birth_index *expected_child,
 	const struct reffs_v4_rocksdb_edge *expected_edge,
 	const uint8_t *expected_root_inode, size_t expected_root_inode_len,
+	enum reffs_v4_rocksdb_child_inventory_state state,
 	struct reffs_v4_inode_record *result);
+
+enum reffs_v4_rocksdb_publish_test_fault {
+	REFFS_V4_ROCKSDB_PUBLISH_NO_FAULT = 0,
+	REFFS_V4_ROCKSDB_PUBLISH_FAIL_BEFORE_SB,
+	REFFS_V4_ROCKSDB_PUBLISH_FAIL_AFTER_SB,
+	REFFS_V4_ROCKSDB_PUBLISH_FAIL_SB_READBACK,
+	REFFS_V4_ROCKSDB_PUBLISH_FAIL_BEFORE_NS,
+	REFFS_V4_ROCKSDB_PUBLISH_FAIL_AFTER_NS,
+	REFFS_V4_ROCKSDB_PUBLISH_FAIL_NS_READBACK,
+};
+
+/* Disposable explicit two-store transition only. Requires a complete exact
+ * PREPARED fixture, changes child inode/sidecar/edge to ENABLED in one sync
+ * per-SB batch, cold-checks RESERVED/ENABLED, then changes only the namespace
+ * child index to PUBLISHED in a second sync batch and cold-checks again.
+ * The namespace binding stays PREPARING; this is not service admission.
+ * On uncertainty the owner is poisoned and no implicit retry is attempted. */
+int reffs_v4_rocksdb_publish_child_disposable(
+	struct reffs_v4_rocksdb_reservation_owner *owner,
+	const struct reffs_v4_rocksdb_sb_binding *expected_sb,
+	const struct reffs_v4_rocksdb_birth_index *expected_parent,
+	const struct reffs_v4_rocksdb_birth_index *expected_child,
+	const struct reffs_v4_inode_record *expected_inode,
+	const struct reffs_v4_rocksdb_edge *expected_edge,
+	const uint8_t *expected_root_inode, size_t expected_root_inode_len,
+	enum reffs_v4_rocksdb_publish_test_fault fault,
+	struct reffs_v4_rocksdb_birth_index *result);
 
 #endif
