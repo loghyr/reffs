@@ -1,0 +1,207 @@
+/* SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> */
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+
+#ifdef HAVE_CONFIG_H
+#include "config.h"
+#endif
+
+#include <errno.h>
+#include <stdint.h>
+#include <string.h>
+
+#include <check.h>
+#include <openssl/sha.h>
+
+#include "reffs/v4_rocksdb_birth.h"
+
+static struct reffs_v4_rocksdb_birth birth_fixture(void)
+{
+	struct reffs_v4_rocksdb_birth b = { 0 };
+
+	for (unsigned int i = 0; i < 16; i++) {
+		b.store_id[i] = i + 1;
+		b.sb_uuid[i] = i + 0x41;
+		b.birth_id[i] = i + 0x81;
+	}
+	b.sb_id = 1;
+	b.inode_no = 0x0102030405060708ULL;
+	b.revision = 0x1112131415161718ULL;
+	b.phase = REFFS_V4_ROCKSDB_BIRTH_PREPARING;
+	return b;
+}
+
+static void reseal(uint8_t bytes[REFFS_V4_ROCKSDB_BIRTH_LEN])
+{
+	static const uint8_t domain[] = "REFFS-V4-ROCKSDB-BIRTH";
+	uint8_t input[sizeof(domain) + 96];
+
+	memcpy(input, domain, sizeof(domain));
+	memcpy(input + sizeof(domain), bytes, 96);
+	ck_assert_ptr_nonnull(SHA256(input, sizeof(input), bytes + 96));
+}
+
+static void expect_bad(const uint8_t bytes[REFFS_V4_ROCKSDB_BIRTH_LEN])
+{
+	struct reffs_v4_rocksdb_birth out, sentinel;
+
+	memset(&out, 0xa5, sizeof(out));
+	sentinel = out;
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_decode(bytes,
+		REFFS_V4_ROCKSDB_BIRTH_LEN, &out), -EBADMSG);
+	ck_assert_mem_eq(&out, &sentinel, sizeof(out));
+}
+
+START_TEST(test_birth_vector_and_phases)
+{
+	struct reffs_v4_rocksdb_birth b = birth_fixture(), out = { 0 };
+	uint8_t bytes[REFFS_V4_ROCKSDB_BIRTH_LEN];
+	static const uint8_t header[16] = {
+		'R', '4', 'B', 'I', 'R', 'T', 'H', '1',
+		0, 4, 0, 1, 0, 0, 0, 128,
+	};
+	static const uint8_t inode[8] = { 1, 2, 3, 4, 5, 6, 7, 8 };
+	static const uint8_t revision[8] = {
+		0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18,
+	};
+	static const uint8_t digest[32] = {
+		0xfb, 0x50, 0x80, 0x0b, 0x45, 0x29, 0xb2, 0x37,
+		0x9f, 0xd9, 0x94, 0xe4, 0x3b, 0xb2, 0xa2, 0xf9,
+		0x67, 0x1b, 0x3b, 0x51, 0x8f, 0xe4, 0x54, 0xd8,
+		0xa9, 0x63, 0xff, 0xdb, 0x3b, 0xd2, 0x97, 0xe2,
+	};
+
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_encode(&b, bytes), 0);
+	ck_assert_mem_eq(bytes, header, sizeof(header));
+	ck_assert_mem_eq(bytes + 16, b.store_id, 16);
+	ck_assert_mem_eq(bytes + 32, b.sb_uuid, 16);
+	ck_assert_mem_eq(bytes + 48, b.birth_id, 16);
+	ck_assert_uint_eq(bytes[71], 1);
+	ck_assert_mem_eq(bytes + 72, inode, 8);
+	ck_assert_mem_eq(bytes + 80, revision, 8);
+	for (unsigned int i = 88; i < 96; i++)
+		ck_assert_uint_eq(bytes[i], 0);
+	ck_assert_mem_eq(bytes + 96, digest, sizeof(digest));
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_decode(bytes,
+		sizeof(bytes), &out), 0);
+	ck_assert_mem_eq(&out, &b, sizeof(b));
+	b.phase = REFFS_V4_ROCKSDB_BIRTH_ENABLED;
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_encode(&b, bytes), 0);
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_decode(bytes,
+		sizeof(bytes), &out), 0);
+	ck_assert_mem_eq(&out, &b, sizeof(b));
+}
+END_TEST
+
+START_TEST(test_birth_refusals)
+{
+	struct reffs_v4_rocksdb_birth b = birth_fixture(), out, sentinel;
+	uint8_t bytes[REFFS_V4_ROCKSDB_BIRTH_LEN], damaged[sizeof(bytes)];
+
+	memset(bytes, 0xa5, sizeof(bytes));
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_encode(NULL, bytes), -EINVAL);
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_encode(&b, NULL), -EINVAL);
+	b.inode_no = 0;
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_encode(&b, bytes), -EINVAL);
+	b = birth_fixture();
+	memset(b.birth_id, 0, 16);
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_encode(&b, bytes), -EINVAL);
+	b = birth_fixture();
+	b.phase = 3;
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_encode(&b, bytes), -EINVAL);
+	for (unsigned int i = 0; i < sizeof(bytes); i++)
+		ck_assert_uint_eq(bytes[i], 0xa5);
+	b = birth_fixture();
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_encode(&b, bytes), 0);
+	memset(&out, 0xa5, sizeof(out));
+	sentinel = out;
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_decode(bytes,
+		sizeof(bytes) - 1, &out), -EINVAL);
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_decode(NULL,
+		sizeof(bytes), &out), -EINVAL);
+	ck_assert_mem_eq(&out, &sentinel, sizeof(out));
+	memcpy(damaged, bytes, sizeof(bytes));
+	damaged[48] ^= 1;
+	expect_bad(damaged);
+	memcpy(damaged, bytes, sizeof(bytes));
+	damaged[0] ^= 1;
+	reseal(damaged);
+	expect_bad(damaged);
+	memcpy(damaged, bytes, sizeof(bytes));
+	damaged[9] = 5;
+	reseal(damaged);
+	expect_bad(damaged);
+	memcpy(damaged, bytes, sizeof(bytes));
+	damaged[15] = 127;
+	reseal(damaged);
+	expect_bad(damaged);
+	memcpy(damaged, bytes, sizeof(bytes));
+	damaged[88] = 1;
+	reseal(damaged);
+	expect_bad(damaged);
+	memcpy(damaged, bytes, sizeof(bytes));
+	damaged[11] = 3;
+	reseal(damaged);
+	expect_bad(damaged);
+	memcpy(damaged, bytes, sizeof(bytes));
+	memset(damaged + 48, 0, 16);
+	reseal(damaged);
+	expect_bad(damaged);
+	memcpy(damaged, bytes, sizeof(bytes));
+	memset(damaged + 80, 0, 8);
+	reseal(damaged);
+	expect_bad(damaged);
+}
+END_TEST
+
+START_TEST(test_birth_identity_join)
+{
+	struct reffs_v4_rocksdb_birth b = birth_fixture();
+	struct reffs_v4_rocksdb_binding ns = { 0 };
+	struct reffs_v4_rocksdb_sb_binding sb = { 0 };
+	uint8_t expected_birth[16];
+
+	memcpy(ns.store_id, b.store_id, 16);
+	for (unsigned int i = 0; i < 16; i++)
+		ns.state_id[i] = i + 0x21;
+	memcpy(ns.root_sb_id, b.sb_uuid, 16);
+	ns.revision = ns.boot_incarnation = 1;
+	ns.phase = REFFS_V4_ROCKSDB_ENABLED;
+	memcpy(sb.store_id, b.store_id, 16);
+	memcpy(sb.state_id, ns.state_id, 16);
+	memcpy(sb.sb_uuid, b.sb_uuid, 16);
+	for (unsigned int i = 0; i < 16; i++)
+		sb.selected_root_id[i] = i + 0x61;
+	sb.sb_id = sb.revision = 1;
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_join(&ns, &sb, 1,
+		b.sb_uuid, b.inode_no, b.birth_id, &b), 0);
+	b.phase = REFFS_V4_ROCKSDB_BIRTH_ENABLED;
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_join(&ns, &sb, 1,
+		b.sb_uuid, b.inode_no, b.birth_id, &b), 0);
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_join(&ns, &sb, 1,
+		b.sb_uuid, b.inode_no + 1, b.birth_id, &b), -EBADMSG);
+	memcpy(expected_birth, b.birth_id, sizeof(expected_birth));
+	b.birth_id[0] ^= 1;
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_join(&ns, &sb, 1,
+		b.sb_uuid, b.inode_no, expected_birth, &b), -EBADMSG);
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_join(&ns, &sb, 1,
+		b.sb_uuid, b.inode_no, NULL, &b), -EINVAL);
+}
+END_TEST
+
+int main(void)
+{
+	Suite *suite = suite_create("v4_rocksdb_birth");
+	TCase *tc = tcase_create("codec_and_identity");
+	SRunner *runner;
+	int failed;
+
+	tcase_add_test(tc, test_birth_vector_and_phases);
+	tcase_add_test(tc, test_birth_refusals);
+	tcase_add_test(tc, test_birth_identity_join);
+	suite_add_tcase(suite, tc);
+	runner = srunner_create(suite);
+	srunner_run_all(runner, CK_NORMAL);
+	failed = srunner_ntests_failed(runner);
+	srunner_free(runner);
+	return failed ? 1 : 0;
+}
