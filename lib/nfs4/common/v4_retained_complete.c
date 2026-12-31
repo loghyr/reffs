@@ -19,6 +19,7 @@
 #include "nfs4/v4_retained_generation_file.h"
 #include "reffs/filehandle_v2.h"
 #include "reffs/root_identity.h"
+#include "reffs/v4_filehandle_codec.h"
 #include "reffs/v4_inode_io.h"
 #include "reffs/v4_retained_root_file.h"
 
@@ -184,6 +185,27 @@ out:
 	reffs_v4_retained_manifest_free(opened.manifest);
 	close(opened.dirfd);
 	return ret;
+}
+
+int reffs_v4_retained_file_child_open_handle(
+	const struct reffs_v4_native_root_owner *root,
+	const char *backend_path, const char *state_path,
+	const uint8_t *handle_bytes, size_t handle_len, uint32_t max_rows,
+	struct reffs_v4_retained_file_child *child)
+{
+	struct reffs_v4_filehandle handle;
+	int ret;
+
+	if (!root || !child)
+		return -EINVAL;
+	ret = reffs_v4_filehandle_decode(handle_bytes, handle_len, &handle);
+	if (ret)
+		return ret;
+	if (handle.sb_id != 1 ||
+	    memcmp(handle.filesystem_id, root->binding.super_id, 16))
+		return -EBADMSG;
+	return reffs_v4_retained_file_child_open(root, backend_path,
+		state_path, handle.inode_no, handle.file_id, max_rows, child);
 }
 
 int reffs_v4_retained_file_child_close(
