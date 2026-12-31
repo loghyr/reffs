@@ -12,6 +12,7 @@
 #include <check.h>
 
 #include "reffs/dstore.h"
+#include "reffs/filehandle.h"
 #include "reffs/v4_filehandle_codec.h"
 #include "reffs/v4_rocksdb_binding.h"
 #include "reffs/v4_rocksdb_birth.h"
@@ -31,6 +32,41 @@ static struct reffs_v4_filehandle fixture(void)
 	record.inode_no = UINT64_C(0x0102030405060708);
 	return record;
 }
+
+START_TEST(test_opaque_filehandle_attribute_equality)
+{
+	struct network_file_handle legacy = {
+		.nfh_vers = FILEHANDLE_VERSION_1, .nfh_sb = 3, .nfh_ino = 41,
+	};
+	struct network_file_handle changed = legacy;
+	struct reffs_v4_filehandle birth = fixture();
+	uint8_t first[REFFS_V4_FILEHANDLE_LEN];
+	uint8_t second[REFFS_V4_FILEHANDLE_LEN];
+
+	ck_assert(reffs_filehandle_bytes_equal(&legacy, sizeof(legacy),
+		&changed, sizeof(changed)));
+	ck_assert(network_file_handles_equal(&legacy, &changed));
+	changed.nfh_vers++;
+	ck_assert(!reffs_filehandle_bytes_equal(&legacy, sizeof(legacy),
+		&changed, sizeof(changed)));
+	ck_assert(!network_file_handles_equal(&legacy, &changed));
+	changed = legacy;
+	changed.nfh_reserved_1 = 1;
+	ck_assert(!reffs_filehandle_bytes_equal(&legacy, sizeof(legacy),
+		&changed, sizeof(changed)));
+	ck_assert_int_eq(reffs_v4_filehandle_encode(&birth, first), 0);
+	ck_assert(reffs_filehandle_bytes_equal(first, sizeof(first),
+		first, sizeof(first)));
+	birth.file_id[0]++;
+	ck_assert_int_eq(reffs_v4_filehandle_encode(&birth, second), 0);
+	ck_assert(!reffs_filehandle_bytes_equal(first, sizeof(first),
+		second, sizeof(second)));
+	ck_assert(!reffs_filehandle_bytes_equal(first, sizeof(first),
+		second, sizeof(second) - 1));
+	ck_assert(!reffs_filehandle_bytes_equal(NULL, sizeof(first),
+		second, sizeof(second)));
+}
+END_TEST
 
 START_TEST(test_v4_filehandle_fixed_bytes_and_roundtrip)
 {
@@ -193,6 +229,7 @@ static Suite *filehandle_suite(void)
 	Suite *suite = suite_create("offline V4 filehandle codec");
 	TCase *core = tcase_create("candidate 64-byte record");
 
+	tcase_add_test(core, test_opaque_filehandle_attribute_equality);
 	tcase_add_test(core, test_v4_filehandle_fixed_bytes_and_roundtrip);
 	tcase_add_test(core, test_v4_filehandle_refusal_keeps_outputs);
 	tcase_add_test(core, test_v4_filehandle_birth_joins_offline_inode);
