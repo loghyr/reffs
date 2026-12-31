@@ -122,6 +122,17 @@ int reffs_v4_rocksdb_classify_child_disposable(
 	enum reffs_v4_rocksdb_child_inventory_state *state,
 	struct reffs_v4_inode_record *inode);
 
+/* Read-only exact inventory for the selected root and precisely two regular
+ * children. Caller-supplied member keys, indices and edges must be independent
+ * of the observed snapshot. No service path or recovery mutation uses this. */
+int reffs_v4_rocksdb_two_child_inventory_disposable(
+	struct reffs_v4_rocksdb_reservation_owner *owner,
+	const struct reffs_v4_rocksdb_sb_binding *expected_sb,
+	const struct reffs_v4_rocksdb_birth_index *expected_parent,
+	const struct reffs_v4_rocksdb_edge_member members[2],
+	const uint8_t *expected_root_inode, size_t expected_root_inode_len,
+	struct reffs_v4_inode_record result[2]);
+
 enum reffs_v4_rocksdb_publish_test_fault {
 	REFFS_V4_ROCKSDB_PUBLISH_NO_FAULT = 0,
 	REFFS_V4_ROCKSDB_PUBLISH_FAIL_BEFORE_SB,

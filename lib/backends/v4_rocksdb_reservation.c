@@ -1156,12 +1156,12 @@ static int inventory_key_compare(const struct inventory_item *a,
 static int inventory_exact_family(struct prepare_db *rw, size_t family,
 	struct inventory_item *items, size_t count)
 {
-	struct inventory_item *order[4];
+	struct inventory_item *order[6];
 	rocksdb_iterator_t *it;
 	char *err = NULL;
 	int ret = 0;
 
-	if (count > 4)
+	if (count > 6)
 		return -E2BIG;
 	for (size_t i = 0; i < count; i++)
 		order[i] = &items[i];
@@ -1595,6 +1595,270 @@ out:
 	if (err)
 		rocksdb_free(err);
 	prepare_db_close(&rw);
+	pthread_mutex_unlock(&owner->op_mutex);
+	return ret;
+}
+
+static int two_child_index_check(
+	const struct reffs_v4_rocksdb_reservation_owner *owner,
+	size_t count, const struct reffs_v4_rocksdb_birth_index *parent,
+	const struct reffs_v4_rocksdb_edge_member members[2])
+{
+	bool seen[3] = { false };
+	const struct reffs_v4_rocksdb_birth_index *expected[3] = {
+		parent, &members[0].child, &members[1].child,
+	};
+
+	if (count != 3)
+		return -EBADMSG;
+	for (size_t i = 0; i < count; i++) {
+		bool matched = false;
+
+		for (size_t j = 0; j < 3; j++) {
+			if (!index_equal(&owner->records[i], expected[j]))
+				continue;
+			if (seen[j] || matched)
+				return -EBADMSG;
+			seen[j] = matched = true;
+		}
+		if (!matched)
+			return -EBADMSG;
+	}
+	return seen[0] && seen[1] && seen[2] ? 0 : -EBADMSG;
+}
+
+static int two_child_inventory_locked(
+	struct reffs_v4_rocksdb_reservation_owner *owner,
+	const struct reffs_v4_rocksdb_sb_binding *sb,
+	const struct reffs_v4_rocksdb_birth_index *parent,
+	const struct reffs_v4_rocksdb_edge_member members[2],
+	const uint8_t *expected_root_inode, size_t root_len,
+	struct reffs_v4_inode_record result[2])
+{
+	struct reffs_v4_rocksdb_birth_counter counter;
+	struct reffs_v4_rocksdb_birth root_birth, child_birth;
+	struct reffs_v4_rocksdb_root_inode root;
+	struct reffs_v4_rocksdb_edge edge;
+	struct reffs_v4_inode_record staged[2];
+	struct prepare_db rw = { .sbdirfd = -1, .dbdirfd = -1 };
+	const rocksdb_snapshot_t *snapshot = NULL;
+	uint8_t inode_keys[3][ROCKSDB_KEY_INO_SIZE];
+	uint8_t birth_keys[3][REFFS_V4_ROCKSDB_BIRTH_KEY_LEN];
+	uint8_t inode_bytes[2][REFFS_V4_INODE_MAX_LEN];
+	uint8_t birth_bytes[3][REFFS_V4_ROCKSDB_BIRTH_LEN];
+	uint8_t edge_bytes[2][REFFS_V4_ROCKSDB_EDGE_MAX_LEN];
+	uint8_t expected_edges[2][REFFS_V4_ROCKSDB_EDGE_MAX_LEN];
+	uint8_t root_bytes[REFFS_V4_ROCKSDB_ROOT_INODE_LEN];
+	uint8_t sb_bytes[REFFS_V4_ROCKSDB_SB_BINDING_LEN];
+	uint8_t observed_sb[REFFS_V4_ROCKSDB_SB_BINDING_LEN];
+	struct inventory_item inodes[3], sidecars[6];
+	size_t edge_lens[2], count, observed_count, validated = 0;
+	uint64_t high_water;
+	char sb_name[32];
+	int ret;
+
+	if (!owner || !sb || !parent || !members || !expected_root_inode ||
+	    root_len != sizeof(root_bytes) || !result ||
+	    owner->binding.phase != REFFS_V4_ROCKSDB_PREPARING)
+		return -EINVAL;
+	if (owner->poisoned)
+		return -EIO;
+	ret = reffs_v4_rocksdb_edge_set_join(&owner->binding, sb,
+		parent, members, 2, &validated);
+	if (ret)
+		return ret;
+	ret = reffs_v4_rocksdb_sb_binding_encode(sb, sb_bytes);
+	if (ret)
+		return ret;
+	for (size_t i = 0; i < 3; i++) {
+		uint64_t inode_no = i ? members[i - 1].child.inode_no :
+			parent->inode_no;
+
+		rocksdb_key_ino(inode_keys[i], inode_no);
+		ret = reffs_v4_rocksdb_birth_key_encode(inode_no,
+			birth_keys[i]);
+		if (ret)
+			return ret;
+	}
+	inodes[0] = (struct inventory_item) {
+		inode_keys[0], sizeof(inode_keys[0]), root_bytes,
+		sizeof(root_bytes), 0,
+	};
+	sidecars[0] = (struct inventory_item) {
+		(const uint8_t *)REFFS_V4_ROCKSDB_SB_KEY,
+		sizeof(REFFS_V4_ROCKSDB_SB_KEY) - 1,
+		observed_sb, sizeof(observed_sb), 0,
+	};
+	for (size_t i = 0; i < 3; i++) {
+		sidecars[i + 1] = (struct inventory_item) {
+			birth_keys[i], sizeof(birth_keys[i]),
+			birth_bytes[i], sizeof(birth_bytes[i]), 0,
+		};
+		if (!i)
+			continue;
+		inodes[i] = (struct inventory_item) {
+			inode_keys[i], sizeof(inode_keys[i]),
+			inode_bytes[i - 1], sizeof(inode_bytes[i - 1]), 0,
+		};
+	}
+	for (size_t i = 0; i < 2; i++) {
+		ret = reffs_v4_rocksdb_edge_encode(&members[i].edge,
+			expected_edges[i], sizeof(expected_edges[i]),
+			&edge_lens[i]);
+		if (ret)
+			return ret;
+		sidecars[i + 4] = (struct inventory_item) {
+			members[i].key, sizeof(members[i].key),
+			edge_bytes[i], sizeof(edge_bytes[i]), 0,
+		};
+	}
+	ret = owner_scan(owner, &count, &counter);
+	if (ret)
+		goto out;
+	high_water = counter.high_water;
+	ret = two_child_index_check(owner, count, parent, members);
+	if (ret)
+		goto out;
+	ret = owner_pin_sb(owner, parent->sb_id);
+	if (ret)
+		goto out;
+	ret = prepare_db_open(owner, parent->sb_id, true, &rw, sb_name);
+	if (ret)
+		goto out;
+	snapshot = rocksdb_create_snapshot(rw.db);
+	if (!snapshot) {
+		ret = -ENOMEM;
+		goto out;
+	}
+	rocksdb_readoptions_set_snapshot(rw.ropts, snapshot);
+	for (size_t family = 0; family < 7; family++) {
+		struct inventory_item *items = NULL;
+		size_t nitems = 0;
+
+		if (family == 1) {
+			items = inodes;
+			nitems = 3;
+		} else if (family == 6) {
+			items = sidecars;
+			nitems = 6;
+		}
+		ret = inventory_exact_family(&rw, family, items, nitems);
+		if (ret)
+			goto out;
+	}
+	if (sidecars[0].value_len != sizeof(sb_bytes) ||
+	    memcmp(observed_sb, sb_bytes, sizeof(sb_bytes)) ||
+	    inodes[0].value_len != root_len ||
+	    memcmp(root_bytes, expected_root_inode, root_len)) {
+		ret = -EBADMSG;
+		goto out;
+	}
+	ret = reffs_v4_rocksdb_root_inode_decode(root_bytes,
+		root_len, &root);
+	if (ret)
+		goto out;
+	ret = reffs_v4_rocksdb_root_inode_join(&owner->binding, sb,
+		parent, &root);
+	if (ret)
+		goto out;
+	ret = reffs_v4_rocksdb_birth_decode(birth_bytes[0],
+		sidecars[1].value_len, &root_birth);
+	if (ret)
+		goto out;
+	ret = reffs_v4_rocksdb_birth_join(&owner->binding, sb,
+		parent->sb_id, parent->sb_uuid, parent->inode_no,
+		parent->birth_id, &root_birth);
+	if (ret || root_birth.phase != REFFS_V4_ROCKSDB_BIRTH_ENABLED ||
+	    root_birth.revision != root.revision) {
+		ret = -EBADMSG;
+		goto out;
+	}
+	for (size_t i = 0; i < 2; i++) {
+		const struct reffs_v4_rocksdb_edge_member *member =
+			&members[i];
+		bool preparing = member->edge.phase ==
+			REFFS_V4_ROCKSDB_EDGE_PREPARING;
+
+		ret = reffs_v4_inode_decode(inode_bytes[i],
+			inodes[i + 1].value_len, &staged[i]);
+		if (ret)
+			goto out;
+		ret = reffs_v4_rocksdb_birth_decode(birth_bytes[i + 1],
+			sidecars[i + 2].value_len, &child_birth);
+		if (ret)
+			goto out;
+		ret = reffs_v4_rocksdb_birth_regular_file_join(
+			&owner->binding, sb, member->child.sb_id,
+			member->child.sb_uuid, member->child.inode_no,
+			member->child.birth_id, &child_birth, &staged[i]);
+		if (ret || staged[i].phase !=
+		    (preparing ? REFFS_V4_INODE_PREPARING :
+		     REFFS_V4_INODE_ENABLED) ||
+		    child_birth.phase !=
+		    (preparing ? REFFS_V4_ROCKSDB_BIRTH_PREPARING :
+		     REFFS_V4_ROCKSDB_BIRTH_ENABLED) ||
+		    child_birth.revision != staged[i].revision ||
+		    staged[i].metadata.parent_ino != parent->inode_no ||
+		    sidecars[i + 4].value_len != edge_lens[i] ||
+		    memcmp(edge_bytes[i], expected_edges[i], edge_lens[i])) {
+			ret = -EBADMSG;
+			goto out;
+		}
+		ret = reffs_v4_rocksdb_edge_decode(edge_bytes[i],
+			sidecars[i + 4].value_len, &edge);
+		if (ret)
+			goto out;
+		ret = reffs_v4_rocksdb_edge_identity_join(&owner->binding,
+			sb, member->child.sb_id, member->child.sb_uuid,
+			parent->inode_no, parent->birth_id, &member->child,
+			member->key, sizeof(member->key), &edge);
+		if (ret)
+			goto out;
+	}
+	ret = prepare_path_check(owner, &rw, sb_name);
+	if (ret)
+		goto out;
+	rocksdb_release_snapshot(rw.db, snapshot);
+	snapshot = NULL;
+	prepare_db_close(&rw);
+	ret = owner_scan(owner, &observed_count, &counter);
+	if (ret)
+		goto out;
+	if (observed_count != count || counter.high_water != high_water ||
+	    two_child_index_check(owner, observed_count, parent, members)) {
+		ret = -EBADMSG;
+		goto out;
+	}
+	ret = owner_pin_sb(owner, parent->sb_id);
+	if (ret)
+		goto out;
+	memcpy(result, staged, sizeof(staged));
+	return 0;
+out:
+	owner->poisoned = true;
+	if (snapshot)
+		rocksdb_release_snapshot(rw.db, snapshot);
+	prepare_db_close(&rw);
+	return ret;
+}
+
+int reffs_v4_rocksdb_two_child_inventory_disposable(
+	struct reffs_v4_rocksdb_reservation_owner *owner,
+	const struct reffs_v4_rocksdb_sb_binding *expected_sb,
+	const struct reffs_v4_rocksdb_birth_index *expected_parent,
+	const struct reffs_v4_rocksdb_edge_member members[2],
+	const uint8_t *expected_root_inode, size_t expected_root_inode_len,
+	struct reffs_v4_inode_record result[2])
+{
+	int ret;
+
+	if (!owner)
+		return -EINVAL;
+	ret = pthread_mutex_lock(&owner->op_mutex);
+	if (ret)
+		return -ret;
+	ret = two_child_inventory_locked(owner, expected_sb, expected_parent,
+		members, expected_root_inode, expected_root_inode_len, result);
 	pthread_mutex_unlock(&owner->op_mutex);
 	return ret;
 }
