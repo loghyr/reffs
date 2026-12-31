@@ -1095,6 +1095,113 @@ START_TEST(test_v4_read_plan_hole_is_exact_and_bounded)
 }
 END_TEST
 
+START_TEST(test_v4_read_prefix_budgets_and_continuation)
+{
+	uint8_t payload[3] = { 1, 2, 3 };
+	uint8_t digest[4] = { 0 };
+	read_chunk4 wire = {
+		.cr_checksum = { .cs_algorithm = CHECKSUM_ALG_CRC32,
+			.cs_value = { .cs_value_len = sizeof(digest),
+				.cs_value_val = (char *)digest } },
+		.cr_effective_len = sizeof(payload),
+		.cr_status = NFS4_OK,
+		.cr_chunk = { .cr_chunk_len = sizeof(payload),
+			.cr_chunk_val = (char *)payload },
+	};
+	struct reffs_v4_read_entry_plan entries[2] = {
+		{ .status = NFS4_OK, .payload = payload,
+			.effective_len = sizeof(payload),
+			.response_checksum_len = sizeof(digest) },
+		{ .status = NFS4ERR_NOENT, .payload = payload,
+			.effective_len = sizeof(payload),
+			.response_checksum_len = sizeof(digest) },
+	};
+	struct reffs_v4_read_prefix_plan result, before;
+	u_long entry_bytes = xdr_sizeof((xdrproc_t)xdr_read_chunk4, &wire);
+
+	/* The independent XDR encoder confirms the planner's entry width,
+	 * including both opaque length words and payload padding. */
+	ck_assert_uint_eq(entry_bytes, 60);
+	ck_assert_int_eq(reffs_v4_checksum_plan_read_prefix(entries, 2,
+		10, 2, 12, CHECKSUM_ALG_CRC32, 100,
+		100 + 2 * entry_bytes, &result), 0);
+	ck_assert_int_eq(result.status, NFS4_OK);
+	ck_assert_uint_eq(result.count, 2);
+	ck_assert(result.eof);
+	ck_assert_uint_eq(result.payload_bytes, 6);
+	ck_assert_uint_eq(result.encoded_bytes, 100 + 2 * entry_bytes);
+	ck_assert_int_eq(reffs_v4_checksum_plan_read_prefix(entries, 2,
+		10, 2, 12, CHECKSUM_ALG_CRC32, 100,
+		100 + 2 * entry_bytes - 1, &result), 0);
+	ck_assert_int_eq(result.status, NFS4_OK);
+	ck_assert_uint_eq(result.count, 1);
+	ck_assert(!result.eof);
+	ck_assert_uint_eq(result.encoded_bytes, 100 + entry_bytes);
+	ck_assert_int_eq(reffs_v4_checksum_plan_read_prefix(entries, 2,
+		10, 2, 12, CHECKSUM_ALG_CRC32, 100,
+		100 + entry_bytes - 1, &result), 0);
+	ck_assert_int_eq(result.status, NFS4ERR_REP_TOO_BIG);
+	ck_assert_uint_eq(result.count, 0);
+	ck_assert_uint_eq(result.encoded_bytes, 0);
+	ck_assert_int_eq(reffs_v4_checksum_plan_read_prefix(NULL, 0,
+		10, 2, 12, CHECKSUM_ALG_CRC32, 100, 100, &result), 0);
+	ck_assert_int_eq(result.status, NFS4_OK);
+	ck_assert_uint_eq(result.count, 0);
+	ck_assert(!result.eof);
+	ck_assert_int_eq(reffs_v4_checksum_plan_read_prefix(NULL, 0,
+		12, 2, 12, CHECKSUM_ALG_CRC32, 100, 100, &result), 0);
+	ck_assert(result.eof);
+	ck_assert_int_eq(reffs_v4_checksum_plan_read_prefix(NULL, 0,
+		10, 0, 12, CHECKSUM_ALG_CRC32, 100, 100, &result), 0);
+	ck_assert(!result.eof);
+	ck_assert_int_eq(reffs_v4_checksum_plan_read_prefix(NULL, 0,
+		10, 2, 12, CHECKSUM_ALG_CRC32, 100, 99, &result), 0);
+	ck_assert_int_eq(result.status, NFS4ERR_REP_TOO_BIG);
+	result = (struct reffs_v4_read_prefix_plan) {
+		.status = NFS4ERR_IO, .count = 99, .encoded_bytes = 99,
+	};
+	before = result;
+	entries[0].status = NFS4ERR_IO;
+	ck_assert_int_eq(reffs_v4_checksum_plan_read_prefix(entries, 2,
+		10, 2, 12, CHECKSUM_ALG_CRC32, 100, UINT64_MAX,
+		&result), -EINVAL);
+	ck_assert_mem_eq(&result, &before, sizeof(result));
+	entries[0].status = NFS4_OK;
+	entries[0].response_checksum_len = 0;
+	ck_assert_int_eq(reffs_v4_checksum_plan_read_prefix(entries, 2,
+		10, 2, 12, CHECKSUM_ALG_CRC32, 100, UINT64_MAX,
+		&result), -EINVAL);
+	ck_assert_mem_eq(&result, &before, sizeof(result));
+}
+END_TEST
+
+START_TEST(test_v4_read_prefix_fixed_payload_ceiling)
+{
+	uint8_t *large = calloc(CHUNK_MAX_PAYLOAD_BYTES, 1);
+	uint8_t second = 1;
+	struct reffs_v4_read_entry_plan entries[2] = {
+		{ .status = NFS4_OK, .response_checksum_len = 4,
+			.effective_len = CHUNK_MAX_PAYLOAD_BYTES },
+		{ .status = NFS4_OK, .response_checksum_len = 4,
+			.payload = &second, .effective_len = 1 },
+	};
+	struct reffs_v4_read_prefix_plan result;
+
+	ck_assert_ptr_nonnull(large);
+	entries[0].payload = large;
+	ck_assert_int_eq(reffs_v4_checksum_plan_read_prefix(entries, 2,
+		0, 2, 2, CHECKSUM_ALG_CRC32, 100, UINT64_MAX,
+		&result), 0);
+	ck_assert_int_eq(result.status, NFS4_OK);
+	ck_assert_uint_eq(result.count, 1);
+	ck_assert(!result.eof);
+	ck_assert_uint_eq(result.payload_bytes, CHUNK_MAX_PAYLOAD_BYTES);
+	ck_assert_uint_eq(result.encoded_bytes,
+		100 + 52 + 4 + CHUNK_MAX_PAYLOAD_BYTES);
+	free(large);
+}
+END_TEST
+
 START_TEST(test_v4_write_retained_read_flow)
 {
 	uint32_t ids[3] = { 41, 42, 43 };
@@ -1184,6 +1291,8 @@ static Suite *chunk_checksum_suite(void)
 	tcase_add_test(test_case,
 		       test_v4_read_plan_verifies_stored_then_covers_current_guard);
 	tcase_add_test(test_case, test_v4_read_plan_hole_is_exact_and_bounded);
+	tcase_add_test(test_case, test_v4_read_prefix_budgets_and_continuation);
+	tcase_add_test(test_case, test_v4_read_prefix_fixed_payload_ceiling);
 	tcase_add_test(test_case, test_v4_write_retained_read_flow);
 	suite_add_tcase(suite, test_case);
 	return suite;
