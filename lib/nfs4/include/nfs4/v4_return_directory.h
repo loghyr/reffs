@@ -141,6 +141,28 @@ int reffs_v4_return_directory_obligations_store(
 	size_t max_child_entries, size_t max_batch_bytes,
 	struct reffs_v4_store_obligation *out, size_t capacity, size_t *count);
 
+struct reffs_v4_store_cold_limits {
+	size_t max_state_entries;
+	size_t max_file_children;
+	size_t max_return_children;
+	uint32_t max_rows;
+	size_t max_return_entries;
+	size_t max_batch_bytes;
+};
+
+/* Offline union of the complete per-file root and accepted return scans.
+ * A file without a return child is still checked; an orphan return still
+ * refuses. The caller serializes the root and every child through both
+ * scans. Either refusal leaves both arrays and counts unchanged. Success
+ * assigns no repair, discharge, return ACK, or live admission authority. */
+int reffs_v4_store_cold_inventory(
+	const struct reffs_v4_native_root_owner *root,
+	const char *backend_path, const char *state_path,
+	const struct reffs_v4_store_cold_limits *limits,
+	struct reffs_v4_retained_file_identity *files, size_t file_capacity,
+	size_t *file_count, struct reffs_v4_store_obligation *obligations,
+	size_t obligation_capacity, size_t *obligation_count);
+
 int reffs_v4_return_directory_close(struct reffs_v4_return_directory *directory);
 
 /* Publish the directory's exact V4 owner identity before any grant record.
