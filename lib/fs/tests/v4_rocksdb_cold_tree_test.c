@@ -224,6 +224,43 @@ START_TEST(test_cycle_and_sibling_conflicts)
 }
 END_TEST
 
+START_TEST(test_root_v2_direct_directory_count)
+{
+	struct fixture f;
+	struct reffs_v4_rocksdb_directory_inode *root;
+	size_t checked = 0;
+
+	init(&f);
+	f.nodes[0].kind = REFFS_V4_ROCKSDB_COLD_ROOT_V2;
+	memset(&f.nodes[0].inode, 0, sizeof(f.nodes[0].inode));
+	root = &f.nodes[0].inode.root_v2.inode;
+	memcpy(root->store_id, f.ns.store_id, 16);
+	memcpy(root->sb_uuid, f.sb.sb_uuid, 16);
+	memcpy(root->birth_id, f.nodes[0].index.birth_id, 16);
+	memcpy(root->parent_birth_id, root->birth_id, 16);
+	root->inode_no = f.nodes[0].index.inode_no;
+	root->revision = f.nodes[0].birth.revision;
+	root->phase = REFFS_V4_ROCKSDB_DIR_ENABLED;
+	root->metadata.mode = S_IFDIR | 0750;
+	root->metadata.nlink = 3;
+	root->metadata.parent_ino = root->inode_no;
+	root->metadata.changeid = 2;
+	ck_assert_int_eq(reffs_v4_rocksdb_cold_tree_join(&f.ns, &f.sb,
+		f.nodes, 3, f.edges, 2, &checked), 0);
+	ck_assert_uint_eq(checked, 3);
+	root->metadata.nlink = 2;
+	refuses(&f, 3, 2);
+	root->metadata.nlink = 4;
+	refuses(&f, 3, 2);
+	root->metadata.nlink = 3;
+	root->parent_birth_id[0] ^= 1;
+	refuses(&f, 3, 2);
+	root->parent_birth_id[0] ^= 1;
+	f.nodes[1].inode.directory.metadata.nlink = 3;
+	refuses(&f, 3, 2);
+}
+END_TEST
+
 int main(void)
 {
 	Suite *suite = suite_create("v4_rocksdb_cold_tree");
@@ -234,6 +271,7 @@ int main(void)
 	tcase_add_test(tc, test_nested_tree_and_root_only);
 	tcase_add_test(tc, test_missing_extra_duplicate_and_identity);
 	tcase_add_test(tc, test_cycle_and_sibling_conflicts);
+	tcase_add_test(tc, test_root_v2_direct_directory_count);
 	suite_add_tcase(suite, tc);
 	srunner_run_all(runner, CK_NORMAL);
 	failures = srunner_ntests_failed(runner);

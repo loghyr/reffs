@@ -8,6 +8,7 @@
 
 #include "reffs/v4_rocksdb_directory_inode.h"
 #include "reffs/v4_rocksdb_root_inode.h"
+#include "reffs/v4_rocksdb_root_inode_v2.h"
 
 #define REFFS_V4_ROCKSDB_COLD_TREE_MAX_NODES \
 	(1U + REFFS_V4_ROCKSDB_EDGE_SET_MAX)
@@ -16,6 +17,7 @@ enum reffs_v4_rocksdb_cold_node_kind {
 	REFFS_V4_ROCKSDB_COLD_ROOT = 1,
 	REFFS_V4_ROCKSDB_COLD_DIRECTORY,
 	REFFS_V4_ROCKSDB_COLD_FILE,
+	REFFS_V4_ROCKSDB_COLD_ROOT_V2,
 };
 
 struct reffs_v4_rocksdb_cold_node {
@@ -24,6 +26,7 @@ struct reffs_v4_rocksdb_cold_node {
 	enum reffs_v4_rocksdb_cold_node_kind kind;
 	union {
 		struct reffs_v4_rocksdb_root_inode root;
+		struct reffs_v4_rocksdb_root_inode_v2 root_v2;
 		struct reffs_v4_rocksdb_directory_inode directory;
 		struct reffs_v4_inode_record file;
 	} inode;
