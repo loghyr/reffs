@@ -149,6 +149,7 @@ TESTS = \
 	v4_rocksdb_birth_counter_test \
 	v4_rocksdb_edge_test \
 	v4_rocksdb_root_inode_test \
+	v4_rocksdb_root_inode_v2_test \
 	v4_rocksdb_directory_inode_test \
 	v4_rocksdb_cold_tree_test \
 	v2_policy_codec_test \
@@ -184,6 +185,9 @@ v4_inode_codec_test_LDADD = $(LDADD)
 
 v4_rocksdb_directory_inode_test_SOURCES = v4_rocksdb_directory_inode_test.c
 v4_rocksdb_directory_inode_test_LDADD = $(LDADD)
+
+v4_rocksdb_root_inode_v2_test_SOURCES = v4_rocksdb_root_inode_v2_test.c
+v4_rocksdb_root_inode_v2_test_LDADD = $(LDADD)
 
 v4_rocksdb_cold_tree_test_SOURCES = v4_rocksdb_cold_tree_test.c
 v4_rocksdb_cold_tree_test_LDADD = $(LDADD)
