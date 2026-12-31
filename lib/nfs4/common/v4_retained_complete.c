@@ -6,15 +6,99 @@
 #endif
 
 #include <errno.h>
+#include <fcntl.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "nfs4/v4_retained_complete.h"
 #include "nfs4/v4_retained_generation_file.h"
 #include "reffs/filehandle_v2.h"
+#include "reffs/root_identity.h"
 #include "reffs/v4_retained_root_file.h"
+
+static void close_partial_owner(struct reffs_v4_retained_owner *owner)
+{
+	reffs_v4_retained_manifest_free(owner->manifest);
+	if (owner->native.state_dirfd >= 0)
+		close(owner->native.state_dirfd);
+	if (owner->native.backend_dirfd >= 0)
+		close(owner->native.backend_dirfd);
+	if (owner->native.root_dirfd >= 0)
+		close(owner->native.root_dirfd);
+}
+
+int reffs_v4_retained_owner_open(
+	const char *backend_path, const char *state_path,
+	const char *inode_name, uint64_t inode_no, uint32_t max_rows,
+	struct reffs_v4_retained_owner *owner)
+{
+	struct reffs_v4_retained_owner held = {
+		.native = {
+			.backend_dirfd = -1, .root_dirfd = -1,
+			.state_dirfd = -1,
+		},
+	};
+	uuid_t store_id, super_id;
+	int ret;
+
+	if (!backend_path || !*backend_path || !state_path || !*state_path ||
+	    !inode_name || !*inode_name || !inode_no || !owner ||
+	    max_rows > REFFS_V4_RETAINED_MAX_ROWS)
+		return -EINVAL;
+	ret = reffs_root_identity_hold_v2_offline(
+		backend_path, store_id, super_id, &held.native.root_dirfd);
+	if (ret)
+		return ret;
+	held.native.backend_dirfd = open(backend_path,
+		O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+	if (held.native.backend_dirfd < 0) {
+		ret = -errno;
+		goto out;
+	}
+	held.native.state_dirfd = open(state_path,
+		O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+	if (held.native.state_dirfd < 0) {
+		ret = -errno;
+		goto out;
+	}
+	ret = reffs_v4_native_root_owner_recheck(&held.native,
+						 backend_path, state_path);
+	if (ret)
+		goto out;
+	ret = reffs_v4_retained_complete_inspect_held_at(
+		backend_path, held.native.root_dirfd, held.native.state_dirfd,
+		held.native.state_dirfd, inode_name, inode_no, max_rows,
+		&held.native.binding, &held.native.inode, &held.manifest);
+	if (ret)
+		goto out;
+	if (memcmp(held.native.binding.store_id, store_id, 16) ||
+	    memcmp(held.native.binding.super_id, super_id, 16)) {
+		ret = -EXDEV;
+		goto out;
+	}
+	ret = reffs_v4_native_root_owner_recheck(&held.native,
+						 backend_path, state_path);
+	if (ret)
+		goto out;
+	*owner = held;
+	return 0;
+out:
+	close_partial_owner(&held);
+	return ret;
+}
+
+int reffs_v4_retained_owner_close(struct reffs_v4_retained_owner *owner)
+{
+	if (!owner || !owner->manifest || owner->native.backend_dirfd < 0 ||
+	    owner->native.root_dirfd < 0 || owner->native.state_dirfd < 0)
+		return -EINVAL;
+	reffs_v4_retained_manifest_free(owner->manifest);
+	owner->manifest = NULL;
+	return reffs_v4_native_root_owner_close(&owner->native);
+}
 
 static bool nonzero_id(const uint8_t id[16])
 {
