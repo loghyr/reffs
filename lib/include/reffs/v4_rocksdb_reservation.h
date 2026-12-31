@@ -122,9 +122,21 @@ int reffs_v4_rocksdb_classify_child_disposable(
 	enum reffs_v4_rocksdb_child_inventory_state *state,
 	struct reffs_v4_inode_record *inode);
 
-/* Read-only exact inventory for the selected root and precisely two regular
- * children. Caller-supplied member keys, indices and edges must be independent
- * of the observed snapshot. No service path or recovery mutation uses this. */
+/* Read-only exact inventory for the selected root and 1..64 regular-file
+ * children. The independently supplied members and root bytes must be from
+ * outside the observed snapshot. This proves only a flat selected-root
+ * fixture, not a directory graph or service admission. Refusal preserves all
+ * result elements. The owner is poisoned on a failed cold inventory. */
+int reffs_v4_rocksdb_root_sibling_inventory_disposable(
+	struct reffs_v4_rocksdb_reservation_owner *owner,
+	const struct reffs_v4_rocksdb_sb_binding *expected_sb,
+	const struct reffs_v4_rocksdb_birth_index *expected_parent,
+	const struct reffs_v4_rocksdb_edge_member *members,
+	size_t member_count,
+	const uint8_t *expected_root_inode, size_t expected_root_inode_len,
+	struct reffs_v4_inode_record *result);
+
+/* Compatibility wrapper for the existing two-child fixture. */
 int reffs_v4_rocksdb_two_child_inventory_disposable(
 	struct reffs_v4_rocksdb_reservation_owner *owner,
 	const struct reffs_v4_rocksdb_sb_binding *expected_sb,
