@@ -42,9 +42,11 @@ int reffs_v4_rocksdb_birth_probe_offline(
  * family set, held SB binding, every inode key and every candidate birth
  * key from one RocksDB snapshot before calling the pure identity-set check.
  * The caller must externally pin the path and independently establish the
- * expected list; a successful count does not authorize V4 admission. */
+ * expected list and SB UUID independently of the scanned SB record;
+ * a successful count does not authorize V4 admission. */
 int reffs_v4_rocksdb_birth_inventory_probe_offline(
 	const char *backend_path, uint64_t sb_id,
+	const uint8_t expected_sb_uuid[16],
 	const struct reffs_v4_rocksdb_binding *namespace_record,
 	const struct reffs_v4_rocksdb_sb_binding *sb_record,
 	uint64_t root_inode_no,
