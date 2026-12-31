@@ -283,6 +283,26 @@ int reffs_v4_rocksdb_directory_v2_publish_disposable(
 	enum reffs_v4_rocksdb_directory_v2_publish_fault fault,
 	struct reffs_v4_rocksdb_birth_index *result);
 
+enum reffs_v4_rocksdb_directory_v2_cold_state {
+	REFFS_V4_ROCKSDB_DIR_V2_COLD_EMPTY = 0,
+	REFFS_V4_ROCKSDB_DIR_V2_COLD_PREPARED,
+	REFFS_V4_ROCKSDB_DIR_V2_COLD_SB_ENABLED,
+	REFFS_V4_ROCKSDB_DIR_V2_COLD_PUBLISHED,
+};
+
+/* Classify exact disposable cut states after reopen. No transition or
+ * recovery action follows from a successful classification. */
+int reffs_v4_rocksdb_directory_v2_classify_disposable(
+	struct reffs_v4_rocksdb_reservation_owner *owner,
+	const struct reffs_v4_rocksdb_sb_binding *sb,
+	const struct reffs_v4_rocksdb_birth_index *root,
+	const struct reffs_v4_rocksdb_birth_index *reserved_child,
+	const struct reffs_v4_rocksdb_directory_inode *prepared,
+	const struct reffs_v4_rocksdb_edge *preparing_edge,
+	const uint8_t *root_before_bytes, size_t root_before_len,
+	const uint8_t *root_after_bytes, size_t root_after_len,
+	enum reffs_v4_rocksdb_directory_v2_cold_state *state);
+
 /* Exact two-node cold read under the disposable owner. The expected phase
  * is caller supplied, and no transition or admission follows from success. */
 int reffs_v4_rocksdb_one_directory_inventory_disposable(
