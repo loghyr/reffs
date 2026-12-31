@@ -46,4 +46,15 @@ int reffs_v4_rocksdb_birth_join(
 	uint64_t expected_inode_no, const uint8_t expected_birth_id[16],
 	const struct reffs_v4_rocksdb_birth *birth);
 
+/* For a caller-decoded V4 regular file, require the sidecar and inode record
+ * to name the same independently expected birth. Identity only: no phase
+ * transition, publication or service admission is inferred. */
+int reffs_v4_rocksdb_birth_regular_file_join(
+	const struct reffs_v4_rocksdb_binding *namespace_record,
+	const struct reffs_v4_rocksdb_sb_binding *sb_record,
+	uint64_t expected_sb_id, const uint8_t expected_sb_uuid[16],
+	uint64_t expected_inode_no, const uint8_t expected_birth_id[16],
+	const struct reffs_v4_rocksdb_birth *birth,
+	const struct reffs_v4_inode_record *inode);
+
 #endif

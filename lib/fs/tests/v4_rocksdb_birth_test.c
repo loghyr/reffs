@@ -8,6 +8,7 @@
 #include <errno.h>
 #include <stdint.h>
 #include <string.h>
+#include <sys/stat.h>
 
 #include <check.h>
 #include <openssl/sha.h>
@@ -89,6 +90,57 @@ START_TEST(test_birth_vector_and_phases)
 	ck_assert_int_eq(reffs_v4_rocksdb_birth_decode(bytes,
 		sizeof(bytes), &out), 0);
 	ck_assert_mem_eq(&out, &b, sizeof(b));
+}
+END_TEST
+
+START_TEST(test_birth_regular_file_join)
+{
+	struct reffs_v4_rocksdb_birth birth = birth_fixture();
+	struct reffs_v4_rocksdb_binding ns = { 0 };
+	struct reffs_v4_rocksdb_sb_binding sb = { 0 };
+	struct reffs_v4_inode_record inode = { 0 }, decoded = { 0 };
+	uint8_t bytes[REFFS_V4_INODE_MAX_LEN];
+	size_t written = 0;
+
+	memcpy(ns.store_id, birth.store_id, 16);
+	for (unsigned int i = 0; i < 16; i++) {
+		ns.state_id[i] = i + 0x21;
+		sb.selected_root_id[i] = i + 0x61;
+	}
+	memcpy(ns.root_sb_id, birth.sb_uuid, 16);
+	ns.revision = ns.boot_incarnation = 1;
+	ns.phase = REFFS_V4_ROCKSDB_PREPARING;
+	memcpy(sb.store_id, ns.store_id, 16);
+	memcpy(sb.state_id, ns.state_id, 16);
+	memcpy(sb.sb_uuid, birth.sb_uuid, 16);
+	sb.sb_id = sb.revision = 1;
+	memcpy(inode.store_id, birth.store_id, 16);
+	memcpy(inode.super_id, birth.sb_uuid, 16);
+	memcpy(inode.file_id, birth.birth_id, 16);
+	inode.inode_no = birth.inode_no;
+	inode.revision = 2;
+	inode.phase = REFFS_V4_INODE_PREPARING;
+	inode.metadata.nlink = 1;
+	inode.metadata.mode = S_IFREG | 0640;
+	ck_assert_int_eq(reffs_v4_inode_encode(&inode, bytes,
+		sizeof(bytes), &written), 0);
+	ck_assert_int_eq(reffs_v4_inode_decode(bytes, written, &decoded), 0);
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_regular_file_join(&ns, &sb,
+		1, birth.sb_uuid, birth.inode_no, birth.birth_id,
+		&birth, &decoded), 0);
+	decoded.file_id[0] ^= 1;
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_regular_file_join(&ns, &sb,
+		1, birth.sb_uuid, birth.inode_no, birth.birth_id,
+		&birth, &decoded), -EBADMSG);
+	decoded.file_id[0] ^= 1;
+	birth.birth_id[0] ^= 1;
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_regular_file_join(&ns, &sb,
+		1, birth.sb_uuid, birth.inode_no, decoded.file_id,
+		&birth, &decoded), -EBADMSG);
+	birth.birth_id[0] ^= 1;
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_regular_file_join(&ns, &sb,
+		1, birth.sb_uuid, birth.inode_no, birth.birth_id,
+		&birth, NULL), -EINVAL);
 }
 END_TEST
 
@@ -241,6 +293,7 @@ int main(void)
 	tcase_add_test(tc, test_birth_refusals);
 	tcase_add_test(tc, test_birth_identity_join);
 	tcase_add_test(tc, test_birth_key_exact_bytes_and_refusals);
+	tcase_add_test(tc, test_birth_regular_file_join);
 	suite_add_tcase(suite, tc);
 	runner = srunner_create(suite);
 	srunner_run_all(runner, CK_NORMAL);
