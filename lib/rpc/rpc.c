@@ -890,6 +890,8 @@ static struct rpc_trans *rpc_trans_create_from_task(struct task *t)
 	rt->rt_cb = t->t_cb;
 
 	rt->rt_fd = t->t_fd;
+	rt->rt_conn_gen = t->t_conn_gen;
+	rt->rt_listener_id = t->t_listener_id;
 	rt->rt_body = t->t_buffer;
 	rt->rt_body_len = t->t_bytes_read;
 	rt->rt_offset = 0;
@@ -1622,7 +1624,8 @@ raw_reply_done:
 
 		ret = send_auth_tls_response(rt);
 
-		io_conn_set_tls_handshaking(rt->rt_fd, true);
+		io_conn_set_tls_handshaking_gen(rt->rt_fd, rt->rt_conn_gen,
+						true);
 
 		rpc_program_handler_put(rph);
 		rpc_protocol_free(rt);

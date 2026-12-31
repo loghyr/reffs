@@ -368,6 +368,13 @@ void io_handler_main_loop(volatile sig_atomic_t *running_flag,
 int io_request_read_op(int fd, struct connection_info *ci,
 		       struct ring_context *rc)
 {
+	return io_request_read_op_gen(fd, 0, ci, rc);
+}
+
+/* On failure the connection is torn down, as in read.c. */
+int io_request_read_op_gen(int fd, uint32_t gen, struct connection_info *ci,
+			   struct ring_context *rc)
+{
 	if (fd <= 0)
 		return -EBADF;
 
@@ -380,14 +387,17 @@ int io_request_read_op(int fd, struct connection_info *ci,
 	 * free(ic->ic_buffer)).
 	 */
 	char *buffer = malloc(BUFFER_SIZE);
-	if (!buffer)
+	if (!buffer) {
+		io_socket_close_gen(fd, gen, ENOMEM);
 		return -ENOMEM;
+	}
 
-	struct io_context *ic =
-		io_context_create(OP_TYPE_READ, fd, buffer, BUFFER_SIZE);
+	struct io_context *ic = io_context_create_gen(OP_TYPE_READ, fd, gen,
+						      buffer, BUFFER_SIZE);
 
 	if (!ic) {
 		free(buffer);
+		io_socket_close_gen(fd, gen, ENOMEM);
 		return -ENOMEM;
 	}
 
@@ -409,6 +419,7 @@ int io_request_read_op(int fd, struct connection_info *ci,
 		int saved_errno = errno;
 
 		LOG("io_request_read_op: kevent: %s", strerror(saved_errno));
+		io_socket_close_gen(fd, ic->ic_conn_gen, saved_errno);
 		io_context_destroy(ic);
 		return -saved_errno;
 	}
@@ -539,11 +550,12 @@ int io_send_request(struct rpc_trans *rt)
 							CONN_ROLE_CLIENT);
 		if (!ci) {
 			LOG("Failed to register connection");
-			io_socket_close(sockfd, ENOMEM);
+			io_socket_close_unregistered(sockfd);
 			free(addr);
 			io_unregister_request(rt->rt_info.ri_xid);
 			return ENOMEM;
 		}
+		uint32_t gen = ci->ci_generation;
 
 		int flags = fcntl(sockfd, F_GETFL, 0);
 		if (flags >= 0)
@@ -554,19 +566,20 @@ int io_send_request(struct rpc_trans *rt)
 		addr->sin_port = htons(rt->rt_port);
 		if (inet_pton(AF_INET, rt->rt_addr_str, &addr->sin_addr) <= 0) {
 			LOG("Invalid address: %s", rt->rt_addr_str);
-			io_socket_close(sockfd, EINVAL);
+			io_socket_close_gen(sockfd, gen, EINVAL);
 			free(addr);
 			io_unregister_request(rt->rt_info.ri_xid);
 			return EINVAL;
 		}
 
 		rt->rt_fd = sockfd;
+		rt->rt_conn_gen = gen;
 
-		struct io_context *ic = io_context_create(
-			OP_TYPE_CONNECT, sockfd, addr, sizeof(*addr));
+		struct io_context *ic = io_context_create_gen(
+			OP_TYPE_CONNECT, sockfd, gen, addr, sizeof(*addr));
 		if (!ic) {
 			free(addr);
-			io_socket_close(sockfd, ENOMEM);
+			io_socket_close_gen(sockfd, gen, ENOMEM);
 			io_unregister_request(rt->rt_info.ri_xid);
 			return ENOMEM;
 		}
@@ -595,7 +608,7 @@ int io_send_request(struct rpc_trans *rt)
 					     (struct sockaddr *)addr,
 					     sizeof(*addr));
 		if (ret < 0) {
-			io_socket_close(sockfd, -ret);
+			io_socket_close_gen(sockfd, gen, -ret);
 			io_context_destroy(ic); /* frees addr via ic_buffer */
 			io_unregister_request(rt->rt_info.ri_xid);
 			return -ret;
@@ -644,10 +657,10 @@ int io_handle_heartbeat(struct io_context *ic, int result,
 	(void)result;
 
 	/*
-	 * Listener watchdog: if any registered listener dropped out of
-	 * the LISTENING state with no pending accept op, resubmit.  This
-	 * is the single concrete availability gap in the PR #7 port --
-	 * without it a transient accept failure is terminal.
+	 * Listener watchdog: if any registered listener has no pending
+	 * accept op, resubmit.  This is the single concrete availability
+	 * gap in the PR #7 port -- without it a transient accept failure
+	 * is terminal.
 	 */
 	if (now - kqueue_last_listener_check >=
 	    KQUEUE_LISTENER_CHECK_INTERVAL) {
@@ -659,9 +672,8 @@ int io_handle_heartbeat(struct io_context *ic, int result,
 			if (fd <= 0)
 				continue;
 			struct conn_info *ci = io_conn_get(fd);
-			if (ci && ci->ci_state != CONN_LISTENING &&
-			    ci->ci_accept_count == 0) {
-				LOG("Listener fd=%d not in LISTENING -- resubmitting accept",
+			if (ci && ci->ci_accept_count == 0) {
+				LOG("Listener fd=%d has no accept armed -- resubmitting accept",
 				    fd);
 				int ret = io_request_accept_op(fd, NULL, rc);
 				if (ret != 0)
@@ -764,7 +776,8 @@ int io_resubmit_write(struct io_context *ic, struct ring_context *rc)
 
 		LOG("io_resubmit_write: kevent: %s", strerror(saved_errno));
 		if (ic->ic_state & IO_CONTEXT_WRITE_OWNED)
-			io_socket_close(ic->ic_fd, saved_errno);
+			io_socket_close_gen(ic->ic_fd, ic->ic_conn_gen,
+					    saved_errno);
 		io_context_destroy(ic);
 		return -saved_errno;
 	}

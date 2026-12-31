@@ -63,7 +63,8 @@ struct reffs_storage_ops {
 	int (*db_alloc)(struct data_block *db, struct inode *inode,
 			const char *buffer, size_t size, off_t offset);
 	void (*db_free)(struct data_block *db);
-	void (*db_release_resources)(struct data_block *db);
+	void (*db_release_resources)(struct data_block *db,
+				     struct inode *inode);
 	ssize_t (*db_read)(struct data_block *db, char *buffer, size_t size,
 			   off_t offset);
 	ssize_t (*db_write)(struct data_block *db, const char *buffer,
@@ -197,7 +198,8 @@ void reffs_backend_free_ops(const struct reffs_storage_ops *ops);
 int posix_data_db_alloc(struct data_block *db, struct inode *inode,
 			const char *buffer, size_t size, off_t offset);
 void posix_data_db_free(struct data_block *db);
-void posix_data_db_release_resources(struct data_block *db);
+void posix_data_db_release_resources(struct data_block *db,
+				     struct inode *inode);
 ssize_t posix_data_db_read(struct data_block *db, char *buffer, size_t size,
 			   off_t offset);
 ssize_t posix_data_db_write(struct data_block *db, const char *buffer,

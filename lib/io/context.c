@@ -19,8 +19,9 @@
 
 #include "reffs/log.h"
 #include "reffs/io.h"
-#include "reffs/log.h"
 #include "trace/io.h"
+
+#include "io_internal.h"
 
 #ifdef HAVE_VM
 #define IO_CONTEXT_TIMEOUT (5)
@@ -129,6 +130,12 @@ static void io_context_unregister(struct io_context *ic)
 	pthread_mutex_unlock(&context_mutex);
 }
 
+static bool io_context_is_counted(enum op_type op)
+{
+	return op == OP_TYPE_READ || op == OP_TYPE_WRITE ||
+	       op == OP_TYPE_ACCEPT || op == OP_TYPE_CONNECT;
+}
+
 void io_context_destroy(struct io_context *ic)
 {
 	// Claim ownership before touching any ic fields.  A racing second
@@ -150,23 +157,8 @@ void io_context_destroy(struct io_context *ic)
 
 	atomic_fetch_add(&active_destroyed, 1);
 
-	switch (ic->ic_op_type) {
-	case OP_TYPE_READ:
-		io_conn_remove_read_op(ic->ic_fd);
-		break;
-	case OP_TYPE_WRITE:
-		io_conn_remove_write_op(ic->ic_fd);
-		break;
-	case OP_TYPE_ACCEPT:
-		io_conn_remove_accept_op(ic->ic_fd);
-		break;
-	case OP_TYPE_CONNECT:
-		io_conn_remove_connect_op(ic->ic_fd);
-		break;
-	default:
-		// No specific counter for other op types
-		break;
-	}
+	if (io_context_is_counted(ic->ic_op_type))
+		io_conn_op_remove(ic->ic_fd, ic->ic_op_type, ic->ic_conn_gen);
 
 #ifdef HAVE_DESTROY_CACHE
 	// Update the action time to track when it was destroyed
@@ -186,12 +178,38 @@ void io_context_destroy(struct io_context *ic)
 struct io_context *io_context_create(enum op_type op_type, int fd, void *buffer,
 				     size_t buffer_len)
 {
+	return io_context_create_gen(op_type, fd, 0, buffer, buffer_len);
+}
+
+struct io_context *io_context_create_gen(enum op_type op_type, int fd,
+					 uint32_t want_gen, void *buffer,
+					 size_t buffer_len)
+{
+	uint32_t gen = 0;
+
+	/*
+	 * A counted context holds one op count on its connection for its
+	 * whole life; that count is what keeps the fd number open.  If the
+	 * connection is gone or closing there is nothing to hold, and a
+	 * context submitted anyway could reach whatever has since been
+	 * given the number -- so refuse.
+	 */
+	if (io_context_is_counted(op_type) &&
+	    io_conn_op_add(fd, op_type, want_gen, &gen) < 0) {
+		TRACE("fd=%d gen=%u: no live connection for %s context", fd,
+		      want_gen, io_op_type_to_str(op_type));
+		return NULL;
+	}
+
 	struct io_context *ic = calloc(1, sizeof(struct io_context));
 	if (!ic) {
+		if (io_context_is_counted(op_type))
+			io_conn_op_remove(fd, op_type, gen);
 		return NULL;
 	}
 
 	ic->ic_op_type = op_type;
+	ic->ic_conn_gen = gen;
 	ic->ic_fd = fd;
 	ic->ic_id = generate_id();
 	ic->ic_buffer = buffer;
@@ -204,29 +222,13 @@ struct io_context *io_context_create(enum op_type op_type, int fd, void *buffer,
 
 	// Register the context in our hash table
 	if (io_context_register(ic) != 0) {
+		if (io_context_is_counted(op_type))
+			io_conn_op_remove(fd, op_type, gen);
 		free(ic);
 		return NULL;
 	}
 
 	atomic_fetch_add(&context_created, 1);
-
-	switch (op_type) {
-	case OP_TYPE_READ:
-		io_conn_add_read_op(fd);
-		break;
-	case OP_TYPE_WRITE:
-		io_conn_add_write_op(fd);
-		break;
-	case OP_TYPE_ACCEPT:
-		io_conn_add_accept_op(fd);
-		break;
-	case OP_TYPE_CONNECT:
-		io_conn_add_connect_op(fd);
-		break;
-	default:
-		// No specific counter for other op types
-		break;
-	}
 
 	trace_io_context(ic, __func__, __LINE__);
 

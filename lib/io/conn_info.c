@@ -60,7 +60,20 @@ static int reffs_ssl_io_lock_index = -1;
 
 /* Drain helper (definition below); forward declared
  * here because the remove_*_op paths call it before its definition. */
-static void conn_drain_if_idle_locked(struct conn_info *ci);
+static int conn_drain_if_idle_locked(struct conn_info *ci);
+
+/*
+ * Close a number conn_info owned, after the slot has drained.  Called
+ * with conn_mutex NOT held.  The socket was already shut down when the
+ * connection entered CONN_CLOSING.  No-op for fd < 0.
+ */
+static void conn_close_number(int fd)
+{
+	if (fd < 0)
+		return;
+	TRACE("Closing %d", fd);
+	close(fd);
+}
 
 static void ssl_io_lock_free(void *parent __attribute__((unused)), void *ptr,
 			     CRYPTO_EX_DATA *ad __attribute__((unused)),
@@ -137,7 +150,14 @@ struct conn_info *io_conn_register(int fd, enum conn_state initial_state,
 		return NULL;
 	}
 	if (connections[idx] && connections[idx]->ci_fd == fd) {
-		ci = connections[idx];
+		/*
+		 * A live slot already owns this number, so it was closed and
+		 * reused without going through conn_info.  Reusing the slot
+		 * would zero the counts that keep the old connection's
+		 * contexts accounted for; refuse instead.
+		 */
+		LOG("fd=%d already registered (state=%s); refusing to re-register",
+		    fd, io_conn_state_to_str(connections[idx]->ci_state));
 	} else if (!connections[idx] ||
 		   connections[idx]->ci_state == CONN_UNUSED) {
 		uint32_t saved_gen =
@@ -152,7 +172,8 @@ struct conn_info *io_conn_register(int fd, enum conn_state initial_state,
 
 		ci = connections[idx];
 		memset(ci, 0, sizeof(struct conn_info));
-		ci->ci_generation = saved_gen + 1;
+		/* 0 means "no connection" to generation checks. */
+		ci->ci_generation = saved_gen + 1 ? saved_gen + 1 : 1;
 		ci->ci_fd = fd;
 		/*
 		 * ci_bs stays NULL on fresh registration; the buffer state
@@ -208,27 +229,62 @@ struct conn_info *io_conn_get(int fd)
 
 struct conn_info *io_listener_register(int fd, uint32_t listener_id)
 {
-	struct conn_info *ci =
-		io_conn_register(fd, CONN_LISTENING, CONN_ROLE_SERVER);
+	struct conn_info *ci;
+
+	pthread_mutex_lock(&conn_mutex);
+	ci = connections[fd % MAX_CONNECTIONS];
+	if (ci && ci->ci_fd == fd && ci->ci_is_listener) {
+		ci->ci_listener_id = listener_id;
+		pthread_mutex_unlock(&conn_mutex);
+		return ci;
+	}
+	pthread_mutex_unlock(&conn_mutex);
+
+	ci = io_conn_register(fd, CONN_LISTENING, CONN_ROLE_SERVER);
 	if (!ci)
 		return NULL;
 
 	pthread_mutex_lock(&conn_mutex);
 	ci->ci_listener_id = listener_id;
+	ci->ci_is_listener = true;
 	pthread_mutex_unlock(&conn_mutex);
 	return ci;
 }
 
-uint32_t io_conn_listener_id(int fd)
+/*
+ * The slot registered for fd, closing or not, if its generation is gen
+ * (0 matches any).  For per-connection lookups on behalf of a request,
+ * which may outlive the connection's counted contexts.
+ */
+static struct conn_info *conn_owner_locked(int fd, uint32_t gen)
+{
+	if (fd < 0)
+		return NULL;
+
+	struct conn_info *ci = connections[fd % MAX_CONNECTIONS];
+
+	if (!ci || ci->ci_fd != fd)
+		return NULL;
+	if (gen && ci->ci_generation != gen)
+		return NULL;
+	return ci;
+}
+
+uint32_t io_conn_listener_id_gen(int fd, uint32_t gen)
 {
 	uint32_t id = 0;
 
 	pthread_mutex_lock(&conn_mutex);
-	int idx = fd % MAX_CONNECTIONS;
-	if (connections[idx] && connections[idx]->ci_fd == fd)
-		id = connections[idx]->ci_listener_id;
+	struct conn_info *ci = conn_owner_locked(fd, gen);
+	if (ci)
+		id = ci->ci_listener_id;
 	pthread_mutex_unlock(&conn_mutex);
 	return id;
+}
+
+uint32_t io_conn_listener_id(int fd)
+{
+	return io_conn_listener_id_gen(fd, 0);
 }
 
 void io_conn_set_listener_id(int fd, uint32_t listener_id)
@@ -279,318 +335,221 @@ void io_conn_update_state(int fd)
 	pthread_mutex_unlock(&conn_mutex);
 }
 
-int io_conn_add_read_op(int fd)
+/*
+ * Op-count bookkeeping.  Each counted io_context (READ, WRITE, ACCEPT,
+ * CONNECT) holds one count on its slot from creation to destruction; the
+ * counts are what keep a CONN_CLOSING slot -- and its fd number -- from
+ * draining while a context can still submit I/O with that number.
+ */
+static void conn_count_add_locked(struct conn_info *ci, enum op_type op)
 {
-	int ret = -1;
-	pthread_mutex_lock(&conn_mutex);
+	int fd = ci->ci_fd;
+	enum conn_state old_state = ci->ci_state;
+	enum conn_state new_state = old_state;
 
-	int idx = fd % MAX_CONNECTIONS;
-	/*
-	 * A late add_read_op racing
-	 * io_conn_unregister must not resurrect a CLOSING slot out of
-	 * its drain.  Caller gating via io_conn_get / tls_snapshot
-	 * catches the typical case but the check/add pair is not
-	 * atomic, so the predicate here is the authoritative gate.
-	 */
-	if (connections[idx] && connections[idx]->ci_fd == fd &&
-	    connections[idx]->ci_state != CONN_CLOSING) {
-		connections[idx]->ci_read_count++;
-		connections[idx]->ci_last_activity = time(NULL);
-
-		enum conn_state old_state = connections[idx]->ci_state;
-		enum conn_state new_state;
-
-		if (connections[idx]->ci_write_count > 0) {
-			new_state = CONN_READWRITE;
-		} else {
-			new_state = CONN_READING;
-		}
-
-		if (old_state != new_state) {
-			trace_io_connection_state_change(
-				fd, old_state, new_state, __func__, __LINE__);
-			connections[idx]->ci_state = new_state;
-		}
-
-		ret = 0;
+	switch (op) {
+	case OP_TYPE_READ:
+		ci->ci_read_count++;
+		new_state = ci->ci_write_count > 0 ? CONN_READWRITE :
+						     CONN_READING;
+		break;
+	case OP_TYPE_WRITE:
+		ci->ci_write_count++;
+		trace_io_connection_count(fd, ci->ci_write_count, __func__,
+					  __LINE__);
+		new_state = ci->ci_read_count > 0 ? CONN_READWRITE :
+						    CONN_WRITING;
+		break;
+	case OP_TYPE_ACCEPT:
+		ci->ci_accept_count++;
+		trace_io_connection_count(fd, ci->ci_accept_count, __func__,
+					  __LINE__);
+		new_state = CONN_ACCEPTING;
+		break;
+	case OP_TYPE_CONNECT:
+		ci->ci_connect_count++;
+		trace_io_connection_count(fd, ci->ci_connect_count, __func__,
+					  __LINE__);
+		new_state = CONN_CONNECTING;
+		break;
+	default:
+		return;
 	}
 
+	ci->ci_last_activity = time(NULL);
+	if (old_state != new_state) {
+		trace_io_connection_state_change(fd, old_state, new_state,
+						 __func__, __LINE__);
+		ci->ci_state = new_state;
+	}
+}
+
+/*
+ * Draining slots skip the live-state transitions: a CONN_CLOSING slot is
+ * heading to CONN_UNUSED, which conn_drain_if_idle_locked completes.
+ */
+static void conn_count_remove_locked(struct conn_info *ci, enum op_type op)
+{
+	int fd = ci->ci_fd;
+	enum conn_state old_state = ci->ci_state;
+	enum conn_state new_state = old_state;
+	int *count;
+	const char *name;
+
+	switch (op) {
+	case OP_TYPE_READ:
+		count = &ci->ci_read_count;
+		name = "read";
+		break;
+	case OP_TYPE_WRITE:
+		count = &ci->ci_write_count;
+		name = "write";
+		break;
+	case OP_TYPE_ACCEPT:
+		count = &ci->ci_accept_count;
+		name = "accept";
+		break;
+	case OP_TYPE_CONNECT:
+		count = &ci->ci_connect_count;
+		name = "connect";
+		break;
+	default:
+		return;
+	}
+
+	if (*count <= 0) {
+		LOG("Warning: Attempt to remove %s op when count is zero for fd=%d",
+		    name, fd);
+		goto out;
+	}
+
+	(*count)--;
+	trace_io_connection_count(fd, *count, __func__, __LINE__);
+
+	switch (op) {
+	case OP_TYPE_READ:
+	case OP_TYPE_WRITE:
+		if (old_state == CONN_CLOSING)
+			break;
+		if (ci->ci_read_count > 0)
+			new_state = ci->ci_write_count > 0 ? CONN_READWRITE :
+							     CONN_READING;
+		else if (ci->ci_write_count > 0)
+			new_state = CONN_WRITING;
+		else
+			new_state = CONN_CONNECTED;
+		break;
+	case OP_TYPE_ACCEPT:
+		if (ci->ci_accept_count == 0 && old_state == CONN_ACCEPTING)
+			new_state = CONN_LISTENING;
+		break;
+	case OP_TYPE_CONNECT:
+		if (ci->ci_connect_count == 0 && old_state == CONN_CONNECTING)
+			new_state = CONN_CONNECTED;
+		break;
+	default:
+		break;
+	}
+
+	if (old_state != new_state) {
+		trace_io_connection_state_change(fd, old_state, new_state,
+						 __func__, __LINE__);
+		ci->ci_state = new_state;
+	}
+out:
+	ci->ci_last_activity = time(NULL);
+}
+
+/*
+ * A live slot for fd: registered for exactly this number and not
+ * draining (a drained slot has ci_fd == -1).  want_gen 0 accepts whichever
+ * connection currently owns fd; that is only safe for a caller already
+ * holding a counted context on it.
+ */
+static struct conn_info *conn_live_locked(int fd, uint32_t want_gen)
+{
+	struct conn_info *ci = connections[fd % MAX_CONNECTIONS];
+
+	if (!ci || ci->ci_fd != fd || ci->ci_state == CONN_CLOSING)
+		return NULL;
+	if (want_gen && ci->ci_generation != want_gen)
+		return NULL;
+	return ci;
+}
+
+int io_conn_op_add(int fd, enum op_type op, uint32_t want_gen,
+		   uint32_t *gen_out)
+{
+	int ret = -1;
+
+	pthread_mutex_lock(&conn_mutex);
+	struct conn_info *ci = conn_live_locked(fd, want_gen);
+	if (ci) {
+		conn_count_add_locked(ci, op);
+		if (gen_out)
+			*gen_out = ci->ci_generation;
+		ret = 0;
+	}
 	pthread_mutex_unlock(&conn_mutex);
 	return ret;
+}
+
+int io_conn_op_remove(int fd, enum op_type op, uint32_t gen)
+{
+	int ret = -1;
+	int close_fd = -1;
+
+	pthread_mutex_lock(&conn_mutex);
+	struct conn_info *ci = connections[fd % MAX_CONNECTIONS];
+	if (ci && ci->ci_fd == fd && (!gen || ci->ci_generation == gen)) {
+		conn_count_remove_locked(ci, op);
+		close_fd = conn_drain_if_idle_locked(ci);
+		ret = 0;
+	}
+	pthread_mutex_unlock(&conn_mutex);
+
+	conn_close_number(close_fd);
+	return ret;
+}
+
+int io_conn_add_read_op(int fd)
+{
+	return io_conn_op_add(fd, OP_TYPE_READ, 0, NULL);
 }
 
 int io_conn_remove_read_op(int fd)
 {
-	int ret = -1;
-	pthread_mutex_lock(&conn_mutex);
-
-	int idx = fd % MAX_CONNECTIONS;
-	if (connections[idx] && connections[idx]->ci_fd == fd) {
-		if (connections[idx]->ci_read_count > 0) {
-			connections[idx]->ci_read_count--;
-			trace_io_connection_count(
-				fd, connections[idx]->ci_read_count, __func__,
-				__LINE__);
-
-			/*
-			 * Skip the state-machine transitions for CONN_CLOSING
-			 * The slot is draining toward
-			 * CONN_UNUSED, not into a live state.  Decrement the
-			 * counter and let conn_drain_if_idle_locked complete
-			 * the transition.
-			 */
-			if (connections[idx]->ci_state != CONN_CLOSING) {
-				enum conn_state old_state =
-					connections[idx]->ci_state;
-				enum conn_state new_state;
-
-				if (connections[idx]->ci_read_count > 0) {
-					if (connections[idx]->ci_write_count >
-					    0) {
-						new_state = CONN_READWRITE;
-					} else {
-						new_state = CONN_READING;
-					}
-				} else if (connections[idx]->ci_write_count >
-					   0) {
-					new_state = CONN_WRITING;
-				} else {
-					new_state = CONN_CONNECTED;
-				}
-
-				if (old_state != new_state) {
-					trace_io_connection_state_change(
-						fd, old_state, new_state,
-						__func__, __LINE__);
-					connections[idx]->ci_state = new_state;
-				}
-			}
-		} else {
-			LOG("Warning: Attempt to remove read op when count is zero for fd=%d",
-			    fd);
-		}
-		connections[idx]->ci_last_activity = time(NULL);
-		conn_drain_if_idle_locked(connections[idx]);
-		ret = 0;
-	}
-
-	pthread_mutex_unlock(&conn_mutex);
-	return ret;
+	return io_conn_op_remove(fd, OP_TYPE_READ, 0);
 }
 
 int io_conn_add_write_op(int fd)
 {
-	int ret = -1;
-	pthread_mutex_lock(&conn_mutex);
-
-	int idx = fd % MAX_CONNECTIONS;
-	/* See add_read_op above for the CLOSING gate rationale. */
-	if (connections[idx] && connections[idx]->ci_fd == fd &&
-	    connections[idx]->ci_state != CONN_CLOSING) {
-		connections[idx]->ci_write_count++;
-		connections[idx]->ci_last_activity = time(NULL);
-		trace_io_connection_count(fd, connections[idx]->ci_write_count,
-					  __func__, __LINE__);
-
-		enum conn_state old_state = connections[idx]->ci_state;
-		enum conn_state new_state;
-
-		if (connections[idx]->ci_read_count > 0) {
-			new_state = CONN_READWRITE;
-		} else {
-			new_state = CONN_WRITING;
-		}
-
-		if (old_state != new_state) {
-			trace_io_connection_state_change(
-				fd, old_state, new_state, __func__, __LINE__);
-			connections[idx]->ci_state = new_state;
-		}
-
-		ret = 0;
-	}
-
-	pthread_mutex_unlock(&conn_mutex);
-	return ret;
+	return io_conn_op_add(fd, OP_TYPE_WRITE, 0, NULL);
 }
 
 int io_conn_remove_write_op(int fd)
 {
-	int ret = -1;
-	pthread_mutex_lock(&conn_mutex);
-
-	int idx = fd % MAX_CONNECTIONS;
-	if (connections[idx] && connections[idx]->ci_fd == fd) {
-		if (connections[idx]->ci_write_count > 0) {
-			connections[idx]->ci_write_count--;
-
-			trace_io_connection_count(
-				fd, connections[idx]->ci_write_count, __func__,
-				__LINE__);
-
-			/* Skip state transitions for draining slots; see
-			 * matching comment in io_conn_remove_read_op. */
-			if (connections[idx]->ci_state != CONN_CLOSING) {
-				enum conn_state old_state =
-					connections[idx]->ci_state;
-				enum conn_state new_state;
-
-				if (connections[idx]->ci_write_count > 0) {
-					if (connections[idx]->ci_read_count >
-					    0) {
-						new_state = CONN_READWRITE;
-					} else {
-						new_state = CONN_WRITING;
-					}
-				} else if (connections[idx]->ci_read_count >
-					   0) {
-					new_state = CONN_READING;
-				} else {
-					new_state = CONN_CONNECTED;
-				}
-
-				if (old_state != new_state) {
-					trace_io_connection_state_change(
-						fd, old_state, new_state,
-						__func__, __LINE__);
-					connections[idx]->ci_state = new_state;
-				}
-			}
-		} else {
-			LOG("Warning: Attempt to remove write op when count is zero for fd=%d",
-			    fd);
-		}
-		connections[idx]->ci_last_activity = time(NULL);
-		conn_drain_if_idle_locked(connections[idx]);
-		ret = 0;
-	}
-
-	pthread_mutex_unlock(&conn_mutex);
-	return ret;
+	return io_conn_op_remove(fd, OP_TYPE_WRITE, 0);
 }
 
 int io_conn_add_accept_op(int fd)
 {
-	int ret = -1;
-	pthread_mutex_lock(&conn_mutex);
-
-	int idx = fd % MAX_CONNECTIONS;
-	/* See add_read_op above for the CLOSING gate rationale. */
-	if (connections[idx] && connections[idx]->ci_fd == fd &&
-	    connections[idx]->ci_state != CONN_CLOSING) {
-		connections[idx]->ci_accept_count++;
-		connections[idx]->ci_last_activity = time(NULL);
-		trace_io_connection_count(fd, connections[idx]->ci_accept_count,
-					  __func__, __LINE__);
-
-		if (connections[idx]->ci_state != CONN_ACCEPTING) {
-			trace_io_connection_state_change(
-				fd, connections[idx]->ci_state, CONN_ACCEPTING,
-				__func__, __LINE__);
-			connections[idx]->ci_state = CONN_ACCEPTING;
-		}
-
-		ret = 0;
-	}
-
-	pthread_mutex_unlock(&conn_mutex);
-	return ret;
+	return io_conn_op_add(fd, OP_TYPE_ACCEPT, 0, NULL);
 }
 
 int io_conn_remove_accept_op(int fd)
 {
-	int ret = -1;
-	pthread_mutex_lock(&conn_mutex);
-
-	int idx = fd % MAX_CONNECTIONS;
-	if (connections[idx] && connections[idx]->ci_fd == fd) {
-		if (connections[idx]->ci_accept_count > 0) {
-			connections[idx]->ci_accept_count--;
-			trace_io_connection_count(
-				fd, connections[idx]->ci_accept_count, __func__,
-				__LINE__);
-
-			if (connections[idx]->ci_accept_count == 0 &&
-			    connections[idx]->ci_state == CONN_ACCEPTING) {
-				trace_io_connection_state_change(
-					fd, CONN_ACCEPTING, CONN_LISTENING,
-					__func__, __LINE__);
-				connections[idx]->ci_state = CONN_LISTENING;
-			}
-		} else {
-			LOG("Warning: Attempt to remove accept op when count is zero for fd=%d",
-			    fd);
-		}
-		connections[idx]->ci_last_activity = time(NULL);
-		conn_drain_if_idle_locked(connections[idx]);
-		ret = 0;
-	}
-
-	pthread_mutex_unlock(&conn_mutex);
-	return ret;
+	return io_conn_op_remove(fd, OP_TYPE_ACCEPT, 0);
 }
 
 int io_conn_add_connect_op(int fd)
 {
-	int ret = -1;
-	pthread_mutex_lock(&conn_mutex);
-
-	int idx = fd % MAX_CONNECTIONS;
-	/* See add_read_op above for the CLOSING gate rationale. */
-	if (connections[idx] && connections[idx]->ci_fd == fd &&
-	    connections[idx]->ci_state != CONN_CLOSING) {
-		connections[idx]->ci_connect_count++;
-		connections[idx]->ci_last_activity = time(NULL);
-		trace_io_connection_count(fd,
-					  connections[idx]->ci_connect_count,
-					  __func__, __LINE__);
-
-		if (connections[idx]->ci_state != CONN_CONNECTING) {
-			trace_io_connection_state_change(
-				fd, connections[idx]->ci_state, CONN_CONNECTING,
-				__func__, __LINE__);
-			connections[idx]->ci_state = CONN_CONNECTING;
-		}
-
-		ret = 0;
-	}
-
-	pthread_mutex_unlock(&conn_mutex);
-	return ret;
+	return io_conn_op_add(fd, OP_TYPE_CONNECT, 0, NULL);
 }
 
 int io_conn_remove_connect_op(int fd)
 {
-	int ret = -1;
-
-	pthread_mutex_lock(&conn_mutex);
-
-	int idx = fd % MAX_CONNECTIONS;
-	if (connections[idx] && connections[idx]->ci_fd == fd) {
-		if (connections[idx]->ci_connect_count > 0) {
-			connections[idx]->ci_connect_count--;
-			trace_io_connection_count(
-				fd, connections[idx]->ci_connect_count,
-				__func__, __LINE__);
-
-			if (connections[idx]->ci_connect_count == 0 &&
-			    connections[idx]->ci_state == CONN_CONNECTING) {
-				trace_io_connection_state_change(
-					fd, CONN_CONNECTING, CONN_CONNECTED,
-					__func__, __LINE__);
-				connections[idx]->ci_state = CONN_CONNECTED;
-			}
-		} else {
-			LOG("Warning: Attempt to remove connect op when count is zero for fd=%d",
-			    fd);
-		}
-		connections[idx]->ci_last_activity = time(NULL);
-		conn_drain_if_idle_locked(connections[idx]);
-		ret = 0;
-	}
-
-	pthread_mutex_unlock(&conn_mutex);
-	return ret;
+	return io_conn_op_remove(fd, OP_TYPE_CONNECT, 0);
 }
 
 int io_conn_set_error(int fd, int error_code)
@@ -785,15 +744,37 @@ struct buffer_state *io_buffer_state_create(int fd)
 	return bs;
 }
 
-static void conn_drain_if_idle_locked(struct conn_info *ci)
+static void conn_free_bs_locked(struct conn_info *ci)
 {
+	if (ci->ci_bs) {
+		free(ci->ci_bs->bs_data);
+		free(ci->ci_bs->bs_record.rs_data);
+		free(ci->ci_bs);
+		ci->ci_bs = NULL;
+	}
+}
+
+/*
+ * Returns the fd number the caller must close via conn_close_number()
+ * after dropping conn_mutex, or -1.  The number is closed only here, once
+ * no counted context remains, so it cannot be handed to accept() or open()
+ * while anything can still submit I/O with it.
+ */
+static int conn_drain_if_idle_locked(struct conn_info *ci)
+{
+	int close_fd = -1;
+
 	if (ci->ci_state != CONN_CLOSING)
-		return;
+		return -1;
 	if (ci->ci_read_count || ci->ci_write_count || ci->ci_accept_count ||
 	    ci->ci_connect_count)
-		return;
+		return -1;
 	if (ci->ci_write_active)
-		return;
+		return -1;
+	if (ci->ci_close_on_drain) {
+		close_fd = ci->ci_fd;
+		ci->ci_close_on_drain = false;
+	}
 	/*
 	 * Publish CONN_UNUSED + ci_fd = -1 BEFORE freeing ci_bs.  A late
 	 * stale-CQE handler that took conn_mutex between these writes and
@@ -807,17 +788,14 @@ static void conn_drain_if_idle_locked(struct conn_info *ci)
 	 */
 	ci->ci_state = CONN_UNUSED;
 	ci->ci_fd = -1;
-	if (ci->ci_bs) {
-		free(ci->ci_bs->bs_data);
-		free(ci->ci_bs->bs_record.rs_data);
-		free(ci->ci_bs);
-		ci->ci_bs = NULL;
-	}
+	conn_free_bs_locked(ci);
+	return close_fd;
 }
 
 int io_conn_unregister(int fd)
 {
 	int ret = -1;
+	int close_fd = -1;
 	struct io_context *drain_head = NULL;
 	SSL *dead_ssl = NULL;
 
@@ -858,7 +836,7 @@ int io_conn_unregister(int fd)
 		 * on the same fd number waits for the old conn to drain.
 		 */
 		connections[idx]->ci_state = CONN_CLOSING;
-		conn_drain_if_idle_locked(connections[idx]);
+		close_fd = conn_drain_if_idle_locked(connections[idx]);
 		ret = 0;
 	} else {
 		LOG("Failed to unregister connection fd=%d - not found or mismatch",
@@ -868,6 +846,7 @@ int io_conn_unregister(int fd)
 	pthread_mutex_unlock(&conn_mutex);
 
 	conn_ssl_drop(dead_ssl);
+	conn_close_number(close_fd);
 
 	while (drain_head) {
 		struct io_context *next = drain_head->ic_write_next;
@@ -950,64 +929,105 @@ void io_conn_cleanup(void)
 	pthread_mutex_unlock(&conn_mutex);
 }
 
-int io_socket_close(int fd, int error)
+int io_socket_close_gen(int fd, uint32_t gen, int error)
 {
-	if (fd <= 0) {
+	struct io_context *drain_head = NULL;
+	SSL *dead_ssl = NULL;
+	int close_fd;
+
+	if (fd <= 0)
 		return -EBADF;
+
+	pthread_mutex_lock(&conn_mutex);
+
+	struct conn_info *ci = conn_live_locked(fd, gen);
+	if (!ci || ci->ci_is_listener) {
+		/*
+		 * Already closing, never registered, reused by another
+		 * connection, or a listener.  The number is not ours to close.
+		 */
+		pthread_mutex_unlock(&conn_mutex);
+		TRACE("fd=%d gen=%u: no live connection to close", fd, gen);
+		return -ENOENT;
 	}
 
-	struct conn_info *conn = io_conn_get(fd);
-	if (conn) {
-		io_conn_set_error(fd, error);
-		io_conn_unregister(fd);
-	}
+	TRACE("Tearing down fd=%d gen=%u (state=%s, role=%s, error=%d)", fd,
+	      ci->ci_generation, io_conn_state_to_str(ci->ci_state),
+	      io_conn_role_to_str(ci->ci_role), error);
+	trace_io_connection_state_change(fd, ci->ci_state, CONN_CLOSING,
+					 __func__, __LINE__);
 
-	TRACE("Closing %d", fd);
+	ci->ci_error = error;
+	dead_ssl = conn_ssl_detach_locked(ci);
 
-	/*
-	 * The buffer_state used to be freed here via
-	 * io_client_fd_unregister(fd), which walked a parallel
-	 * conn_buffers[] array outside conn_mutex.  That created a race:
-	 * a second close path on a recycled fd could free the new
-	 * connection's bs, or a new accept's io_buffer_state_create
-	 * could collide with a stale slot ("conn_buffers alias: ...
-	 * slot=N already occupied").
-	 *
-	 * The bs lives on struct conn_info as
-	 * ci_bs and is freed at the CONN_CLOSING -> CONN_UNUSED
-	 * transition in conn_drain_if_idle_locked, under conn_mutex,
-	 * once all in-flight CQE counters drain.  No work to do here.
-	 */
+	drain_head = ci->ci_write_pending_head;
+	ci->ci_write_pending_head = NULL;
+	ci->ci_write_pending_tail = NULL;
+	ci->ci_write_active = false;
+
+	ci->ci_state = CONN_CLOSING;
+	ci->ci_close_on_drain = true;
 
 	/*
-	 * Shutdown before close:
-	 *
-	 * shutdown(SHUT_RDWR) before close() so any pending io_uring read
-	 * SQE on this fd receives a CQE.  In io_uring semantics, an SQE
-	 * holds its own reference on the kernel struct file independently
-	 * of userspace fd refs -- close(fd) alone does NOT cancel a
-	 * pending read; the SQE stays alive in the kernel and no CQE is
-	 * delivered, so io_context_destroy() never runs and the per-fd
-	 * read counter stays pinned at 1.  The conn_info slot then enters
-	 * CONN_CLOSING with r=1, never drains to r=0, and
-	 * io_conn_check_timeouts() has to force-drain it after
-	 * CONN_CLOSING_FORCE_DRAIN_SECS (logged as
-	 * "stuck in CLOSING ... force-draining" on MDS/DS/PS).
-	 *
-	 * shutdown(SHUT_RDWR) propagates the TCP close to the SQE, which
-	 * completes with res=0 (EOF) or res=-ECONNRESET.  Both are
-	 * already handled in handler.c: the EOF branch and the
-	 * -ECANCELED/-ECONNRESET branch
-	 * call io_context_destroy(), which decrements the per-fd read
-	 * counter via io_conn_remove_read_op(), letting the slot drain
-	 * cleanly to r=0 well before the 5-second force-drain backstop.
-	 *
-	 * shutdown() return is intentionally ignored -- if the peer has
-	 * already torn down, -ENOTCONN is harmless; close() below is
-	 * what releases the userspace fd ref.
+	 * Shut down while we still own the number, under conn_mutex so a
+	 * concurrent drain cannot close it first.  This makes in-flight
+	 * read SQEs complete (EOF or ECONNRESET); close(fd) alone would not,
+	 * since each SQE holds its own reference on the struct file.  The
+	 * return is ignored: a peer that already went away gives ENOTCONN.
 	 */
 	shutdown(fd, SHUT_RDWR);
-	return close(fd);
+
+	close_fd = conn_drain_if_idle_locked(ci);
+
+	pthread_mutex_unlock(&conn_mutex);
+
+	conn_ssl_drop(dead_ssl);
+
+	while (drain_head) {
+		struct io_context *next = drain_head->ic_write_next;
+		drain_head->ic_write_next = NULL;
+		io_context_destroy(drain_head);
+		drain_head = next;
+	}
+
+	conn_close_number(close_fd);
+	return 0;
+}
+
+int io_socket_close(int fd, int error)
+{
+	return io_socket_close_gen(fd, 0, error);
+}
+
+void io_socket_close_unregistered(int fd)
+{
+	if (fd <= 0)
+		return;
+	TRACE("Closing unregistered %d", fd);
+	close(fd);
+}
+
+bool io_conn_is_listener(int fd)
+{
+	bool ret;
+
+	pthread_mutex_lock(&conn_mutex);
+	struct conn_info *ci = conn_live_locked(fd, 0);
+	ret = ci && ci->ci_is_listener;
+	pthread_mutex_unlock(&conn_mutex);
+	return ret;
+}
+
+uint32_t io_conn_generation(int fd)
+{
+	uint32_t gen = 0;
+
+	pthread_mutex_lock(&conn_mutex);
+	struct conn_info *ci = conn_live_locked(fd, 0);
+	if (ci)
+		gen = ci->ci_generation;
+	pthread_mutex_unlock(&conn_mutex);
+	return gen;
 }
 
 const char *io_conn_state_to_str(enum conn_state state)
@@ -1134,80 +1154,56 @@ int io_conn_check_timeouts(time_t idle_timeout_seconds,
 {
 	time_t now = time(NULL);
 	/*
-	 * Collect timed-out fds under conn_mutex, then release and close
-	 * each via io_socket_close() outside the mutex.  Two reasons:
-	 *
-	 *  1. close(2) under conn_mutex can block indefinitely under
-	 *     memory pressure or in the middle of kernel socket teardown;
-	 *     every other conn_info lookup in the process stalls while we
-	 *     wait.  Release the mutex first.
-	 *
-	 *  2. The original code used raw close(fd) + manual ci_state flip,
-	 *     which left the per-fd buffer_state populated -- a leak.
-	 *     io_socket_close() goes through io_conn_unregister(), which
-	 *     transitions the slot to CONN_CLOSING; the bs then drains
-	 *     to free via conn_drain_if_idle_locked() once all in-flight
-	 *     op counters hit zero.  The lifecycle is owned by conn_info.
-	 *
-	 * Race note: between the scan and the close, another thread
-	 * could accept a new connection whose fd hashes to the same
-	 * conn_info slot.  For timed-out-idle connections this is
-	 * vanishingly unlikely (no completions fire on a truly idle fd),
-	 * and the worst case is closing a newly-accepted client which
-	 * will reconnect.  CONN_CLOSING handles the
-	 * other half of this hazard (slot reuse mid-drain); this sweep
-	 * does not close CLOSING slots -- their fd was already closed at
-	 * io_socket_close time and re-closing it here would risk
-	 * double-close on a descriptor the OS may have handed to a new
-	 * caller.  Stuck-CLOSING slots (drain never completes) are
-	 * force-drained in a separate pass below, with a logged warning
-	 * but no socket close.
-	 *
-	 * Stack array sized at MAX_CONNECTIONS is fine: ~4 KB on the
-	 * heartbeat thread, which does not recurse.
+	 * Collect timed-out connections as (fd, generation) under
+	 * conn_mutex, then tear each down with io_socket_close_gen() after
+	 * releasing it, so no close or shutdown runs under the global lock.
+	 * The generation makes the teardown a no-op if the connection went
+	 * away and the number was reused in between.
 	 */
-	int to_close[MAX_CONNECTIONS];
+	struct {
+		int fd;
+		uint32_t gen;
+	} *to_close = NULL;
 	int n_to_close = 0;
 	int n_force_drained = 0;
 
 	pthread_mutex_lock(&conn_mutex);
 
 	for (int i = 0; i < MAX_CONNECTIONS; i++) {
-		if (!connections[i] ||
-		    connections[i]->ci_state == CONN_UNUSED ||
-		    connections[i]->ci_fd < 0)
+		struct conn_info *ci = connections[i];
+
+		if (!ci || ci->ci_state == CONN_UNUSED || ci->ci_fd < 0)
 			continue;
 
-		time_t idle = now - connections[i]->ci_last_activity;
+		time_t idle = now - ci->ci_last_activity;
 
 		/*
 		 * CONN_CLOSING slots get their own, much shorter deadline
 		 * (closing_timeout_seconds): a healthy drain finishes in
 		 * milliseconds, so a slot still CLOSING seconds later is
-		 * wedged -- a CQE incremented a count but the matching
-		 * decrement never ran (io_uring cancellation, a worker
-		 * giving up without calling remove_*_op, etc.).  The fd
-		 * was already closed at the original io_conn_unregister;
-		 * force the slot to UNUSED here so it can be reused, but
-		 * do not call io_socket_close again.
+		 * wedged -- a count was taken and the matching decrement
+		 * never ran.  Free the slot for reuse, but leave the fd
+		 * open: a wedged context may still submit I/O with that
+		 * number, and leaking one fd is better than letting
+		 * accept() or open() hand the number to someone else.
 		 */
-		if (connections[i]->ci_state == CONN_CLOSING) {
+		if (ci->ci_state == CONN_CLOSING) {
 			if (idle <= closing_timeout_seconds)
 				continue;
-			LOG("Connection fd=%d stuck in CLOSING for %ld seconds (counts: r=%d w=%d a=%d c=%d, write_active=%d); force-draining",
-			    connections[i]->ci_fd, (long)idle,
-			    connections[i]->ci_read_count,
-			    connections[i]->ci_write_count,
-			    connections[i]->ci_accept_count,
-			    connections[i]->ci_connect_count,
-			    connections[i]->ci_write_active);
-			connections[i]->ci_read_count = 0;
-			connections[i]->ci_write_count = 0;
-			connections[i]->ci_accept_count = 0;
-			connections[i]->ci_connect_count = 0;
-			connections[i]->ci_write_active = false;
-			connections[i]->ci_state = CONN_UNUSED;
-			connections[i]->ci_fd = -1;
+			LOG("Connection fd=%d stuck in CLOSING for %ld seconds (counts: r=%d w=%d a=%d c=%d, write_active=%d); force-draining%s",
+			    ci->ci_fd, (long)idle, ci->ci_read_count,
+			    ci->ci_write_count, ci->ci_accept_count,
+			    ci->ci_connect_count, ci->ci_write_active,
+			    ci->ci_close_on_drain ? ", leaving fd open" : "");
+			ci->ci_read_count = 0;
+			ci->ci_write_count = 0;
+			ci->ci_accept_count = 0;
+			ci->ci_connect_count = 0;
+			ci->ci_write_active = false;
+			ci->ci_close_on_drain = false;
+			ci->ci_state = CONN_UNUSED;
+			ci->ci_fd = -1;
+			conn_free_bs_locked(ci);
 			n_force_drained++;
 			continue;
 		}
@@ -1220,27 +1216,32 @@ int io_conn_check_timeouts(time_t idle_timeout_seconds,
 		 * is an idle listener; CONN_ACCEPTING is a listener with an
 		 * accept SQE armed (ci_last_activity is only refreshed when
 		 * an accept is (re-)armed, so a quiet listener's timestamp
-		 * ages indefinitely).  The pre-unification io_uring
-		 * heartbeat skipped these implicitly by acting only on
-		 * CONN_CONNECTED; io_conn_check_timeouts must do so
-		 * explicitly now that both event loops share it.
+		 * ages indefinitely).
 		 */
-		if (connections[i]->ci_state == CONN_LISTENING ||
-		    connections[i]->ci_state == CONN_ACCEPTING)
+		if (ci->ci_is_listener || ci->ci_state == CONN_LISTENING ||
+		    ci->ci_state == CONN_ACCEPTING)
 			continue;
 
 		/* Live connection: close it if idle past the idle deadline. */
 		if (idle <= idle_timeout_seconds)
 			continue;
+		if (!to_close) {
+			to_close = malloc(MAX_CONNECTIONS * sizeof(*to_close));
+			if (!to_close)
+				continue;
+		}
 		LOG("Connection fd=%d timed out (%ld seconds inactive)",
-		    connections[i]->ci_fd, (long)idle);
-		to_close[n_to_close++] = connections[i]->ci_fd;
+		    ci->ci_fd, (long)idle);
+		to_close[n_to_close].fd = ci->ci_fd;
+		to_close[n_to_close].gen = ci->ci_generation;
+		n_to_close++;
 	}
 
 	pthread_mutex_unlock(&conn_mutex);
 
 	for (int i = 0; i < n_to_close; i++)
-		io_socket_close(to_close[i], ETIMEDOUT);
+		io_socket_close_gen(to_close[i].fd, to_close[i].gen, ETIMEDOUT);
+	free(to_close);
 
 	return n_to_close + n_force_drained;
 }
@@ -1248,30 +1249,26 @@ int io_conn_check_timeouts(time_t idle_timeout_seconds,
 /*
  * io_conn_write_try_start -- claim the per-fd write serialization gate.
  *
- * If the gate is free (ci_write_active == false), set it true and return
- * true so the caller can submit a write SQE immediately.
- *
- * If the gate is held, append ic to ci_write_pending and return false.
- * The caller must return without touching ic further; io_conn_write_done()
- * will hand off the gate and call rpc_trans_writer() for the next ic.
- *
- * If fd is no longer registered we return true anyway -- the caller will
- * fail naturally on SQE submission.
+ * Gate free: take it and return IO_WRITE_GATE_START; the caller submits.
+ * Gate held: append ic to ci_write_pending and return IO_WRITE_GATE_QUEUED;
+ * the caller must not touch ic again -- io_conn_write_done() hands it on.
+ * fd not a live connection, or not the one ic was created on (ic_conn_gen,
+ * 0 matches any): return IO_WRITE_GATE_REFUSED; the caller
+ * destroys ic.  Submitting anyway could write into whatever file or socket
+ * has since been given the number.
  */
-bool io_conn_write_try_start(int fd, struct io_context *ic)
+enum io_write_gate io_conn_write_try_start(int fd, struct io_context *ic)
 {
-	bool can_start = true;
+	enum io_write_gate gate = IO_WRITE_GATE_REFUSED;
 
 	pthread_mutex_lock(&conn_mutex);
 
-	int idx = fd % MAX_CONNECTIONS;
-	/* Do not start new writes on a draining slot. */
-	if (connections[idx] && connections[idx]->ci_fd == fd &&
-	    connections[idx]->ci_state != CONN_CLOSING) {
-		struct conn_info *ci = connections[idx];
+	struct conn_info *ci = conn_live_locked(fd, ic->ic_conn_gen);
+	if (ci) {
 		if (!ci->ci_write_active) {
 			ci->ci_write_active = true;
 			ic->ic_write_gen = ci->ci_generation;
+			gate = IO_WRITE_GATE_START;
 		} else {
 			ic->ic_write_next = NULL;
 			if (!ci->ci_write_pending_head) {
@@ -1281,12 +1278,12 @@ bool io_conn_write_try_start(int fd, struct io_context *ic)
 				ci->ci_write_pending_tail->ic_write_next = ic;
 				ci->ci_write_pending_tail = ic;
 			}
-			can_start = false;
+			gate = IO_WRITE_GATE_QUEUED;
 		}
 	}
 
 	pthread_mutex_unlock(&conn_mutex);
-	return can_start;
+	return gate;
 }
 
 /*
@@ -1305,6 +1302,7 @@ bool io_conn_write_try_start(int fd, struct io_context *ic)
 struct io_context *io_conn_write_done(int fd, uint32_t gen)
 {
 	struct io_context *next_ic = NULL;
+	int close_fd = -1;
 
 	pthread_mutex_lock(&conn_mutex);
 
@@ -1327,27 +1325,40 @@ struct io_context *io_conn_write_done(int fd, uint32_t gen)
 		 * The write gate just emptied
 		 * may have been the last in-flight op on a CLOSING slot.
 		 */
-		conn_drain_if_idle_locked(ci);
+		close_fd = conn_drain_if_idle_locked(ci);
 	}
 
 	pthread_mutex_unlock(&conn_mutex);
+	conn_close_number(close_fd);
 	return next_ic;
 }
 
-bool io_conn_is_tls_enabled(int fd)
+bool io_conn_is_tls_enabled_gen(int fd, uint32_t gen)
 {
 	bool enabled = false;
 
 	pthread_mutex_lock(&conn_mutex);
-	int idx = fd % MAX_CONNECTIONS;
-	if (connections[idx] && connections[idx]->ci_fd == fd)
-		enabled = connections[idx]->ci_tls_enabled;
+	struct conn_info *ci = conn_owner_locked(fd, gen);
+	if (ci)
+		enabled = ci->ci_tls_enabled;
 	pthread_mutex_unlock(&conn_mutex);
 
 	return enabled;
 }
 
+bool io_conn_is_tls_enabled(int fd)
+{
+	return io_conn_is_tls_enabled_gen(fd, 0);
+}
+
 int io_conn_get_peer_cert_fingerprint(int fd, char *out_buf, size_t out_buf_len)
+{
+	return io_conn_get_peer_cert_fingerprint_gen(fd, 0, out_buf,
+						     out_buf_len);
+}
+
+int io_conn_get_peer_cert_fingerprint_gen(int fd, uint32_t gen, char *out_buf,
+					  size_t out_buf_len)
 {
 	if (!out_buf || out_buf_len == 0)
 		return -EINVAL;
@@ -1371,11 +1382,10 @@ int io_conn_get_peer_cert_fingerprint(int fd, char *out_buf, size_t out_buf_len)
 	 * refcounted) X509 alone.
 	 */
 	pthread_mutex_lock(&conn_mutex);
-	int idx = fd % MAX_CONNECTIONS;
+	struct conn_info *ci = conn_owner_locked(fd, gen);
 
-	if (connections[idx] && connections[idx]->ci_fd == fd &&
-	    connections[idx]->ci_tls_enabled && connections[idx]->ci_ssl)
-		cert = SSL_get_peer_certificate(connections[idx]->ci_ssl);
+	if (ci && ci->ci_tls_enabled && ci->ci_ssl)
+		cert = SSL_get_peer_certificate(ci->ci_ssl);
 	pthread_mutex_unlock(&conn_mutex);
 
 	if (!cert)
@@ -1420,13 +1430,18 @@ out:
 	return ret;
 }
 
-void io_conn_set_tls_handshaking(int fd, bool handshaking)
+void io_conn_set_tls_handshaking_gen(int fd, uint32_t gen, bool handshaking)
 {
 	pthread_mutex_lock(&conn_mutex);
-	int idx = fd % MAX_CONNECTIONS;
-	if (connections[idx] && connections[idx]->ci_fd == fd)
-		connections[idx]->ci_tls_handshaking = handshaking;
+	struct conn_info *ci = conn_owner_locked(fd, gen);
+	if (ci)
+		ci->ci_tls_handshaking = handshaking;
 	pthread_mutex_unlock(&conn_mutex);
+}
+
+void io_conn_set_tls_handshaking(int fd, bool handshaking)
+{
+	io_conn_set_tls_handshaking_gen(fd, 0, handshaking);
 }
 
 /*

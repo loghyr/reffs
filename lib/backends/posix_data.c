@@ -20,6 +20,7 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <pthread.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -33,10 +34,18 @@
 #include "reffs/super_block.h"
 #include "reffs/trace/fs.h"
 
+/*
+ * pd_fd is released while the inode is idle and reopened on demand, so a
+ * fetched copy is only good while the number cannot be closed underneath
+ * it.  pd_mutex guards pd_fd and pd_users; release closes only when no
+ * synchronous I/O holds pd_users and the inode is not active (callers of
+ * db_get_fd keep the inode active for as long as they use the fd).
+ */
 struct posix_data_private {
 	int pd_fd;
+	int pd_users;
 	char *pd_path;
-	pthread_mutex_t pd_reopen_mutex;
+	pthread_mutex_t pd_mutex;
 };
 
 /*
@@ -76,7 +85,7 @@ int posix_data_db_alloc(struct data_block *db, struct inode *inode,
 		return -ENOMEM;
 	}
 
-	pthread_mutex_init(&priv->pd_reopen_mutex, NULL);
+	pthread_mutex_init(&priv->pd_mutex, NULL);
 
 	/*
 	 * size == 0: recovery path -- open existing file and read its size.
@@ -94,7 +103,7 @@ int posix_data_db_alloc(struct data_block *db, struct inode *inode,
 	priv->pd_fd = open(path, oflags, 0644);
 	if (priv->pd_fd < 0) {
 		LOG("Failed to open %s: %s", path, strerror(errno));
-		pthread_mutex_destroy(&priv->pd_reopen_mutex);
+		pthread_mutex_destroy(&priv->pd_mutex);
 		free(priv->pd_path);
 		free(priv);
 		return -errno;
@@ -114,7 +123,7 @@ int posix_data_db_alloc(struct data_block *db, struct inode *inode,
 			LOG("Initial write to %s failed: %s", path,
 			    strerror(saved_errno));
 			close(priv->pd_fd);
-			pthread_mutex_destroy(&priv->pd_reopen_mutex);
+			pthread_mutex_destroy(&priv->pd_mutex);
 			free(priv->pd_path);
 			free(priv);
 			return -saved_errno;
@@ -135,7 +144,7 @@ int posix_data_db_alloc(struct data_block *db, struct inode *inode,
 			LOG("ftruncate of %s to %lld failed: %s", path,
 			    (long long)file_size, strerror(saved_errno));
 			close(priv->pd_fd);
-			pthread_mutex_destroy(&priv->pd_reopen_mutex);
+			pthread_mutex_destroy(&priv->pd_mutex);
 			free(priv->pd_path);
 			free(priv);
 			return -saved_errno;
@@ -152,53 +161,69 @@ void posix_data_db_free(struct data_block *db)
 	if (priv) {
 		if (priv->pd_fd >= 0)
 			close(priv->pd_fd);
-		pthread_mutex_destroy(&priv->pd_reopen_mutex);
+		pthread_mutex_destroy(&priv->pd_mutex);
 		free(priv->pd_path);
 		free(priv);
 		db->db_storage_private = NULL;
 	}
 }
 
-void posix_data_db_release_resources(struct data_block *db)
+void posix_data_db_release_resources(struct data_block *db, struct inode *inode)
 {
 	struct posix_data_private *priv = db->db_storage_private;
-	if (priv && priv->pd_fd >= 0) {
+
+	if (!priv)
+		return;
+
+	pthread_mutex_lock(&priv->pd_mutex);
+	/*
+	 * i_active reached zero before we were called, but a concurrent
+	 * inode_active_get() may already have taken the inode back and
+	 * fetched pd_fd.  Its increment precedes its fetch under pd_mutex,
+	 * so checking here under the same mutex sees it.
+	 */
+	if (priv->pd_fd >= 0 && priv->pd_users == 0 &&
+	    !(inode &&
+	      __atomic_load_n(&inode->i_active, __ATOMIC_ACQUIRE) > 0)) {
 		close(priv->pd_fd);
 		priv->pd_fd = -1;
 	}
+	pthread_mutex_unlock(&priv->pd_mutex);
 }
 
 /*
- * Re-open the data file if the FD was released by db_release_resources.
- * Called lazily when a read/write/resize needs the FD.
- *
- * Thread-safe: uses pd_reopen_mutex to prevent concurrent readers from
- * both calling open() and leaking an FD.
+ * Return the data fd, reopening it if it was released.  With use set the
+ * caller must posix_data_fd_put() when done, and release will not close
+ * the fd in between.  Returns -errno on failure.
  */
-static int posix_data_db_reopen(struct posix_data_private *priv)
+static int posix_data_fd_get(struct posix_data_private *priv, bool use)
 {
-	if (priv->pd_fd >= 0)
-		return 0;
-	if (!priv->pd_path)
-		return -EBADF;
+	int fd;
 
-	pthread_mutex_lock(&priv->pd_reopen_mutex);
-	/* Re-check under lock -- another thread may have reopened. */
-	if (priv->pd_fd >= 0) {
-		pthread_mutex_unlock(&priv->pd_reopen_mutex);
-		return 0;
-	}
+	pthread_mutex_lock(&priv->pd_mutex);
+	if (priv->pd_fd < 0 && priv->pd_path) {
+		priv->pd_fd = open(priv->pd_path, O_RDWR, 0644);
+		if (priv->pd_fd < 0) {
+			int err = errno;
 
-	int fd = open(priv->pd_path, O_RDWR, 0644);
-	if (fd < 0) {
-		int err = errno;
-		pthread_mutex_unlock(&priv->pd_reopen_mutex);
-		LOG("Failed to reopen %s: %s", priv->pd_path, strerror(err));
-		return -err;
+			pthread_mutex_unlock(&priv->pd_mutex);
+			LOG("Failed to reopen %s: %s", priv->pd_path,
+			    strerror(err));
+			return -err;
+		}
 	}
-	priv->pd_fd = fd;
-	pthread_mutex_unlock(&priv->pd_reopen_mutex);
-	return 0;
+	fd = priv->pd_fd;
+	if (fd >= 0 && use)
+		priv->pd_users++;
+	pthread_mutex_unlock(&priv->pd_mutex);
+	return fd >= 0 ? fd : -EBADF;
+}
+
+static void posix_data_fd_put(struct posix_data_private *priv)
+{
+	pthread_mutex_lock(&priv->pd_mutex);
+	priv->pd_users--;
+	pthread_mutex_unlock(&priv->pd_mutex);
 }
 
 ssize_t posix_data_db_read(struct data_block *db, char *buffer, size_t size,
@@ -207,11 +232,9 @@ ssize_t posix_data_db_read(struct data_block *db, char *buffer, size_t size,
 	struct posix_data_private *priv = db->db_storage_private;
 	if (!priv)
 		return -EBADF;
-	if (priv->pd_fd < 0) {
-		int ret = posix_data_db_reopen(priv);
-		if (ret)
-			return ret;
-	}
+	int fd = posix_data_fd_get(priv, true);
+	if (fd < 0)
+		return fd;
 
 	/*
 	 * POSIX allows pread to return fewer bytes than requested for
@@ -221,7 +244,7 @@ ssize_t posix_data_db_read(struct data_block *db, char *buffer, size_t size,
 	 */
 	size_t done = 0;
 	while (done < size) {
-		ssize_t n = pread(priv->pd_fd, buffer + done, size - done,
+		ssize_t n = pread(fd, buffer + done, size - done,
 				  offset + (off_t)done);
 		if (n > 0) {
 			done += (size_t)n;
@@ -231,9 +254,13 @@ ssize_t posix_data_db_read(struct data_block *db, char *buffer, size_t size,
 			break; /* EOF -- return accumulated bytes */
 		if (errno == EINTR)
 			continue;
-		LOG("pread from %s failed: %s", priv->pd_path, strerror(errno));
-		return done > 0 ? (ssize_t)done : -errno;
+		int err = errno;
+
+		LOG("pread from %s failed: %s", priv->pd_path, strerror(err));
+		posix_data_fd_put(priv);
+		return done > 0 ? (ssize_t)done : -err;
 	}
+	posix_data_fd_put(priv);
 	return (ssize_t)done;
 }
 
@@ -241,20 +268,21 @@ ssize_t posix_data_db_write(struct data_block *db, const char *buffer,
 			    size_t size, off_t offset)
 {
 	struct posix_data_private *priv = db->db_storage_private;
+	ssize_t ret;
+
 	if (!priv)
 		return -EBADF;
-	if (priv->pd_fd < 0) {
-		int ret = posix_data_db_reopen(priv);
-		if (ret)
-			return ret;
-	}
+	int fd = posix_data_fd_get(priv, true);
+	if (fd < 0)
+		return fd;
 
 	size_t new_total = (size_t)offset + size;
 	if (new_total > db->db_size) {
-		if (ftruncate(priv->pd_fd, new_total) < 0) {
+		if (ftruncate(fd, new_total) < 0) {
+			ret = -errno;
 			LOG("ftruncate of %s failed: %s", priv->pd_path,
-			    strerror(errno));
-			return -errno;
+			    strerror(-ret));
+			goto out;
 		}
 		db->db_size = new_total;
 	}
@@ -267,7 +295,7 @@ ssize_t posix_data_db_write(struct data_block *db, const char *buffer,
 	 */
 	size_t done = 0;
 	while (done < size) {
-		ssize_t n = pwrite(priv->pd_fd, buffer + done, size - done,
+		ssize_t n = pwrite(fd, buffer + done, size - done,
 				   offset + (off_t)done);
 		if (n > 0) {
 			done += (size_t)n;
@@ -275,14 +303,21 @@ ssize_t posix_data_db_write(struct data_block *db, const char *buffer,
 		}
 		if (n == 0) {
 			LOG("pwrite to %s made no progress", priv->pd_path);
-			return -EIO;
+			ret = -EIO;
+			goto out;
 		}
 		if (errno == EINTR)
 			continue;
-		LOG("pwrite to %s failed: %s", priv->pd_path, strerror(errno));
-		return done > 0 ? (ssize_t)done : -errno;
+		ret = -errno;
+		LOG("pwrite to %s failed: %s", priv->pd_path, strerror(-ret));
+		if (done > 0)
+			ret = (ssize_t)done;
+		goto out;
 	}
-	return (ssize_t)done;
+	ret = (ssize_t)done;
+out:
+	posix_data_fd_put(priv);
+	return ret;
 }
 
 ssize_t posix_data_db_resize(struct data_block *db, size_t size)
@@ -290,18 +325,19 @@ ssize_t posix_data_db_resize(struct data_block *db, size_t size)
 	struct posix_data_private *priv = db->db_storage_private;
 	if (!priv)
 		return -EBADF;
-	if (priv->pd_fd < 0) {
-		int ret = posix_data_db_reopen(priv);
-		if (ret)
-			return (ssize_t)ret;
-	}
+	int fd = posix_data_fd_get(priv, true);
+	if (fd < 0)
+		return (ssize_t)fd;
 
-	if (ftruncate(priv->pd_fd, size) < 0) {
-		LOG("ftruncate of %s failed: %s", priv->pd_path,
-		    strerror(errno));
-		return -errno;
+	if (ftruncate(fd, size) < 0) {
+		int err = errno;
+
+		LOG("ftruncate of %s failed: %s", priv->pd_path, strerror(err));
+		posix_data_fd_put(priv);
+		return -err;
 	}
 	db->db_size = size;
+	posix_data_fd_put(priv);
 	return (ssize_t)size;
 }
 
@@ -310,14 +346,15 @@ size_t posix_data_db_get_size(struct data_block *db)
 	struct posix_data_private *priv = db->db_storage_private;
 	struct stat st;
 	if (priv) {
-		if (priv->pd_fd < 0) {
-			int rret = posix_data_db_reopen(priv);
-			if (rret)
-				LOG("posix_data_db_reopen in get_size: %s",
-				    strerror(-rret));
+		int fd = posix_data_fd_get(priv, true);
+
+		if (fd >= 0) {
+			int sret = fstat(fd, &st);
+
+			posix_data_fd_put(priv);
+			if (sret == 0)
+				return st.st_size;
 		}
-		if (priv->pd_fd >= 0 && fstat(priv->pd_fd, &st) == 0)
-			return st.st_size;
 	}
 	return db->db_size;
 }
@@ -325,13 +362,17 @@ size_t posix_data_db_get_size(struct data_block *db)
 int posix_data_db_get_fd(struct data_block *db)
 {
 	struct posix_data_private *priv = db->db_storage_private;
-	if (priv && priv->pd_fd < 0) {
-		int rret = posix_data_db_reopen(priv);
-		if (rret)
-			LOG("posix_data_db_reopen in get_fd: %s",
-			    strerror(-rret));
-	}
-	return (priv && priv->pd_fd >= 0) ? priv->pd_fd : -1;
+
+	if (!priv)
+		return -1;
+
+	/*
+	 * Not use-counted: the caller keeps the inode active for as long
+	 * as it uses the fd (async I/O included), which stops release.
+	 */
+	int fd = posix_data_fd_get(priv, false);
+
+	return fd >= 0 ? fd : -1;
 }
 
 void posix_data_inode_cleanup(struct inode *inode)

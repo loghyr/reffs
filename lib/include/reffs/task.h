@@ -50,6 +50,8 @@ struct task {
 	int t_bytes_read;
 	uint32_t t_xid;
 	int t_fd; /* For sending responses */
+	uint32_t t_conn_gen; /* connection generation that owns t_fd */
+	uint32_t t_listener_id; /* listener that accepted it */
 	struct connection_info t_ci;
 	struct ring_context *t_rc;
 	int (*t_cb)(struct rpc_trans *rt);
