@@ -139,6 +139,59 @@ START_TEST(test_birth_index_refusal_preserves_result)
 }
 END_TEST
 
+START_TEST(test_birth_index_identity_join)
+{
+	struct reffs_v4_rocksdb_birth_index index = index_fixture();
+	struct reffs_v4_rocksdb_binding ns = { 0 };
+	struct reffs_v4_rocksdb_sb_binding sb = { 0 };
+	struct reffs_v4_rocksdb_birth birth = { 0 };
+	uint8_t key[REFFS_V4_ROCKSDB_BIRTH_INDEX_KEY_LEN];
+	uint8_t wrong_uuid[16];
+
+	memcpy(ns.store_id, index.store_id, 16);
+	memcpy(sb.store_id, index.store_id, 16);
+	for (unsigned int i = 0; i < 16; i++) {
+		ns.state_id[i] = sb.state_id[i] = i + 0x61;
+		ns.root_sb_id[i] = i + 0x81;
+		sb.selected_root_id[i] = i + 0xa1;
+	}
+	memcpy(sb.sb_uuid, index.sb_uuid, 16);
+	ns.revision = ns.boot_incarnation = sb.revision = 1;
+	ns.phase = REFFS_V4_ROCKSDB_PREPARING;
+	sb.sb_id = index.sb_id;
+	memcpy(birth.store_id, index.store_id, 16);
+	memcpy(birth.sb_uuid, index.sb_uuid, 16);
+	memcpy(birth.birth_id, index.birth_id, 16);
+	birth.sb_id = index.sb_id;
+	birth.inode_no = index.inode_no;
+	birth.revision = 1;
+	birth.phase = REFFS_V4_ROCKSDB_BIRTH_PREPARING;
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_index_key_encode(
+		index.birth_id, key), 0);
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_index_identity_join(&ns,
+		&sb, 3, index.sb_uuid, key, sizeof(key), &index, &birth), 0);
+	/* A matching reservation remains identity evidence, not admission. */
+	index.phase = REFFS_V4_ROCKSDB_BIRTH_PUBLISHED;
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_index_identity_join(&ns,
+		&sb, 3, index.sb_uuid, key, sizeof(key), &index, &birth), 0);
+	key[11] ^= 1;
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_index_identity_join(&ns,
+		&sb, 3, index.sb_uuid, key, sizeof(key), &index, &birth), -EBADMSG);
+	key[11] ^= 1;
+	memcpy(wrong_uuid, index.sb_uuid, 16);
+	wrong_uuid[0] ^= 1;
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_index_identity_join(&ns,
+		&sb, 3, wrong_uuid, key, sizeof(key), &index, &birth), -EBADMSG);
+	birth.birth_id[0] ^= 1;
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_index_identity_join(&ns,
+		&sb, 3, index.sb_uuid, key, sizeof(key), &index, &birth), -EBADMSG);
+	birth.birth_id[0] ^= 1;
+	index.allocation_serial = 0;
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_index_identity_join(&ns,
+		&sb, 3, index.sb_uuid, key, sizeof(key), &index, &birth), -EBADMSG);
+}
+END_TEST
+
 static Suite *index_suite(void)
 {
 	Suite *suite = suite_create("offline V4 RocksDB birth index");
@@ -147,6 +200,7 @@ static Suite *index_suite(void)
 	tcase_add_test(core, test_birth_index_key_exact_shape);
 	tcase_add_test(core, test_birth_index_roundtrip_all_states);
 	tcase_add_test(core, test_birth_index_refusal_preserves_result);
+	tcase_add_test(core, test_birth_index_identity_join);
 	suite_add_tcase(suite, core);
 	return suite;
 }

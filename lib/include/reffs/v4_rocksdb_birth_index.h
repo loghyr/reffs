@@ -7,6 +7,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "reffs/v4_rocksdb_birth.h"
+
 #define REFFS_V4_ROCKSDB_BIRTH_INDEX_LEN 128U
 #define REFFS_V4_ROCKSDB_BIRTH_INDEX_KEY_LEN 27U
 #define REFFS_V4_ROCKSDB_BIRTH_RESERVED 1U
@@ -37,5 +39,17 @@ int reffs_v4_rocksdb_birth_index_encode(
 	uint8_t out[REFFS_V4_ROCKSDB_BIRTH_INDEX_LEN]);
 int reffs_v4_rocksdb_birth_index_decode(const uint8_t *bytes,
 	size_t length, struct reffs_v4_rocksdb_birth_index *record);
+
+/* Identity-only join of a caller-decoded index and per-SB sidecar. The
+ * namespace, SB UUID and index-key provenance must be independently held
+ * and validated by the caller. No phase transition, publication, or
+ * service admission is inferred from a matching tuple. */
+int reffs_v4_rocksdb_birth_index_identity_join(
+	const struct reffs_v4_rocksdb_binding *namespace_record,
+	const struct reffs_v4_rocksdb_sb_binding *sb_record,
+	uint64_t expected_sb_id, const uint8_t expected_sb_uuid[16],
+	const uint8_t *index_key, size_t index_key_length,
+	const struct reffs_v4_rocksdb_birth_index *index,
+	const struct reffs_v4_rocksdb_birth *birth);
 
 #endif

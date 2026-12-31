@@ -155,3 +155,36 @@ int reffs_v4_rocksdb_birth_index_decode(const uint8_t *bytes,
 	*record = staged;
 	return 0;
 }
+
+int reffs_v4_rocksdb_birth_index_identity_join(
+	const struct reffs_v4_rocksdb_binding *namespace_record,
+	const struct reffs_v4_rocksdb_sb_binding *sb_record,
+	uint64_t expected_sb_id, const uint8_t expected_sb_uuid[16],
+	const uint8_t *index_key, size_t index_key_length,
+	const struct reffs_v4_rocksdb_birth_index *index,
+	const struct reffs_v4_rocksdb_birth *birth)
+{
+	uint8_t key_birth_id[16];
+	int ret;
+
+	if (!index_key || !index || !birth)
+		return -EINVAL;
+	ret = reffs_v4_rocksdb_sb_binding_join(namespace_record, sb_record,
+		expected_sb_id, expected_sb_uuid);
+	if (ret)
+		return ret;
+	ret = reffs_v4_rocksdb_birth_index_key_decode(index_key,
+		index_key_length, key_birth_id);
+	if (ret)
+		return -EBADMSG;
+	if (!valid_record(index) ||
+	    memcmp(index->store_id, namespace_record->store_id, 16) ||
+	    memcmp(index->sb_uuid, expected_sb_uuid, 16) ||
+	    memcmp(index->birth_id, key_birth_id, 16) ||
+	    index->sb_id != expected_sb_id ||
+	    index->inode_no != birth->inode_no)
+		return -EBADMSG;
+	return reffs_v4_rocksdb_birth_join(namespace_record, sb_record,
+		expected_sb_id, expected_sb_uuid, index->inode_no,
+		index->birth_id, birth);
+}
