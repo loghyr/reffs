@@ -244,6 +244,25 @@ int reffs_v4_rocksdb_directory_v2_prepare_disposable(
 	const uint8_t *root_bytes, size_t root_len,
 	enum reffs_v4_rocksdb_directory_v2_prepare_fault fault);
 
+enum reffs_v4_rocksdb_directory_v2_enable_fault {
+	REFFS_V4_ROCKSDB_DIR_V2_ENABLE_NO_FAULT = 0,
+	REFFS_V4_ROCKSDB_DIR_V2_ENABLE_FAIL_BEFORE_WRITE,
+	REFFS_V4_ROCKSDB_DIR_V2_ENABLE_FAIL_AFTER_WRITE,
+	REFFS_V4_ROCKSDB_DIR_V2_ENABLE_FAIL_READBACK,
+};
+
+/* Per-SB ENABLED batch only. Child birth remains namespace RESERVED. */
+int reffs_v4_rocksdb_directory_v2_enable_disposable(
+	struct reffs_v4_rocksdb_reservation_owner *owner,
+	const struct reffs_v4_rocksdb_sb_binding *sb,
+	const struct reffs_v4_rocksdb_birth_index *root,
+	const struct reffs_v4_rocksdb_birth_index *child,
+	const struct reffs_v4_rocksdb_directory_inode *prepared,
+	const struct reffs_v4_rocksdb_edge *edge,
+	const uint8_t *root_before_bytes, size_t root_before_len,
+	const uint8_t *root_after_bytes, size_t root_after_len,
+	enum reffs_v4_rocksdb_directory_v2_enable_fault fault);
+
 /* Exact two-node cold read under the disposable owner. The expected phase
  * is caller supplied, and no transition or admission follows from success. */
 int reffs_v4_rocksdb_one_directory_inventory_disposable(

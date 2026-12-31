@@ -2855,6 +2855,100 @@ START_TEST(test_disposable_directory_v2_prepare_cuts)
 }
 END_TEST
 
+START_TEST(test_disposable_directory_v2_enable_cuts)
+{
+	for (unsigned int mode = 0; mode < 4; mode++) {
+		struct prepare_fixture f = { 0 };
+		struct reffs_v4_rocksdb_directory_inode prepared, cold;
+		struct reffs_v4_rocksdb_root_inode_v2 after;
+		struct reffs_v4_rocksdb_edge expected_edge;
+		struct reffs_v4_rocksdb_birth_index observed;
+		uint8_t before_bytes[REFFS_V4_ROCKSDB_ROOT_V2_MAX_LEN];
+		uint8_t after_bytes[REFFS_V4_ROCKSDB_ROOT_V2_MAX_LEN];
+		uint8_t index_bytes[REFFS_V4_ROCKSDB_BIRTH_INDEX_LEN];
+		size_t before_len, after_len;
+		int expected = mode == 0 ? 0 : -EIO;
+
+		prepare_fixture_init(&f);
+		before_len = prepare_fixture_set_root_v2(&f, before_bytes,
+			false);
+		ck_assert_int_eq(reffs_v4_rocksdb_reservation_owner_open_disposable(
+			f.temp, &f.ns, 2, &f.owner), 0);
+		prepared = prepared_directory(&f);
+		ck_assert_int_eq(reffs_v4_rocksdb_directory_v2_prepare_disposable(
+			f.owner, &f.sb, &f.parent, &f.child, &prepared,
+			&f.edge, before_bytes, before_len,
+			REFFS_V4_ROCKSDB_DIR_V2_PREPARE_NO_FAULT), 0);
+		ck_assert_int_eq(reffs_v4_rocksdb_root_inode_v2_decode(
+			before_bytes, before_len, &after), 0);
+		after.inode.revision++;
+		after.inode.metadata.nlink++;
+		after.inode.metadata.changeid++;
+		after.inode.metadata.times[2].seconds++;
+		after.inode.metadata.times[3].seconds++;
+		ck_assert_int_eq(reffs_v4_rocksdb_root_inode_v2_encode(&after,
+			after_bytes, sizeof(after_bytes), &after_len), 0);
+		if (mode == 0) {
+			after.inode.metadata.nlink++;
+			ck_assert_int_eq(reffs_v4_rocksdb_root_inode_v2_encode(
+				&after, after_bytes, sizeof(after_bytes),
+				&after_len), 0);
+			ck_assert_int_eq(
+				reffs_v4_rocksdb_directory_v2_enable_disposable(
+					f.owner, &f.sb, &f.parent, &f.child,
+					&prepared, &f.edge, before_bytes, before_len,
+					after_bytes, after_len,
+					REFFS_V4_ROCKSDB_DIR_V2_ENABLE_NO_FAULT),
+				-EBADMSG);
+			after.inode.metadata.nlink--;
+			ck_assert_int_eq(reffs_v4_rocksdb_root_inode_v2_encode(
+				&after, after_bytes, sizeof(after_bytes),
+				&after_len), 0);
+		}
+		ck_assert_int_eq(reffs_v4_rocksdb_directory_v2_enable_disposable(
+			f.owner, &f.sb, &f.parent, &f.child, &prepared,
+			&f.edge, before_bytes, before_len,
+			after_bytes, after_len,
+			(enum reffs_v4_rocksdb_directory_v2_enable_fault)mode),
+			expected);
+		if (mode)
+			ck_assert_int_eq(
+				reffs_v4_rocksdb_directory_v2_enable_disposable(
+					f.owner, &f.sb, &f.parent, &f.child,
+					&prepared, &f.edge, before_bytes,
+					before_len, after_bytes, after_len,
+					REFFS_V4_ROCKSDB_DIR_V2_ENABLE_NO_FAULT),
+				-EIO);
+		reffs_v4_rocksdb_reservation_owner_close_disposable(f.owner);
+		f.owner = NULL;
+		ck_assert_int_eq(reffs_v4_rocksdb_reservation_owner_open_disposable(
+			f.temp, &f.ns, 2, &f.owner), 0);
+		ck_assert_int_eq(reffs_v4_rocksdb_birth_index_probe_offline(
+			f.temp, f.child.birth_id, index_bytes), 0);
+		ck_assert_int_eq(reffs_v4_rocksdb_birth_index_decode(index_bytes,
+			sizeof(index_bytes), &observed), 0);
+		ck_assert_uint_eq(observed.phase,
+			REFFS_V4_ROCKSDB_BIRTH_RESERVED);
+		expected_edge = f.edge;
+		if (mode != 1) {
+			expected_edge.phase = REFFS_V4_ROCKSDB_EDGE_ENABLED;
+			prepared.phase = REFFS_V4_ROCKSDB_DIR_ENABLED;
+		}
+		ck_assert_int_eq(
+			reffs_v4_rocksdb_one_directory_inventory_disposable(
+				f.owner, &f.sb, &f.parent, &f.child,
+				&expected_edge,
+				mode == 1 ? before_bytes : after_bytes,
+				mode == 1 ? before_len : after_len,
+				mode == 1 ? REFFS_V4_ROCKSDB_CHILD_PREPARED :
+					REFFS_V4_ROCKSDB_CHILD_SB_ENABLED,
+				&cold), 0);
+		ck_assert_mem_eq(&cold, &prepared, sizeof(prepared));
+		prepare_fixture_destroy(&f);
+	}
+}
+END_TEST
+
 START_TEST(test_disposable_publish_directory_success)
 {
 	struct prepare_fixture f = { 0 };
@@ -3194,6 +3288,7 @@ static Suite *probe_suite(void)
 	tcase_add_test(core, test_disposable_publish_directory_success);
 	tcase_add_test(core, test_disposable_directory_v2_prewrite_inventory);
 	tcase_add_test(core, test_disposable_directory_v2_prepare_cuts);
+	tcase_add_test(core, test_disposable_directory_v2_enable_cuts);
 	tcase_add_test(core, test_disposable_directory_inventory_root_v2);
 	tcase_add_test(core, test_disposable_publish_directory_cut_states);
 	tcase_add_test(core,
