@@ -720,6 +720,39 @@ START_TEST(test_offline_birth_counter_inventory_one_snapshot)
 		-EBADMSG);
 	ck_assert_mem_eq(&result, &sentinel, sizeof(result));
 	ck_assert_uint_eq(count, 99);
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_counter_encode(&counter,
+		counter_bytes), 0);
+	fixture_put_key(ns_path, family_names, 5,
+		REFFS_V4_ROCKSDB_BIRTH_COUNTER_KEY,
+		sizeof(REFFS_V4_ROCKSDB_BIRTH_COUNTER_KEY) - 1,
+		counter_bytes, sizeof(counter_bytes) - 1);
+	ck_assert_int_eq(
+		reffs_v4_rocksdb_birth_counter_inventory_probe_offline(
+			temp, &ns, 2, inventory, &count, &result),
+		-EBADMSG);
+	ck_assert_mem_eq(&result, &sentinel, sizeof(result));
+	ck_assert_uint_eq(count, 99);
+	fixture_put_key(ns_path, family_names, 5,
+		REFFS_V4_ROCKSDB_BIRTH_COUNTER_KEY,
+		sizeof(REFFS_V4_ROCKSDB_BIRTH_COUNTER_KEY) - 1,
+		counter_bytes, sizeof(counter_bytes));
+	ck_assert_int_eq(
+		reffs_v4_rocksdb_birth_counter_inventory_probe_offline(
+			temp, &ns, 2, inventory, &count, &result), 0);
+	ck_assert_uint_eq(count, 0);
+	ck_assert_uint_eq(result.high_water, 0);
+	counter.high_water = UINT64_MAX;
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_counter_encode(&counter,
+		counter_bytes), 0);
+	fixture_put_key(ns_path, family_names, 5,
+		REFFS_V4_ROCKSDB_BIRTH_COUNTER_KEY,
+		sizeof(REFFS_V4_ROCKSDB_BIRTH_COUNTER_KEY) - 1,
+		counter_bytes, sizeof(counter_bytes));
+	ck_assert_int_eq(
+		reffs_v4_rocksdb_birth_counter_inventory_probe_offline(
+			temp, &ns, 2, inventory, &count, &result), 0);
+	ck_assert_uint_eq(count, 0);
+	ck_assert_uint_eq(result.high_water, UINT64_MAX);
 	counter.high_water = 11;
 	ck_assert_int_eq(reffs_v4_rocksdb_birth_counter_encode(&counter,
 		counter_bytes), 0);

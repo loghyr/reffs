@@ -48,7 +48,9 @@ int reffs_v4_rocksdb_birth_index_inventory_probe_offline(
 
 /* Counter-aware variant: requires exactly one sealed high-water row in the
  * same snapshot as the binding and complete index. Refusal preserves all
- * outputs. A matching snapshot is structural evidence, not issuer custody. */
+ * outputs. Zero with an empty index and UINT64_MAX are valid read-only
+ * observations; a future writer must refuse to advance UINT64_MAX. A
+ * matching snapshot is structural evidence, not issuer custody. */
 int reffs_v4_rocksdb_birth_counter_inventory_probe_offline(
 	const char *state_dir,
 	const struct reffs_v4_rocksdb_binding *expected_binding,
