@@ -49,6 +49,10 @@ struct server_persistent_state {
  */
 int server_persist_load(const char *dir, struct server_persistent_state *sps);
 
+/* V1 writers must refuse a visible V4 state binding before modifying the
+ * boot record. This local check does not exclude concurrent or older writers. */
+int server_persist_refuse_v4_binding(const char *dir);
+
 /*
  * server_persist_save - sync and publish the server_state file in dir.
  * Returns 0 on success, -errno on failure.

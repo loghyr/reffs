@@ -189,6 +189,37 @@ START_TEST(test_v4_marker_refuses_before_boot_state_change)
 }
 END_TEST
 
+START_TEST(test_v4_marker_refuses_direct_server_state_save)
+{
+	struct server_persistent_state saved, changed, after;
+	struct server_state *ss;
+	int dirfd, marker_fd;
+
+	ss = server_state_init(state_dir, 2049,
+		reffs_text_case_sensitive, REFFS_STORAGE_RAM);
+	ck_assert_ptr_nonnull(ss);
+	server_state_fini(ss);
+	ck_assert_int_eq(server_persist_load(state_dir, &saved), 0);
+	changed = saved;
+	changed.sps_boot_seq++;
+	dirfd = open(state_dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	ck_assert_int_ge(dirfd, 0);
+	marker_fd = openat(dirfd, REFFS_V4_NATIVE_BINDING_NAME,
+		O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0600);
+	ck_assert_int_ge(marker_fd, 0);
+	ck_assert_int_eq(close(marker_fd), 0);
+	ck_assert_int_eq(server_persist_save(state_dir, &changed),
+		-EOPNOTSUPP);
+	ck_assert_int_eq(server_persist_load(state_dir, &after), 0);
+	ck_assert_mem_eq(&after, &saved, sizeof(saved));
+	ck_assert_int_eq(unlinkat(dirfd, REFFS_V4_NATIVE_BINDING_NAME, 0), 0);
+	ck_assert_int_eq(close(dirfd), 0);
+	ck_assert_int_eq(server_persist_save(state_dir, &changed), 0);
+	ck_assert_int_eq(server_persist_load(state_dir, &after), 0);
+	ck_assert_mem_eq(&after, &changed, sizeof(changed));
+}
+END_TEST
+
 START_TEST(test_boot_seq_exhaustion_preserves_persisted_identity)
 {
 	struct server_persistent_state saved, after;
@@ -528,6 +559,7 @@ static Suite *server_persist_suite(void)
 	tcase_add_checked_fixture(tc, sp_setup, sp_teardown);
 	tcase_add_test(tc, test_boot_seq_increases);
 	tcase_add_test(tc, test_v4_marker_refuses_before_boot_state_change);
+	tcase_add_test(tc, test_v4_marker_refuses_direct_server_state_save);
 	tcase_add_test(tc,
 		       test_boot_seq_exhaustion_preserves_persisted_identity);
 	tcase_add_test(tc, test_server_record_exact_read_and_unchanged_refusals);
