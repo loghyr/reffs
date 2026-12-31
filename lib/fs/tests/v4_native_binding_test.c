@@ -1827,6 +1827,7 @@ START_TEST(native_store_owner_survives_missing_selected_inode)
 	struct reffs_v4_native_binding binding;
 	struct reffs_v4_return_child discovered, saved;
 	struct reffs_v4_return_scope scope = { 0 };
+	struct reffs_v4_store_obligation obligation, obligation_before;
 	char manifest_name[REFFS_V4_RETAINED_MANIFEST_NAME_LEN];
 	uint8_t bytes[REFFS_V4_NATIVE_BINDING_LEN];
 	char displaced[80];
@@ -1873,6 +1874,16 @@ START_TEST(native_store_owner_survives_missing_selected_inode)
 	ck_assert_uint_eq(found, 1);
 	ck_assert_str_eq(discovered.name, return_name);
 	ck_assert_uint_eq(discovered.scope.inode_no, 17);
+	memset(&obligation, 0xa5, sizeof(obligation));
+	obligation_before = obligation;
+	found = 77;
+	ck_assert_int_eq(reffs_v4_return_directory_obligations_store(&store,
+		f.backend, f.state, 64, 1, 0, 16,
+		REFFS_V4_IOERR_BATCH_FIXED_LEN + 32 * 32,
+		&obligation, 1, &found), -ENOENT);
+	ck_assert_uint_eq(found, 77);
+	ck_assert_mem_eq(&obligation, &obligation_before,
+		sizeof(obligation));
 	saved = discovered;
 	found = 77;
 	ck_assert_int_eq(mkdirat(f.state_dirfd, "return-bad", 0700), 0);
@@ -2319,6 +2330,10 @@ START_TEST(native_return_acceptance_held_owner_and_cold_outcome)
 	char outcome_name[REFFS_V4_RETURN_OUTCOME_NAME_LEN];
 	static const char file_child_name[] =
 		"file-0000000000000011-51000000000000000000000000000000";
+	static const char orphan_name[] =
+		"return-0000000000000012-52000000000000000000000000000000";
+	struct reffs_v4_store_obligation store_obligations[4], store_before[4];
+	struct reffs_v4_return_scope orphan_scope = { 0 };
 	size_t found;
 	char handle = 1;
 	struct fixture f;
@@ -2326,6 +2341,7 @@ START_TEST(native_return_acceptance_held_owner_and_cold_outcome)
 	DIR *stream;
 	struct dirent *entry;
 	int file_dirfd;
+	int orphan_fd;
 	XDR xdr;
 
 	fixture_init(&f, true);
@@ -2707,6 +2723,46 @@ START_TEST(native_return_acceptance_held_owner_and_cold_outcome)
 	ck_assert_uint_eq(found, 777);
 	ck_assert_mem_eq(joined_obligations, joined_before,
 		sizeof(joined_before));
+	memset(store_obligations, 0xa5, sizeof(store_obligations));
+	found = 777;
+	ck_assert_int_eq(reffs_v4_return_directory_obligations_store(
+		&owner.native, f.backend, f.state, 64, 2, 0, 16,
+		REFFS_V4_IOERR_BATCH_FIXED_LEN + 32 * 32,
+		store_obligations, 4, &found), 0);
+	ck_assert_uint_eq(found, 4);
+	for (size_t i = 0; i < found; i++) {
+		ck_assert_uint_eq(store_obligations[i].scope.inode_no, 17);
+		ck_assert_str_eq(store_obligations[i].obligation.batch_name,
+			joined_obligations[i].batch_name);
+		ck_assert_uint_eq(store_obligations[i].obligation.ordinal,
+			joined_obligations[i].ordinal);
+	}
+	memcpy(store_before, store_obligations, sizeof(store_before));
+	ck_assert_int_eq(mkdirat(f.state_dirfd, orphan_name, 0700), 0);
+	orphan_fd = openat(f.state_dirfd, orphan_name,
+		O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+	ck_assert_int_ge(orphan_fd, 0);
+	memcpy(orphan_scope.store_id, owner.native.binding.store_id, 16);
+	memcpy(orphan_scope.super_id, owner.native.binding.super_id, 16);
+	memcpy(orphan_scope.state_id, owner.native.binding.state_id, 16);
+	orphan_scope.file_id[0] = 0x52;
+	orphan_scope.inode_no = 18;
+	ck_assert_int_eq(reffs_v4_return_scope_publish_at(orphan_fd,
+		".orphan-scope", &orphan_scope, &linked), 0);
+	ck_assert(linked);
+	found = 777;
+	ck_assert_int_eq(reffs_v4_return_directory_obligations_store(
+		&owner.native, f.backend, f.state, 64, 2, 0, 16,
+		REFFS_V4_IOERR_BATCH_FIXED_LEN + 32 * 32,
+		store_obligations, 4, &found), -ENOENT);
+	ck_assert_uint_eq(found, 777);
+	ck_assert_mem_eq(store_obligations, store_before,
+		sizeof(store_before));
+	ck_assert_int_eq(unlinkat(orphan_fd,
+		REFFS_V4_RETURN_SCOPE_NAME, 0), 0);
+	ck_assert_int_eq(close(orphan_fd), 0);
+	ck_assert_int_eq(unlinkat(f.state_dirfd, orphan_name,
+		AT_REMOVEDIR), 0);
 	found = 777;
 	ck_assert_int_eq(reffs_v4_return_directory_obligations(&owner,
 		f.backend, f.state, &directory, 16,
@@ -2745,6 +2801,14 @@ START_TEST(native_return_acceptance_held_owner_and_cold_outcome)
 	ck_assert_uint_eq(found, 777);
 	ck_assert_mem_eq(joined_obligations, joined_before,
 		sizeof(joined_before));
+	found = 777;
+	ck_assert(reffs_v4_return_directory_obligations_store(
+		&owner.native, f.backend, f.state, 64, 2, 0, 16,
+		REFFS_V4_IOERR_BATCH_FIXED_LEN + 32 * 32,
+		store_obligations, 4, &found) < 0);
+	ck_assert_uint_eq(found, 777);
+	ck_assert_mem_eq(store_obligations, store_before,
+		sizeof(store_before));
 	ck_assert_int_eq(reffs_v4_return_directory_close(&joined), 0);
 	ck_assert_int_eq(reffs_v4_retained_file_child_close(&file_child), 0);
 	ck_assert_int_eq(renameat(file_dirfd, "inode", f.state_dirfd,

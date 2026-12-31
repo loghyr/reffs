@@ -123,6 +123,24 @@ int reffs_v4_return_directory_obligations_joined(
 	size_t max_batch_bytes, struct reffs_v4_repair_obligation *out,
 	size_t capacity, size_t *count);
 
+struct reffs_v4_store_obligation {
+	struct reffs_v4_return_scope scope;
+	struct reffs_v4_repair_obligation obligation;
+};
+
+/* Offline, root-wide cold inventory. Every return child must join to one
+ * complete ENABLED per-file root; an orphan or damaged later child refuses
+ * the entire result. Each accepted report retains its scope, batch, and
+ * ordinal. The caller serializes the root and all children throughout and
+ * retains the store owner. Outputs remain unchanged on refusal. No repair
+ * or production admission authority follows from success. */
+int reffs_v4_return_directory_obligations_store(
+	const struct reffs_v4_native_root_owner *root,
+	const char *backend_path, const char *state_path,
+	size_t max_state_entries, size_t max_children, uint32_t max_rows,
+	size_t max_child_entries, size_t max_batch_bytes,
+	struct reffs_v4_store_obligation *out, size_t capacity, size_t *count);
+
 int reffs_v4_return_directory_close(struct reffs_v4_return_directory *directory);
 
 /* Publish the directory's exact V4 owner identity before any grant record.

@@ -636,6 +636,87 @@ out_free:
 	return ret;
 }
 
+int reffs_v4_return_directory_obligations_store(
+	const struct reffs_v4_native_root_owner *root,
+	const char *backend_path, const char *state_path,
+	size_t max_state_entries, size_t max_children, uint32_t max_rows,
+	size_t max_child_entries, size_t max_batch_bytes,
+	struct reffs_v4_store_obligation *out, size_t capacity, size_t *count)
+{
+	struct reffs_v4_return_child *children = NULL;
+	struct reffs_v4_repair_obligation *reports = NULL;
+	struct reffs_v4_store_obligation *staged = NULL;
+	size_t found = 0, used = 0;
+	int ret;
+
+	if (!root || !count || !max_children || max_children > 1024 ||
+	    !max_child_entries || max_child_entries > 1024 ||
+	    max_rows > REFFS_V4_RETAINED_MAX_ROWS || capacity > 65536 ||
+	    (capacity && !out) || capacity > SIZE_MAX / sizeof(*staged))
+		return -EINVAL;
+	children = calloc(max_children, sizeof(*children));
+	if (capacity) {
+		reports = calloc(capacity, sizeof(*reports));
+		staged = calloc(capacity, sizeof(*staged));
+	}
+	if (!children || (capacity && (!reports || !staged))) {
+		ret = -ENOMEM;
+		goto out_free;
+	}
+	ret = reffs_v4_return_directory_discover_store(
+		root, backend_path, state_path, max_state_entries, children,
+		max_children, &found);
+	if (ret)
+		goto out_free;
+	for (size_t i = 0; i < found; i++) {
+		struct reffs_v4_retained_file_child file;
+		struct reffs_v4_return_directory directory;
+		size_t reported = 0;
+		int close_ret;
+
+		ret = reffs_v4_retained_file_child_open(
+			root, backend_path, state_path,
+			children[i].scope.inode_no, children[i].scope.file_id,
+			max_rows, &file);
+		if (ret)
+			goto out_free;
+		ret = reffs_v4_return_directory_open_joined(
+			root, backend_path, state_path, &file, &children[i],
+			&directory);
+		if (ret)
+			goto close_file;
+		ret = reffs_v4_return_directory_obligations_joined(
+			root, backend_path, state_path, &file, &children[i],
+			&directory, max_child_entries, max_batch_bytes, reports,
+			capacity - used, &reported);
+		close_ret = reffs_v4_return_directory_close(&directory);
+		if (!ret && close_ret)
+			ret = close_ret;
+close_file:
+		close_ret = reffs_v4_retained_file_child_close(&file);
+		if (!ret && close_ret)
+			ret = close_ret;
+		if (ret)
+			goto out_free;
+		for (size_t j = 0; j < reported; j++) {
+			staged[used].scope = children[i].scope;
+			staged[used++].obligation = reports[j];
+		}
+	}
+	ret = reffs_v4_native_root_owner_recheck(root, backend_path,
+						 state_path);
+	if (ret)
+		goto out_free;
+	if (used)
+		memcpy(out, staged, used * sizeof(*out));
+	*count = used;
+out_free:
+	free(staged);
+	free(reports);
+	free(children);
+	return ret;
+}
+
 int reffs_v4_return_directory_publish_scope(
 	const struct reffs_v4_retained_owner *owner, const char *backend_path,
 	const char *state_path,
