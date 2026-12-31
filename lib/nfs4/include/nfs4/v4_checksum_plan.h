@@ -8,6 +8,7 @@
 #define _REFFS_NFS4_V4_CHECKSUM_PLAN_H
 
 #include <stddef.h>
+#include <stdbool.h>
 #include <stdint.h>
 
 #include "nfsv42_xdr.h"
@@ -70,5 +71,28 @@ int reffs_v4_checksum_plan_read_generation(
 int reffs_v4_checksum_plan_read_hole(uint32_t nominal_len,
 	uint32_t layout_algorithm, uint8_t *payload, size_t payload_capacity,
 	struct reffs_v4_read_entry_plan *result);
+
+struct reffs_v4_read_prefix_plan {
+	nfsstat4 status;
+	uint32_t count;
+	bool eof;
+	uint64_t payload_bytes;
+	uint64_t encoded_bytes; /* includes caller-measured empty COMPOUND reply */
+};
+
+/* Select an ordered prefix of already verified read entries. The caller
+ * supplies the exact encoded size of the empty successful COMPOUND reply and
+ * the negotiated response limit (UINT64_MAX when there is no session cap).
+ * Each entry adds its fixed read_chunk4 XDR fields, checksum value and padded
+ * payload. An available_count of zero below high_water is a valid no-progress
+ * success; the caller must arrange bounded continuation. The first entry that
+ * cannot fit produces operation-wide NFS4ERR_REP_TOO_BIG with no result array.
+ * This helper does no I/O, encoding, or wire dispatch. Malformed input returns
+ * -EINVAL for an inspected entry and leaves *result unchanged. */
+int reffs_v4_checksum_plan_read_prefix(
+	const struct reffs_v4_read_entry_plan *entries, size_t available_count,
+	uint64_t offset, uint32_t requested_count, uint64_t high_water,
+	uint32_t layout_algorithm, uint64_t empty_response_bytes,
+	uint64_t response_limit, struct reffs_v4_read_prefix_plan *result);
 
 #endif

@@ -286,3 +286,60 @@ int reffs_v4_checksum_plan_read_hole(uint32_t nominal_len,
 	free(zeros);
 	return ret;
 }
+
+int reffs_v4_checksum_plan_read_prefix(
+	const struct reffs_v4_read_entry_plan *entries, size_t available_count,
+	uint64_t offset, uint32_t requested_count, uint64_t high_water,
+	uint32_t layout_algorithm, uint64_t empty_response_bytes,
+	uint64_t response_limit, struct reffs_v4_read_prefix_plan *result)
+{
+	struct reffs_v4_read_prefix_plan staged = {
+		.status = NFS4_OK,
+		.encoded_bytes = empty_response_bytes,
+	};
+	uint64_t remaining = offset < high_water ? high_water - offset : 0;
+	int checksum_len = chunk_checksum_expected_len(layout_algorithm);
+
+	if (!result || checksum_len < 0 ||
+	    high_water > REFFS_V4_RETAINED_MAX_ROWS ||
+	    requested_count > CHUNK_MAX_CHUNKS_PER_OP ||
+	    available_count > requested_count || available_count > remaining ||
+	    (available_count && !entries))
+		return -EINVAL;
+	if (empty_response_bytes > response_limit) {
+		staged.status = NFS4ERR_REP_TOO_BIG;
+		staged.encoded_bytes = 0;
+		*result = staged;
+		return 0;
+	}
+	for (size_t i = 0; i < available_count; i++) {
+		const struct reffs_v4_read_entry_plan *entry = &entries[i];
+		uint64_t entry_bytes;
+
+		if ((entry->status != NFS4_OK && entry->status != NFS4ERR_NOENT) ||
+		    !entry->payload || !entry->effective_len ||
+		    entry->effective_len > CHUNK_MAX_PAYLOAD_BYTES ||
+		    entry->response_checksum_len != (uint32_t)checksum_len)
+			return -EINVAL;
+		/* read_chunk4 has 52 fixed XDR bytes, including the two opaque
+		 * length words; the values and payload are separately padded. */
+		entry_bytes = 52 + (((uint64_t)checksum_len + 3) & ~UINT64_C(3)) +
+			(((uint64_t)entry->effective_len + 3) & ~UINT64_C(3));
+		if (entry->effective_len > CHUNK_MAX_PAYLOAD_BYTES -
+			staged.payload_bytes ||
+		    entry_bytes > response_limit - staged.encoded_bytes) {
+			if (!staged.count) {
+				staged.status = NFS4ERR_REP_TOO_BIG;
+				staged.encoded_bytes = 0;
+			}
+			break;
+		}
+		staged.payload_bytes += entry->effective_len;
+		staged.encoded_bytes += entry_bytes;
+		staged.count++;
+	}
+	staged.eof = offset >= high_water ||
+		(staged.count && staged.count == remaining);
+	*result = staged;
+	return 0;
+}
