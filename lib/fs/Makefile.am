@@ -37,6 +37,7 @@ libreffs_fs_la_SOURCES = \
 	v4_inode_legacy.c \
 	v4_manifest_codec.c \
 	v4_native_binding.c \
+	v4_rocksdb_binding.c \
 	v2_policy_codec.c \
 	v2_policy_io.c \
 	v2_registry_codec.c \

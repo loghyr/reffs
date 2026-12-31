@@ -1,0 +1,206 @@
+/* SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> */
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+
+#ifdef HAVE_CONFIG_H
+#include "config.h" /* IWYU pragma: keep */
+#endif
+
+#include <errno.h>
+#include <stdint.h>
+#include <string.h>
+
+#include <check.h>
+#include <openssl/sha.h>
+
+#include "reffs/v4_native_binding.h"
+#include "reffs/v4_rocksdb_binding.h"
+
+static struct reffs_v4_rocksdb_binding fixture(void)
+{
+	struct reffs_v4_rocksdb_binding record = { 0 };
+
+	for (unsigned int i = 0; i < 16; i++) {
+		record.store_id[i] = i + 1;
+		record.state_id[i] = i + 0x21;
+		record.root_sb_id[i] = i + 0x41;
+	}
+	record.revision = UINT64_C(0x0102030405060708);
+	record.boot_incarnation = UINT64_C(0x1112131415161718);
+	record.phase = REFFS_V4_ROCKSDB_PREPARING;
+	return record;
+}
+
+static void reseal(uint8_t bytes[REFFS_V4_ROCKSDB_BINDING_LEN])
+{
+	static const uint8_t domain[] = "REFFS-V4-ROCKSDB-NAMESPACE";
+	uint8_t input[sizeof(domain) + 96];
+
+	memcpy(input, domain, sizeof(domain));
+	memcpy(input + sizeof(domain), bytes, 96);
+	ck_assert_ptr_nonnull(SHA256(input, sizeof(input), bytes + 96));
+}
+
+static void expect_bad_record(
+	const uint8_t bytes[REFFS_V4_ROCKSDB_BINDING_LEN])
+{
+	struct reffs_v4_rocksdb_binding result, sentinel;
+
+	memset(&result, 0xa5, sizeof(result));
+	sentinel = result;
+	ck_assert_int_eq(reffs_v4_rocksdb_binding_decode(bytes,
+		REFFS_V4_ROCKSDB_BINDING_LEN, &result), -EBADMSG);
+	ck_assert_mem_eq(&result, &sentinel, sizeof(result));
+}
+
+START_TEST(test_rocksdb_binding_fixed_vector_and_roundtrip)
+{
+	struct reffs_v4_rocksdb_binding original = fixture(), decoded = { 0 };
+	struct reffs_v4_native_binding native = { 0 };
+	uint8_t bytes[REFFS_V4_ROCKSDB_BINDING_LEN];
+	static const uint8_t header[16] = {
+		'R', '4', 'N', 'S', 'B', 'I', 'N', 'D',
+		0, 4, 0, 1, 0, 0, 0, 128,
+	};
+	static const uint8_t revision[8] = { 1, 2, 3, 4, 5, 6, 7, 8 };
+	static const uint8_t boot[8] = { 0x11, 0x12, 0x13, 0x14,
+		0x15, 0x16, 0x17, 0x18 };
+	static const uint8_t digest[32] = {
+		0x1e, 0x8f, 0x17, 0xa9, 0xb9, 0xa9, 0x05, 0xfa,
+		0x95, 0x71, 0xa3, 0x32, 0x09, 0x25, 0x46, 0x47,
+		0xdb, 0x7c, 0xad, 0x2c, 0x17, 0x7c, 0x23, 0x52,
+		0xca, 0xd0, 0xa5, 0xff, 0x36, 0x31, 0x17, 0xad,
+	};
+
+	ck_assert_int_eq(reffs_v4_rocksdb_binding_encode(&original, bytes), 0);
+	ck_assert_mem_eq(bytes, header, sizeof(header));
+	ck_assert_mem_eq(bytes + 16, original.store_id, 16);
+	ck_assert_mem_eq(bytes + 32, original.state_id, 16);
+	ck_assert_mem_eq(bytes + 48, original.root_sb_id, 16);
+	ck_assert_mem_eq(bytes + 64, revision, sizeof(revision));
+	ck_assert_mem_eq(bytes + 72, boot, sizeof(boot));
+	for (unsigned int i = 80; i < 96; i++)
+		ck_assert_uint_eq(bytes[i], 0);
+	ck_assert_mem_eq(bytes + 96, digest, sizeof(digest));
+	ck_assert_int_eq(reffs_v4_rocksdb_binding_decode(bytes,
+		sizeof(bytes), &decoded), 0);
+	ck_assert_mem_eq(&decoded, &original, sizeof(original));
+	ck_assert_int_eq(reffs_v4_native_binding_decode(bytes,
+		sizeof(bytes), &native), -EINVAL);
+}
+END_TEST
+
+START_TEST(test_rocksdb_binding_encode_refuses_invalid_fields)
+{
+	struct reffs_v4_rocksdb_binding record = fixture();
+	uint8_t bytes[REFFS_V4_ROCKSDB_BINDING_LEN], unchanged[sizeof(bytes)];
+
+	memset(bytes, 0xa5, sizeof(bytes));
+	memcpy(unchanged, bytes, sizeof(bytes));
+	ck_assert_int_eq(reffs_v4_rocksdb_binding_encode(NULL, bytes), -EINVAL);
+	ck_assert_int_eq(reffs_v4_rocksdb_binding_encode(&record, NULL), -EINVAL);
+	memset(record.store_id, 0, 16);
+	ck_assert_int_eq(reffs_v4_rocksdb_binding_encode(&record, bytes), -EINVAL);
+	record = fixture();
+	memset(record.state_id, 0, 16);
+	ck_assert_int_eq(reffs_v4_rocksdb_binding_encode(&record, bytes), -EINVAL);
+	record = fixture();
+	memset(record.root_sb_id, 0, 16);
+	ck_assert_int_eq(reffs_v4_rocksdb_binding_encode(&record, bytes), -EINVAL);
+	record = fixture();
+	record.revision = 0;
+	ck_assert_int_eq(reffs_v4_rocksdb_binding_encode(&record, bytes), -EINVAL);
+	record = fixture();
+	record.boot_incarnation = 0;
+	ck_assert_int_eq(reffs_v4_rocksdb_binding_encode(&record, bytes), -EINVAL);
+	record = fixture();
+	record.phase = 3;
+	ck_assert_int_eq(reffs_v4_rocksdb_binding_encode(&record, bytes), -EINVAL);
+	ck_assert_mem_eq(bytes, unchanged, sizeof(bytes));
+}
+END_TEST
+
+START_TEST(test_rocksdb_binding_decode_refuses_damage_and_unknowns)
+{
+	struct reffs_v4_rocksdb_binding original = fixture(), result;
+	uint8_t bytes[REFFS_V4_ROCKSDB_BINDING_LEN], damaged[sizeof(bytes)];
+
+	ck_assert_int_eq(reffs_v4_rocksdb_binding_encode(&original, bytes), 0);
+	memset(&result, 0xa5, sizeof(result));
+	ck_assert_int_eq(reffs_v4_rocksdb_binding_decode(bytes,
+		sizeof(bytes) - 1, &result), -EINVAL);
+	ck_assert_int_eq(reffs_v4_rocksdb_binding_decode(bytes,
+		sizeof(bytes) + 1, &result), -EINVAL);
+	ck_assert_int_eq(reffs_v4_rocksdb_binding_decode(NULL,
+		sizeof(bytes), &result), -EINVAL);
+	ck_assert_int_eq(reffs_v4_rocksdb_binding_decode(bytes,
+		sizeof(bytes), NULL), -EINVAL);
+
+	memcpy(damaged, bytes, sizeof(bytes));
+	damaged[16] ^= 1; /* checksum */
+	expect_bad_record(damaged);
+	memcpy(damaged, bytes, sizeof(bytes));
+	damaged[0] ^= 1; /* format magic */
+	expect_bad_record(damaged);
+	memcpy(damaged, bytes, sizeof(bytes));
+	damaged[9] = 5; /* unknown version */
+	reseal(damaged);
+	expect_bad_record(damaged);
+	memcpy(damaged, bytes, sizeof(bytes));
+	damaged[15] = 127; /* wrong exact length */
+	reseal(damaged);
+	expect_bad_record(damaged);
+	memcpy(damaged, bytes, sizeof(bytes));
+	damaged[80] = 1; /* reserved byte, even with a matching digest */
+	reseal(damaged);
+	expect_bad_record(damaged);
+	memcpy(damaged, bytes, sizeof(bytes));
+	damaged[11] = 3; /* unknown phase */
+	reseal(damaged);
+	expect_bad_record(damaged);
+	memcpy(damaged, bytes, sizeof(bytes));
+	memset(damaged + 32, 0, 16); /* zero state identity */
+	reseal(damaged);
+	expect_bad_record(damaged);
+	memcpy(damaged, bytes, sizeof(bytes));
+	memset(damaged + 72, 0, 8); /* zero boot incarnation */
+	reseal(damaged);
+	expect_bad_record(damaged);
+}
+END_TEST
+
+START_TEST(test_rocksdb_binding_enabled_roundtrip)
+{
+	struct reffs_v4_rocksdb_binding original = fixture(), result = { 0 };
+	uint8_t bytes[REFFS_V4_ROCKSDB_BINDING_LEN];
+
+	original.phase = REFFS_V4_ROCKSDB_ENABLED;
+	ck_assert_int_eq(reffs_v4_rocksdb_binding_encode(&original, bytes), 0);
+	ck_assert_int_eq(reffs_v4_rocksdb_binding_decode(bytes,
+		sizeof(bytes), &result), 0);
+	ck_assert_mem_eq(&result, &original, sizeof(result));
+}
+END_TEST
+
+static Suite *binding_suite(void)
+{
+	Suite *suite = suite_create("V4 RocksDB namespace binding codec");
+	TCase *core = tcase_create("fixed record");
+
+	tcase_add_test(core, test_rocksdb_binding_fixed_vector_and_roundtrip);
+	tcase_add_test(core, test_rocksdb_binding_encode_refuses_invalid_fields);
+	tcase_add_test(core, test_rocksdb_binding_decode_refuses_damage_and_unknowns);
+	tcase_add_test(core, test_rocksdb_binding_enabled_roundtrip);
+	suite_add_tcase(suite, core);
+	return suite;
+}
+
+int main(void)
+{
+	SRunner *runner = srunner_create(binding_suite());
+
+	srunner_run_all(runner, CK_NORMAL);
+	int failed = srunner_ntests_failed(runner);
+
+	srunner_free(runner);
+	return failed ? 1 : 0;
+}
