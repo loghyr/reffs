@@ -11,6 +11,9 @@
 
 struct request_view {
 	const write_chunk_guard4 *guard;
+	uint64_t offset;
+	stable_how4 stable;
+	uint32_t flags;
 	uint64_t cohort_id;
 	uint32_t client_id;
 	const uint32_t *co_ids;
@@ -33,6 +36,9 @@ static int validate_request(const struct request_view *v,
 
 	if (!v || !v->guard || expected_len < 0 ||
 	    !v->client_id || v->client_id == UINT32_MAX ||
+	    (v->guard->cwg_check != FALSE && v->guard->cwg_check != TRUE) ||
+	    v->stable < UNSTABLE4 || v->stable > FILE_SYNC4 ||
+	    (v->flags & ~CHUNK_WRITE_FLAGS_ACTIVATE_IF_EMPTY) ||
 	    !v->chunk_size || v->chunk_size > CHUNK_MAX_PAYLOAD_BYTES ||
 	    v->payload_len > CHUNK_MAX_PAYLOAD_BYTES ||
 	    (v->payload_len && !v->payload))
@@ -40,6 +46,7 @@ static int validate_request(const struct request_view *v,
 	n = v->payload_len / v->chunk_size +
 		(v->payload_len % v->chunk_size != 0);
 	if (n > CHUNK_MAX_CHUNKS_PER_OP ||
+	    (n && v->offset > UINT64_MAX - (uint64_t)(n - 1)) ||
 	    (n && (!v->co_ids || !accepted_guards)) ||
 	    v->co_ids_len != n || guard_count != n || entry_capacity < n ||
 	    (v->checksums_len != 0 && v->checksums_len != n) ||
@@ -146,6 +153,9 @@ int reffs_v4_checksum_plan_write(const CHUNK_WRITE4args *args,
 		return -EINVAL;
 	v = (struct request_view) {
 		.guard = &args->cwa_guard,
+		.offset = args->cwa_offset,
+		.stable = args->cwa_stable,
+		.flags = args->cwa_flags,
 		.cohort_id = args->cwa_cohort_id,
 		.client_id = args->cwa_client_id,
 		.co_ids = args->cwa_co_ids.cwa_co_ids_val,
@@ -174,6 +184,8 @@ int reffs_v4_checksum_plan_repair(const CHUNK_WRITE_REPAIR4args *args,
 		return -EINVAL;
 	v = (struct request_view) {
 		.guard = &unchecked,
+		.offset = args->cwra_offset,
+		.stable = args->cwra_stable,
 		.cohort_id = args->cwra_cohort_id,
 		.client_id = args->cwra_client_id,
 		.co_ids = args->cwra_co_ids.cwra_co_ids_val,
