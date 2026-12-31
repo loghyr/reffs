@@ -213,6 +213,23 @@ int reffs_v4_return_directory_accept_offline(
 	struct reffs_v4_return_acceptance *acceptance,
 	bool *batch_linked, bool *outcome_linked);
 
+/* Offline acceptance through a complete held per-file root and its exact
+ * scoped return child. Both child identities are rechecked around the
+ * existing stage. Link flags still expose uncertain visible publication;
+ * *acceptance changes only after the final join. No live MDS ACK follows. */
+int reffs_v4_return_directory_accept_joined_offline(
+	const struct reffs_v4_native_root_owner *root,
+	const char *backend_path, const char *state_path,
+	const struct reffs_v4_retained_file_child *file,
+	const struct reffs_v4_return_child *discovered,
+	const struct reffs_v4_return_directory *directory,
+	const char *temp_prefix, const char *outcome_temp_name,
+	const struct reffs_v4_ioerr_batch *proposed,
+	const uint8_t *raw_body, size_t raw_body_len,
+	size_t max_entries, size_t max_grants,
+	struct reffs_v4_return_acceptance *acceptance,
+	bool *batch_linked, bool *outcome_linked);
+
 /* Offline fixture fault seam. Normal definition calls fsync(2). */
 int reffs_v4_return_directory_sync_dir(int dirfd);
 

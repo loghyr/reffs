@@ -1034,3 +1034,48 @@ out:
 	free(names);
 	return ret;
 }
+
+int reffs_v4_return_directory_accept_joined_offline(
+	const struct reffs_v4_native_root_owner *root,
+	const char *backend_path, const char *state_path,
+	const struct reffs_v4_retained_file_child *file,
+	const struct reffs_v4_return_child *discovered,
+	const struct reffs_v4_return_directory *directory,
+	const char *temp_prefix, const char *outcome_temp_name,
+	const struct reffs_v4_ioerr_batch *proposed,
+	const uint8_t *raw_body, size_t raw_body_len,
+	size_t max_entries, size_t max_grants,
+	struct reffs_v4_return_acceptance *acceptance,
+	bool *batch_linked, bool *outcome_linked)
+{
+	struct reffs_v4_return_acceptance staged;
+	struct reffs_v4_retained_owner selected;
+	int ret;
+
+	if (batch_linked)
+		*batch_linked = false;
+	if (outcome_linked)
+		*outcome_linked = false;
+	if (!root || !file || !file->manifest || !discovered || !directory ||
+	    !acceptance || !batch_linked || !outcome_linked)
+		return -EINVAL;
+	ret = reffs_v4_return_directory_recheck_joined(root, backend_path,
+		state_path, file, discovered, directory);
+	if (ret)
+		return ret;
+	selected.native = *root;
+	selected.native.inode = file->inode;
+	selected.manifest = file->manifest;
+	ret = reffs_v4_return_directory_accept_offline(
+		&selected, backend_path, state_path, directory, temp_prefix,
+		outcome_temp_name, proposed, raw_body, raw_body_len,
+		max_entries, max_grants, &staged, batch_linked, outcome_linked);
+	if (ret)
+		return ret;
+	ret = reffs_v4_return_directory_recheck_joined(root, backend_path,
+		state_path, file, discovered, directory);
+	if (ret)
+		return ret;
+	*acceptance = staged;
+	return 0;
+}
