@@ -8,6 +8,7 @@
 #include <errno.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include <openssl/crypto.h>
@@ -294,4 +295,43 @@ int reffs_v4_rocksdb_sb_binding_set_check(
 			return -EBADMSG;
 	}
 	return root_expected ? 0 : -EINVAL;
+}
+
+int reffs_v4_rocksdb_snapshot_validate(
+	const uint8_t *namespace_bytes, size_t namespace_length,
+	const struct reffs_v4_rocksdb_record_slice *sb_bytes,
+	size_t sb_count, const struct reffs_v4_rocksdb_expected_sb *expected,
+	size_t expected_count, struct reffs_v4_rocksdb_binding *result)
+{
+	struct reffs_v4_rocksdb_sb_binding *records;
+	struct reffs_v4_rocksdb_binding decoded;
+	int ret;
+
+	if (!namespace_bytes || !sb_bytes || !expected || !result ||
+	    !sb_count || sb_count > REFFS_V4_ROCKSDB_MAX_SUPERBLOCKS ||
+	    !expected_count ||
+	    expected_count > REFFS_V4_ROCKSDB_MAX_SUPERBLOCKS)
+		return -EINVAL;
+	ret = reffs_v4_rocksdb_binding_decode(namespace_bytes,
+		namespace_length, &decoded);
+	if (ret)
+		return ret;
+	if (sb_count != expected_count)
+		return -EBADMSG;
+	records = calloc(sb_count, sizeof(*records));
+	if (!records)
+		return -ENOMEM;
+	for (size_t i = 0; i < sb_count; i++) {
+		ret = reffs_v4_rocksdb_sb_binding_decode(sb_bytes[i].bytes,
+			sb_bytes[i].length, &records[i]);
+		if (ret)
+			goto out;
+	}
+	ret = reffs_v4_rocksdb_sb_binding_set_check(&decoded, records,
+		sb_count, expected, expected_count);
+	if (!ret)
+		*result = decoded;
+out:
+	free(records);
+	return ret;
 }

@@ -380,6 +380,78 @@ START_TEST(test_rocksdb_sb_binding_set_refuses_invalid_registry)
 }
 END_TEST
 
+START_TEST(test_rocksdb_snapshot_validates_raw_complete_set)
+{
+	struct reffs_v4_rocksdb_binding ns = fixture(), result = { 0 };
+	struct reffs_v4_rocksdb_sb_binding root = sb_fixture(), other = sb_fixture();
+	struct reffs_v4_rocksdb_expected_sb expected[2] = { 0 };
+	uint8_t ns_bytes[REFFS_V4_ROCKSDB_BINDING_LEN];
+	uint8_t root_bytes[REFFS_V4_ROCKSDB_SB_BINDING_LEN];
+	uint8_t other_bytes[REFFS_V4_ROCKSDB_SB_BINDING_LEN];
+	struct reffs_v4_rocksdb_record_slice slices[2] = {
+		{ other_bytes, sizeof(other_bytes) },
+		{ root_bytes, sizeof(root_bytes) },
+	};
+
+	other.sb_id = 3;
+	other.sb_uuid[0] = 0x81;
+	other.selected_root_id[0] = 0x91;
+	expected[0].sb_id = 1;
+	memcpy(expected[0].sb_uuid, root.sb_uuid, 16);
+	expected[1].sb_id = 3;
+	memcpy(expected[1].sb_uuid, other.sb_uuid, 16);
+	ck_assert_int_eq(reffs_v4_rocksdb_binding_encode(&ns, ns_bytes), 0);
+	ck_assert_int_eq(reffs_v4_rocksdb_sb_binding_encode(&root,
+		root_bytes), 0);
+	ck_assert_int_eq(reffs_v4_rocksdb_sb_binding_encode(&other,
+		other_bytes), 0);
+	ck_assert_int_eq(reffs_v4_rocksdb_snapshot_validate(ns_bytes,
+		sizeof(ns_bytes), slices, 2, expected, 2, &result), 0);
+	ck_assert_mem_eq(&result, &ns, sizeof(ns));
+}
+END_TEST
+
+START_TEST(test_rocksdb_snapshot_refuses_damage_without_result)
+{
+	struct reffs_v4_rocksdb_binding ns = fixture(), result, sentinel;
+	struct reffs_v4_rocksdb_sb_binding root = sb_fixture();
+	struct reffs_v4_rocksdb_expected_sb expected = { .sb_id = 1 };
+	uint8_t ns_bytes[REFFS_V4_ROCKSDB_BINDING_LEN];
+	uint8_t root_bytes[REFFS_V4_ROCKSDB_SB_BINDING_LEN];
+	struct reffs_v4_rocksdb_record_slice slice = {
+		root_bytes, sizeof(root_bytes),
+	};
+
+	memcpy(expected.sb_uuid, root.sb_uuid, 16);
+	ck_assert_int_eq(reffs_v4_rocksdb_binding_encode(&ns, ns_bytes), 0);
+	ck_assert_int_eq(reffs_v4_rocksdb_sb_binding_encode(&root,
+		root_bytes), 0);
+	memset(&result, 0xa5, sizeof(result));
+	sentinel = result;
+	ck_assert_int_eq(reffs_v4_rocksdb_snapshot_validate(ns_bytes,
+		sizeof(ns_bytes), &slice, 1, &expected, 1, &result), 0);
+	memcpy(&result, &sentinel, sizeof(result));
+	root_bytes[80] ^= 1;
+	ck_assert_int_eq(reffs_v4_rocksdb_snapshot_validate(ns_bytes,
+		sizeof(ns_bytes), &slice, 1, &expected, 1, &result), -EBADMSG);
+	ck_assert_mem_eq(&result, &sentinel, sizeof(result));
+	root_bytes[80] ^= 1;
+	slice.length--;
+	ck_assert_int_eq(reffs_v4_rocksdb_snapshot_validate(ns_bytes,
+		sizeof(ns_bytes), &slice, 1, &expected, 1, &result), -EINVAL);
+	ck_assert_mem_eq(&result, &sentinel, sizeof(result));
+	slice.length++;
+	ns_bytes[16] ^= 1;
+	ck_assert_int_eq(reffs_v4_rocksdb_snapshot_validate(ns_bytes,
+		sizeof(ns_bytes), &slice, 1, &expected, 1, &result), -EBADMSG);
+	ck_assert_mem_eq(&result, &sentinel, sizeof(result));
+	ns_bytes[16] ^= 1;
+	ck_assert_int_eq(reffs_v4_rocksdb_snapshot_validate(ns_bytes,
+		sizeof(ns_bytes), &slice, 0, &expected, 1, &result), -EINVAL);
+	ck_assert_mem_eq(&result, &sentinel, sizeof(result));
+}
+END_TEST
+
 static Suite *binding_suite(void)
 {
 	Suite *suite = suite_create("V4 RocksDB namespace binding codec");
@@ -394,6 +466,8 @@ static Suite *binding_suite(void)
 	tcase_add_test(core, test_rocksdb_sb_binding_join_refuses_mismatch);
 	tcase_add_test(core, test_rocksdb_sb_binding_set_requires_complete_registry);
 	tcase_add_test(core, test_rocksdb_sb_binding_set_refuses_invalid_registry);
+	tcase_add_test(core, test_rocksdb_snapshot_validates_raw_complete_set);
+	tcase_add_test(core, test_rocksdb_snapshot_refuses_damage_without_result);
 	suite_add_tcase(suite, core);
 	return suite;
 }
