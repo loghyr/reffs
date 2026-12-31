@@ -278,6 +278,7 @@ int reffs_v4_return_directory_obligations(
 		for (uint32_t j = 0; j < batch.receipt_count; j++) {
 			memcpy(staged[used].batch_name, names[i],
 			       sizeof(staged[used].batch_name));
+			staged[used].ordinal = j;
 			staged[used++].report = reports[j];
 		}
 	}

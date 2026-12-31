@@ -52,14 +52,16 @@ int reffs_v4_return_directory_inventory(
 
 struct reffs_v4_repair_obligation {
 	char batch_name[REFFS_V4_IOERR_BATCH_NAME_LEN];
+	uint32_t ordinal;
 	struct reffs_v4_ioerr_receipt report;
 };
 
 /* Read every accepted return's exact retained error reports under the held
- * owner. Include batch provenance and preserve duplicates: no repair or
- * discharge identity is assigned here. The caller serializes the directory
- * throughout. Any corrupt record or short output refuses all results with
- * *count and the output array unchanged. This is offline inventory only. */
+ * owner. Include batch provenance and original report ordinal, preserving
+ * duplicate reports. No repair or discharge authority is assigned here.
+ * The caller serializes the directory throughout. Corrupt evidence or short
+ * output refuses all results with *count and the array unchanged. This is
+ * offline inventory only. */
 int reffs_v4_return_directory_obligations(
 	const struct reffs_v4_retained_owner *owner, const char *backend_path,
 	const char *state_path,
