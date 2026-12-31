@@ -6,6 +6,7 @@
 #endif
 
 #include <errno.h>
+#include <inttypes.h>
 #include <limits.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -15,30 +16,25 @@
 
 #include "reffs/v4_rocksdb_probe.h"
 
-int reffs_v4_rocksdb_namespace_probe_offline(
-	const char *state_dir,
-	uint8_t out[REFFS_V4_ROCKSDB_BINDING_LEN])
+static int probe_existing_binding(const char *path, const char *const *names,
+				  size_t name_count, const char *key,
+				  size_t key_length, uint8_t *out,
+				  size_t expected_length)
 {
-	static const char *names[] = {
-		"default", "registry", "clients", "incarnations",
-		REFFS_V4_ROCKSDB_NS_FAMILY,
-	};
-	rocksdb_column_family_handle_t *handles[5] = { 0 };
-	const rocksdb_options_t *cf_opts[5];
+	rocksdb_column_family_handle_t *handles[7] = { 0 };
+	const rocksdb_options_t *cf_opts[7];
 	rocksdb_options_t *opts = NULL;
 	rocksdb_readoptions_t *ropts = NULL;
 	rocksdb_t *db = NULL;
 	char **listed = NULL;
-	char path[PATH_MAX], *err = NULL, *value = NULL;
+	char *err = NULL, *value = NULL;
 	size_t length = 0, listed_count = 0;
-	bool seen[5] = { false };
-	int ret, n;
+	bool seen[7] = { false };
+	int ret;
 
-	if (!state_dir || !out || !*state_dir)
+	if (!path || !names || !key || !out || !name_count ||
+	    name_count > 7 || !expected_length)
 		return -EINVAL;
-	n = snprintf(path, sizeof(path), "%s/namespace.rocksdb", state_dir);
-	if (n < 0 || (size_t)n >= sizeof(path))
-		return -ENAMETOOLONG;
 	opts = rocksdb_options_create();
 	ropts = rocksdb_readoptions_create();
 	if (!opts || !ropts) {
@@ -52,14 +48,14 @@ int reffs_v4_rocksdb_namespace_probe_offline(
 		ret = -EIO;
 		goto out;
 	}
-	if (listed_count != 5) {
+	if (listed_count != name_count) {
 		ret = -EBADMSG;
 		goto out;
 	}
 	for (size_t i = 0; i < listed_count; i++) {
 		bool found = false;
 
-		for (size_t j = 0; j < 5; j++) {
+		for (size_t j = 0; j < name_count; j++) {
 			if (!strcmp(listed[i], names[j]) && !seen[j]) {
 				seen[j] = true;
 				found = true;
@@ -71,22 +67,21 @@ int reffs_v4_rocksdb_namespace_probe_offline(
 			goto out;
 		}
 	}
-	for (size_t i = 0; i < 5; i++)
+	for (size_t i = 0; i < name_count; i++)
 		cf_opts[i] = opts;
-	db = rocksdb_open_for_read_only_column_families(opts, path, 5,
+	db = rocksdb_open_for_read_only_column_families(opts, path, name_count,
 		names, cf_opts, handles, 0, &err);
 	if (err || !db) {
 		ret = -EIO;
 		goto out;
 	}
-	value = rocksdb_get_cf(db, ropts, handles[4],
-		REFFS_V4_ROCKSDB_NS_KEY,
-		sizeof(REFFS_V4_ROCKSDB_NS_KEY) - 1, &length, &err);
+	value = rocksdb_get_cf(db, ropts, handles[name_count - 1],
+		key, key_length, &length, &err);
 	if (err) {
 		ret = -EIO;
 		goto out;
 	}
-	if (!value || length != REFFS_V4_ROCKSDB_BINDING_LEN) {
+	if (!value || length != expected_length) {
 		ret = -EBADMSG;
 		goto out;
 	}
@@ -99,7 +94,7 @@ out:
 		rocksdb_free(value);
 	if (err)
 		rocksdb_free(err);
-	for (size_t i = 0; i < 5; i++)
+	for (size_t i = 0; i < name_count; i++)
 		if (handles[i])
 			rocksdb_column_family_handle_destroy(handles[i]);
 	if (db)
@@ -109,4 +104,49 @@ out:
 	if (opts)
 		rocksdb_options_destroy(opts);
 	return ret;
+}
+
+int reffs_v4_rocksdb_namespace_probe_offline(
+	const char *state_dir,
+	uint8_t out[REFFS_V4_ROCKSDB_BINDING_LEN])
+{
+	static const char *names[] = {
+		"default", "registry", "clients", "incarnations",
+		REFFS_V4_ROCKSDB_NS_FAMILY,
+	};
+	char path[PATH_MAX];
+	int n;
+
+	if (!state_dir || !out || !*state_dir)
+		return -EINVAL;
+	n = snprintf(path, sizeof(path), "%s/namespace.rocksdb", state_dir);
+	if (n < 0 || (size_t)n >= sizeof(path))
+		return -ENAMETOOLONG;
+	return probe_existing_binding(path, names, 5,
+		REFFS_V4_ROCKSDB_NS_KEY,
+		sizeof(REFFS_V4_ROCKSDB_NS_KEY) - 1, out,
+		REFFS_V4_ROCKSDB_BINDING_LEN);
+}
+
+int reffs_v4_rocksdb_sb_probe_offline(
+	const char *backend_path, uint64_t sb_id,
+	uint8_t out[REFFS_V4_ROCKSDB_SB_BINDING_LEN])
+{
+	static const char *names[] = {
+		"default", "inodes", "dirs", "symlinks",
+		"layouts", "chunks", REFFS_V4_ROCKSDB_SB_FAMILY,
+	};
+	char path[PATH_MAX];
+	int n;
+
+	if (!backend_path || !out || !*backend_path || !sb_id)
+		return -EINVAL;
+	n = snprintf(path, sizeof(path), "%s/sb_%" PRIu64 "/md.rocksdb",
+		backend_path, sb_id);
+	if (n < 0 || (size_t)n >= sizeof(path))
+		return -ENAMETOOLONG;
+	return probe_existing_binding(path, names, 7,
+		REFFS_V4_ROCKSDB_SB_KEY,
+		sizeof(REFFS_V4_ROCKSDB_SB_KEY) - 1, out,
+		REFFS_V4_ROCKSDB_SB_BINDING_LEN);
 }
