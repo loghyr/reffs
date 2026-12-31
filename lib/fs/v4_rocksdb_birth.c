@@ -16,6 +16,9 @@
 
 static const uint8_t birth_magic[8] = { 'R', '4', 'B', 'I', 'R', 'T', 'H', '1' };
 static const uint8_t birth_domain[] = "REFFS-V4-ROCKSDB-BIRTH";
+static const uint8_t birth_key_prefix[8] = {
+	'v', '4', 'b', 'i', 'r', 't', 'h', ':'
+};
 
 static bool nonzero_id(const uint8_t id[16])
 {
@@ -118,6 +121,35 @@ int reffs_v4_rocksdb_birth_decode(const uint8_t *bytes, size_t length,
 	if (!birth_valid(&staged))
 		return -EBADMSG;
 	*record = staged;
+	return 0;
+}
+
+int reffs_v4_rocksdb_birth_key_encode(uint64_t inode_no,
+	uint8_t out[REFFS_V4_ROCKSDB_BIRTH_KEY_LEN])
+{
+	uint8_t key[REFFS_V4_ROCKSDB_BIRTH_KEY_LEN];
+
+	if (!inode_no || !out)
+		return -EINVAL;
+	memcpy(key, birth_key_prefix, sizeof(birth_key_prefix));
+	put_u64(key + sizeof(birth_key_prefix), inode_no);
+	memcpy(out, key, sizeof(key));
+	return 0;
+}
+
+int reffs_v4_rocksdb_birth_key_decode(const uint8_t *key, size_t length,
+	uint64_t *inode_no)
+{
+	uint64_t staged;
+
+	if (!key || !inode_no || length != REFFS_V4_ROCKSDB_BIRTH_KEY_LEN)
+		return -EINVAL;
+	if (memcmp(key, birth_key_prefix, sizeof(birth_key_prefix)))
+		return -EBADMSG;
+	staged = get_u64(key + sizeof(birth_key_prefix));
+	if (!staged)
+		return -EBADMSG;
+	*inode_no = staged;
 	return 0;
 }
 

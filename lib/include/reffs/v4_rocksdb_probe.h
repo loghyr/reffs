@@ -7,6 +7,7 @@
 #include <stdint.h>
 
 #include "reffs/v4_rocksdb_binding.h"
+#include "reffs/v4_rocksdb_birth.h"
 
 /* Candidate names for disposable offline V4 namespace fixtures only. */
 #define REFFS_V4_ROCKSDB_NS_FAMILY "v4-namespace-binding-1"
@@ -29,5 +30,12 @@ int reffs_v4_rocksdb_namespace_probe_offline(
 int reffs_v4_rocksdb_sb_probe_offline(
 	const char *backend_path, uint64_t sb_id,
 	uint8_t out[REFFS_V4_ROCKSDB_SB_BINDING_LEN]);
+
+/* Read one candidate birth value from the same exact existing per-SB family
+ * set. The caller must decode and join it to a separately validated SB and
+ * expected inode identity. No production backend or admission is touched. */
+int reffs_v4_rocksdb_birth_probe_offline(
+	const char *backend_path, uint64_t sb_id, uint64_t inode_no,
+	uint8_t out[REFFS_V4_ROCKSDB_BIRTH_LEN]);
 
 #endif

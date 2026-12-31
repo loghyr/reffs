@@ -92,6 +92,48 @@ START_TEST(test_birth_vector_and_phases)
 }
 END_TEST
 
+START_TEST(test_birth_key_exact_bytes_and_refusals)
+{
+	uint8_t key[REFFS_V4_ROCKSDB_BIRTH_KEY_LEN], bad[sizeof(key)];
+	uint64_t inode_no = 0xa5a5a5a5a5a5a5a5ULL;
+	static const uint8_t expected[REFFS_V4_ROCKSDB_BIRTH_KEY_LEN] = {
+		'v', '4', 'b', 'i', 'r', 't', 'h', ':',
+		1, 2, 3, 4, 5, 6, 7, 8,
+	};
+
+	memset(key, 0xa5, sizeof(key));
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_key_encode(0, key), -EINVAL);
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_key_encode(1, NULL), -EINVAL);
+	for (unsigned int i = 0; i < sizeof(key); i++)
+		ck_assert_uint_eq(key[i], 0xa5);
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_key_encode(
+		0x0102030405060708ULL, key), 0);
+	ck_assert_mem_eq(key, expected, sizeof(key));
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_key_decode(key,
+		sizeof(key), &inode_no), 0);
+	ck_assert(inode_no == 0x0102030405060708ULL);
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_key_decode(key,
+		sizeof(key) - 1, &inode_no), -EINVAL);
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_key_decode(key,
+		sizeof(key) + 1, &inode_no), -EINVAL);
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_key_decode(NULL,
+		sizeof(key), &inode_no), -EINVAL);
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_key_decode(key,
+		sizeof(key), NULL), -EINVAL);
+	ck_assert(inode_no == 0x0102030405060708ULL);
+	memcpy(bad, key, sizeof(bad));
+	bad[0] ^= 1;
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_key_decode(bad,
+		sizeof(bad), &inode_no), -EBADMSG);
+	ck_assert(inode_no == 0x0102030405060708ULL);
+	memcpy(bad, key, sizeof(bad));
+	memset(bad + 8, 0, 8);
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_key_decode(bad,
+		sizeof(bad), &inode_no), -EBADMSG);
+	ck_assert(inode_no == 0x0102030405060708ULL);
+}
+END_TEST
+
 START_TEST(test_birth_refusals)
 {
 	struct reffs_v4_rocksdb_birth b = birth_fixture(), out, sentinel;
@@ -198,6 +240,7 @@ int main(void)
 	tcase_add_test(tc, test_birth_vector_and_phases);
 	tcase_add_test(tc, test_birth_refusals);
 	tcase_add_test(tc, test_birth_identity_join);
+	tcase_add_test(tc, test_birth_key_exact_bytes_and_refusals);
 	suite_add_tcase(suite, tc);
 	runner = srunner_create(suite);
 	srunner_run_all(runner, CK_NORMAL);
