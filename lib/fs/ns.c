@@ -9,6 +9,7 @@
 
 #include <assert.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <signal.h>
 #include <sys/stat.h>
 #include <time.h>
@@ -35,6 +36,7 @@
 #include "reffs/log.h"
 #include "reffs/ns.h"
 #include "reffs/root_identity.h"
+#include "reffs/v4_native_binding.h"
 #include "reffs/evictor.h"
 #include "reffs/super_block.h"
 #include "reffs/types.h"
@@ -45,6 +47,29 @@ static struct super_block *reffs_root_sb = NULL;
 static struct reffs_dirent *reffs_root_de = NULL;
 static int reffs_root_identity_dirfd = -1;
 
+/* The ordinary namespace path understands only V1. Refuse an offline V4
+ * binding before either backend can create or recover a root namespace.
+ * This is a presence guard, not exclusion against a concurrent publisher. */
+static int reffs_ns_refuse_v4_binding(const char *state_dir)
+{
+	struct stat marker;
+	int dirfd, ret;
+
+	if (!state_dir || !*state_dir)
+		return 0;
+	dirfd = open(state_dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	if (dirfd < 0)
+		return errno == ENOENT ? 0 : -errno;
+	if (!fstatat(dirfd, REFFS_V4_NATIVE_BINDING_NAME, &marker,
+		     AT_SYMLINK_NOFOLLOW))
+		ret = -EOPNOTSUPP;
+	else
+		ret = errno == ENOENT ? 0 : -errno;
+	if (close(dirfd) && !ret)
+		ret = -errno;
+	return ret;
+}
+
 int reffs_ns_init_with_state(const char *state_dir)
 {
 	struct inode *inode = NULL;
@@ -53,6 +78,9 @@ int reffs_ns_init_with_state(const char *state_dir)
 
 	if (reffs_namespace_initialized)
 		return -EALREADY;
+	ret = reffs_ns_refuse_v4_binding(state_dir);
+	if (ret)
+		return ret;
 
 	/* Resolve durable identity before creating even the root inode. */
 	if (reffs_fs_get_storage_type() == REFFS_STORAGE_POSIX) {
