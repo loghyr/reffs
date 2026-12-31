@@ -1819,6 +1819,63 @@ START_TEST(native_root_owner_holds_lock_until_close)
 }
 END_TEST
 
+START_TEST(native_store_owner_survives_missing_selected_inode)
+{
+	struct reffs_v4_native_root_owner store, second, before;
+	struct reffs_v4_native_binding binding;
+	char manifest_name[REFFS_V4_RETAINED_MANIFEST_NAME_LEN];
+	uint8_t bytes[REFFS_V4_NATIVE_BINDING_LEN];
+	char displaced[80];
+	struct fixture f;
+
+	fixture_init(&f, true);
+	make_enabled_empty_root(&f, manifest_name);
+	remove_empty_root(&f, manifest_name);
+	memset(&second, 0xa5, sizeof(second));
+	before = second;
+	ck_assert_int_eq(reffs_v4_native_root_owner_open_empty(
+		f.backend, f.state, "inode", 17, &second), -ENOENT);
+	ck_assert_mem_eq(&second, &before, sizeof(second));
+	ck_assert_int_eq(reffs_v4_native_root_owner_open_store(
+		f.backend, f.state, &store), 0);
+	ck_assert_uint_eq(store.binding.phase, REFFS_V4_NATIVE_ENABLED);
+	ck_assert_uint_eq(store.inode.inode_no, 0);
+	ck_assert_mem_eq(store.binding.store_id, f.record.store_id, 16);
+	ck_assert_int_eq(reffs_v4_native_root_owner_recheck(&store,
+		f.backend, f.state), 0);
+	ck_assert_int_eq(reffs_v4_native_root_owner_open_store(
+		f.backend, f.state, &second), -EBUSY);
+	ck_assert_mem_eq(&second, &before, sizeof(second));
+	ck_assert_int_lt(snprintf(displaced, sizeof(displaced),
+		"%s.moved", f.state), (int)sizeof(displaced));
+	ck_assert_int_eq(rename(f.state, displaced), 0);
+	ck_assert_int_eq(mkdir(f.state, 0700), 0);
+	ck_assert_int_eq(reffs_v4_native_root_owner_recheck(&store,
+		f.backend, f.state), -EXDEV);
+	ck_assert_int_eq(rmdir(f.state), 0);
+	ck_assert_int_eq(rename(displaced, f.state), 0);
+	ck_assert_int_eq(reffs_v4_native_root_owner_recheck(&store,
+		f.backend, f.state), 0);
+	binding = store.binding;
+	ck_assert_int_eq(reffs_v4_native_root_owner_close(&store), 0);
+	binding.store_id[0] ^= 1;
+	ck_assert_int_eq(reffs_v4_native_binding_encode(&binding, bytes), 0);
+	put_file_at(f.state_dirfd, REFFS_V4_NATIVE_BINDING_NAME,
+		bytes, sizeof(bytes));
+	ck_assert_int_eq(reffs_v4_native_root_owner_open_store(
+		f.backend, f.state, &second), -EXDEV);
+	ck_assert_mem_eq(&second, &before, sizeof(second));
+	binding.store_id[0] ^= 1;
+	ck_assert_int_eq(reffs_v4_native_binding_encode(&binding, bytes), 0);
+	put_file_at(f.state_dirfd, REFFS_V4_NATIVE_BINDING_NAME,
+		bytes, sizeof(bytes));
+	ck_assert_int_eq(reffs_v4_native_root_owner_open_store(
+		f.backend, f.state, &second), 0);
+	ck_assert_int_eq(reffs_v4_native_root_owner_close(&second), 0);
+	fixture_fini(&f);
+}
+END_TEST
+
 START_TEST(native_root_owner_detects_state_path_replacement)
 {
 	struct fixture f;
@@ -2949,6 +3006,7 @@ static Suite *suite(void)
 	tcase_add_test(core, native_binding_held_root_offline_transition);
 	tcase_add_test(core, native_binding_held_state_path_identity);
 	tcase_add_test(core, native_root_owner_holds_lock_until_close);
+	tcase_add_test(core, native_store_owner_survives_missing_selected_inode);
 	tcase_add_test(core, native_root_owner_detects_state_path_replacement);
 	tcase_add_test(core, native_root_owner_refuses_v1_without_publishing);
 	tcase_add_test(core,

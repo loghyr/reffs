@@ -523,6 +523,68 @@ out:
 	return ret;
 }
 
+int reffs_v4_native_root_owner_open_store(
+	const char *backend_path, const char *state_path,
+	struct reffs_v4_native_root_owner *owner)
+{
+	struct reffs_v4_native_root_owner held = {
+		.backend_dirfd = -1, .root_dirfd = -1, .state_dirfd = -1
+	};
+	uuid_t store_id, super_id;
+	int ret;
+
+	if (!owner || !backend_path || !*backend_path || !state_path ||
+	    !*state_path)
+		return -EINVAL;
+	ret = reffs_root_identity_hold_v2_offline(
+		backend_path, store_id, super_id, &held.root_dirfd);
+	if (ret)
+		return ret;
+	held.backend_dirfd = open(backend_path,
+		O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+	if (held.backend_dirfd < 0) {
+		ret = -errno;
+		goto out;
+	}
+	held.state_dirfd = open(state_path,
+		O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+	if (held.state_dirfd < 0) {
+		ret = -errno;
+		goto out;
+	}
+	ret = reffs_v4_native_root_owner_recheck(&held, backend_path,
+						 state_path);
+	if (ret)
+		goto out;
+	ret = reffs_v4_native_binding_read_held_at(
+		backend_path, held.root_dirfd, held.state_dirfd, &held.binding);
+	if (ret)
+		goto out;
+	if (held.binding.phase != REFFS_V4_NATIVE_ENABLED) {
+		ret = -EAGAIN;
+		goto out;
+	}
+	if (memcmp(held.binding.store_id, store_id, 16) ||
+	    memcmp(held.binding.super_id, super_id, 16)) {
+		ret = -EXDEV;
+		goto out;
+	}
+	ret = reffs_v4_native_root_owner_recheck(&held, backend_path,
+						 state_path);
+	if (ret)
+		goto out;
+	*owner = held;
+	return 0;
+out:
+	if (held.state_dirfd >= 0)
+		close(held.state_dirfd);
+	if (held.backend_dirfd >= 0)
+		close(held.backend_dirfd);
+	if (held.root_dirfd >= 0)
+		close(held.root_dirfd);
+	return ret;
+}
+
 int reffs_v4_native_root_owner_close(
 	struct reffs_v4_native_root_owner *owner)
 {

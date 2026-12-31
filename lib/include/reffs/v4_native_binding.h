@@ -24,11 +24,13 @@ struct reffs_v4_native_binding {
 	uint16_t phase;
 };
 
-/* Offline owner of one checked empty V4 native root. The directory fds pin
- * the inspected objects, and root_dirfd retains the cooperative V2 root
+/* Offline owner of one held V4 native root. The directory fds pin
+ * the inspected paths, and root_dirfd retains the cooperative V2 root
  * lock until close. Never copy a live owner or use it to admit service I/O:
  * older binaries do not honor this lock and production V4 inode loading is
- * not wired. Callers must use the held fds for subsequent offline work. */
+ * not wired. open_store leaves inode unselected; open_empty additionally
+ * validates one empty ENABLED inode. Callers must use the held fds for
+ * subsequent offline work. */
 struct reffs_v4_native_root_owner {
 	int backend_dirfd;
 	int root_dirfd;
@@ -42,6 +44,14 @@ struct reffs_v4_native_root_owner {
 int reffs_v4_native_root_owner_open_empty(
 	const char *backend_path, const char *state_path,
 	const char *inode_name, uint64_t inode_no,
+	struct reffs_v4_native_root_owner *owner);
+
+/* Hold the native V2 root and a matching ENABLED V4 state binding without
+ * selecting an inode. This permits cold inspection of return children even
+ * when a selected file is absent or damaged. Refusal leaves *owner unchanged.
+ * The ENABLED marker is a disk value, not production admission authority. */
+int reffs_v4_native_root_owner_open_store(
+	const char *backend_path, const char *state_path,
 	struct reffs_v4_native_root_owner *owner);
 
 /* Snapshot path check for a held owner. A match is not a production lifetime
