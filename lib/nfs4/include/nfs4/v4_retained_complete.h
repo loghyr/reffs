@@ -68,6 +68,15 @@ int reffs_v4_retained_file_child_open(
 	const char *backend_path, const char *state_path,
 	uint64_t inode_no, const uint8_t file_id[16], uint32_t max_rows,
 	struct reffs_v4_retained_file_child *child);
+/* Resolve the 64-byte V4 candidate handle under the held POSIX sb_1 root.
+ * The root pins the store identity absent from the compact handle. This is
+ * a cold identity join, not a production GETFH/PUTFH or I/O admission path.
+ * Refusal leaves *child unchanged. */
+int reffs_v4_retained_file_child_open_handle(
+	const struct reffs_v4_native_root_owner *root,
+	const char *backend_path, const char *state_path,
+	const uint8_t *handle_bytes, size_t handle_len, uint32_t max_rows,
+	struct reffs_v4_retained_file_child *child);
 int reffs_v4_retained_file_child_recheck(
 	const struct reffs_v4_native_root_owner *root,
 	const char *backend_path, const char *state_path,

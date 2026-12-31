@@ -30,6 +30,7 @@
 #include "nfs4/v4_return_outcome.h"
 #include "reffs/filehandle_v2.h"
 #include "reffs/root_identity.h"
+#include "reffs/v4_filehandle_codec.h"
 #include "reffs/v4_inode_io.h"
 #include "reffs/v4_native_binding.h"
 #include "reffs/v4_retained_root_file.h"
@@ -1862,7 +1863,10 @@ START_TEST(native_store_inventory_keeps_per_file_profile)
 	static const char duplicate_name[] =
 		"file-0000000000000013-51000000000000000000000000000000";
 	struct reffs_v4_retained_file_identity files[3], before[3];
+	struct reffs_v4_filehandle handle = { 0 };
+	struct reffs_v4_retained_file_child child, child_before;
 	struct reffs_v4_native_root_owner owner;
+	uint8_t handle_bytes[REFFS_V4_FILEHANDLE_LEN];
 	char first_manifest[REFFS_V4_RETAINED_MANIFEST_NAME_LEN];
 	char second_manifest[REFFS_V4_RETAINED_MANIFEST_NAME_LEN];
 	char duplicate_manifest[REFFS_V4_RETAINED_MANIFEST_NAME_LEN];
@@ -1890,6 +1894,45 @@ START_TEST(native_store_inventory_keeps_per_file_profile)
 		2048, CHECKSUM_ALG_SHA256, second_manifest);
 	ck_assert_int_eq(reffs_v4_native_root_owner_open_store(f.backend,
 		f.state, &owner), 0);
+	memcpy(handle.filesystem_id, f.record.super_id, 16);
+	handle.file_id[0] = 0x51;
+	handle.sb_id = 1;
+	handle.inode_no = 17;
+	ck_assert_int_eq(reffs_v4_filehandle_encode(&handle, handle_bytes), 0);
+	ck_assert_int_eq(reffs_v4_retained_file_child_open_handle(&owner,
+		f.backend, f.state, handle_bytes, sizeof(handle_bytes), 0,
+		&child), 0);
+	ck_assert_uint_eq(child.inode.inode_no, 17);
+	ck_assert_mem_eq(child.inode.file_id, handle.file_id, 16);
+	ck_assert_int_eq(reffs_v4_retained_file_child_close(&child), 0);
+	memset(&child, 0xa5, sizeof(child));
+	child_before = child;
+#define HANDLE_REFUSE(error) do { \
+	ck_assert_int_eq(reffs_v4_retained_file_child_open_handle(&owner, \
+		f.backend, f.state, handle_bytes, sizeof(handle_bytes), 0, \
+		&child), (error)); \
+	ck_assert_mem_eq(&child, &child_before, sizeof(child)); \
+} while (0)
+	handle.file_id[0] = 0x53;
+	ck_assert_int_eq(reffs_v4_filehandle_encode(&handle, handle_bytes), 0);
+	HANDLE_REFUSE(-ENOENT);
+	handle.file_id[0] = 0x51;
+	handle.filesystem_id[0] ^= 1;
+	ck_assert_int_eq(reffs_v4_filehandle_encode(&handle, handle_bytes), 0);
+	HANDLE_REFUSE(-EBADMSG);
+	handle.filesystem_id[0] ^= 1;
+	handle.sb_id = 2;
+	ck_assert_int_eq(reffs_v4_filehandle_encode(&handle, handle_bytes), 0);
+	HANDLE_REFUSE(-EBADMSG);
+	handle.sb_id = 1;
+	ck_assert_int_eq(reffs_v4_filehandle_encode(&handle, handle_bytes), 0);
+	ck_assert_int_eq(reffs_v4_retained_file_child_open_handle(&owner,
+		f.backend, f.state, handle_bytes, sizeof(handle_bytes) - 1, 0,
+		&child), -EINVAL);
+	ck_assert_mem_eq(&child, &child_before, sizeof(child));
+	handle_bytes[56] = 1;
+	HANDLE_REFUSE(-EBADMSG);
+#undef HANDLE_REFUSE
 	memset(files, 0xa5, sizeof(files));
 	ck_assert_int_eq(reffs_v4_retained_file_discover_store(&owner,
 		f.backend, f.state, 3, 0, files, 2, &count), 0);
