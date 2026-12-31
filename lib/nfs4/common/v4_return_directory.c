@@ -898,6 +898,39 @@ out:
 	return ret;
 }
 
+int reffs_v4_return_directory_publish_grant_joined_offline(
+	const struct reffs_v4_native_root_owner *root,
+	const char *backend_path, const char *state_path,
+	const struct reffs_v4_retained_file_child *file,
+	const struct reffs_v4_return_child *discovered,
+	const struct reffs_v4_return_directory *directory,
+	const char *temp_name, const struct reffs_v4_issued_layout *grant,
+	size_t max_entries, bool *linked)
+{
+	struct reffs_v4_retained_owner selected;
+	int ret;
+
+	if (linked)
+		*linked = false;
+	if (!root || !file || !file->manifest || !discovered || !directory ||
+	    !linked)
+		return -EINVAL;
+	ret = reffs_v4_return_directory_recheck_joined(root, backend_path,
+		state_path, file, discovered, directory);
+	if (ret)
+		return ret;
+	selected.native = *root;
+	selected.native.inode = file->inode;
+	selected.manifest = file->manifest;
+	ret = reffs_v4_return_directory_publish_grant_offline(&selected,
+		backend_path, state_path, directory, temp_name, grant,
+		max_entries, linked);
+	if (ret)
+		return ret;
+	return reffs_v4_return_directory_recheck_joined(root, backend_path,
+		state_path, file, discovered, directory);
+}
+
 int reffs_v4_return_directory_accept_offline(
 	const struct reffs_v4_retained_owner *owner,
 	const char *backend_path, const char *state_path,

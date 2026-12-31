@@ -187,6 +187,18 @@ int reffs_v4_return_directory_publish_grant_offline(
 	const char *temp_name, const struct reffs_v4_issued_layout *grant,
 	size_t max_entries, bool *linked);
 
+/* Offline grant publication through an exact held file/return join. A
+ * visible grant after a later failure remains uncertain for cold recovery;
+ * *linked reports that visibility. Success does not enable LAYOUTGET. */
+int reffs_v4_return_directory_publish_grant_joined_offline(
+	const struct reffs_v4_native_root_owner *root,
+	const char *backend_path, const char *state_path,
+	const struct reffs_v4_retained_file_child *file,
+	const struct reffs_v4_return_child *discovered,
+	const struct reffs_v4_return_directory *directory,
+	const char *temp_name, const struct reffs_v4_issued_layout *grant,
+	size_t max_entries, bool *linked);
+
 struct reffs_v4_return_acceptance {
 	char batch_name[REFFS_V4_IOERR_BATCH_NAME_LEN];
 	uint64_t grant_serial;

@@ -2912,15 +2912,31 @@ START_TEST(native_return_acceptance_held_owner_and_cold_outcome)
 	second_file_grant.grant_serial = 11;
 	ck_assert_int_eq(reffs_v4_issued_layout_name(&second_file_grant,
 		second_file_grant_name, sizeof(second_file_grant_name)), 0);
-	ck_assert_int_eq(reffs_v4_issued_layout_publish_at(orphan_fd,
-		".second-grant", &second_file_grant, &linked), 0);
-	ck_assert(linked);
 	ck_assert_int_eq(reffs_v4_retained_file_child_open(&owner.native,
 		f.backend, f.state, 18, second_file_grant.file_id, 0,
 		&second_file_child), 0);
 	ck_assert_int_eq(reffs_v4_return_directory_open_joined(&owner.native,
 		f.backend, f.state, &second_file_child, &store_children[1],
 		&second_joined), 0);
+	linked = true;
+	ck_assert_int_ne(reffs_v4_return_directory_publish_grant_joined_offline(
+		&owner.native, f.backend, f.state, &file_child,
+		&store_children[1], &second_joined, ".second-grant",
+		&second_file_grant, 16, &linked), 0);
+	ck_assert(!linked);
+	ck_assert_int_eq(faccessat(orphan_fd, second_file_grant_name,
+		F_OK, 0), -1);
+	ck_assert_int_eq(errno, ENOENT);
+	ck_assert_int_eq(reffs_v4_return_directory_publish_grant_joined_offline(
+		&owner.native, f.backend, f.state, &second_file_child,
+		&store_children[1], &second_joined, ".second-grant",
+		&second_file_grant, 16, &linked), 0);
+	ck_assert(linked);
+	ck_assert_int_eq(reffs_v4_return_directory_publish_grant_joined_offline(
+		&owner.native, f.backend, f.state, &second_file_child,
+		&store_children[1], &second_joined, ".second-grant",
+		&second_file_grant, 16, &linked), 0);
+	ck_assert(!linked);
 	second_file_proposed = proposed;
 	second_file_proposed.file_id[0] = 0x52;
 	second_file_proposed.inode_no = 18;
