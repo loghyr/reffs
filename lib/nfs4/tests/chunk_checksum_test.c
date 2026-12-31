@@ -1044,6 +1044,71 @@ START_TEST(test_v4_read_plan_hole_is_exact_and_bounded)
 }
 END_TEST
 
+START_TEST(test_v4_write_retained_read_flow)
+{
+	uint32_t ids[3] = { 41, 42, 43 };
+	char payload[7] = { 1, 2, 3, 4, 5, 6, 7 };
+	uint8_t values[3][4], encoded[256];
+	checksum4 checksums[3];
+	CHUNK_WRITE4args args;
+	chunk_guard4 guards[3] = {
+		{ .cg_gen_id = 1, .cg_client_id = 23 },
+		{ .cg_gen_id = 2, .cg_client_id = 23 },
+		{ .cg_gen_id = 3, .cg_client_id = 23 },
+	};
+	chunk_guard4 current = { .cg_gen_id = 9, .cg_client_id = 23 };
+	struct reffs_v4_checksum_entry planned[3];
+	struct reffs_v4_retained_generation record = { 0 }, decoded = { 0 };
+	struct reffs_v4_read_entry_plan response = { 0 };
+	size_t count = 0, successes = 0, encoded_len = 0;
+
+	plan_fixture(&args, checksums, values, ids, payload);
+	values[1][0] ^= 1;
+	ck_assert_int_eq(reffs_v4_checksum_plan_write(&args, guards, 3,
+		CHECKSUM_ALG_CRC32, planned, 3, &count, &successes), 0);
+	ck_assert_uint_eq(count, 3);
+	ck_assert_uint_eq(successes, 2);
+	ck_assert_int_eq(planned[0].status, NFS4_OK);
+	ck_assert_int_eq(planned[1].status, NFS4ERR_IO);
+	ck_assert_uint_eq(planned[1].stored_checksum_len, 0);
+	ck_assert_int_eq(planned[2].status, NFS4_OK);
+	for (unsigned int i = 0; i < 16; i++) {
+		record.store_id[i] = i + 1;
+		record.super_id[i] = i + 17;
+		record.file_id[i] = i + 33;
+		record.generation_id[i] = i + 49;
+	}
+	record.inode_no = 17;
+	record.index = 0;
+	record.guard_gen = planned[0].assigned_guard.cg_gen_id;
+	record.guard_client = planned[0].assigned_guard.cg_client_id;
+	record.owner_cohort = planned[0].owner.co_cohort_id;
+	record.owner_client = planned[0].owner.co_client_id;
+	record.owner_id = planned[0].owner.co_id;
+	record.payload_id = args.cwa_payload_id;
+	record.algorithm = CHECKSUM_ALG_CRC32;
+	record.checksum_len = planned[0].stored_checksum_len;
+	memcpy(record.checksum, planned[0].stored_checksum,
+	       record.checksum_len);
+	record.payload = (const uint8_t *)payload;
+	record.payload_len = planned[0].effective_len;
+	ck_assert_int_eq(reffs_v4_retained_generation_encode(&record,
+		encoded, sizeof(encoded), &encoded_len), 0);
+	ck_assert_int_eq(reffs_v4_retained_generation_decode(encoded,
+		encoded_len, &decoded), 0);
+	ck_assert_uint_eq(decoded.index, 0);
+	ck_assert_uint_eq(decoded.owner_id, ids[0]);
+	ck_assert_mem_eq(decoded.payload, payload, 3);
+	ck_assert_int_eq(reffs_v4_checksum_plan_read_generation(&decoded,
+		&current, CHECKSUM_ALG_CRC32, &response), 0);
+	ck_assert_int_eq(response.status, NFS4_OK);
+	ck_assert_uint_eq(response.current_guard.cg_gen_id, 9);
+	ck_assert_mem_eq(response.payload, payload, 3);
+	ck_assert_int_ne(memcmp(response.response_checksum,
+		decoded.checksum, decoded.checksum_len), 0);
+}
+END_TEST
+
 static Suite *chunk_checksum_suite(void)
 {
 	Suite *suite = suite_create("chunk_checksum");
@@ -1066,6 +1131,7 @@ static Suite *chunk_checksum_suite(void)
 	tcase_add_test(test_case,
 		       test_v4_read_plan_verifies_stored_then_covers_current_guard);
 	tcase_add_test(test_case, test_v4_read_plan_hole_is_exact_and_bounded);
+	tcase_add_test(test_case, test_v4_write_retained_read_flow);
 	suite_add_tcase(suite, test_case);
 	return suite;
 }
