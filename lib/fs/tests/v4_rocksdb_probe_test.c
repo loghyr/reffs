@@ -7,6 +7,7 @@
 
 #include <errno.h>
 #include <limits.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -83,6 +84,73 @@ static void fixture_put(const char *path, const char *const *names,
 		REFFS_V4_ROCKSDB_NS_KEY,
 		sizeof(REFFS_V4_ROCKSDB_NS_KEY) - 1, value, length);
 }
+
+START_TEST(test_current_v1_six_family_open_refuses_v4_sidecar)
+{
+	char temp[] = "/tmp/reffs-v4-rocksdb-old-open-XXXXXX";
+	char sbdir[PATH_MAX], path[PATH_MAX];
+	rocksdb_column_family_handle_t *handles[6] = { 0 };
+	const rocksdb_options_t *cf_opts[6];
+	rocksdb_options_t *opts;
+	rocksdb_t *db;
+	char **listed;
+	char *err = NULL;
+	size_t count;
+	int n;
+
+	ck_assert_ptr_nonnull(mkdtemp(temp));
+	n = snprintf(sbdir, sizeof(sbdir), "%s/sb_1", temp);
+	ck_assert(n > 0 && (size_t)n < sizeof(sbdir));
+	n = snprintf(path, sizeof(path), "%s/md.rocksdb", sbdir);
+	ck_assert(n > 0 && (size_t)n < sizeof(path));
+	ck_assert_int_eq(mkdir(sbdir, 0700), 0);
+	fixture_put(path, sb_family_names, 6, NULL, 0);
+	opts = rocksdb_options_create();
+	ck_assert_ptr_nonnull(opts);
+	/* Match the current V1 backend's six named families and open options. */
+	rocksdb_options_set_create_if_missing(opts, 1);
+	rocksdb_options_set_create_missing_column_families(opts, 1);
+	for (size_t i = 0; i < 6; i++)
+		cf_opts[i] = opts;
+	db = rocksdb_open_column_families(opts, path, 6,
+		sb_family_names, cf_opts, handles, &err);
+	ck_assert_ptr_null(err);
+	ck_assert_ptr_nonnull(db);
+	for (size_t i = 0; i < 6; i++) {
+		rocksdb_column_family_handle_destroy(handles[i]);
+		handles[i] = NULL;
+	}
+	rocksdb_close(db);
+	fixture_put(path, sb_family_names, 7, NULL, 0);
+	db = rocksdb_open_column_families(opts, path, 6,
+		sb_family_names, cf_opts, handles, &err);
+	ck_assert_ptr_null(db);
+	ck_assert_ptr_nonnull(err);
+	rocksdb_free(err);
+	err = NULL;
+	for (size_t i = 0; i < 6; i++)
+		if (handles[i])
+			rocksdb_column_family_handle_destroy(handles[i]);
+	listed = rocksdb_list_column_families(opts, path, &count, &err);
+	ck_assert_ptr_null(err);
+	ck_assert_ptr_nonnull(listed);
+	ck_assert_uint_eq(count, 7);
+	for (size_t i = 0; i < 7; i++) {
+		bool found = false;
+
+		for (size_t j = 0; j < count; j++)
+			if (!strcmp(sb_family_names[i], listed[j]))
+				found = true;
+		ck_assert(found);
+	}
+	rocksdb_list_column_families_destroy(listed, count);
+	rocksdb_destroy_db(opts, path, &err);
+	ck_assert_ptr_null(err);
+	rocksdb_options_destroy(opts);
+	ck_assert_int_eq(rmdir(sbdir), 0);
+	ck_assert_int_eq(rmdir(temp), 0);
+}
+END_TEST
 
 START_TEST(test_offline_probe_requires_existing_family_and_exact_value)
 {
@@ -505,6 +573,7 @@ static Suite *probe_suite(void)
 		test_offline_probe_snapshot_rejects_cross_db_identity_mismatch);
 	tcase_add_test(core, test_offline_birth_probe_exact_existing_key);
 	tcase_add_test(core, test_offline_birth_inventory_one_snapshot);
+	tcase_add_test(core, test_current_v1_six_family_open_refuses_v4_sidecar);
 	suite_add_tcase(suite, core);
 	return suite;
 }
