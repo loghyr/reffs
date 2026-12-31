@@ -1950,6 +1950,7 @@ START_TEST(native_retained_read_batch_visible_hole_and_budget)
 	struct reffs_v4_retained_generation generation = { 0 };
 	struct reffs_v4_retained_owner owner;
 	struct reffs_v4_retained_read_batch batch, before;
+	CHUNK_READ4res wire;
 	chunk_guard4 accepted = { .cg_gen_id = 7, .cg_client_id = 10 };
 	chunk_owner4 writer = { .co_cohort_id = 9,
 		.co_client_id = 10, .co_id = 11 };
@@ -2058,8 +2059,18 @@ START_TEST(native_retained_read_batch_visible_hole_and_budget)
 	ck_assert_mem_eq(batch.entries[1].payload, "\0\0\0", 3);
 	ck_assert_int_ne(memcmp(batch.entries[0].payload, private_payload, 3),
 		0);
+	ck_assert_int_eq(reffs_v4_checksum_plan_read_wire(&batch.prefix,
+		batch.entries, CHECKSUM_ALG_CRC32, 100, &wire), 0);
+	ck_assert_int_eq(wire.crr_status, NFS4_OK);
+	ck_assert_uint_eq(wire.CHUNK_READ4res_u.crr_resok4.crr_chunks
+		.crr_chunks_len, 2);
 	reffs_v4_retained_read_batch_free(&batch);
 	ck_assert_ptr_null(batch.entries);
+	ck_assert_mem_eq(wire.CHUNK_READ4res_u.crr_resok4.crr_chunks
+		.crr_chunks_val[0].cr_chunk.cr_chunk_val, visible_payload, 3);
+	ck_assert_int_eq(wire.CHUNK_READ4res_u.crr_resok4.crr_chunks
+		.crr_chunks_val[1].cr_status, NFS4ERR_NOENT);
+	reffs_v4_checksum_plan_read_wire_free(&wire);
 	owner.manifest->file_id[0] ^= 1;
 	memset(&batch, 0xa5, sizeof(batch));
 	before = batch;
@@ -2097,6 +2108,12 @@ START_TEST(native_retained_read_batch_visible_hole_and_budget)
 	ck_assert_uint_eq(batch.prefix.count, 0);
 	ck_assert_ptr_null(batch.entries);
 	ck_assert_ptr_null(batch.owned_bytes);
+	ck_assert_int_eq(reffs_v4_checksum_plan_read_wire(&batch.prefix,
+		batch.entries, CHECKSUM_ALG_CRC32, 100, &wire), 0);
+	ck_assert_int_eq(wire.crr_status, NFS4ERR_REP_TOO_BIG);
+	ck_assert_uint_eq(xdr_sizeof((xdrproc_t)xdr_CHUNK_READ4res,
+		&wire), 4);
+	reffs_v4_checksum_plan_read_wire_free(&wire);
 	reffs_v4_retained_read_batch_free(&batch);
 	fd = openat(f.state_dirfd, object_names[0], O_RDWR | O_CLOEXEC);
 	ck_assert_int_ge(fd, 0);

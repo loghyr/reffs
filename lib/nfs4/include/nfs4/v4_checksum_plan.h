@@ -95,4 +95,20 @@ int reffs_v4_checksum_plan_read_prefix(
 	uint32_t layout_algorithm, uint64_t empty_response_bytes,
 	uint64_t response_limit, struct reffs_v4_read_prefix_plan *result);
 
+/* Offline materialization of a selected prefix into an independently owned
+ * CHUNK_READ4res. The caller-measured empty successful COMPOUND size must
+ * include the 12-byte empty CHUNK_READ result. The actual XDR result delta
+ * must equal the prefix's encoded-byte delta. Each response checksum is
+ * reverified against the copied payload and transmitted metadata. A
+ * REP_TOO_BIG prefix produces only the status, with no success-arm array.
+ * cr_locked is zero because this offline plan has no lock-custody input.
+ * The caller keeps the input entries and payloads stable through the call.
+ * Refusal leaves *result unchanged; free every successful result below. */
+int reffs_v4_checksum_plan_read_wire(
+	const struct reffs_v4_read_prefix_plan *prefix,
+	const struct reffs_v4_read_entry_plan *entries,
+	uint32_t layout_algorithm, uint64_t empty_response_bytes,
+	CHUNK_READ4res *result);
+void reffs_v4_checksum_plan_read_wire_free(CHUNK_READ4res *result);
+
 #endif
