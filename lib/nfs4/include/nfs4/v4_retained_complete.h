@@ -20,6 +20,34 @@ struct reffs_v4_retained_owner {
 	struct reffs_v4_retained_manifest *manifest;
 };
 
+/* "file-" + 16 inode hex digits + '-' + 32 birth-ID digits + NUL. */
+#define REFFS_V4_RETAINED_FILE_CHILD_NAME_LEN 55U
+
+struct reffs_v4_retained_file_child {
+	int dirfd;
+	char name[REFFS_V4_RETAINED_FILE_CHILD_NAME_LEN];
+	struct reffs_v4_inode_record inode;
+	struct reffs_v4_retained_manifest *manifest;
+};
+
+/* Open one existing per-file child beneath an externally serialized, held
+ * V4 state root. Validate its complete ENABLED inode/CURRENT/manifest and
+ * exact birth identity before publishing the retained fd and manifest.
+ * The caller keeps the root owner alive, and rechecks both paths before later
+ * use. Refusal leaves *child unchanged. This neither creates a file root nor
+ * admits production I/O or return custody. */
+int reffs_v4_retained_file_child_open(
+	const struct reffs_v4_native_root_owner *root,
+	const char *backend_path, const char *state_path,
+	uint64_t inode_no, const uint8_t file_id[16], uint32_t max_rows,
+	struct reffs_v4_retained_file_child *child);
+int reffs_v4_retained_file_child_recheck(
+	const struct reffs_v4_native_root_owner *root,
+	const char *backend_path, const char *state_path,
+	const struct reffs_v4_retained_file_child *child);
+int reffs_v4_retained_file_child_close(
+	struct reffs_v4_retained_file_child *child);
+
 /* Open a complete root under the held native lock. All referenced generation
  * objects must validate before *owner changes. The state directory is the
  * inode/manifest/object directory for this provisional offline layout. */
