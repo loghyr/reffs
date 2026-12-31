@@ -43,6 +43,11 @@ struct reffs_v4_rocksdb_expected_sb {
 	uint8_t sb_uuid[16];
 };
 
+struct reffs_v4_rocksdb_record_slice {
+	const uint8_t *bytes;
+	size_t length;
+};
+
 /* Fixed 128-byte big-endian record. Refusal leaves the output untouched. */
 int reffs_v4_rocksdb_binding_encode(
 	const struct reffs_v4_rocksdb_binding *record,
@@ -73,5 +78,13 @@ int reffs_v4_rocksdb_sb_binding_set_check(
 	const struct reffs_v4_rocksdb_sb_binding *records, size_t record_count,
 	const struct reffs_v4_rocksdb_expected_sb *expected,
 	size_t expected_count);
+
+/* Decode and join one caller-held byte snapshot. No RocksDB open or lifetime
+ * pin is performed. A successful decoded result is not service admission. */
+int reffs_v4_rocksdb_snapshot_validate(
+	const uint8_t *namespace_bytes, size_t namespace_length,
+	const struct reffs_v4_rocksdb_record_slice *sb_bytes,
+	size_t sb_count, const struct reffs_v4_rocksdb_expected_sb *expected,
+	size_t expected_count, struct reffs_v4_rocksdb_binding *result);
 
 #endif
