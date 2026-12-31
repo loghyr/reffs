@@ -6,6 +6,7 @@
 
 #include <stdbool.h>
 
+#include "nfs4/v4_grant_return_recover.h"
 #include "nfs4/v4_retained_complete.h"
 
 /* "return-" + 16 inode hex digits + '-' + 32 birth-ID digits + NUL. */
@@ -33,6 +34,18 @@ int reffs_v4_return_directory_recheck(
 	const struct reffs_v4_retained_owner *owner, const char *backend_path,
 	const char *state_path,
 	const struct reffs_v4_return_directory *directory);
+
+/* Cold inventory under a held, checked V4 owner and its selected child.
+ * The caller serializes the child for the full call. All outputs remain
+ * unchanged if either path check or record validation refuses the inventory.
+ * A successful inventory grants no return ACK or repair authority. */
+int reffs_v4_return_directory_inventory(
+	const struct reffs_v4_retained_owner *owner, const char *backend_path,
+	const char *state_path,
+	const struct reffs_v4_return_directory *directory, size_t max_entries,
+	size_t max_batch_bytes,
+	char (*names_out)[REFFS_V4_IOERR_BATCH_NAME_LEN], bool *accepted_out,
+	size_t capacity, size_t *count);
 
 int reffs_v4_return_directory_close(struct reffs_v4_return_directory *directory);
 

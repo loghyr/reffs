@@ -8,6 +8,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -147,5 +148,55 @@ int reffs_v4_return_directory_close(struct reffs_v4_return_directory *directory)
 		return -EINVAL;
 	ret = close(directory->dirfd) ? -errno : 0;
 	directory->dirfd = -1;
+	return ret;
+}
+
+int reffs_v4_return_directory_inventory(
+	const struct reffs_v4_retained_owner *owner, const char *backend_path,
+	const char *state_path,
+	const struct reffs_v4_return_directory *directory, size_t max_entries,
+	size_t max_batch_bytes,
+	char (*names_out)[REFFS_V4_IOERR_BATCH_NAME_LEN], bool *accepted_out,
+	size_t capacity, size_t *count)
+{
+	char (*names)[REFFS_V4_IOERR_BATCH_NAME_LEN] = NULL;
+	bool *accepted = NULL;
+	size_t found = 0;
+	int ret;
+
+	if (!count || (capacity && (!names_out || !accepted_out)) ||
+	    capacity > SIZE_MAX / sizeof(*names))
+		return -EINVAL;
+	if (capacity) {
+		names = calloc(capacity, sizeof(*names));
+		accepted = calloc(capacity, sizeof(*accepted));
+		if (!names || !accepted) {
+			ret = -ENOMEM;
+			goto out;
+		}
+	}
+	ret = reffs_v4_return_directory_recheck(owner, backend_path, state_path,
+						directory);
+	if (ret)
+		goto out;
+	ret = reffs_v4_grant_return_scan_with_outcomes_at(
+		directory->dirfd, owner->native.binding.store_id,
+		owner->native.binding.super_id, owner->native.inode.file_id,
+		owner->native.inode.inode_no, max_entries, max_batch_bytes,
+		names, accepted, capacity, &found);
+	if (ret)
+		goto out;
+	ret = reffs_v4_return_directory_recheck(owner, backend_path, state_path,
+						directory);
+	if (ret)
+		goto out;
+	if (found) {
+		memcpy(names_out, names, found * sizeof(*names));
+		memcpy(accepted_out, accepted, found * sizeof(*accepted));
+	}
+	*count = found;
+out:
+	free(accepted);
+	free(names);
 	return ret;
 }
