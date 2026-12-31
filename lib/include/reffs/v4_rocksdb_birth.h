@@ -27,6 +27,18 @@ struct reffs_v4_rocksdb_birth {
 	uint16_t phase;
 };
 
+struct reffs_v4_rocksdb_expected_birth {
+	uint64_t inode_no;
+	uint8_t birth_id[16];
+};
+
+struct reffs_v4_rocksdb_birth_slice {
+	const uint8_t *key;
+	size_t key_length;
+	const uint8_t *value;
+	size_t value_length;
+};
+
 /* Refusal leaves output unchanged. A successful identity join is not I/O
  * admission and does not prove that a DB record was durably published. */
 int reffs_v4_rocksdb_birth_encode(const struct reffs_v4_rocksdb_birth *record,
@@ -56,5 +68,20 @@ int reffs_v4_rocksdb_birth_regular_file_join(
 	uint64_t expected_inode_no, const uint8_t expected_birth_id[16],
 	const struct reffs_v4_rocksdb_birth *birth,
 	const struct reffs_v4_inode_record *inode);
+
+/* Check one caller-held complete, ordered per-SB birth-key snapshot against
+ * an independently established ordered inode/birth list. max_records bounds
+ * allocation and work. The caller must prove both input lists' provenance,
+ * completeness and stable lifetime; a match does not establish that proof or
+ * admit I/O. On refusal, checked_count is unchanged. */
+int reffs_v4_rocksdb_birth_snapshot_check(
+	const struct reffs_v4_rocksdb_binding *namespace_record,
+	const struct reffs_v4_rocksdb_sb_binding *sb_record,
+	uint64_t expected_sb_id, const uint8_t expected_sb_uuid[16],
+	uint64_t expected_root_inode_no,
+	const struct reffs_v4_rocksdb_expected_birth *expected,
+	size_t expected_count,
+	const struct reffs_v4_rocksdb_birth_slice *observed,
+	size_t observed_count, size_t max_records, size_t *checked_count);
 
 #endif
