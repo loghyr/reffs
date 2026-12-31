@@ -490,6 +490,118 @@ START_TEST(test_offline_birth_probe_exact_existing_key)
 }
 END_TEST
 
+START_TEST(test_offline_birth_index_and_sidecar_join_two_databases)
+{
+	char temp[] = "/tmp/reffs-v4-rocksdb-index-join-XXXXXX";
+	char ns_path[PATH_MAX], sbdir[PATH_MAX], sb_path[PATH_MAX];
+	struct reffs_v4_rocksdb_binding ns = { 0 }, read_ns = { 0 };
+	struct reffs_v4_rocksdb_sb_binding sb = { 0 }, read_sb = { 0 };
+	struct reffs_v4_rocksdb_birth_index index = { 0 }, read_index = { 0 };
+	struct reffs_v4_rocksdb_birth birth = { 0 }, read_birth = { 0 };
+	uint8_t ns_bytes[REFFS_V4_ROCKSDB_BINDING_LEN];
+	uint8_t sb_bytes[REFFS_V4_ROCKSDB_SB_BINDING_LEN];
+	uint8_t index_bytes[REFFS_V4_ROCKSDB_BIRTH_INDEX_LEN];
+	uint8_t birth_bytes[REFFS_V4_ROCKSDB_BIRTH_LEN];
+	uint8_t index_key[REFFS_V4_ROCKSDB_BIRTH_INDEX_KEY_LEN];
+	uint8_t birth_key[REFFS_V4_ROCKSDB_BIRTH_KEY_LEN];
+	uint8_t got_ns[sizeof(ns_bytes)], got_sb[sizeof(sb_bytes)];
+	uint8_t got_index[sizeof(index_bytes)], got_birth[sizeof(birth_bytes)];
+	rocksdb_options_t *opts;
+	char *err = NULL;
+	int n;
+
+	ck_assert_ptr_nonnull(mkdtemp(temp));
+	n = snprintf(ns_path, sizeof(ns_path), "%s/namespace.rocksdb", temp);
+	ck_assert(n > 0 && (size_t)n < sizeof(ns_path));
+	n = snprintf(sbdir, sizeof(sbdir), "%s/sb_3", temp);
+	ck_assert(n > 0 && (size_t)n < sizeof(sbdir));
+	n = snprintf(sb_path, sizeof(sb_path), "%s/md.rocksdb", sbdir);
+	ck_assert(n > 0 && (size_t)n < sizeof(sb_path));
+	ck_assert_int_eq(mkdir(sbdir, 0700), 0);
+	for (unsigned int i = 0; i < 16; i++) {
+		ns.store_id[i] = sb.store_id[i] = i + 1;
+		ns.state_id[i] = sb.state_id[i] = i + 0x21;
+		ns.root_sb_id[i] = i + 0x41;
+		sb.sb_uuid[i] = i + 0x61;
+		sb.selected_root_id[i] = i + 0x81;
+		index.birth_id[i] = i + 0xa1;
+	}
+	ns.revision = ns.boot_incarnation = sb.revision = 1;
+	ns.phase = REFFS_V4_ROCKSDB_ENABLED;
+	sb.sb_id = index.sb_id = birth.sb_id = 3;
+	index.inode_no = birth.inode_no = 7;
+	index.allocation_serial = 11;
+	index.phase = REFFS_V4_ROCKSDB_BIRTH_PUBLISHED;
+	birth.revision = 1;
+	birth.phase = REFFS_V4_ROCKSDB_BIRTH_ENABLED;
+	memcpy(index.store_id, ns.store_id, 16);
+	memcpy(index.sb_uuid, sb.sb_uuid, 16);
+	memcpy(birth.store_id, ns.store_id, 16);
+	memcpy(birth.sb_uuid, sb.sb_uuid, 16);
+	memcpy(birth.birth_id, index.birth_id, 16);
+	ck_assert_int_eq(reffs_v4_rocksdb_binding_encode(&ns,
+		ns_bytes), 0);
+	ck_assert_int_eq(reffs_v4_rocksdb_sb_binding_encode(&sb,
+		sb_bytes), 0);
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_index_key_encode(
+		index.birth_id, index_key), 0);
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_index_encode(&index,
+		index_bytes), 0);
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_key_encode(7,
+		birth_key), 0);
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_encode(&birth,
+		birth_bytes), 0);
+	fixture_put(ns_path, family_names, 5, ns_bytes, sizeof(ns_bytes));
+	fixture_put_key(ns_path, family_names, 5,
+		(const char *)index_key, sizeof(index_key),
+		index_bytes, sizeof(index_bytes));
+	fixture_put(sb_path, sb_family_names, 7, sb_bytes, sizeof(sb_bytes));
+	fixture_put_key(sb_path, sb_family_names, 7,
+		(const char *)birth_key, sizeof(birth_key),
+		birth_bytes, sizeof(birth_bytes));
+	ck_assert_int_eq(reffs_v4_rocksdb_namespace_probe_offline(temp,
+		got_ns), 0);
+	ck_assert_int_eq(reffs_v4_rocksdb_sb_probe_offline(temp, 3,
+		got_sb), 0);
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_index_probe_offline(temp,
+		index.birth_id, got_index), 0);
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_probe_offline(temp, 3, 7,
+		got_birth), 0);
+	ck_assert_int_eq(reffs_v4_rocksdb_binding_decode(got_ns,
+		sizeof(got_ns), &read_ns), 0);
+	ck_assert_int_eq(reffs_v4_rocksdb_sb_binding_decode(got_sb,
+		sizeof(got_sb), &read_sb), 0);
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_index_decode(got_index,
+		sizeof(got_index), &read_index), 0);
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_decode(got_birth,
+		sizeof(got_birth), &read_birth), 0);
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_index_identity_join(&read_ns,
+		&read_sb, 3, sb.sb_uuid, index_key, sizeof(index_key),
+		&read_index, &read_birth), 0);
+	index.birth_id[0] ^= 1;
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_index_encode(&index,
+		index_bytes), 0);
+	fixture_put_key(ns_path, family_names, 5,
+		(const char *)index_key, sizeof(index_key),
+		index_bytes, sizeof(index_bytes));
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_index_probe_offline(temp,
+		birth.birth_id, got_index), 0);
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_index_decode(got_index,
+		sizeof(got_index), &read_index), 0);
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_index_identity_join(&read_ns,
+		&read_sb, 3, sb.sb_uuid, index_key, sizeof(index_key),
+		&read_index, &read_birth), -EBADMSG);
+	opts = rocksdb_options_create();
+	rocksdb_destroy_db(opts, sb_path, &err);
+	ck_assert_ptr_null(err);
+	rocksdb_destroy_db(opts, ns_path, &err);
+	ck_assert_ptr_null(err);
+	rocksdb_options_destroy(opts);
+	ck_assert_int_eq(rmdir(sbdir), 0);
+	ck_assert_int_eq(rmdir(temp), 0);
+}
+END_TEST
+
 START_TEST(test_offline_sb_probe_requires_exact_existing_family_set)
 {
 	char temp[] = "/tmp/reffs-v4-rocksdb-sb-probe-XXXXXX";
@@ -637,6 +749,8 @@ static Suite *probe_suite(void)
 	tcase_add_test(core, test_offline_birth_probe_exact_existing_key);
 	tcase_add_test(core, test_offline_birth_inventory_one_snapshot);
 	tcase_add_test(core, test_offline_birth_index_probe_exact_existing_key);
+	tcase_add_test(core,
+		test_offline_birth_index_and_sidecar_join_two_databases);
 	tcase_add_test(core, test_current_v1_six_family_open_refuses_v4_sidecar);
 	suite_add_tcase(suite, core);
 	return suite;
