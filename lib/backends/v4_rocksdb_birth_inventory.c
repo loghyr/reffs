@@ -54,6 +54,7 @@ static int exact_family_set(char **listed, size_t listed_count)
 
 int reffs_v4_rocksdb_birth_inventory_probe_offline(
 	const char *backend_path, uint64_t sb_id,
+	const uint8_t expected_sb_uuid[16],
 	const struct reffs_v4_rocksdb_binding *namespace_record,
 	const struct reffs_v4_rocksdb_sb_binding *sb_record,
 	uint64_t root_inode_no,
@@ -76,7 +77,8 @@ int reffs_v4_rocksdb_birth_inventory_probe_offline(
 	size_t listed_count = 0;
 	int n, ret;
 
-	if (!backend_path || !*backend_path || !sb_id || !namespace_record ||
+	if (!backend_path || !*backend_path || !sb_id || !expected_sb_uuid ||
+	    !namespace_record ||
 	    !sb_record || !root_inode_no || !expected || !expected_count ||
 	    !max_records || !checked_count)
 		return -EINVAL;
@@ -85,7 +87,7 @@ int reffs_v4_rocksdb_birth_inventory_probe_offline(
 	    expected_count > SIZE_MAX / sizeof(*slices))
 		return -E2BIG;
 	ret = reffs_v4_rocksdb_sb_binding_join(namespace_record, sb_record,
-		sb_id, sb_record->sb_uuid);
+		sb_id, expected_sb_uuid);
 	if (ret)
 		return ret;
 	ret = reffs_v4_rocksdb_sb_binding_encode(sb_record, sb_bytes);
@@ -221,7 +223,7 @@ check_iter_errors:
 	}
 	if (!ret)
 		ret = reffs_v4_rocksdb_birth_snapshot_check(namespace_record,
-			sb_record, sb_id, sb_record->sb_uuid, root_inode_no,
+			sb_record, sb_id, expected_sb_uuid, root_inode_no,
 			expected, expected_count, slices, expected_count,
 			max_records, checked_count);
 out:

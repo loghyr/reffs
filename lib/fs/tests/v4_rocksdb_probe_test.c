@@ -167,6 +167,8 @@ START_TEST(test_offline_birth_inventory_one_snapshot)
 	uint8_t binding[REFFS_V4_ROCKSDB_SB_BINDING_LEN];
 	uint8_t birth_key[REFFS_V4_ROCKSDB_BIRTH_KEY_LEN];
 	uint8_t birth_value[REFFS_V4_ROCKSDB_BIRTH_LEN];
+	uint8_t expected_sb_uuid[16];
+	uint8_t wrong_sb_uuid[16];
 	uint8_t inode_key[12], placeholder = 0x5a;
 	rocksdb_options_t *opts;
 	char *err = NULL;
@@ -174,24 +176,26 @@ START_TEST(test_offline_birth_inventory_one_snapshot)
 	int n;
 
 	ck_assert_ptr_nonnull(mkdtemp(temp));
-	n = snprintf(sbdir, sizeof(sbdir), "%s/sb_1", temp);
+	n = snprintf(sbdir, sizeof(sbdir), "%s/sb_3", temp);
 	ck_assert(n > 0 && (size_t)n < sizeof(sbdir));
 	n = snprintf(path, sizeof(path), "%s/md.rocksdb", sbdir);
 	ck_assert(n > 0 && (size_t)n < sizeof(path));
 	for (unsigned int i = 0; i < 16; i++) {
 		ns.store_id[i] = sb.store_id[i] = i + 1;
 		ns.state_id[i] = sb.state_id[i] = i + 0x21;
-		ns.root_sb_id[i] = sb.sb_uuid[i] = i + 0x41;
+		ns.root_sb_id[i] = i + 0x71;
+		expected_sb_uuid[i] = sb.sb_uuid[i] = i + 0x41;
 		sb.selected_root_id[i] = i + 0x61;
 		expected[0].birth_id[i] = i + 0x81;
 		expected[1].birth_id[i] = i + 0xa1;
 	}
-	ns.revision = ns.boot_incarnation = sb.revision = sb.sb_id = 1;
+	ns.revision = ns.boot_incarnation = sb.revision = 1;
+	sb.sb_id = 3;
 	ns.phase = REFFS_V4_ROCKSDB_PREPARING;
 	expected[0].inode_no = 7;
 	expected[1].inode_no = 9;
 	ck_assert_int_eq(reffs_v4_rocksdb_birth_inventory_probe_offline(temp,
-		1, &ns, &sb, 7, expected, 2, 2, &checked), -EIO);
+		3, expected_sb_uuid, &ns, &sb, 7, expected, 2, 2, &checked), -EIO);
 	ck_assert_int_eq(access(sbdir, F_OK), -1);
 	ck_assert_int_eq(errno, ENOENT);
 	ck_assert_int_eq(mkdir(sbdir, 0700), 0);
@@ -202,7 +206,7 @@ START_TEST(test_offline_birth_inventory_one_snapshot)
 		memcpy(birth[i].store_id, ns.store_id, 16);
 		memcpy(birth[i].sb_uuid, sb.sb_uuid, 16);
 		memcpy(birth[i].birth_id, expected[i].birth_id, 16);
-		birth[i].sb_id = 1;
+		birth[i].sb_id = 3;
 		birth[i].inode_no = expected[i].inode_no;
 		birth[i].revision = 1;
 		birth[i].phase = REFFS_V4_ROCKSDB_BIRTH_PREPARING;
@@ -220,7 +224,7 @@ START_TEST(test_offline_birth_inventory_one_snapshot)
 		if (i == 1) {
 			ck_assert_int_eq(
 				reffs_v4_rocksdb_birth_inventory_probe_offline(
-					temp, 1, &ns, &sb, 7, expected, 2,
+					temp, 3, expected_sb_uuid, &ns, &sb, 7, expected, 2,
 					2, &checked), -EBADMSG);
 			ck_assert_uint_eq(checked, 99);
 		}
@@ -229,11 +233,17 @@ START_TEST(test_offline_birth_inventory_one_snapshot)
 			birth_value, sizeof(birth_value));
 	}
 	ck_assert_int_eq(reffs_v4_rocksdb_birth_inventory_probe_offline(temp,
-		1, &ns, &sb, 7, expected, 2, 2, &checked), 0);
+		3, expected_sb_uuid, &ns, &sb, 7, expected, 2, 2, &checked), 0);
 	ck_assert_uint_eq(checked, 2);
+	memcpy(wrong_sb_uuid, expected_sb_uuid, sizeof(wrong_sb_uuid));
+	wrong_sb_uuid[0] ^= 1;
 	checked = 99;
 	ck_assert_int_eq(reffs_v4_rocksdb_birth_inventory_probe_offline(temp,
-		1, &ns, &sb, 7, expected, 2, 1, &checked), -E2BIG);
+		3, wrong_sb_uuid, &ns, &sb, 7, expected, 2, 2, &checked), -EBADMSG);
+	ck_assert_uint_eq(checked, 99);
+	checked = 99;
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_inventory_probe_offline(temp,
+		3, expected_sb_uuid, &ns, &sb, 7, expected, 2, 1, &checked), -E2BIG);
 	ck_assert_uint_eq(checked, 99);
 	birth[1].birth_id[0] ^= 1;
 	ck_assert_int_eq(reffs_v4_rocksdb_birth_encode(&birth[1],
@@ -242,7 +252,7 @@ START_TEST(test_offline_birth_inventory_one_snapshot)
 		(const char *)birth_key, sizeof(birth_key),
 		birth_value, sizeof(birth_value));
 	ck_assert_int_eq(reffs_v4_rocksdb_birth_inventory_probe_offline(temp,
-		1, &ns, &sb, 7, expected, 2, 2, &checked), -EBADMSG);
+		3, expected_sb_uuid, &ns, &sb, 7, expected, 2, 2, &checked), -EBADMSG);
 	ck_assert_uint_eq(checked, 99);
 	birth[1].birth_id[0] ^= 1;
 	ck_assert_int_eq(reffs_v4_rocksdb_birth_encode(&birth[1],
@@ -252,7 +262,7 @@ START_TEST(test_offline_birth_inventory_one_snapshot)
 		birth_value, sizeof(birth_value));
 	sb.revision = 2;
 	ck_assert_int_eq(reffs_v4_rocksdb_birth_inventory_probe_offline(temp,
-		1, &ns, &sb, 7, expected, 2, 2, &checked), -EBADMSG);
+		3, expected_sb_uuid, &ns, &sb, 7, expected, 2, 2, &checked), -EBADMSG);
 	ck_assert_uint_eq(checked, 99);
 	sb.revision = 1;
 	memcpy(inode_key, "ino:", 4);
@@ -262,11 +272,11 @@ START_TEST(test_offline_birth_inventory_one_snapshot)
 		(const char *)inode_key, sizeof(inode_key),
 		&placeholder, sizeof(placeholder));
 	ck_assert_int_eq(reffs_v4_rocksdb_birth_inventory_probe_offline(temp,
-		1, &ns, &sb, 7, expected, 2, 2, &checked), -EBADMSG);
+		3, expected_sb_uuid, &ns, &sb, 7, expected, 2, 2, &checked), -EBADMSG);
 	ck_assert_uint_eq(checked, 99);
 	fixture_put(path, sb_family_names, 8, NULL, 0);
 	ck_assert_int_eq(reffs_v4_rocksdb_birth_inventory_probe_offline(temp,
-		1, &ns, &sb, 7, expected, 2, 2, &checked), -EBADMSG);
+		3, expected_sb_uuid, &ns, &sb, 7, expected, 2, 2, &checked), -EBADMSG);
 	opts = rocksdb_options_create();
 	rocksdb_destroy_db(opts, path, &err);
 	ck_assert_ptr_null(err);
