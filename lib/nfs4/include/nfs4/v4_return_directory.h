@@ -33,6 +33,12 @@ struct reffs_v4_return_child {
  * changed child, or short output refuses the whole inventory. Outputs remain
  * unchanged on refusal. A valid child still needs a complete inode/root join
  * and per-child record inventory before it can enter recovery. */
+int reffs_v4_return_directory_discover_store(
+	const struct reffs_v4_native_root_owner *root,
+	const char *backend_path, const char *state_path, size_t max_entries,
+	struct reffs_v4_return_child *out, size_t capacity, size_t *count);
+
+/* Compatibility form for an already held selected-file owner. */
 int reffs_v4_return_directory_discover(
 	const struct reffs_v4_retained_owner *owner,
 	const char *backend_path, const char *state_path, size_t max_entries,

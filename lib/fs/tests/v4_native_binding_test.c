@@ -1821,12 +1821,19 @@ END_TEST
 
 START_TEST(native_store_owner_survives_missing_selected_inode)
 {
+	static const char return_name[] =
+		"return-0000000000000011-51000000000000000000000000000000";
 	struct reffs_v4_native_root_owner store, second, before;
 	struct reffs_v4_native_binding binding;
+	struct reffs_v4_return_child discovered, saved;
+	struct reffs_v4_return_scope scope = { 0 };
 	char manifest_name[REFFS_V4_RETAINED_MANIFEST_NAME_LEN];
 	uint8_t bytes[REFFS_V4_NATIVE_BINDING_LEN];
 	char displaced[80];
+	size_t found = 77;
 	struct fixture f;
+	bool linked;
+	int return_fd;
 
 	fixture_init(&f, true);
 	make_enabled_empty_root(&f, manifest_name);
@@ -1843,6 +1850,50 @@ START_TEST(native_store_owner_survives_missing_selected_inode)
 	ck_assert_mem_eq(store.binding.store_id, f.record.store_id, 16);
 	ck_assert_int_eq(reffs_v4_native_root_owner_recheck(&store,
 		f.backend, f.state), 0);
+	ck_assert_int_eq(mkdirat(f.state_dirfd, return_name, 0700), 0);
+	return_fd = openat(f.state_dirfd, return_name,
+		O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+	ck_assert_int_ge(return_fd, 0);
+	memcpy(scope.store_id, store.binding.store_id, 16);
+	memcpy(scope.super_id, store.binding.super_id, 16);
+	memcpy(scope.state_id, store.binding.state_id, 16);
+	scope.file_id[0] = 0x51;
+	scope.inode_no = 17;
+	ck_assert_int_eq(reffs_v4_return_scope_publish_at(return_fd,
+		".scope-test", &scope, &linked), 0);
+	ck_assert(linked);
+	memset(&discovered, 0xa5, sizeof(discovered));
+	saved = discovered;
+	ck_assert_int_eq(reffs_v4_return_directory_discover_store(&store,
+		f.backend, f.state, 64, &discovered, 0, &found), -ENOSPC);
+	ck_assert_uint_eq(found, 77);
+	ck_assert_mem_eq(&discovered, &saved, sizeof(saved));
+	ck_assert_int_eq(reffs_v4_return_directory_discover_store(&store,
+		f.backend, f.state, 64, &discovered, 1, &found), 0);
+	ck_assert_uint_eq(found, 1);
+	ck_assert_str_eq(discovered.name, return_name);
+	ck_assert_uint_eq(discovered.scope.inode_no, 17);
+	saved = discovered;
+	found = 77;
+	ck_assert_int_eq(mkdirat(f.state_dirfd, "return-bad", 0700), 0);
+	ck_assert_int_eq(reffs_v4_return_directory_discover_store(&store,
+		f.backend, f.state, 64, &discovered, 1, &found), -EBADMSG);
+	ck_assert_uint_eq(found, 77);
+	ck_assert_mem_eq(&discovered, &saved, sizeof(saved));
+	ck_assert_int_eq(unlinkat(f.state_dirfd, "return-bad",
+		AT_REMOVEDIR), 0);
+	ck_assert_int_eq(renameat(return_fd, REFFS_V4_RETURN_SCOPE_NAME,
+		return_fd, ".hidden-scope"), 0);
+	ck_assert_int_eq(reffs_v4_return_directory_discover_store(&store,
+		f.backend, f.state, 64, &discovered, 1, &found), -ENOENT);
+	ck_assert_uint_eq(found, 77);
+	ck_assert_mem_eq(&discovered, &saved, sizeof(saved));
+	ck_assert_int_eq(renameat(return_fd, ".hidden-scope",
+		return_fd, REFFS_V4_RETURN_SCOPE_NAME), 0);
+	ck_assert_int_eq(unlinkat(return_fd, REFFS_V4_RETURN_SCOPE_NAME, 0), 0);
+	ck_assert_int_eq(close(return_fd), 0);
+	ck_assert_int_eq(unlinkat(f.state_dirfd, return_name,
+		AT_REMOVEDIR), 0);
 	ck_assert_int_eq(reffs_v4_native_root_owner_open_store(
 		f.backend, f.state, &second), -EBUSY);
 	ck_assert_mem_eq(&second, &before, sizeof(second));
