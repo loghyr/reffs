@@ -25,20 +25,29 @@ __attribute__((weak)) int reffs_v4_return_directory_sync_dir(int dirfd)
 	return fsync(dirfd);
 }
 
-static void return_name(const struct reffs_v4_retained_owner *owner,
+static void return_name(uint64_t inode_no, const uint8_t file_id[16],
 			char name[REFFS_V4_RETURN_DIRECTORY_NAME_LEN])
 {
 	static const char hex[] = "0123456789abcdef";
-	uint64_t inode_no = owner->native.inode.inode_no;
 
 	memcpy(name, "return-", 7);
 	for (unsigned int i = 0; i < 16; i++) {
 		name[7 + i] = hex[(inode_no >> (60 - 4 * i)) & 15];
-		name[24 + i * 2] = hex[owner->native.inode.file_id[i] >> 4];
-		name[25 + i * 2] = hex[owner->native.inode.file_id[i] & 15];
+		name[24 + i * 2] = hex[file_id[i] >> 4];
+		name[25 + i * 2] = hex[file_id[i] & 15];
 	}
 	name[23] = '-';
 	name[56] = '\0';
+}
+
+static bool scope_equal(const struct reffs_v4_return_scope *left,
+			const struct reffs_v4_return_scope *right)
+{
+	return !memcmp(left->store_id, right->store_id, 16) &&
+	       !memcmp(left->super_id, right->super_id, 16) &&
+	       !memcmp(left->state_id, right->state_id, 16) &&
+	       !memcmp(left->file_id, right->file_id, 16) &&
+	       left->inode_no == right->inode_no;
 }
 
 static bool owner_valid(const struct reffs_v4_retained_owner *owner)
@@ -230,6 +239,102 @@ out:
 	return ret;
 }
 
+int reffs_v4_return_directory_recheck_joined(
+	const struct reffs_v4_native_root_owner *root,
+	const char *backend_path, const char *state_path,
+	const struct reffs_v4_retained_file_child *file,
+	const struct reffs_v4_return_child *discovered,
+	const struct reffs_v4_return_directory *directory)
+{
+	struct reffs_v4_return_scope expected = { 0 }, actual;
+	char name[REFFS_V4_RETURN_DIRECTORY_NAME_LEN];
+	struct stat selected, held;
+	int ret;
+
+	if (!root || !file || !file->manifest || !discovered || !directory ||
+	    directory->dirfd < 0 || root->state_dirfd < 0 ||
+	    root->binding.phase != REFFS_V4_NATIVE_ENABLED ||
+	    file->inode.phase != REFFS_V4_INODE_ENABLED)
+		return -EINVAL;
+	ret = reffs_v4_retained_file_child_recheck(root, backend_path,
+						 state_path, file);
+	if (ret)
+		return ret;
+	if (memcmp(file->inode.store_id, root->binding.store_id, 16) ||
+	    memcmp(file->inode.super_id, root->binding.super_id, 16) ||
+	    memcmp(file->manifest->store_id, root->binding.store_id, 16) ||
+	    memcmp(file->manifest->super_id, root->binding.super_id, 16) ||
+	    memcmp(file->manifest->file_id, file->inode.file_id, 16) ||
+	    file->manifest->inode_no != file->inode.inode_no)
+		return -EXDEV;
+	return_name(file->inode.inode_no, file->inode.file_id, name);
+	if (memcmp(directory->name, name, sizeof(name)) ||
+	    memcmp(discovered->name, name, sizeof(name)))
+		return -EXDEV;
+	memcpy(expected.store_id, root->binding.store_id, 16);
+	memcpy(expected.super_id, root->binding.super_id, 16);
+	memcpy(expected.state_id, root->binding.state_id, 16);
+	memcpy(expected.file_id, file->inode.file_id, 16);
+	expected.inode_no = file->inode.inode_no;
+	if (!scope_equal(&discovered->scope, &expected))
+		return -EXDEV;
+	if (fstatat(root->state_dirfd, name, &selected,
+		    AT_SYMLINK_NOFOLLOW) || fstat(directory->dirfd, &held))
+		return -errno;
+	if (!S_ISDIR(selected.st_mode) || !S_ISDIR(held.st_mode) ||
+	    selected.st_dev != held.st_dev || selected.st_ino != held.st_ino)
+		return -EXDEV;
+	ret = reffs_v4_return_scope_read_at(directory->dirfd,
+		root->binding.store_id, root->binding.super_id,
+		root->binding.state_id, file->inode.file_id,
+		file->inode.inode_no, &actual);
+	if (ret)
+		return ret;
+	if (!scope_equal(&actual, &discovered->scope))
+		return -EXDEV;
+	if (fstatat(root->state_dirfd, name, &selected,
+		    AT_SYMLINK_NOFOLLOW))
+		return -errno;
+	if (!S_ISDIR(selected.st_mode) || selected.st_dev != held.st_dev ||
+	    selected.st_ino != held.st_ino)
+		return -EXDEV;
+	return reffs_v4_retained_file_child_recheck(root, backend_path,
+						 state_path, file);
+}
+
+int reffs_v4_return_directory_open_joined(
+	const struct reffs_v4_native_root_owner *root,
+	const char *backend_path, const char *state_path,
+	const struct reffs_v4_retained_file_child *file,
+	const struct reffs_v4_return_child *discovered,
+	struct reffs_v4_return_directory *directory)
+{
+	struct reffs_v4_return_directory opened = { .dirfd = -1 };
+	int ret;
+
+	if (!root || !file || !discovered || !directory)
+		return -EINVAL;
+	return_name(file->inode.inode_no, file->inode.file_id, opened.name);
+	if (memcmp(discovered->name, opened.name, sizeof(opened.name)))
+		return -EXDEV;
+	ret = reffs_v4_retained_file_child_recheck(root, backend_path,
+						 state_path, file);
+	if (ret)
+		return ret;
+	opened.dirfd = openat(root->state_dirfd, opened.name,
+			      O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+	if (opened.dirfd < 0)
+		return -errno;
+	ret = reffs_v4_return_directory_recheck_joined(root, backend_path,
+		state_path, file, discovered, &opened);
+	if (ret) {
+		close(opened.dirfd);
+		return ret;
+	}
+	*directory = opened;
+	return 0;
+}
+
 int reffs_v4_return_directory_recheck(
 	const struct reffs_v4_retained_owner *owner, const char *backend_path,
 	const char *state_path,
@@ -242,7 +347,8 @@ int reffs_v4_return_directory_recheck(
 	if (!owner_valid(owner) || !backend_path || !state_path || !directory ||
 	    directory->dirfd < 0)
 		return -EINVAL;
-	return_name(owner, expected);
+	return_name(owner->native.inode.inode_no,
+		    owner->native.inode.file_id, expected);
 	if (strcmp(directory->name, expected))
 		return -EXDEV;
 	ret = reffs_v4_native_root_owner_recheck(&owner->native, backend_path,
@@ -283,7 +389,8 @@ int reffs_v4_return_directory_open(const struct reffs_v4_retained_owner *owner,
 						 state_path);
 	if (ret)
 		return ret;
-	return_name(owner, opened.name);
+	return_name(owner->native.inode.inode_no,
+		    owner->native.inode.file_id, opened.name);
 	if (create && mkdirat(owner->native.state_dirfd, opened.name, 0700)) {
 		if (errno != EEXIST)
 			return -errno;

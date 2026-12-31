@@ -2712,16 +2712,28 @@ START_TEST(native_retained_file_child_exact_join)
 		"file-0000000000000011-52000000000000000000000000000000";
 	struct reffs_v4_retained_file_child child, before;
 	struct reffs_v4_retained_owner owner;
+	struct reffs_v4_return_directory selected, joined, refused;
+	struct reffs_v4_return_child discovered, altered;
+	struct reffs_v4_return_scope changed_scope;
 	char manifest_name[REFFS_V4_RETAINED_MANIFEST_NAME_LEN];
 	char displaced[80];
 	uint8_t wrong_id[16];
+	uint8_t scope_bytes[REFFS_V4_RETURN_SCOPE_LEN];
+	size_t found = 77;
 	struct fixture f;
+	bool linked;
 	int dirfd;
 
 	fixture_init(&f, true);
 	make_enabled_empty_root(&f, manifest_name);
 	ck_assert_int_eq(reffs_v4_retained_owner_open(f.backend, f.state,
 		"inode", 17, 0, &owner), 0);
+	ck_assert_int_eq(reffs_v4_return_directory_open(&owner, f.backend,
+		f.state, true, &selected, &linked), 0);
+	ck_assert(linked);
+	ck_assert_int_eq(reffs_v4_return_directory_publish_scope(&owner,
+		f.backend, f.state, &selected, ".scope-test", &linked), 0);
+	ck_assert(linked);
 	ck_assert_int_eq(mkdirat(f.state_dirfd, child_name, 0700), 0);
 	dirfd = openat(f.state_dirfd, child_name,
 		O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
@@ -2761,6 +2773,54 @@ START_TEST(native_retained_file_child_exact_join)
 	ck_assert_uint_eq(child.manifest->sequence, 1);
 	ck_assert_int_eq(reffs_v4_retained_file_child_recheck(&owner.native,
 		f.backend, f.state, &child), 0);
+	ck_assert_int_eq(reffs_v4_return_directory_discover(&owner, f.backend,
+		f.state, 64, &discovered, 1, &found), 0);
+	ck_assert_uint_eq(found, 1);
+	ck_assert_str_eq(discovered.name, selected.name);
+	memset(&refused, 0xa5, sizeof(refused));
+	altered = discovered;
+	altered.scope.file_id[0] ^= 1;
+	ck_assert_int_eq(reffs_v4_return_directory_open_joined(&owner.native,
+		f.backend, f.state, &child, &altered, &refused), -EXDEV);
+	ck_assert_uint_eq((unsigned char)refused.name[0], 0xa5);
+	altered = discovered;
+	altered.name[7] = 'f';
+	ck_assert_int_eq(reffs_v4_return_directory_open_joined(&owner.native,
+		f.backend, f.state, &child, &altered, &refused), -EXDEV);
+	ck_assert_uint_eq((unsigned char)refused.name[0], 0xa5);
+	ck_assert_int_eq(reffs_v4_return_directory_open_joined(&owner.native,
+		f.backend, f.state, &child, &discovered, &joined), 0);
+	ck_assert_str_eq(joined.name, selected.name);
+	ck_assert_int_eq(reffs_v4_return_directory_recheck_joined(&owner.native,
+		f.backend, f.state, &child, &discovered, &joined), 0);
+	changed_scope = discovered.scope;
+	changed_scope.state_id[0] ^= 1;
+	ck_assert_int_eq(reffs_v4_return_scope_encode(&changed_scope,
+		scope_bytes), 0);
+	put_file_at(selected.dirfd, REFFS_V4_RETURN_SCOPE_NAME,
+		scope_bytes, sizeof(scope_bytes));
+	ck_assert_int_eq(reffs_v4_return_directory_recheck_joined(&owner.native,
+		f.backend, f.state, &child, &discovered, &joined), -EXDEV);
+	ck_assert_int_eq(reffs_v4_return_scope_encode(&discovered.scope,
+		scope_bytes), 0);
+	put_file_at(selected.dirfd, REFFS_V4_RETURN_SCOPE_NAME,
+		scope_bytes, sizeof(scope_bytes));
+	ck_assert_int_eq(reffs_v4_return_directory_recheck_joined(&owner.native,
+		f.backend, f.state, &child, &discovered, &joined), 0);
+	ck_assert_int_lt(snprintf(displaced, sizeof(displaced), "%s.moved",
+		selected.name), (int)sizeof(displaced));
+	ck_assert_int_eq(renameat(f.state_dirfd, selected.name,
+		f.state_dirfd, displaced), 0);
+	ck_assert_int_eq(mkdirat(f.state_dirfd, selected.name, 0700), 0);
+	ck_assert_int_eq(reffs_v4_return_directory_recheck_joined(&owner.native,
+		f.backend, f.state, &child, &discovered, &joined), -EXDEV);
+	ck_assert_int_eq(unlinkat(f.state_dirfd, selected.name,
+		AT_REMOVEDIR), 0);
+	ck_assert_int_eq(renameat(f.state_dirfd, displaced,
+		f.state_dirfd, selected.name), 0);
+	ck_assert_int_eq(reffs_v4_return_directory_recheck_joined(&owner.native,
+		f.backend, f.state, &child, &discovered, &joined), 0);
+	ck_assert_int_eq(reffs_v4_return_directory_close(&joined), 0);
 	ck_assert_int_lt(snprintf(displaced, sizeof(displaced), "%s.moved",
 		child_name), (int)sizeof(displaced));
 	ck_assert_int_eq(renameat(f.state_dirfd, child_name,
@@ -2775,6 +2835,11 @@ START_TEST(native_retained_file_child_exact_join)
 	ck_assert_int_eq(reffs_v4_retained_file_child_recheck(&owner.native,
 		f.backend, f.state, &child), 0);
 	ck_assert_int_eq(reffs_v4_retained_file_child_close(&child), 0);
+	ck_assert_int_eq(unlinkat(selected.dirfd,
+		REFFS_V4_RETURN_SCOPE_NAME, 0), 0);
+	ck_assert_int_eq(reffs_v4_return_directory_close(&selected), 0);
+	ck_assert_int_eq(unlinkat(f.state_dirfd, selected.name,
+		AT_REMOVEDIR), 0);
 	ck_assert_int_eq(renameat(dirfd, "inode", f.state_dirfd, "inode"), 0);
 	ck_assert_int_eq(renameat(dirfd, "CURRENT", f.state_dirfd, "CURRENT"), 0);
 	ck_assert_int_eq(renameat(dirfd, manifest_name,

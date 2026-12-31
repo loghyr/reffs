@@ -38,6 +38,24 @@ int reffs_v4_return_directory_discover(
 	const char *backend_path, const char *state_path, size_t max_entries,
 	struct reffs_v4_return_child *out, size_t capacity, size_t *count);
 
+/* Join one discovered, scoped custody child to an already checked V4 file
+ * child under the same held root. Only an existing directory is opened.
+ * The root and both child paths must stay caller-serialized. A successful
+ * join neither inventories records nor grants repair or return ACK authority.
+ * Refusal leaves *directory unchanged. */
+int reffs_v4_return_directory_open_joined(
+	const struct reffs_v4_native_root_owner *root,
+	const char *backend_path, const char *state_path,
+	const struct reffs_v4_retained_file_child *file,
+	const struct reffs_v4_return_child *discovered,
+	struct reffs_v4_return_directory *directory);
+int reffs_v4_return_directory_recheck_joined(
+	const struct reffs_v4_native_root_owner *root,
+	const char *backend_path, const char *state_path,
+	const struct reffs_v4_retained_file_child *file,
+	const struct reffs_v4_return_child *discovered,
+	const struct reffs_v4_return_directory *directory);
+
 /* Open an existing child, or create and sync one under caller serialization.
  * A newly created child remains visible if a later step fails; in that case
  * *created_visible is true and *directory is unchanged. Existing children
