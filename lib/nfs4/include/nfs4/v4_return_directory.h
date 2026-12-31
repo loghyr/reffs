@@ -50,6 +50,23 @@ int reffs_v4_return_directory_inventory(
 	char (*names_out)[REFFS_V4_IOERR_BATCH_NAME_LEN], bool *accepted_out,
 	size_t capacity, size_t *count);
 
+struct reffs_v4_repair_obligation {
+	char batch_name[REFFS_V4_IOERR_BATCH_NAME_LEN];
+	struct reffs_v4_ioerr_receipt report;
+};
+
+/* Read every accepted return's exact retained error reports under the held
+ * owner. Include batch provenance and preserve duplicates: no repair or
+ * discharge identity is assigned here. The caller serializes the directory
+ * throughout. Any corrupt record or short output refuses all results with
+ * *count and the output array unchanged. This is offline inventory only. */
+int reffs_v4_return_directory_obligations(
+	const struct reffs_v4_retained_owner *owner, const char *backend_path,
+	const char *state_path,
+	const struct reffs_v4_return_directory *directory, size_t max_entries,
+	size_t max_batch_bytes, struct reffs_v4_repair_obligation *out,
+	size_t capacity, size_t *count);
+
 int reffs_v4_return_directory_close(struct reffs_v4_return_directory *directory);
 
 /* Publish the directory's exact V4 owner identity before any grant record.

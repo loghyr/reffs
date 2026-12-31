@@ -2202,6 +2202,8 @@ START_TEST(native_return_acceptance_held_owner_and_cold_outcome)
 	char second_grant_name[REFFS_V4_ISSUED_LAYOUT_NAME_LEN];
 	char names[16][REFFS_V4_IOERR_BATCH_NAME_LEN];
 	bool accepted[16];
+	struct reffs_v4_repair_obligation obligations[1], obligation_before;
+	char outcome_name[REFFS_V4_RETURN_OUTCOME_NAME_LEN];
 	size_t found;
 	char handle = 1;
 	struct fixture f;
@@ -2358,6 +2360,14 @@ START_TEST(native_return_acceptance_held_owner_and_cold_outcome)
 		&owner, f.backend, f.state, &directory,
 		".grant-a", &grant, 16, &linked), 0);
 	ck_assert(!linked);
+	found = 777;
+	memset(obligations, 0xa5, sizeof(obligations));
+	ck_assert_int_eq(reffs_v4_return_directory_obligations(&owner,
+		f.backend, f.state, &directory, 16,
+		REFFS_V4_IOERR_BATCH_FIXED_LEN + 32 * 32,
+		obligations, 1, &found), 0);
+	ck_assert_uint_eq(found, 0);
+	ck_assert_int_eq((unsigned char)obligations[0].batch_name[0], 0xa5);
 	memcpy(proposed.store_id, grant.store_id, 16);
 	memcpy(proposed.super_id, grant.super_id, 16);
 	memcpy(proposed.file_id, grant.file_id, 16);
@@ -2376,6 +2386,30 @@ START_TEST(native_return_acceptance_held_owner_and_cold_outcome)
 	ck_assert(outcome_linked);
 	ck_assert_uint_eq(result.grant_serial, 8);
 	ck_assert_uint_eq(result.receipt_count, 1);
+	found = 777;
+	ck_assert_int_eq(reffs_v4_return_directory_obligations(&owner,
+		f.backend, f.state, &directory, 16,
+		REFFS_V4_IOERR_BATCH_FIXED_LEN + 32 * 32,
+		obligations, 1, &found), 0);
+	ck_assert_uint_eq(found, 1);
+	ck_assert_str_eq(obligations[0].batch_name, result.batch_name);
+	ck_assert_mem_eq(obligations[0].report.file_id, grant.file_id, 16);
+	ck_assert_mem_eq(obligations[0].report.deviceid, server.ffv2ds_deviceid,
+			 16);
+	ck_assert_uint_eq(obligations[0].report.inode_no, grant.inode_no);
+	ck_assert_uint_eq(obligations[0].report.offset,
+			 0x0102030405060708ULL);
+	ck_assert_uint_eq(obligations[0].report.status, 5);
+	ck_assert_uint_eq(obligations[0].report.opnum, 83);
+	obligation_before = obligations[0];
+	found = 777;
+	ck_assert_int_eq(reffs_v4_return_directory_obligations(&owner,
+		f.backend, f.state, &directory, 16,
+		REFFS_V4_IOERR_BATCH_FIXED_LEN + 32 * 32,
+		obligations, 0, &found), -ENOSPC);
+	ck_assert_uint_eq(found, 777);
+	ck_assert_mem_eq(obligations, &obligation_before,
+			 sizeof(obligation_before));
 	ck_assert_int_eq(reffs_v4_return_directory_accept_offline(&owner,
 		f.backend, f.state, &directory, ".report-a", ".outcome-a",
 		&proposed, raw_body, sizeof(raw_body), 16, 4, &result,
@@ -2437,6 +2471,27 @@ START_TEST(native_return_acceptance_held_owner_and_cold_outcome)
 	ck_assert(outcome_linked);
 	ck_assert_mem_eq(&result, &before, sizeof(result));
 	fail_outcome_dir_sync_call = 0;
+	ck_assert_int_eq(reffs_v4_return_outcome_name(result.batch_name,
+		outcome_name), 0);
+	{
+		int damaged_fd = openat(directory.dirfd, outcome_name,
+				       O_RDWR | O_CLOEXEC);
+		uint8_t damaged;
+
+		ck_assert_int_ge(damaged_fd, 0);
+		ck_assert_int_eq(pread(damaged_fd, &damaged, 1, 0), 1);
+		damaged ^= 1;
+		ck_assert_int_eq(pwrite(damaged_fd, &damaged, 1, 0), 1);
+		ck_assert_int_eq(close(damaged_fd), 0);
+	}
+	found = 777;
+	ck_assert(reffs_v4_return_directory_obligations(&owner,
+		f.backend, f.state, &directory, 16,
+		REFFS_V4_IOERR_BATCH_FIXED_LEN + 32 * 32,
+		obligations, 1, &found) < 0);
+	ck_assert_uint_eq(found, 777);
+	ck_assert_mem_eq(obligations, &obligation_before,
+			 sizeof(obligation_before));
 
 	stream = fdopendir(dup(directory.dirfd));
 	ck_assert_ptr_nonnull(stream);
