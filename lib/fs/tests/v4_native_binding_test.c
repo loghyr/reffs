@@ -19,8 +19,10 @@
 #include <openssl/sha.h>
 
 #include "nfs4/chunk_checksum.h"
+#include "nfs4/v4_grant_return_recover.h"
 #include "nfs4/v4_retained_complete.h"
 #include "nfs4/v4_retained_generation_file.h"
+#include "nfs4/v4_return_directory.h"
 #include "reffs/filehandle_v2.h"
 #include "reffs/root_identity.h"
 #include "reffs/v4_inode_io.h"
@@ -36,9 +38,20 @@ struct fixture {
 
 static unsigned int file_sync_calls, dir_sync_calls;
 static unsigned int fail_file_sync_call, fail_dir_sync_call;
+static unsigned int return_dir_sync_calls, fail_return_dir_sync_call;
 static unsigned int replace_calls, fail_replace_call;
 static struct fixture *mutate_binding_on_sync;
 static struct fixture *mutate_root_on_sync;
+
+int reffs_v4_return_directory_sync_dir(int dirfd)
+{
+	return_dir_sync_calls++;
+	if (return_dir_sync_calls == fail_return_dir_sync_call) {
+		errno = EIO;
+		return -1;
+	}
+	return fsync(dirfd);
+}
 
 static void put_file_at(int dirfd, const char *name, const uint8_t *bytes,
 			size_t length);
@@ -730,6 +743,7 @@ START_TEST(native_binding_complete_retained_root_inspection)
 {
 	static const uint8_t payload[] = { 0x41, 0x42, 0x43 };
 	struct reffs_v4_retained_owner retained_owner, competing_owner;
+	struct reffs_v4_return_directory return_dir, other_dir, prior_dir;
 	struct reffs_v4_retained_generation generation = { 0 };
 	struct reffs_v4_retained_manifest *manifest = (void *)1;
 	struct reffs_v4_native_binding binding, saved_binding;
@@ -745,12 +759,14 @@ START_TEST(native_binding_complete_retained_root_inspection)
 	char successor_name[REFFS_V4_RETAINED_GENERATION_NAME_LEN];
 	char predecessor_name[REFFS_V4_RETAINED_GENERATION_NAME_LEN];
 	char displaced_state[80];
+	char displaced_return[80];
 	uint8_t binding_bytes[REFFS_V4_NATIVE_BINDING_LEN];
 	uint8_t object_bytes[256];
 	uint8_t handle_bytes[REFFS_FILEHANDLE_V2_LEN];
 	uuid_t held_store, held_root;
 	size_t object_length = 0;
 	size_t handle_length = 0;
+	size_t return_count = 77;
 	struct fixture f;
 	bool linked = false;
 	int fd, held;
@@ -832,6 +848,78 @@ START_TEST(native_binding_complete_retained_root_inspection)
 		f.backend, f.state, "inode", 17, 1, &retained_owner), 0);
 	ck_assert_uint_eq(retained_owner.manifest->count, 1);
 	ck_assert_uint_eq(retained_owner.manifest->rows[0].visible_id[0], 1);
+	ck_assert_int_eq(reffs_v4_grant_return_scan_at(
+		retained_owner.native.state_dirfd,
+		retained_owner.native.binding.store_id,
+		retained_owner.native.binding.super_id,
+		retained_owner.native.inode.file_id,
+		retained_owner.native.inode.inode_no, 100, 4096,
+		NULL, 0, &return_count), -EBADMSG);
+	ck_assert_uint_eq(return_count, 77);
+	memset(&return_dir, 0xa5, sizeof(return_dir));
+	prior_dir = return_dir;
+	linked = true;
+	ck_assert_int_eq(reffs_v4_return_directory_open(
+		&retained_owner, f.backend, f.state, false,
+		&return_dir, &linked), -ENOENT);
+	ck_assert(!linked);
+	ck_assert_mem_eq(&return_dir, &prior_dir, sizeof(return_dir));
+	ck_assert_int_eq(reffs_v4_return_directory_open(
+		&retained_owner, f.backend, f.state, true,
+		&return_dir, &linked), 0);
+	ck_assert(linked);
+	ck_assert_int_ge(return_dir.dirfd, 0);
+	ck_assert_str_eq(return_dir.name,
+		"return-0000000000000011-51000000000000000000000000000000");
+	ck_assert_int_eq(reffs_v4_grant_return_scan_at(
+		return_dir.dirfd, retained_owner.native.binding.store_id,
+		retained_owner.native.binding.super_id,
+		retained_owner.native.inode.file_id,
+		retained_owner.native.inode.inode_no, 0, 4096,
+		NULL, 0, &return_count), 0);
+	ck_assert_uint_eq(return_count, 0);
+	ck_assert_int_eq(reffs_v4_return_directory_recheck(
+		&retained_owner, f.backend, f.state, &return_dir), 0);
+	linked = true;
+	ck_assert_int_eq(reffs_v4_return_directory_open(
+		&retained_owner, f.backend, f.state, false,
+		&other_dir, &linked), 0);
+	ck_assert(!linked);
+	ck_assert_int_eq(reffs_v4_return_directory_close(&other_dir), 0);
+	ck_assert_int_lt(snprintf(displaced_return, sizeof(displaced_return),
+				  "%s.moved", return_dir.name),
+			 (int)sizeof(displaced_return));
+	ck_assert_int_eq(renameat(f.state_dirfd, return_dir.name,
+				     f.state_dirfd, displaced_return), 0);
+	ck_assert_int_eq(mkdirat(f.state_dirfd, return_dir.name, 0700), 0);
+	ck_assert_int_eq(reffs_v4_return_directory_recheck(
+		&retained_owner, f.backend, f.state, &return_dir), -EXDEV);
+	ck_assert_int_eq(unlinkat(f.state_dirfd, return_dir.name,
+				     AT_REMOVEDIR), 0);
+	ck_assert_int_eq(renameat(f.state_dirfd, displaced_return,
+				     f.state_dirfd, return_dir.name), 0);
+	ck_assert_int_eq(reffs_v4_return_directory_recheck(
+		&retained_owner, f.backend, f.state, &return_dir), 0);
+	ck_assert_int_eq(reffs_v4_return_directory_close(&return_dir), 0);
+	ck_assert_int_eq(unlinkat(f.state_dirfd, return_dir.name,
+				     AT_REMOVEDIR), 0);
+	prior_dir = return_dir;
+	fail_return_dir_sync_call = return_dir_sync_calls + 2;
+	linked = false;
+	ck_assert_int_eq(reffs_v4_return_directory_open(
+		&retained_owner, f.backend, f.state, true,
+		&return_dir, &linked), -EIO);
+	ck_assert(linked);
+	ck_assert_mem_eq(&return_dir, &prior_dir, sizeof(return_dir));
+	fail_return_dir_sync_call = 0;
+	linked = true;
+	ck_assert_int_eq(reffs_v4_return_directory_open(
+		&retained_owner, f.backend, f.state, true,
+		&return_dir, &linked), 0);
+	ck_assert(!linked);
+	ck_assert_int_eq(reffs_v4_return_directory_close(&return_dir), 0);
+	ck_assert_int_eq(unlinkat(f.state_dirfd, return_dir.name,
+				     AT_REMOVEDIR), 0);
 	ck_assert_int_lt(snprintf(displaced_state, sizeof(displaced_state),
 				  "%s.displaced", f.state),
 			 (int)sizeof(displaced_state));
