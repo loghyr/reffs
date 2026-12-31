@@ -23,6 +23,7 @@
 #include "reffs/v4_rocksdb_birth_counter.h"
 #include "reffs/v4_rocksdb_probe.h"
 #include "reffs/v4_rocksdb_reservation.h"
+#include "reffs/v4_rocksdb_root_inode.h"
 
 #include "rocksdb_keys.h"
 
@@ -814,6 +815,7 @@ static int prepare_parent_read(struct prepare_db *rw,
 	uint8_t key[REFFS_V4_ROCKSDB_BIRTH_KEY_LEN];
 	uint8_t inode_key[ROCKSDB_KEY_INO_SIZE];
 	struct reffs_v4_rocksdb_birth birth;
+	struct reffs_v4_rocksdb_root_inode root;
 	char *err = NULL, *value = NULL;
 	size_t length = 0;
 	int ret;
@@ -845,7 +847,21 @@ static int prepare_parent_read(struct prepare_db *rw,
 	rocksdb_free(value);
 	value = rocksdb_get_cf(rw->db, rw->ropts, rw->handles[1],
 		(const char *)inode_key, sizeof(inode_key), &length, &err);
-	ret = err ? -EIO : value && length ? 0 : -EBADMSG;
+	if (err) {
+		ret = -EIO;
+		goto out;
+	}
+	if (!value || length != REFFS_V4_ROCKSDB_ROOT_INODE_LEN) {
+		ret = -EBADMSG;
+		goto out;
+	}
+	ret = reffs_v4_rocksdb_root_inode_decode((const uint8_t *)value,
+		length, &root);
+	if (ret)
+		goto out;
+	ret = reffs_v4_rocksdb_root_inode_join(ns, sb, parent, &root);
+	if (ret || root.revision != birth.revision)
+		ret = -EBADMSG;
 out:
 	if (value)
 		rocksdb_free(value);
@@ -1207,6 +1223,7 @@ static int inventory_child_locked(
 	struct reffs_v4_rocksdb_birth parent_birth, child_birth;
 	struct reffs_v4_inode_record inode;
 	struct reffs_v4_rocksdb_edge edge;
+	struct reffs_v4_rocksdb_root_inode root;
 	struct prepare_db rw = { .sbdirfd = -1, .dbdirfd = -1 };
 	const rocksdb_snapshot_t *snapshot = NULL;
 	uint8_t root_inode_key[ROCKSDB_KEY_INO_SIZE];
@@ -1214,7 +1231,8 @@ static int inventory_child_locked(
 	uint8_t root_birth_key[REFFS_V4_ROCKSDB_BIRTH_KEY_LEN];
 	uint8_t child_birth_key[REFFS_V4_ROCKSDB_BIRTH_KEY_LEN];
 	uint8_t edge_key[REFFS_V4_ROCKSDB_EDGE_KEY_LEN];
-	uint8_t root_inode_bytes[4096], child_inode_bytes[REFFS_V4_INODE_MAX_LEN];
+	uint8_t root_inode_bytes[REFFS_V4_ROCKSDB_ROOT_INODE_LEN];
+	uint8_t child_inode_bytes[REFFS_V4_INODE_MAX_LEN];
 	uint8_t root_birth_bytes[REFFS_V4_ROCKSDB_BIRTH_LEN];
 	uint8_t child_birth_bytes[REFFS_V4_ROCKSDB_BIRTH_LEN];
 	uint8_t edge_bytes[REFFS_V4_ROCKSDB_EDGE_MAX_LEN];
@@ -1228,8 +1246,8 @@ static int inventory_child_locked(
 	int ret;
 
 	if (!owner || !sb || !parent || !child || !expected_edge ||
-	    !expected_root_inode || !expected_root_inode_len ||
-	    expected_root_inode_len > sizeof(root_inode_bytes) ||
+	    !expected_root_inode ||
+	    expected_root_inode_len != sizeof(root_inode_bytes) ||
 	    !result || parent->phase != REFFS_V4_ROCKSDB_BIRTH_PUBLISHED ||
 	    child->phase != REFFS_V4_ROCKSDB_BIRTH_RESERVED ||
 	    parent->sb_id != child->sb_id ||
@@ -1342,6 +1360,14 @@ static int inventory_child_locked(
 		0 : -EBADMSG;
 	if (ret)
 		goto out;
+	ret = reffs_v4_rocksdb_root_inode_decode(root_inode_bytes,
+		inodes[0].value_len, &root);
+	if (ret)
+		goto out;
+	ret = reffs_v4_rocksdb_root_inode_join(&owner->binding, sb,
+		parent, &root);
+	if (ret)
+		goto out;
 	ret = reffs_v4_rocksdb_birth_decode(root_birth_bytes,
 		sizeof(root_birth_bytes), &parent_birth);
 	if (ret)
@@ -1349,7 +1375,8 @@ static int inventory_child_locked(
 	ret = reffs_v4_rocksdb_birth_join(&owner->binding, sb,
 		parent->sb_id, parent->sb_uuid, parent->inode_no,
 		parent->birth_id, &parent_birth);
-	if (ret || parent_birth.phase != REFFS_V4_ROCKSDB_BIRTH_ENABLED) {
+	if (ret || parent_birth.phase != REFFS_V4_ROCKSDB_BIRTH_ENABLED ||
+	    parent_birth.revision != root.revision) {
 		ret = -EBADMSG;
 		goto out;
 	}

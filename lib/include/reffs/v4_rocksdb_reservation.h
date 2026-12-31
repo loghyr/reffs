@@ -89,7 +89,8 @@ int reffs_v4_rocksdb_prepare_child_disposable(
 /* Read-only cold inventory of the narrowly disposable selected root and one
  * PREPARING regular-file child. Requires all seven per-SB families to have
  * exactly the expected rows; no graph beyond this one edge is accepted.
- * The caller's expected edge is independent of the DB observation. Staged
+ * The caller's expected edge and sealed root inode bytes are independent of
+ * the DB observation. Staged
  * result is published only after iterator errors and namespace recheck. */
 int reffs_v4_rocksdb_one_child_inventory_disposable(
 	struct reffs_v4_rocksdb_reservation_owner *owner,
