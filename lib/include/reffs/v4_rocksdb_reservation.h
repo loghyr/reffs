@@ -263,6 +263,26 @@ int reffs_v4_rocksdb_directory_v2_enable_disposable(
 	const uint8_t *root_after_bytes, size_t root_after_len,
 	enum reffs_v4_rocksdb_directory_v2_enable_fault fault);
 
+enum reffs_v4_rocksdb_directory_v2_publish_fault {
+	REFFS_V4_ROCKSDB_DIR_V2_PUBLISH_NO_FAULT = 0,
+	REFFS_V4_ROCKSDB_DIR_V2_PUBLISH_FAIL_BEFORE_WRITE,
+	REFFS_V4_ROCKSDB_DIR_V2_PUBLISH_FAIL_AFTER_WRITE,
+	REFFS_V4_ROCKSDB_DIR_V2_PUBLISH_FAIL_READBACK,
+};
+
+/* Last disposable cut: publish only the namespace child birth after a
+ * cold-verified V2 root and ENABLED per-SB directory. */
+int reffs_v4_rocksdb_directory_v2_publish_disposable(
+	struct reffs_v4_rocksdb_reservation_owner *owner,
+	const struct reffs_v4_rocksdb_sb_binding *sb,
+	const struct reffs_v4_rocksdb_birth_index *root,
+	const struct reffs_v4_rocksdb_birth_index *child,
+	const struct reffs_v4_rocksdb_directory_inode *enabled,
+	const struct reffs_v4_rocksdb_edge *enabled_edge,
+	const uint8_t *root_bytes, size_t root_len,
+	enum reffs_v4_rocksdb_directory_v2_publish_fault fault,
+	struct reffs_v4_rocksdb_birth_index *result);
+
 /* Exact two-node cold read under the disposable owner. The expected phase
  * is caller supplied, and no transition or admission follows from success. */
 int reffs_v4_rocksdb_one_directory_inventory_disposable(
