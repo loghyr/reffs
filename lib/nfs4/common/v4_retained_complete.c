@@ -109,6 +109,187 @@ static bool nonzero_id(const uint8_t id[16])
 	return any != 0;
 }
 
+static const struct reffs_v4_retained_row *
+find_row(const struct reffs_v4_retained_manifest *manifest, uint64_t index)
+{
+	uint32_t left = 0, right = manifest->count;
+
+	while (left < right) {
+		uint32_t mid = left + (right - left) / 2;
+
+		if (manifest->rows[mid].index < index)
+			left = mid + 1;
+		else
+			right = mid;
+	}
+	return left < manifest->count && manifest->rows[left].index == index ?
+		&manifest->rows[left] : NULL;
+}
+
+static void read_batch_discard(struct reffs_v4_read_entry_plan *entries,
+			       uint8_t **owned, uint32_t count)
+{
+	if (owned)
+		for (uint32_t i = 0; i < count; i++)
+			free(owned[i]);
+	free(owned);
+	free(entries);
+}
+
+void reffs_v4_retained_read_batch_free(
+	struct reffs_v4_retained_read_batch *batch)
+{
+	if (!batch)
+		return;
+	read_batch_discard(batch->entries, batch->owned_bytes,
+		batch->prefix.count);
+	memset(batch, 0, sizeof(*batch));
+}
+
+int reffs_v4_retained_read_batch_at(
+	const struct reffs_v4_retained_owner *owner,
+	const char *backend_path, const char *state_path, uint64_t offset,
+	uint32_t requested_count, uint64_t empty_response_bytes,
+	uint64_t response_limit, struct reffs_v4_retained_read_batch *result)
+{
+	struct reffs_v4_read_entry_plan *entries = NULL;
+	struct reffs_v4_retained_read_batch staged = { 0 };
+	struct reffs_v4_read_prefix_plan prefix;
+	const struct reffs_v4_retained_manifest *manifest;
+	uint8_t **owned = NULL;
+	uint64_t remaining;
+	uint32_t available, retained = 0;
+	int ret;
+
+	if (!owner || !owner->manifest || !backend_path || !state_path ||
+	    !result || owner->native.state_dirfd < 0 ||
+	    owner->native.root_dirfd < 0 ||
+	    owner->native.binding.phase != REFFS_V4_NATIVE_ENABLED ||
+	    owner->native.inode.phase != REFFS_V4_INODE_ENABLED ||
+	    requested_count > CHUNK_MAX_CHUNKS_PER_OP)
+		return -EINVAL;
+	manifest = owner->manifest;
+	if (manifest->count > REFFS_V4_RETAINED_MAX_ROWS ||
+	    manifest->high_water > REFFS_V4_RETAINED_MAX_ROWS ||
+	    !manifest->nominal_stride ||
+	    manifest->nominal_stride > CHUNK_MAX_PAYLOAD_BYTES)
+		return -EINVAL;
+	if (memcmp(manifest->store_id, owner->native.binding.store_id, 16) ||
+	    memcmp(manifest->super_id, owner->native.binding.super_id, 16) ||
+	    memcmp(manifest->store_id, owner->native.inode.store_id, 16) ||
+	    memcmp(manifest->super_id, owner->native.inode.super_id, 16) ||
+	    memcmp(manifest->file_id, owner->native.inode.file_id, 16) ||
+	    manifest->inode_no != owner->native.inode.inode_no)
+		return -EBADMSG;
+	ret = reffs_v4_native_root_owner_recheck(&owner->native,
+		backend_path, state_path);
+	if (ret)
+		return ret;
+	ret = reffs_v4_checksum_plan_read_prefix(NULL, 0, offset,
+		requested_count, manifest->high_water,
+		manifest->checksum_algorithm, empty_response_bytes,
+		response_limit, &prefix);
+	if (ret)
+		return ret;
+	if (prefix.status != NFS4_OK || !requested_count ||
+	    offset >= manifest->high_water) {
+		ret = reffs_v4_native_root_owner_recheck(&owner->native,
+			backend_path, state_path);
+		if (ret)
+			return ret;
+		staged.prefix = prefix;
+		*result = staged;
+		return 0;
+	}
+	remaining = offset < manifest->high_water ?
+		manifest->high_water - offset : 0;
+	available = remaining < requested_count ? (uint32_t)remaining :
+		requested_count;
+	if (available) {
+		entries = calloc(available, sizeof(*entries));
+		owned = calloc(available, sizeof(*owned));
+		if (!entries || !owned) {
+			ret = -ENOMEM;
+			goto out;
+		}
+	}
+	for (uint32_t i = 0; i < available; i++) {
+		const struct reffs_v4_retained_row *row =
+			find_row(manifest, offset + i);
+		uint8_t *bytes = NULL;
+
+		if (row && nonzero_id(row->visible_id)) {
+			struct reffs_v4_retained_generation generation;
+			chunk_guard4 current = {
+				.cg_gen_id = row->guard_generation,
+				.cg_client_id = row->guard_writer,
+			};
+			size_t length = 0;
+
+			ret = reffs_v4_retained_generation_read_join_at(
+				owner->native.state_dirfd, manifest, offset + i,
+				REFFS_V4_RETAINED_VISIBLE, &bytes, &length,
+				&generation);
+			if (ret)
+				goto out;
+			ret = reffs_v4_checksum_plan_read_generation(&generation,
+				&current, manifest->checksum_algorithm, &entries[i]);
+		} else {
+			/* This provisional format has no rule proving whether a
+			 * predecessor-only row is globally visible. Do not turn an
+			 * ambiguous retained object into a successful hole. */
+			if (row && nonzero_id(row->predecessor_id)) {
+				ret = -EOPNOTSUPP;
+				goto out;
+			}
+			bytes = malloc(manifest->nominal_stride);
+			if (!bytes) {
+				ret = -ENOMEM;
+				goto out;
+			}
+			ret = reffs_v4_checksum_plan_read_hole(
+				manifest->nominal_stride,
+				manifest->checksum_algorithm, bytes,
+				manifest->nominal_stride, &entries[i]);
+		}
+		if (ret) {
+			free(bytes);
+			goto out;
+		}
+		owned[i] = bytes;
+		retained = i + 1;
+		ret = reffs_v4_checksum_plan_read_prefix(entries, retained,
+			offset, requested_count, manifest->high_water,
+			manifest->checksum_algorithm, empty_response_bytes,
+			response_limit, &prefix);
+		if (ret)
+			goto out;
+		if (prefix.count != retained) {
+			free(owned[i]);
+			owned[i] = NULL;
+			retained = prefix.count;
+			break;
+		}
+	}
+	ret = reffs_v4_native_root_owner_recheck(&owner->native,
+		backend_path, state_path);
+	if (ret)
+		goto out;
+	if (prefix.status != NFS4_OK) {
+		read_batch_discard(entries, owned, retained);
+		entries = NULL;
+		owned = NULL;
+	}
+	staged.prefix = prefix;
+	staged.entries = entries;
+	staged.owned_bytes = owned;
+	*result = staged;
+	return 0;
+out:
+	read_batch_discard(entries, owned, retained);
+	return ret;
+}
+
 static int check_references(int dirfd,
 			    const struct reffs_v4_retained_manifest *manifest)
 {

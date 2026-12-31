@@ -7,6 +7,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "nfs4/v4_checksum_plan.h"
 #include "reffs/v4_native_binding.h"
 #include "reffs/v4_retained_root_codec.h"
 
@@ -29,6 +30,30 @@ int reffs_v4_retained_owner_open(
 
 /* Release the manifest and all held descriptors, root lock last. */
 int reffs_v4_retained_owner_close(struct reffs_v4_retained_owner *owner);
+
+struct reffs_v4_retained_read_batch {
+	struct reffs_v4_read_prefix_plan prefix;
+	struct reffs_v4_read_entry_plan *entries;
+	uint8_t **owned_bytes; /* one owned object or hole buffer per entry */
+};
+
+/* Assemble an offline global read from the visible generation in each row,
+ * or a synthetic hole when there is no visible generation or predecessor.
+ * Private successors are never global read choices. A predecessor-only row
+ * is refused pending a separate visibility rule. The owner must
+ * remain held, and the caller must serialize its state directory through the
+ * call. The helper checks held path identities before and after assembly, but
+ * does not authorize production I/O or encode a wire reply. The prefix uses
+ * the caller-measured empty successful COMPOUND size and response limit.
+ * Refusal leaves *result unchanged; success transfers owned buffers to it.
+ * Call reffs_v4_retained_read_batch_free on every successful result. */
+int reffs_v4_retained_read_batch_at(
+	const struct reffs_v4_retained_owner *owner,
+	const char *backend_path, const char *state_path, uint64_t offset,
+	uint32_t requested_count, uint64_t empty_response_bytes,
+	uint64_t response_limit, struct reffs_v4_retained_read_batch *result);
+void reffs_v4_retained_read_batch_free(
+	struct reffs_v4_retained_read_batch *batch);
 
 /* Read-only cold inspection of one selected provisional V4 root and every
  * referenced immutable generation. The caller externally serializes and

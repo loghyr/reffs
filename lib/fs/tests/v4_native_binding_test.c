@@ -1941,6 +1941,194 @@ START_TEST(native_complete_root_refuses_object_longer_than_stride)
 }
 END_TEST
 
+START_TEST(native_retained_read_batch_visible_hole_and_budget)
+{
+	static const uint8_t visible_payload[] = { 0x41, 0x42, 0x43 };
+	static const uint8_t private_payload[] = { 0x91, 0x92, 0x93 };
+	struct reffs_v4_retained_manifest *manifest;
+	struct reffs_v4_retained_current current = { 0 };
+	struct reffs_v4_retained_generation generation = { 0 };
+	struct reffs_v4_retained_owner owner;
+	struct reffs_v4_retained_read_batch batch, before;
+	chunk_guard4 accepted = { .cg_gen_id = 7, .cg_client_id = 10 };
+	chunk_owner4 writer = { .co_cohort_id = 9,
+		.co_client_id = 10, .co_id = 11 };
+	uint8_t manifest_bytes[REFFS_V4_RETAINED_MANIFEST_HEADER +
+		REFFS_V4_RETAINED_MANIFEST_ROW +
+		REFFS_V4_RETAINED_MANIFEST_SEAL];
+	uint8_t current_bytes[REFFS_V4_RETAINED_CURRENT_LEN];
+	uint8_t object_bytes[256];
+	uint8_t visible_stored_checksum[4];
+	char manifest_name[REFFS_V4_RETAINED_MANIFEST_NAME_LEN];
+	char object_names[2][REFFS_V4_RETAINED_GENERATION_NAME_LEN];
+	size_t manifest_length = 0, object_length = 0;
+	struct fixture f;
+	int fd;
+	uint8_t damaged;
+
+	fixture_init(&f, true);
+	make_enabled_empty_root(&f, manifest_name);
+	manifest = calloc(1, sizeof(*manifest) + sizeof(manifest->rows[0]));
+	ck_assert_ptr_nonnull(manifest);
+	memcpy(manifest->store_id, f.record.store_id, 16);
+	memcpy(manifest->super_id, f.record.super_id, 16);
+	manifest->file_id[0] = 0x51;
+	manifest->manifest_id[0] = 0x61;
+	manifest->inode_no = 17;
+	manifest->sequence = 1;
+	manifest->nominal_stride = 3;
+	manifest->checksum_algorithm = CHECKSUM_ALG_CRC32;
+	manifest->high_water = 2;
+	manifest->count = 1;
+	manifest->rows[0].visible_id[0] = 1;
+	manifest->rows[0].visible_phase = 3;
+	manifest->rows[0].successor_id[0] = 2;
+	manifest->rows[0].successor_phase = 1;
+	manifest->rows[0].guard_generation = 9;
+	manifest->rows[0].guard_writer = 10;
+	ck_assert_int_eq(reffs_v4_retained_manifest_encode(manifest,
+		manifest_bytes, sizeof(manifest_bytes), &manifest_length), 0);
+	memcpy(current.store_id, manifest->store_id, 16);
+	memcpy(current.file_id, manifest->file_id, 16);
+	memcpy(current.manifest_id, manifest->manifest_id, 16);
+	current.sequence = manifest->sequence;
+	ck_assert_ptr_nonnull(SHA256(manifest_bytes, manifest_length,
+		current.manifest_digest));
+	ck_assert_int_eq(reffs_v4_retained_current_encode(&current,
+		current_bytes), 0);
+	put_file_at(f.state_dirfd, manifest_name, manifest_bytes,
+		manifest_length);
+	put_file_at(f.state_dirfd, "CURRENT", current_bytes,
+		sizeof(current_bytes));
+	memcpy(generation.store_id, manifest->store_id, 16);
+	memcpy(generation.super_id, manifest->super_id, 16);
+	memcpy(generation.file_id, manifest->file_id, 16);
+	generation.inode_no = 17;
+	generation.index = 0;
+	generation.guard_gen = accepted.cg_gen_id;
+	generation.guard_client = accepted.cg_client_id;
+	generation.owner_cohort = writer.co_cohort_id;
+	generation.owner_client = writer.co_client_id;
+	generation.owner_id = writer.co_id;
+	generation.payload_id = 12;
+	generation.algorithm = CHECKSUM_ALG_CRC32;
+	for (unsigned int i = 0; i < 2; i++) {
+		generation.generation_id[0] = i + 1;
+		generation.payload = i ? private_payload : visible_payload;
+		generation.payload_len = sizeof(visible_payload);
+		ck_assert_int_eq(chunk_checksum_generation_digest(
+			generation.algorithm, &accepted, &writer,
+			generation.payload_id, generation.payload,
+			generation.payload_len, generation.checksum,
+			&generation.checksum_len), 0);
+		if (!i)
+			memcpy(visible_stored_checksum, generation.checksum,
+				sizeof(visible_stored_checksum));
+		ck_assert_int_eq(reffs_v4_retained_generation_encode(&generation,
+			object_bytes, sizeof(object_bytes), &object_length), 0);
+		ck_assert_int_eq(reffs_v4_retained_generation_name(
+			generation.generation_id, object_names[i]), 0);
+		put_file_at(f.state_dirfd, object_names[i], object_bytes,
+			object_length);
+	}
+	free(manifest);
+	ck_assert_int_eq(reffs_v4_retained_owner_open(f.backend, f.state,
+		"inode", 17, 1, &owner), 0);
+	ck_assert_int_eq(reffs_v4_retained_read_batch_at(&owner, f.backend,
+		f.state, 0, 2, 100, 220, &batch), 0);
+	ck_assert_int_eq(batch.prefix.status, NFS4_OK);
+	ck_assert_uint_eq(batch.prefix.count, 2);
+	ck_assert(batch.prefix.eof);
+	ck_assert_int_eq(batch.entries[0].status, NFS4_OK);
+	ck_assert_mem_eq(batch.entries[0].payload, visible_payload, 3);
+	ck_assert_uint_eq(batch.entries[0].current_guard.cg_gen_id, 9);
+	checksum4 response = {
+		.cs_algorithm = CHECKSUM_ALG_CRC32,
+		.cs_value = {
+			.cs_value_len = batch.entries[0].response_checksum_len,
+			.cs_value_val = (char *)batch.entries[0].response_checksum,
+		},
+	};
+	ck_assert_int_eq(chunk_checksum_generation_verify(&response,
+		&batch.entries[0].current_guard, &batch.entries[0].owner,
+		batch.entries[0].payload_id, batch.entries[0].payload, 3), 0);
+	ck_assert_int_ne(memcmp(batch.entries[0].response_checksum,
+		visible_stored_checksum, sizeof(visible_stored_checksum)), 0);
+	ck_assert_int_eq(batch.entries[1].status, NFS4ERR_NOENT);
+	ck_assert_mem_eq(batch.entries[1].payload, "\0\0\0", 3);
+	ck_assert_int_ne(memcmp(batch.entries[0].payload, private_payload, 3),
+		0);
+	reffs_v4_retained_read_batch_free(&batch);
+	ck_assert_ptr_null(batch.entries);
+	owner.manifest->file_id[0] ^= 1;
+	memset(&batch, 0xa5, sizeof(batch));
+	before = batch;
+	ck_assert_int_eq(reffs_v4_retained_read_batch_at(&owner, f.backend,
+		f.state, 0, 2, 100, 220, &batch), -EBADMSG);
+	ck_assert_mem_eq(&batch, &before, sizeof(batch));
+	owner.manifest->file_id[0] ^= 1;
+	owner.manifest->rows[0].visible_id[0] = 0;
+	owner.manifest->rows[0].visible_phase = 0;
+	ck_assert_int_eq(reffs_v4_retained_read_batch_at(&owner, f.backend,
+		f.state, 0, 1, 100, 160, &batch), 0);
+	ck_assert_int_eq(batch.prefix.status, NFS4_OK);
+	ck_assert_uint_eq(batch.prefix.count, 1);
+	ck_assert_int_eq(batch.entries[0].status, NFS4ERR_NOENT);
+	ck_assert_mem_eq(batch.entries[0].payload, "\0\0\0", 3);
+	reffs_v4_retained_read_batch_free(&batch);
+	owner.manifest->rows[0].predecessor_id[0] = 1;
+	memset(&batch, 0xa5, sizeof(batch));
+	before = batch;
+	ck_assert_int_eq(reffs_v4_retained_read_batch_at(&owner, f.backend,
+		f.state, 0, 2, 100, 220, &batch), -EOPNOTSUPP);
+	ck_assert_mem_eq(&batch, &before, sizeof(batch));
+	owner.manifest->rows[0].visible_id[0] = 1;
+	owner.manifest->rows[0].visible_phase = 3;
+	owner.manifest->rows[0].predecessor_id[0] = 0;
+	ck_assert_int_eq(reffs_v4_retained_read_batch_at(&owner, f.backend,
+		f.state, 0, 2, 100, 160, &batch), 0);
+	ck_assert_int_eq(batch.prefix.status, NFS4_OK);
+	ck_assert_uint_eq(batch.prefix.count, 1);
+	ck_assert(!batch.prefix.eof);
+	reffs_v4_retained_read_batch_free(&batch);
+	ck_assert_int_eq(reffs_v4_retained_read_batch_at(&owner, f.backend,
+		f.state, 0, 2, 100, 159, &batch), 0);
+	ck_assert_int_eq(batch.prefix.status, NFS4ERR_REP_TOO_BIG);
+	ck_assert_uint_eq(batch.prefix.count, 0);
+	ck_assert_ptr_null(batch.entries);
+	ck_assert_ptr_null(batch.owned_bytes);
+	reffs_v4_retained_read_batch_free(&batch);
+	fd = openat(f.state_dirfd, object_names[0], O_RDWR | O_CLOEXEC);
+	ck_assert_int_ge(fd, 0);
+	ck_assert_int_eq(pread(fd, &damaged, 1, object_length - 1), 1);
+	damaged ^= 1;
+	ck_assert_int_eq(pwrite(fd, &damaged, 1, object_length - 1), 1);
+	ck_assert_int_eq(close(fd), 0);
+	/* An unfittable empty reply is refused before touching a selected
+	 * object, even when that object is now damaged. */
+	ck_assert_int_eq(reffs_v4_retained_read_batch_at(&owner, f.backend,
+		f.state, 0, 2, 100, 99, &batch), 0);
+	ck_assert_int_eq(batch.prefix.status, NFS4ERR_REP_TOO_BIG);
+	reffs_v4_retained_read_batch_free(&batch);
+	ck_assert_int_eq(reffs_v4_retained_read_batch_at(&owner, f.backend,
+		f.state, 2, 1, 100, 100, &batch), 0);
+	ck_assert_int_eq(batch.prefix.status, NFS4_OK);
+	ck_assert_uint_eq(batch.prefix.count, 0);
+	ck_assert(batch.prefix.eof);
+	reffs_v4_retained_read_batch_free(&batch);
+	memset(&batch, 0xa5, sizeof(batch));
+	before = batch;
+	ck_assert_int_eq(reffs_v4_retained_read_batch_at(&owner, f.backend,
+		f.state, 0, 2, 100, 220, &batch), -EBADMSG);
+	ck_assert_mem_eq(&batch, &before, sizeof(batch));
+	ck_assert_int_eq(reffs_v4_retained_owner_close(&owner), 0);
+	ck_assert_int_eq(unlinkat(f.state_dirfd, object_names[0], 0), 0);
+	ck_assert_int_eq(unlinkat(f.state_dirfd, object_names[1], 0), 0);
+	remove_empty_root(&f, manifest_name);
+	fixture_fini(&f);
+}
+END_TEST
+
 static Suite *suite(void)
 {
 	Suite *s = suite_create("V4 native root state binding");
@@ -1971,6 +2159,8 @@ static Suite *suite(void)
 		       native_root_owner_refuses_damaged_binding_and_releases_lock);
 	tcase_add_test(core,
 		       native_complete_root_refuses_object_longer_than_stride);
+	tcase_add_test(core,
+		       native_retained_read_batch_visible_hole_and_budget);
 	suite_add_tcase(s, core);
 	return s;
 }
