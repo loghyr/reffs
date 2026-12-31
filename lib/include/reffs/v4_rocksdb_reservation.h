@@ -86,4 +86,18 @@ int reffs_v4_rocksdb_prepare_child_disposable(
 	enum reffs_v4_rocksdb_prepare_test_fault fault,
 	struct reffs_v4_rocksdb_birth *result);
 
+/* Read-only cold inventory of the narrowly disposable selected root and one
+ * PREPARING regular-file child. Requires all seven per-SB families to have
+ * exactly the expected rows; no graph beyond this one edge is accepted.
+ * The caller's expected edge is independent of the DB observation. Staged
+ * result is published only after iterator errors and namespace recheck. */
+int reffs_v4_rocksdb_one_child_inventory_disposable(
+	struct reffs_v4_rocksdb_reservation_owner *owner,
+	const struct reffs_v4_rocksdb_sb_binding *expected_sb,
+	const struct reffs_v4_rocksdb_birth_index *expected_parent,
+	const struct reffs_v4_rocksdb_birth_index *expected_child,
+	const struct reffs_v4_rocksdb_edge *expected_edge,
+	const uint8_t *expected_root_inode, size_t expected_root_inode_len,
+	struct reffs_v4_inode_record *result);
+
 #endif
