@@ -7,6 +7,7 @@
 
 #include <errno.h>
 #include <stdbool.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include <openssl/crypto.h>
@@ -197,4 +198,93 @@ int reffs_v4_rocksdb_birth_regular_file_join(
 	return reffs_v4_rocksdb_inode_identity_check(namespace_record,
 		sb_record, expected_sb_id, expected_sb_uuid,
 		expected_inode_no, expected_birth_id, inode);
+}
+
+static int compare_birth_ids(const void *left, const void *right)
+{
+	return memcmp(left, right, 16);
+}
+
+int reffs_v4_rocksdb_birth_snapshot_check(
+	const struct reffs_v4_rocksdb_binding *namespace_record,
+	const struct reffs_v4_rocksdb_sb_binding *sb_record,
+	uint64_t expected_sb_id, const uint8_t expected_sb_uuid[16],
+	uint64_t expected_root_inode_no,
+	const struct reffs_v4_rocksdb_expected_birth *expected,
+	size_t expected_count,
+	const struct reffs_v4_rocksdb_birth_slice *observed,
+	size_t observed_count, size_t max_records, size_t *checked_count)
+{
+	uint8_t (*ids)[16];
+	bool root_seen = false;
+	int ret;
+
+	if (!expected_root_inode_no || !expected || !observed ||
+	    !checked_count || !max_records || !expected_count)
+		return -EINVAL;
+	if (expected_count > max_records || observed_count > max_records ||
+	    expected_count > SIZE_MAX / sizeof(*ids))
+		return -E2BIG;
+	if (expected_count != observed_count)
+		return -EBADMSG;
+	ret = reffs_v4_rocksdb_sb_binding_join(namespace_record,
+		sb_record, expected_sb_id, expected_sb_uuid);
+	if (ret)
+		return ret;
+	ids = malloc(expected_count * sizeof(*ids));
+	if (!ids)
+		return -ENOMEM;
+	for (size_t i = 0; i < expected_count; i++) {
+		if (!expected[i].inode_no || !nonzero_id(expected[i].birth_id) ||
+		    (i && expected[i].inode_no <= expected[i - 1].inode_no)) {
+			ret = -EINVAL;
+			goto out;
+		}
+		if (expected[i].inode_no == expected_root_inode_no)
+			root_seen = true;
+		memcpy(ids[i], expected[i].birth_id, 16);
+	}
+	if (!root_seen) {
+		ret = -EINVAL;
+		goto out;
+	}
+	qsort(ids, expected_count, sizeof(*ids), compare_birth_ids);
+	for (size_t i = 1; i < expected_count; i++) {
+		if (!memcmp(ids[i], ids[i - 1], 16)) {
+			ret = -EINVAL;
+			goto out;
+		}
+	}
+	for (size_t i = 0; i < observed_count; i++) {
+		struct reffs_v4_rocksdb_birth birth;
+		uint64_t key_inode_no;
+
+		ret = reffs_v4_rocksdb_birth_key_decode(observed[i].key,
+			observed[i].key_length, &key_inode_no);
+		if (ret) {
+			ret = -EBADMSG;
+			goto out;
+		}
+		if (key_inode_no != expected[i].inode_no) {
+			ret = -EBADMSG;
+			goto out;
+		}
+		ret = reffs_v4_rocksdb_birth_decode(observed[i].value,
+			observed[i].value_length, &birth);
+		if (ret) {
+			if (ret == -EINVAL)
+				ret = -EBADMSG;
+			goto out;
+		}
+		ret = reffs_v4_rocksdb_birth_join(namespace_record,
+			sb_record, expected_sb_id, expected_sb_uuid,
+			expected[i].inode_no, expected[i].birth_id, &birth);
+		if (ret)
+			goto out;
+	}
+	*checked_count = observed_count;
+	ret = 0;
+out:
+	free(ids);
+	return ret;
 }

@@ -93,6 +93,88 @@ START_TEST(test_birth_vector_and_phases)
 }
 END_TEST
 
+START_TEST(test_birth_snapshot_exact_set_and_refusals)
+{
+	struct reffs_v4_rocksdb_binding ns = { 0 };
+	struct reffs_v4_rocksdb_sb_binding sb = { 0 };
+	struct reffs_v4_rocksdb_birth birth[2] = {
+		birth_fixture(), birth_fixture(),
+	};
+	struct reffs_v4_rocksdb_expected_birth expected[2] = { 0 };
+	struct reffs_v4_rocksdb_birth_slice slices[2] = { 0 };
+	uint8_t keys[2][REFFS_V4_ROCKSDB_BIRTH_KEY_LEN];
+	uint8_t values[2][REFFS_V4_ROCKSDB_BIRTH_LEN];
+	size_t checked = 99;
+
+	for (unsigned int i = 0; i < 16; i++) {
+		ns.store_id[i] = sb.store_id[i] = i + 1;
+		ns.state_id[i] = sb.state_id[i] = i + 0x21;
+		ns.root_sb_id[i] = sb.sb_uuid[i] = i + 0x41;
+		sb.selected_root_id[i] = i + 0x61;
+	}
+	ns.revision = ns.boot_incarnation = sb.revision = sb.sb_id = 1;
+	ns.phase = REFFS_V4_ROCKSDB_ENABLED;
+	expected[0].inode_no = 7;
+	expected[1].inode_no = 9;
+	for (unsigned int i = 0; i < 16; i++) {
+		expected[0].birth_id[i] = i + 0x81;
+		expected[1].birth_id[i] = i + 0xa1;
+	}
+	for (unsigned int i = 0; i < 2; i++) {
+		birth[i].inode_no = expected[i].inode_no;
+		memcpy(birth[i].birth_id, expected[i].birth_id, 16);
+		ck_assert_int_eq(reffs_v4_rocksdb_birth_key_encode(
+			birth[i].inode_no, keys[i]), 0);
+		ck_assert_int_eq(reffs_v4_rocksdb_birth_encode(
+			&birth[i], values[i]), 0);
+		slices[i].key = keys[i];
+		slices[i].key_length = sizeof(keys[i]);
+		slices[i].value = values[i];
+		slices[i].value_length = sizeof(values[i]);
+	}
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_snapshot_check(&ns, &sb,
+		1, ns.root_sb_id, 7, expected, 2, slices, 2, 2,
+		&checked), 0);
+	ck_assert_uint_eq(checked, 2);
+	checked = 99;
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_snapshot_check(&ns, &sb,
+		1, ns.root_sb_id, 7, expected, 2, slices, 1, 2,
+		&checked), -EBADMSG);
+	ck_assert_uint_eq(checked, 99);
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_snapshot_check(&ns, &sb,
+		1, ns.root_sb_id, 7, expected, 2, slices, 2, 1,
+		&checked), -E2BIG);
+	ck_assert_uint_eq(checked, 99);
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_snapshot_check(&ns, &sb,
+		1, ns.root_sb_id, 8, expected, 2, slices, 2, 2,
+		&checked), -EINVAL);
+	ck_assert_uint_eq(checked, 99);
+	memcpy(expected[1].birth_id, expected[0].birth_id, 16);
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_snapshot_check(&ns, &sb,
+		1, ns.root_sb_id, 7, expected, 2, slices, 2, 2,
+		&checked), -EINVAL);
+	for (unsigned int i = 0; i < 16; i++)
+		expected[1].birth_id[i] = i + 0xa1;
+	expected[1].inode_no = 6;
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_snapshot_check(&ns, &sb,
+		1, ns.root_sb_id, 7, expected, 2, slices, 2, 2,
+		&checked), -EINVAL);
+	expected[1].inode_no = 9;
+	slices[0].key = keys[1];
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_snapshot_check(&ns, &sb,
+		1, ns.root_sb_id, 7, expected, 2, slices, 2, 2,
+		&checked), -EBADMSG);
+	slices[0].key = keys[0];
+	birth[1].inode_no = 10;
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_encode(
+		&birth[1], values[1]), 0);
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_snapshot_check(&ns, &sb,
+		1, ns.root_sb_id, 7, expected, 2, slices, 2, 2,
+		&checked), -EBADMSG);
+	ck_assert_uint_eq(checked, 99);
+}
+END_TEST
+
 START_TEST(test_birth_regular_file_join)
 {
 	struct reffs_v4_rocksdb_birth birth = birth_fixture();
@@ -294,6 +376,7 @@ int main(void)
 	tcase_add_test(tc, test_birth_identity_join);
 	tcase_add_test(tc, test_birth_key_exact_bytes_and_refusals);
 	tcase_add_test(tc, test_birth_regular_file_join);
+	tcase_add_test(tc, test_birth_snapshot_exact_set_and_refusals);
 	suite_add_tcase(suite, tc);
 	runner = srunner_create(suite);
 	srunner_run_all(runner, CK_NORMAL);
