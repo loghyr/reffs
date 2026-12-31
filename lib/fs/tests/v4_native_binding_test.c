@@ -2455,6 +2455,7 @@ START_TEST(native_return_acceptance_held_owner_and_cold_outcome)
 	DIR *stream;
 	struct dirent *entry;
 	int file_dirfd;
+	int backend_hold_fd;
 	int orphan_fd;
 	int second_file_fd;
 	int third_file_fd;
@@ -3307,6 +3308,47 @@ START_TEST(native_return_acceptance_held_owner_and_cold_outcome)
 		ck_assert_mem_eq(cold_grants[i].grant.body, body,
 			grant.body_len);
 	}
+	memcpy(cold_grants_before, cold_grants, sizeof(cold_grants_before));
+	memcpy(cold_grant_bodies_before, cold_grant_bodies,
+		sizeof(cold_grant_bodies_before));
+	backend_hold_fd = open(f.backend,
+		O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+	ck_assert_int_ge(backend_hold_fd, 0);
+	ck_assert_int_eq(renameat(orphan_fd, second_file_grant_name,
+		backend_hold_fd, ".accepted-grant-held"), 0);
+	combined_file_count = 777;
+	combined_obligation_count = 777;
+	snapshot_grant_count = 777;
+	ck_assert_int_eq(reffs_v4_store_cold_snapshot(&owner.native,
+		f.backend, f.state, &cold_limits, combined_files, 3,
+		&combined_file_count, combined_obligations, 5,
+		&combined_obligation_count, cold_grants, 4,
+		cold_grant_bodies, sizeof(cold_grant_bodies),
+		&snapshot_grant_count), -ENOENT);
+	ck_assert_uint_eq(combined_file_count, 777);
+	ck_assert_uint_eq(combined_obligation_count, 777);
+	ck_assert_uint_eq(snapshot_grant_count, 777);
+	ck_assert_mem_eq(combined_files, combined_files_before,
+		sizeof(combined_files_before));
+	ck_assert_mem_eq(combined_obligations,
+		combined_obligations_before,
+		sizeof(combined_obligations_before));
+	ck_assert_mem_eq(cold_grants, cold_grants_before,
+		sizeof(cold_grants_before));
+	ck_assert_mem_eq(cold_grant_bodies, cold_grant_bodies_before,
+		sizeof(cold_grant_bodies_before));
+	ck_assert_int_eq(renameat(backend_hold_fd, ".accepted-grant-held",
+		orphan_fd, second_file_grant_name), 0);
+	ck_assert_int_eq(close(backend_hold_fd), 0);
+	ck_assert_int_eq(reffs_v4_store_cold_snapshot(&owner.native,
+		f.backend, f.state, &cold_limits, combined_files, 3,
+		&combined_file_count, combined_obligations, 5,
+		&combined_obligation_count, cold_grants, 4,
+		cold_grant_bodies, sizeof(cold_grant_bodies),
+		&snapshot_grant_count), 0);
+	ck_assert_uint_eq(combined_file_count, 2);
+	ck_assert_uint_eq(combined_obligation_count, 5);
+	ck_assert_uint_eq(snapshot_grant_count, 4);
 	ck_assert_int_eq(mkdirat(f.state_dirfd,
 		"file-0000000000000013-53000000000000000000000000000000",
 		0700), 0);
