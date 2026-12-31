@@ -2434,6 +2434,238 @@ START_TEST(test_disposable_three_siblings_refuse_mismatch)
 }
 END_TEST
 
+static void nested_fixture_write(struct prepare_fixture *f,
+	struct reffs_v4_rocksdb_edge_member members[2],
+	struct reffs_v4_rocksdb_directory_inode *directory,
+	struct reffs_v4_inode_record *file)
+{
+	struct reffs_v4_rocksdb_birth_index file_index = { 0 };
+	struct reffs_v4_rocksdb_birth_counter counter = { 0 };
+	struct reffs_v4_rocksdb_birth birth = { 0 };
+	uint8_t index_key[REFFS_V4_ROCKSDB_BIRTH_INDEX_KEY_LEN];
+	uint8_t index_bytes[REFFS_V4_ROCKSDB_BIRTH_INDEX_LEN];
+	uint8_t counter_bytes[REFFS_V4_ROCKSDB_BIRTH_COUNTER_LEN];
+	uint8_t inode_key[12] = { 'i', 'n', 'o', ':' };
+	uint8_t birth_key[REFFS_V4_ROCKSDB_BIRTH_KEY_LEN];
+	uint8_t birth_bytes[REFFS_V4_ROCKSDB_BIRTH_LEN];
+	uint8_t inode_bytes[REFFS_V4_ROCKSDB_DIR_INODE_MAX_LEN];
+	uint8_t edge_bytes[REFFS_V4_ROCKSDB_EDGE_MAX_LEN];
+	size_t length;
+
+	prepare_fixture_init(f);
+	reffs_v4_rocksdb_reservation_owner_close_disposable(f->owner);
+	f->owner = NULL;
+	f->child.phase = REFFS_V4_ROCKSDB_BIRTH_PUBLISHED;
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_index_key_encode(
+		f->child.birth_id, index_key), 0);
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_index_encode(&f->child,
+		index_bytes), 0);
+	fixture_put_key(f->ns_path, family_names, 5,
+		(const char *)index_key, sizeof(index_key),
+		index_bytes, sizeof(index_bytes));
+	file_index = f->child;
+	for (unsigned int i = 0; i < 16; i++)
+		file_index.birth_id[i] = i + 0xc1;
+	file_index.inode_no = 11;
+	file_index.allocation_serial = 3;
+	file_index.phase = REFFS_V4_ROCKSDB_BIRTH_RESERVED;
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_index_key_encode(
+		file_index.birth_id, index_key), 0);
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_index_encode(&file_index,
+		index_bytes), 0);
+	fixture_put_key(f->ns_path, family_names, 5,
+		(const char *)index_key, sizeof(index_key),
+		index_bytes, sizeof(index_bytes));
+	memcpy(counter.store_id, f->ns.store_id, 16);
+	counter.high_water = 3;
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_counter_encode(&counter,
+		counter_bytes), 0);
+	fixture_put_key(f->ns_path, family_names, 5,
+		REFFS_V4_ROCKSDB_BIRTH_COUNTER_KEY,
+		sizeof(REFFS_V4_ROCKSDB_BIRTH_COUNTER_KEY) - 1,
+		counter_bytes, sizeof(counter_bytes));
+	memcpy(directory->store_id, f->ns.store_id, 16);
+	memcpy(directory->sb_uuid, f->sb.sb_uuid, 16);
+	memcpy(directory->birth_id, f->child.birth_id, 16);
+	memcpy(directory->parent_birth_id, f->parent.birth_id, 16);
+	directory->inode_no = 9;
+	directory->revision = 1;
+	directory->phase = REFFS_V4_ROCKSDB_DIR_ENABLED;
+	directory->metadata.mode = S_IFDIR | 0750;
+	directory->metadata.nlink = 2;
+	directory->metadata.parent_ino = 7;
+	ck_assert_int_eq(reffs_v4_rocksdb_directory_inode_encode(directory,
+		inode_bytes, sizeof(inode_bytes), &length), 0);
+	inode_key[11] = 9;
+	fixture_put_key_at(f->sb_path, sb_family_names, 7, 1,
+		(const char *)inode_key, sizeof(inode_key), inode_bytes, length);
+	memcpy(birth.store_id, f->ns.store_id, 16);
+	memcpy(birth.sb_uuid, f->sb.sb_uuid, 16);
+	memcpy(birth.birth_id, f->child.birth_id, 16);
+	birth.sb_id = 1;
+	birth.inode_no = 9;
+	birth.revision = 1;
+	birth.phase = REFFS_V4_ROCKSDB_BIRTH_ENABLED;
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_key_encode(9, birth_key), 0);
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_encode(&birth,
+		birth_bytes), 0);
+	fixture_put_key(f->sb_path, sb_family_names, 7,
+		(const char *)birth_key, sizeof(birth_key),
+		birth_bytes, sizeof(birth_bytes));
+	*file = f->inode;
+	memcpy(file->file_id, file_index.birth_id, 16);
+	file->inode_no = 11;
+	file->metadata.parent_ino = 9;
+	ck_assert_int_eq(reffs_v4_inode_encode(file,
+		inode_bytes, sizeof(inode_bytes), &length), 0);
+	inode_key[11] = 11;
+	fixture_put_key_at(f->sb_path, sb_family_names, 7, 1,
+		(const char *)inode_key, sizeof(inode_key), inode_bytes, length);
+	memcpy(birth.birth_id, file_index.birth_id, 16);
+	birth.inode_no = 11;
+	birth.phase = REFFS_V4_ROCKSDB_BIRTH_PREPARING;
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_key_encode(11, birth_key), 0);
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_encode(&birth,
+		birth_bytes), 0);
+	fixture_put_key(f->sb_path, sb_family_names, 7,
+		(const char *)birth_key, sizeof(birth_key),
+		birth_bytes, sizeof(birth_bytes));
+	members[0].child = f->child;
+	members[0].edge = f->edge;
+	members[0].edge.phase = REFFS_V4_ROCKSDB_EDGE_ENABLED;
+	ck_assert_int_eq(reffs_v4_rocksdb_edge_key_encode(
+		f->parent.birth_id, members[0].edge.cookie,
+		members[0].key), 0);
+	members[1].child = file_index;
+	members[1].edge = f->edge;
+	memcpy(members[1].edge.parent_birth_id,
+		f->child.birth_id, 16);
+	memcpy(members[1].edge.child_birth_id,
+		file_index.birth_id, 16);
+	members[1].edge.parent_inode_no = 9;
+	members[1].edge.child_inode_no = 11;
+	members[1].edge.cookie = 5;
+	ck_assert_int_eq(reffs_v4_rocksdb_edge_key_encode(
+		f->child.birth_id, members[1].edge.cookie,
+		members[1].key), 0);
+	for (unsigned int i = 0; i < 2; i++) {
+		ck_assert_int_eq(reffs_v4_rocksdb_edge_encode(
+			&members[i].edge, edge_bytes,
+			sizeof(edge_bytes), &length), 0);
+		fixture_put_key(f->sb_path, sb_family_names, 7,
+			(const char *)members[i].key,
+			sizeof(members[i].key), edge_bytes, length);
+	}
+	ck_assert_int_eq(reffs_v4_rocksdb_reservation_owner_open_disposable(
+		f->temp, &f->ns, 3, &f->owner), 0);
+}
+
+START_TEST(test_disposable_nested_exact_inventory)
+{
+	struct prepare_fixture f = { 0 };
+	struct reffs_v4_rocksdb_edge_member members[2] = { 0 };
+	struct reffs_v4_rocksdb_directory_inode expected_dir = { 0 },
+		observed_dir = { 0 };
+	struct reffs_v4_inode_record expected_file = { 0 },
+		observed_file = { 0 };
+
+	nested_fixture_write(&f, members, &expected_dir, &expected_file);
+	ck_assert_int_eq(reffs_v4_rocksdb_nested_inventory_disposable(
+		f.owner, &f.sb, &f.parent, &members[0], &members[1],
+		f.root_bytes, sizeof(f.root_bytes), &observed_dir,
+		&observed_file), 0);
+	ck_assert_mem_eq(&observed_dir, &expected_dir,
+		sizeof(expected_dir));
+	ck_assert_mem_eq(&observed_file, &expected_file,
+		sizeof(expected_file));
+	prepare_fixture_destroy(&f);
+}
+END_TEST
+
+START_TEST(test_disposable_nested_refusal_controls)
+{
+	for (unsigned int mode = 0; mode < 6; mode++) {
+		struct prepare_fixture f = { 0 };
+		struct reffs_v4_rocksdb_edge_member members[2] = { 0 };
+		struct reffs_v4_rocksdb_directory_inode expected_dir = { 0 },
+			observed_dir, sentinel_dir;
+		struct reffs_v4_inode_record expected_file = { 0 },
+			observed_file, sentinel_file;
+		uint8_t inode_key[12] = { 'i', 'n', 'o', ':' };
+
+		nested_fixture_write(&f, members, &expected_dir,
+			&expected_file);
+		if (mode == 0 || mode == 1 || mode == 2) {
+			static const uint8_t extra[] = { 1 };
+
+			reffs_v4_rocksdb_reservation_owner_close_disposable(
+				f.owner);
+			f.owner = NULL;
+			if (mode == 0) {
+				inode_key[11] = 9;
+				fixture_delete_key_at(f.sb_path,
+					sb_family_names, 7, 1, inode_key,
+					sizeof(inode_key));
+			} else if (mode == 1) {
+				fixture_put_key_at(f.sb_path,
+					sb_family_names, 7, 0, "extra", 5,
+					extra, sizeof(extra));
+			} else {
+				uint8_t key[REFFS_V4_ROCKSDB_EDGE_KEY_LEN];
+				uint8_t bytes[REFFS_V4_ROCKSDB_EDGE_MAX_LEN];
+				struct reffs_v4_rocksdb_edge cyclic =
+					members[0].edge;
+				size_t length;
+
+				memcpy(cyclic.parent_birth_id,
+					members[1].child.birth_id, 16);
+				cyclic.parent_inode_no = 11;
+				cyclic.cookie = 6;
+				ck_assert_int_eq(
+					reffs_v4_rocksdb_edge_key_encode(
+					cyclic.parent_birth_id,
+					cyclic.cookie, key), 0);
+				ck_assert_int_eq(reffs_v4_rocksdb_edge_encode(
+					&cyclic, bytes, sizeof(bytes),
+					&length), 0);
+				fixture_put_key(f.sb_path, sb_family_names,
+					7, (const char *)key, sizeof(key),
+					bytes, length);
+			}
+			ck_assert_int_eq(
+				reffs_v4_rocksdb_reservation_owner_open_disposable(
+					f.temp, &f.ns, 3, &f.owner), 0);
+		} else if (mode == 3) {
+			members[0].edge.child_birth_id[0] ^= 1;
+		} else if (mode == 4) {
+			members[1].edge.parent_birth_id[0] ^= 1;
+		} else {
+			inject_iter_error_skip = 1;
+			iter_error_calls = injected_iter_errors = 0;
+			inject_iter_error = true;
+		}
+		memset(&observed_dir, 0xa5, sizeof(observed_dir));
+		memset(&observed_file, 0xa5, sizeof(observed_file));
+		sentinel_dir = observed_dir;
+		sentinel_file = observed_file;
+		ck_assert_int_eq(reffs_v4_rocksdb_nested_inventory_disposable(
+			f.owner, &f.sb, &f.parent, &members[0], &members[1],
+			f.root_bytes, sizeof(f.root_bytes), &observed_dir,
+			&observed_file), mode == 5 ? -EIO : -EBADMSG);
+		if (mode == 5) {
+			inject_iter_error = false;
+			inject_iter_error_skip = 0;
+			ck_assert_uint_eq(injected_iter_errors, 1);
+		}
+		ck_assert_mem_eq(&observed_dir, &sentinel_dir,
+			sizeof(observed_dir));
+		ck_assert_mem_eq(&observed_file, &sentinel_file,
+			sizeof(observed_file));
+		prepare_fixture_destroy(&f);
+	}
+}
+END_TEST
+
 static Suite *probe_suite(void)
 {
 	Suite *suite = suite_create("offline V4 RocksDB namespace probe");
@@ -2482,6 +2714,8 @@ static Suite *probe_suite(void)
 	tcase_add_test(core,
 		test_disposable_three_siblings_refuse_missing_and_extra);
 	tcase_add_test(core, test_disposable_three_siblings_refuse_mismatch);
+	tcase_add_test(core, test_disposable_nested_exact_inventory);
+	tcase_add_test(core, test_disposable_nested_refusal_controls);
 	tcase_add_test(core, test_current_v1_six_family_open_refuses_v4_sidecar);
 	suite_add_tcase(suite, core);
 	return suite;
