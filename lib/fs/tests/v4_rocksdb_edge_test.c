@@ -181,7 +181,15 @@ START_TEST(test_edge_independent_identity_join)
 	ck_assert_int_eq(reffs_v4_rocksdb_edge_identity_join(&ns, &sb,
 		1, edge.sb_uuid, edge.parent_inode_no,
 		edge.parent_birth_id, &child, key, sizeof(key), &edge), 0);
+	edge.phase = REFFS_V4_ROCKSDB_EDGE_ENABLED;
+	ck_assert_int_eq(reffs_v4_rocksdb_edge_identity_join(&ns, &sb,
+		1, edge.sb_uuid, edge.parent_inode_no,
+		edge.parent_birth_id, &child, key, sizeof(key), &edge), 0);
 	child.phase = REFFS_V4_ROCKSDB_BIRTH_PUBLISHED;
+	ck_assert_int_eq(reffs_v4_rocksdb_edge_identity_join(&ns, &sb,
+		1, edge.sb_uuid, edge.parent_inode_no,
+		edge.parent_birth_id, &child, key, sizeof(key), &edge), 0);
+	edge.phase = REFFS_V4_ROCKSDB_EDGE_PREPARING;
 	ck_assert_int_eq(reffs_v4_rocksdb_edge_identity_join(&ns, &sb,
 		1, edge.sb_uuid, edge.parent_inode_no,
 		edge.parent_birth_id, &child, key, sizeof(key), &edge), -EBADMSG);
