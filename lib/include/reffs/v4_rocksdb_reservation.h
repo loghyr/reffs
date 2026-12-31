@@ -186,4 +186,46 @@ int reffs_v4_rocksdb_publish_child_disposable(
 	enum reffs_v4_rocksdb_publish_test_fault fault,
 	struct reffs_v4_rocksdb_birth_index *result);
 
+/* One selected-root directory child, in a disposable PREPARING namespace.
+ * The caller has already reserved its birth. All three per-SB values enter
+ * PREPARING together, then ENABLED together; only then is the namespace
+ * birth advanced to PUBLISHED. Each cut is cold-checked. No V1 or service
+ * path calls this API. Parent link-count/changeid mutation is not modeled;
+ * these bytes cannot be selected as a production namespace. Faults are
+ * test-only and never authorize replay. */
+enum reffs_v4_rocksdb_directory_publish_test_fault {
+	REFFS_V4_ROCKSDB_DIR_PUBLISH_NO_FAULT = 0,
+	REFFS_V4_ROCKSDB_DIR_PUBLISH_FAIL_BEFORE_PREPARE,
+	REFFS_V4_ROCKSDB_DIR_PUBLISH_FAIL_AFTER_PREPARE,
+	REFFS_V4_ROCKSDB_DIR_PUBLISH_FAIL_PREPARE_READBACK,
+	REFFS_V4_ROCKSDB_DIR_PUBLISH_FAIL_AFTER_ENABLE,
+	REFFS_V4_ROCKSDB_DIR_PUBLISH_FAIL_ENABLE_READBACK,
+	REFFS_V4_ROCKSDB_DIR_PUBLISH_FAIL_BEFORE_NS,
+	REFFS_V4_ROCKSDB_DIR_PUBLISH_FAIL_AFTER_NS,
+	REFFS_V4_ROCKSDB_DIR_PUBLISH_FAIL_NS_READBACK,
+};
+
+int reffs_v4_rocksdb_publish_directory_disposable(
+	struct reffs_v4_rocksdb_reservation_owner *owner,
+	const struct reffs_v4_rocksdb_sb_binding *expected_sb,
+	const struct reffs_v4_rocksdb_birth_index *expected_root,
+	const struct reffs_v4_rocksdb_birth_index *reserved_directory,
+	const struct reffs_v4_rocksdb_directory_inode *prepared_directory,
+	const struct reffs_v4_rocksdb_edge *prepared_edge,
+	const uint8_t *expected_root_inode, size_t expected_root_inode_len,
+	enum reffs_v4_rocksdb_directory_publish_test_fault fault,
+	struct reffs_v4_rocksdb_birth_index *result);
+
+/* Exact two-node cold read under the disposable owner. The expected phase
+ * is caller supplied, and no transition or admission follows from success. */
+int reffs_v4_rocksdb_one_directory_inventory_disposable(
+	struct reffs_v4_rocksdb_reservation_owner *owner,
+	const struct reffs_v4_rocksdb_sb_binding *expected_sb,
+	const struct reffs_v4_rocksdb_birth_index *expected_root,
+	const struct reffs_v4_rocksdb_birth_index *expected_directory,
+	const struct reffs_v4_rocksdb_edge *expected_edge,
+	const uint8_t *expected_root_inode, size_t expected_root_inode_len,
+	enum reffs_v4_rocksdb_child_inventory_state state,
+	struct reffs_v4_rocksdb_directory_inode *result);
+
 #endif
