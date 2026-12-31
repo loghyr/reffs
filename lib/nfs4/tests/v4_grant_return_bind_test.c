@@ -24,11 +24,22 @@
 #include "nfs4/v4_ioerr_batch_io.h"
 #include "nfs4/v4_ioerr_receipt_io.h"
 #include "nfs4/v4_issued_layout_io.h"
+#include "nfs4/v4_return_outcome.h"
 
 static char stage_directory[] = "/home/loghyr/obj/reffs-v4-grant-stage-XXXXXX";
 static int stage_dirfd;
 static bool fail_batch_directory_sync;
 static bool fail_receipt_directory_sync;
+static bool fail_outcome_directory_sync;
+
+int reffs_v4_return_outcome_sync_directory(int dirfd)
+{
+	if (fail_outcome_directory_sync) {
+		errno = EIO;
+		return -1;
+	}
+	return fsync(dirfd);
+}
 
 int reffs_v4_ioerr_receipt_sync_directory(int dirfd)
 {
@@ -57,6 +68,7 @@ static void stage_setup(void)
 	ck_assert_int_ge(stage_dirfd, 0);
 	fail_batch_directory_sync = false;
 	fail_receipt_directory_sync = false;
+	fail_outcome_directory_sync = false;
 }
 
 static void stage_teardown(void)
@@ -1518,11 +1530,194 @@ START_TEST(test_cold_mixed_inventory_refusals)
 }
 END_TEST
 
+START_TEST(test_return_outcome_codec_requires_exact_seal)
+{
+	struct reffs_v4_return_outcome input = { 0 }, output, before;
+	/* Independent SHA-256 of domain including NUL plus bytes [0, 124). */
+	static const uint8_t expected_seal[32] = {
+		0xd4, 0x8c, 0x70, 0x00, 0x09, 0x1c, 0x63, 0x61,
+		0xaf, 0x75, 0x8c, 0x5e, 0x06, 0x52, 0x9a, 0x70,
+		0x29, 0x7a, 0x0b, 0x8d, 0xe4, 0xa5, 0xf9, 0x1b,
+		0x6b, 0x7d, 0x3b, 0xab, 0xb4, 0x75, 0xcb, 0x8e,
+	};
+	uint8_t bytes[REFFS_V4_RETURN_OUTCOME_LEN];
+	char name[REFFS_V4_RETURN_OUTCOME_NAME_LEN];
+
+	memcpy(input.batch_name, "batch-", 6);
+	memset(input.batch_name + 6, 'a', 64);
+	memcpy(input.batch_name + 70, ".rec", 5);
+	memset(input.batch_seal, 0x33, sizeof(input.batch_seal));
+	ck_assert_int_eq(reffs_v4_return_outcome_name(input.batch_name,
+							name), 0);
+	ck_assert_int_eq(strncmp(name, "accept-", 7), 0);
+	ck_assert_int_eq(reffs_v4_return_outcome_encode(&input, bytes), 0);
+	ck_assert_mem_eq(bytes, "RFACCV04", 8);
+	ck_assert_mem_eq(bytes + 16, input.batch_name, 74);
+	ck_assert_mem_eq(bytes + 92, input.batch_seal, 32);
+	ck_assert_mem_eq(bytes + 124, expected_seal, sizeof(expected_seal));
+	memset(&output, 0xa5, sizeof(output));
+	ck_assert_int_eq(reffs_v4_return_outcome_decode(
+		bytes, sizeof(bytes), &output), 0);
+	ck_assert_mem_eq(&output, &input, sizeof(input));
+	before = output;
+	ck_assert_int_ne(reffs_v4_return_outcome_decode(
+		bytes, sizeof(bytes) - 1, &output), 0);
+	ck_assert_mem_eq(&output, &before, sizeof(output));
+	bytes[92] ^= 1;
+	ck_assert_int_eq(reffs_v4_return_outcome_decode(
+		bytes, sizeof(bytes), &output), -EBADMSG);
+	ck_assert_mem_eq(&output, &before, sizeof(output));
+}
+END_TEST
+
+static void stage_outcome_fixture(struct fixture *f, unsigned int count,
+	char batch_name[REFFS_V4_IOERR_BATCH_NAME_LEN],
+	char outcome_name[REFFS_V4_RETURN_OUTCOME_NAME_LEN])
+{
+	bool linked = false;
+
+	fixture_init(f, count);
+	publish_grant(f);
+	ck_assert_int_eq(reffs_v4_grant_return_stage_at(
+		stage_dirfd, "stage-outcome-batch", &f->batch,
+		f->raw_body, f->raw_length, f->receipts, count, &linked), 0);
+	ck_assert(linked);
+	ck_assert_int_eq(reffs_v4_ioerr_batch_name(&f->batch, batch_name,
+					    REFFS_V4_IOERR_BATCH_NAME_LEN), 0);
+	ck_assert_int_eq(reffs_v4_return_outcome_name(batch_name, outcome_name),
+			 0);
+}
+
+START_TEST(test_return_outcome_cold_join_and_retry)
+{
+	struct fixture f;
+	struct reffs_v4_ioerr_batch recovered, before;
+	struct reffs_v4_ioerr_receipt receipts[32];
+	uint8_t seals[32 * 32];
+	char batch_name[REFFS_V4_IOERR_BATCH_NAME_LEN];
+	char outcome_name[REFFS_V4_RETURN_OUTCOME_NAME_LEN];
+	bool linked = false;
+
+	stage_outcome_fixture(&f, 32, batch_name, outcome_name);
+	memset(&recovered, 0xa5, sizeof(recovered));
+	before = recovered;
+	ck_assert_int_eq(reffs_v4_return_outcome_read_at(
+		stage_dirfd, outcome_name, f.batch.store_id,
+		f.batch.super_id, f.batch.file_id, f.batch.inode_no,
+		4096, &recovered, seals, sizeof(seals), receipts, 32), -ENOENT);
+	ck_assert_mem_eq(&recovered, &before, sizeof(recovered));
+	ck_assert_int_eq(reffs_v4_return_outcome_publish_at(
+		stage_dirfd, "stage-outcome", batch_name, f.batch.store_id,
+		f.batch.super_id, f.batch.file_id, f.batch.inode_no,
+		4096, &linked), 0);
+	ck_assert(linked);
+	ck_assert_int_eq(reffs_v4_return_outcome_read_at(
+		stage_dirfd, outcome_name, f.batch.store_id,
+		f.batch.super_id, f.batch.file_id, f.batch.inode_no,
+		4096, &recovered, seals, sizeof(seals), receipts, 32), 0);
+	ck_assert_uint_eq(recovered.receipt_count, 32);
+	ck_assert_mem_eq(recovered.raw_body_digest,
+			 f.batch.raw_body_digest, 32);
+	ck_assert_mem_eq(receipts, f.receipts, sizeof(receipts));
+	linked = true;
+	ck_assert_int_eq(reffs_v4_return_outcome_publish_at(
+		stage_dirfd, "retry-outcome", batch_name, f.batch.store_id,
+		f.batch.super_id, f.batch.file_id, f.batch.inode_no,
+		4096, &linked), 0);
+	ck_assert(!linked);
+}
+END_TEST
+
+START_TEST(test_return_outcome_requires_batch_and_reports_uncertainty)
+{
+	struct fixture f;
+	struct reffs_v4_ioerr_batch recovered;
+	struct reffs_v4_ioerr_receipt receipt;
+	uint8_t seals[32];
+	char batch_name[REFFS_V4_IOERR_BATCH_NAME_LEN];
+	char outcome_name[REFFS_V4_RETURN_OUTCOME_NAME_LEN];
+	bool linked = true;
+	int fd;
+
+	fixture_init(&f, 1);
+	publish_grant(&f);
+	ck_assert_int_eq(reffs_v4_ioerr_batch_name(&f.batch, batch_name,
+						 sizeof(batch_name)), 0);
+	ck_assert_int_eq(reffs_v4_return_outcome_name(batch_name,
+							outcome_name), 0);
+	ck_assert_int_eq(reffs_v4_return_outcome_publish_at(
+		stage_dirfd, "missing-batch", batch_name, f.batch.store_id,
+		f.batch.super_id, f.batch.file_id, f.batch.inode_no,
+		4096, &linked), -ENOENT);
+	ck_assert(!linked);
+	ck_assert_int_eq(faccessat(stage_dirfd, outcome_name, F_OK, 0), -1);
+	ck_assert_int_eq(reffs_v4_grant_return_stage_at(
+		stage_dirfd, "stage-batch", &f.batch, f.raw_body,
+		f.raw_length, f.receipts, 1, &linked), 0);
+	fail_outcome_directory_sync = true;
+	ck_assert_int_eq(reffs_v4_return_outcome_publish_at(
+		stage_dirfd, "uncertain-outcome", batch_name,
+		f.batch.store_id, f.batch.super_id, f.batch.file_id,
+		f.batch.inode_no, 4096, &linked), -EIO);
+	ck_assert(linked);
+	fail_outcome_directory_sync = false;
+	ck_assert_int_eq(reffs_v4_return_outcome_read_at(
+		stage_dirfd, outcome_name, f.batch.store_id,
+		f.batch.super_id, f.batch.file_id, f.batch.inode_no,
+		4096, &recovered, seals, sizeof(seals), &receipt, 1), 0);
+	linked = true;
+	ck_assert_int_eq(reffs_v4_return_outcome_publish_at(
+		stage_dirfd, "retry-uncertain", batch_name,
+		f.batch.store_id, f.batch.super_id, f.batch.file_id,
+		f.batch.inode_no, 4096, &linked), 0);
+	ck_assert(!linked);
+	fd = openat(stage_dirfd, batch_name, O_WRONLY | O_CLOEXEC | O_NOFOLLOW);
+	ck_assert_int_ge(fd, 0);
+	ck_assert_int_eq(pwrite(fd, "X", 1, 0), 1);
+	ck_assert_int_eq(close(fd), 0);
+	ck_assert_int_ne(reffs_v4_return_outcome_read_at(
+		stage_dirfd, outcome_name, f.batch.store_id,
+		f.batch.super_id, f.batch.file_id, f.batch.inode_no,
+		4096, &recovered, seals, sizeof(seals), &receipt, 1), 0);
+}
+END_TEST
+
+START_TEST(test_return_outcome_conflicting_final_refuses_retry)
+{
+	struct fixture f;
+	char batch_name[REFFS_V4_IOERR_BATCH_NAME_LEN];
+	char outcome_name[REFFS_V4_RETURN_OUTCOME_NAME_LEN];
+	bool linked = false;
+	int fd;
+
+	stage_outcome_fixture(&f, 1, batch_name, outcome_name);
+	ck_assert_int_eq(reffs_v4_return_outcome_publish_at(
+		stage_dirfd, "first-outcome", batch_name, f.batch.store_id,
+		f.batch.super_id, f.batch.file_id, f.batch.inode_no,
+		4096, &linked), 0);
+	ck_assert(linked);
+	fd = openat(stage_dirfd, outcome_name,
+		    O_WRONLY | O_CLOEXEC | O_NOFOLLOW);
+	ck_assert_int_ge(fd, 0);
+	ck_assert_int_eq(pwrite(fd, "X", 1, 0), 1);
+	ck_assert_int_eq(close(fd), 0);
+	linked = true;
+	ck_assert_int_eq(reffs_v4_return_outcome_publish_at(
+		stage_dirfd, "conflict-outcome", batch_name, f.batch.store_id,
+		f.batch.super_id, f.batch.file_id, f.batch.inode_no,
+		4096, &linked), -EBADMSG);
+	ck_assert(!linked);
+	ck_assert_int_eq(faccessat(stage_dirfd, "conflict-outcome", F_OK, 0),
+			 -1);
+}
+END_TEST
+
 int main(void)
 {
 	Suite *suite = suite_create("V4 FFv2 grant/return binding");
 	TCase *cases = tcase_create("offline join");
 	TCase *stage = tcase_create("cold custody stage");
+	TCase *outcome = tcase_create("return outcome");
 	SRunner *runner;
 	int failed;
 
@@ -1535,6 +1730,7 @@ int main(void)
 		       test_prepare_refuses_ambiguous_bad_body_and_capacity);
 	tcase_add_test(cases, test_select_refuses_missing_ambiguous_and_bad_body);
 	tcase_add_test(cases, test_linux_layoutreturn_literal_body);
+	tcase_add_test(cases, test_return_outcome_codec_requires_exact_seal);
 	tcase_add_test(cases, test_cold_codec_records_bind);
 	tcase_add_test(cases, test_identity_and_range_refusals);
 	tcase_add_test(cases, test_wrong_member_and_receipt_refusals);
@@ -1559,6 +1755,13 @@ int main(void)
 		       test_recover_wrong_member_range_and_identity_refuse);
 	tcase_add_test(stage, test_recover_small_output_refuses_unchanged);
 	suite_add_tcase(suite, stage);
+	tcase_add_checked_fixture(outcome, stage_setup, stage_teardown);
+	tcase_add_test(outcome, test_return_outcome_cold_join_and_retry);
+	tcase_add_test(outcome,
+		       test_return_outcome_requires_batch_and_reports_uncertainty);
+	tcase_add_test(outcome,
+		       test_return_outcome_conflicting_final_refuses_retry);
+	suite_add_tcase(suite, outcome);
 	runner = srunner_create(suite);
 	srunner_run_all(runner, CK_NORMAL);
 	failed = srunner_ntests_failed(runner);
