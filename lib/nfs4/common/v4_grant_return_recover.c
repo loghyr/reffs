@@ -20,6 +20,7 @@
 #include "nfs4/v4_ioerr_receipt_io.h"
 #include "nfs4/v4_issued_layout_io.h"
 #include "nfs4/v4_return_outcome.h"
+#include "nfs4/v4_return_scope.h"
 
 #define MAX_RECOVER_RECEIPTS 32U
 
@@ -149,12 +150,13 @@ static int validate_grant_at(int dirfd, const char *name,
 					      body, sizeof(body));
 }
 
-static int grant_return_scan_at(
-	int dirfd, const uint8_t store_id[16], const uint8_t super_id[16],
-	const uint8_t file_id[16], uint64_t inode_no, size_t max_entries,
-	size_t max_batch_bytes,
-	char (*names_out)[REFFS_V4_IOERR_BATCH_NAME_LEN], size_t capacity,
-	bool *accepted_out, size_t *count)
+static int
+grant_return_scan_at(int dirfd, const uint8_t store_id[16],
+		     const uint8_t super_id[16], const uint8_t file_id[16],
+		     uint64_t inode_no, size_t max_entries,
+		     size_t max_batch_bytes,
+		     char (*names_out)[REFFS_V4_IOERR_BATCH_NAME_LEN],
+		     size_t capacity, bool *accepted_out, size_t *count)
 {
 	char (*batches)[REFFS_V4_IOERR_BATCH_NAME_LEN] = NULL;
 	char (*receipt_names)[REFFS_V4_IOERR_RECEIPT_NAME_LEN] = NULL;
@@ -216,7 +218,16 @@ static int grant_return_scan_at(
 			break;
 		}
 		entries++;
-		if (final_name(entry->d_name, "batch-", 74)) {
+		if (!strcmp(entry->d_name, REFFS_V4_RETURN_SCOPE_NAME)) {
+			struct reffs_v4_return_scope scope;
+
+			ret = reffs_v4_return_scope_read_at(dirfd, store_id,
+							    super_id, NULL,
+							    file_id, inode_no,
+							    &scope);
+			if (ret)
+				break;
+		} else if (final_name(entry->d_name, "batch-", 74)) {
 			if (batch_count == capacity) {
 				ret = -ENOSPC;
 				break;
@@ -310,9 +321,9 @@ static int grant_return_scan_at(
 			goto out;
 		}
 		ret = reffs_v4_return_outcome_read_at(
-			dirfd, outcome_names[i], store_id, super_id,
-			file_id, inode_no, max_batch_bytes, &batch,
-			seals, sizeof(seals), receipts, MAX_RECOVER_RECEIPTS);
+			dirfd, outcome_names[i], store_id, super_id, file_id,
+			inode_no, max_batch_bytes, &batch, seals, sizeof(seals),
+			receipts, MAX_RECOVER_RECEIPTS);
 		if (ret)
 			goto out;
 	}

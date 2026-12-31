@@ -179,11 +179,27 @@ int reffs_v4_return_directory_inventory(
 						directory);
 	if (ret)
 		goto out;
+	struct reffs_v4_return_scope scope;
+
+	ret = reffs_v4_return_scope_read_at(
+		directory->dirfd, owner->native.binding.store_id,
+		owner->native.binding.super_id, owner->native.binding.state_id,
+		owner->native.inode.file_id, owner->native.inode.inode_no,
+		&scope);
+	if (ret)
+		goto out;
 	ret = reffs_v4_grant_return_scan_with_outcomes_at(
 		directory->dirfd, owner->native.binding.store_id,
 		owner->native.binding.super_id, owner->native.inode.file_id,
 		owner->native.inode.inode_no, max_entries, max_batch_bytes,
 		names, accepted, capacity, &found);
+	if (ret)
+		goto out;
+	ret = reffs_v4_return_scope_read_at(
+		directory->dirfd, owner->native.binding.store_id,
+		owner->native.binding.super_id, owner->native.binding.state_id,
+		owner->native.inode.file_id, owner->native.inode.inode_no,
+		&scope);
 	if (ret)
 		goto out;
 	ret = reffs_v4_return_directory_recheck(owner, backend_path, state_path,
@@ -199,4 +215,40 @@ out:
 	free(accepted);
 	free(names);
 	return ret;
+}
+
+int reffs_v4_return_directory_publish_scope(
+	const struct reffs_v4_retained_owner *owner, const char *backend_path,
+	const char *state_path,
+	const struct reffs_v4_return_directory *directory,
+	const char *temp_name, bool *linked)
+{
+	struct reffs_v4_return_scope scope;
+	int ret;
+
+	if (linked)
+		*linked = false;
+	if (!linked)
+		return -EINVAL;
+	ret = reffs_v4_return_directory_recheck(owner, backend_path, state_path,
+						directory);
+	if (ret)
+		return ret;
+	memcpy(scope.store_id, owner->native.binding.store_id, 16);
+	memcpy(scope.super_id, owner->native.binding.super_id, 16);
+	memcpy(scope.state_id, owner->native.binding.state_id, 16);
+	memcpy(scope.file_id, owner->native.inode.file_id, 16);
+	scope.inode_no = owner->native.inode.inode_no;
+	ret = reffs_v4_return_scope_publish_at(directory->dirfd, temp_name,
+					       &scope, linked);
+	if (ret)
+		return ret;
+	ret = reffs_v4_return_scope_read_at(directory->dirfd, scope.store_id,
+					    scope.super_id, scope.state_id,
+					    scope.file_id, scope.inode_no,
+					    &scope);
+	if (ret)
+		return ret;
+	return reffs_v4_return_directory_recheck(owner, backend_path,
+						 state_path, directory);
 }
