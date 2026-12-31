@@ -27,6 +27,7 @@
 
 #include "reffs/server.h"
 #include "reffs/server_persist.h"
+#include "reffs/v4_native_binding.h"
 #include "reffs/log.h"
 
 static char state_dir[] = "/tmp/reffs-srvpersist-XXXXXX";
@@ -146,6 +147,45 @@ START_TEST(test_boot_seq_increases)
 	uint16_t seq3 = ss3->ss_persist.sps_boot_seq;
 	ck_assert_uint_gt(seq3, seq2);
 	server_state_fini(ss3);
+}
+END_TEST
+
+START_TEST(test_v4_marker_refuses_before_boot_state_change)
+{
+	struct server_persistent_state saved, after;
+	struct server_state *ss;
+	int dirfd, marker_fd;
+
+	ss = server_state_init(state_dir, 2049,
+		reffs_text_case_sensitive, REFFS_STORAGE_RAM);
+	ck_assert_ptr_nonnull(ss);
+	server_state_fini(ss);
+	ck_assert_int_eq(server_persist_load(state_dir, &saved), 0);
+	dirfd = open(state_dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	ck_assert_int_ge(dirfd, 0);
+	marker_fd = openat(dirfd, REFFS_V4_NATIVE_BINDING_NAME,
+		O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0600);
+	ck_assert_int_ge(marker_fd, 0);
+	ck_assert_int_eq(close(marker_fd), 0);
+	ck_assert_ptr_null(server_state_init(state_dir, 2049,
+		reffs_text_case_sensitive, REFFS_STORAGE_RAM));
+	ck_assert_int_eq(server_persist_load(state_dir, &after), 0);
+	ck_assert_mem_eq(&after, &saved, sizeof(saved));
+	ck_assert_int_eq(unlinkat(dirfd, REFFS_V4_NATIVE_BINDING_NAME, 0), 0);
+	ck_assert_int_eq(symlinkat("absent", dirfd,
+		REFFS_V4_NATIVE_BINDING_NAME), 0);
+	ck_assert_ptr_null(server_state_init(state_dir, 2049,
+		reffs_text_case_sensitive, REFFS_STORAGE_RAM));
+	ck_assert_int_eq(server_persist_load(state_dir, &after), 0);
+	ck_assert_mem_eq(&after, &saved, sizeof(saved));
+	ck_assert_int_eq(unlinkat(dirfd, REFFS_V4_NATIVE_BINDING_NAME, 0), 0);
+	ck_assert_int_eq(close(dirfd), 0);
+	ss = server_state_init(state_dir, 2049,
+		reffs_text_case_sensitive, REFFS_STORAGE_RAM);
+	ck_assert_ptr_nonnull(ss);
+	ck_assert_uint_eq(ss->ss_persist.sps_boot_seq,
+			saved.sps_boot_seq + 1);
+	server_state_fini(ss);
 }
 END_TEST
 
@@ -487,6 +527,7 @@ static Suite *server_persist_suite(void)
 	tc = tcase_create("server_state");
 	tcase_add_checked_fixture(tc, sp_setup, sp_teardown);
 	tcase_add_test(tc, test_boot_seq_increases);
+	tcase_add_test(tc, test_v4_marker_refuses_before_boot_state_change);
 	tcase_add_test(tc,
 		       test_boot_seq_exhaustion_preserves_persisted_identity);
 	tcase_add_test(tc, test_server_record_exact_read_and_unchanged_refusals);
