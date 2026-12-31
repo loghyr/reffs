@@ -181,6 +181,22 @@ int reffs_v4_store_grants_cold_inventory(
 	struct reffs_v4_store_grant *out, size_t capacity,
 	uint8_t *body_slots, size_t body_bytes, size_t *count);
 
+/* One offline caller-serialized checkpoint of complete file roots, accepted
+ * return obligations, and all issued grants. Arrays and distinct counts are
+ * published together only after every component and root recheck succeeds.
+ * The three output arrays and body slots must be disjoint. A successful
+ * checkpoint does not establish client receipt, repair, or live admission. */
+int reffs_v4_store_cold_snapshot(
+	const struct reffs_v4_native_root_owner *root,
+	const char *backend_path, const char *state_path,
+	const struct reffs_v4_store_cold_limits *limits,
+	struct reffs_v4_retained_file_identity *files, size_t file_capacity,
+	size_t *file_count, struct reffs_v4_store_obligation *obligations,
+	size_t obligation_capacity, size_t *obligation_count,
+	struct reffs_v4_store_grant *grants, size_t grant_capacity,
+	uint8_t *grant_body_slots, size_t grant_body_bytes,
+	size_t *grant_count);
+
 int reffs_v4_return_directory_close(struct reffs_v4_return_directory *directory);
 
 /* Publish the directory's exact V4 owner identity before any grant record.
