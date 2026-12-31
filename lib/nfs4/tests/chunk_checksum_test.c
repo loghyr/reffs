@@ -942,6 +942,17 @@ START_TEST(test_v4_checksum_plan_refusal_keeps_outputs)
 	guards[2].cg_client_id = 23;
 	args.cwa_checksums.cwa_checksums_len = 2;
 	CHECK_REFUSAL();
+	args.cwa_checksums.cwa_checksums_len = 3;
+	args.cwa_client_id = 0;
+	guards[0].cg_client_id = 0;
+	guards[1].cg_client_id = 0;
+	guards[2].cg_client_id = 0;
+	CHECK_REFUSAL();
+	args.cwa_client_id = UINT32_MAX;
+	guards[0].cg_client_id = UINT32_MAX;
+	guards[1].cg_client_id = UINT32_MAX;
+	guards[2].cg_client_id = UINT32_MAX;
+	CHECK_REFUSAL();
 #undef CHECK_REFUSAL
 }
 END_TEST
