@@ -461,6 +461,133 @@ START_TEST(test_join_refuses_damaged_bytes_and_bound)
 }
 END_TEST
 
+static size_t successor_bytes(struct reffs_v4_retained_manifest *successor,
+			      uint8_t bytes[228])
+{
+	size_t length = 0;
+
+	ck_assert_int_eq(reffs_v4_retained_manifest_encode(successor, bytes,
+		228, &length), 0);
+	ck_assert_uint_eq(length, 228);
+	return length;
+}
+
+START_TEST(test_successor_current_plan_joins_next_root)
+{
+	struct reffs_v4_inode_record inode = matching_inode();
+	struct reffs_v4_retained_manifest *successor = one_row();
+	struct reffs_v4_retained_manifest *joined = NULL;
+	struct reffs_v4_retained_current current;
+	uint8_t old_manifest[228], old_current[128], next_manifest[228];
+	uint8_t next_current[128], digest[32];
+	size_t next_len;
+
+	inode.phase = REFFS_V4_INODE_ENABLED;
+	literal(manifest_hex, old_manifest, sizeof(old_manifest));
+	literal(current_hex, old_current, sizeof(old_current));
+	successor->sequence = 3;
+	successor->manifest_id[0] ^= 1;
+	successor->rows[0].guard_generation = 2;
+	next_len = successor_bytes(successor, next_manifest);
+	ck_assert_int_eq(reffs_v4_retained_successor_current_plan(
+		&inode, old_current, sizeof(old_current), old_manifest,
+		sizeof(old_manifest), next_manifest, next_len, 1,
+		next_current), 0);
+	ck_assert_int_eq(reffs_v4_retained_current_decode(next_current,
+		sizeof(next_current), &current), 0);
+	ck_assert_uint_eq(current.sequence, 3);
+	ck_assert_mem_eq(current.manifest_id, successor->manifest_id, 16);
+	ck_assert_ptr_nonnull(SHA256(next_manifest, next_len, digest));
+	ck_assert_mem_eq(current.manifest_digest, digest, sizeof(digest));
+	ck_assert_int_eq(reffs_v4_retained_root_join(&inode, next_current,
+		sizeof(next_current), next_manifest, next_len, 1,
+		&joined), 0);
+	ck_assert_uint_eq(joined->rows[0].guard_generation, 2);
+	reffs_v4_retained_manifest_free(joined);
+	free(successor);
+}
+END_TEST
+
+START_TEST(test_successor_current_plan_refusals_preserve_output)
+{
+	struct reffs_v4_inode_record inode = matching_inode();
+	struct reffs_v4_retained_manifest *successor = one_row();
+	uint8_t old_manifest[228], old_current[128], next_manifest[228];
+	uint8_t out[128], before[128];
+	size_t next_len;
+
+	inode.phase = REFFS_V4_INODE_ENABLED;
+	literal(manifest_hex, old_manifest, sizeof(old_manifest));
+	literal(current_hex, old_current, sizeof(old_current));
+	successor->sequence = 3;
+	successor->manifest_id[0] ^= 1;
+	memset(out, 0xa5, sizeof(out));
+	memcpy(before, out, sizeof(out));
+#define PLAN_REFUSAL() do { \
+	next_len = successor_bytes(successor, next_manifest); \
+	ck_assert_int_ne(reffs_v4_retained_successor_current_plan( \
+		&inode, old_current, sizeof(old_current), old_manifest, \
+		sizeof(old_manifest), next_manifest, next_len, 1, out), 0); \
+	ck_assert_mem_eq(out, before, sizeof(out)); \
+} while (0)
+	successor->sequence = 4;
+	PLAN_REFUSAL();
+	successor->sequence = 3;
+	successor->manifest_id[0] ^= 1;
+	PLAN_REFUSAL();
+	successor->manifest_id[0] ^= 1;
+	successor->nominal_stride++;
+	PLAN_REFUSAL();
+	successor->nominal_stride--;
+	successor->file_id[0] ^= 1;
+	PLAN_REFUSAL();
+	successor->file_id[0] ^= 1;
+	old_current[127] ^= 1;
+	PLAN_REFUSAL();
+	old_current[127] ^= 1;
+	inode.phase = REFFS_V4_INODE_PREPARING;
+	PLAN_REFUSAL();
+#undef PLAN_REFUSAL
+	inode.phase = REFFS_V4_INODE_ENABLED;
+	{
+		struct reffs_v4_retained_manifest *old = one_row();
+		struct reffs_v4_retained_current selected = { 0 };
+		size_t old_len = 0;
+
+		old->high_water = 2;
+		ck_assert_int_eq(reffs_v4_retained_manifest_encode(old,
+			old_manifest, sizeof(old_manifest), &old_len), 0);
+		memcpy(selected.store_id, old->store_id, 16);
+		memcpy(selected.file_id, old->file_id, 16);
+		memcpy(selected.manifest_id, old->manifest_id, 16);
+		selected.sequence = old->sequence;
+		ck_assert_ptr_nonnull(SHA256(old_manifest, old_len,
+			selected.manifest_digest));
+		ck_assert_int_eq(reffs_v4_retained_current_encode(&selected,
+			old_current), 0);
+		next_len = successor_bytes(successor, next_manifest);
+		ck_assert_int_eq(reffs_v4_retained_successor_current_plan(
+			&inode, old_current, sizeof(old_current), old_manifest,
+			old_len, next_manifest, next_len, 1, out), -EBADMSG);
+		ck_assert_mem_eq(out, before, sizeof(out));
+		old->sequence = UINT64_MAX;
+		selected.sequence = UINT64_MAX;
+		ck_assert_int_eq(reffs_v4_retained_manifest_encode(old,
+			old_manifest, sizeof(old_manifest), &old_len), 0);
+		ck_assert_ptr_nonnull(SHA256(old_manifest, old_len,
+			selected.manifest_digest));
+		ck_assert_int_eq(reffs_v4_retained_current_encode(&selected,
+			old_current), 0);
+		ck_assert_int_eq(reffs_v4_retained_successor_current_plan(
+			&inode, old_current, sizeof(old_current), old_manifest,
+			old_len, next_manifest, next_len, 1, out), -EBADMSG);
+		ck_assert_mem_eq(out, before, sizeof(out));
+		free(old);
+	}
+	free(successor);
+}
+END_TEST
+
 int main(void)
 {
 	Suite *suite = suite_create("v4-retained-root-codec");
@@ -477,6 +604,9 @@ int main(void)
 	tcase_add_test(cases, test_join_refuses_inode_binding_mismatch);
 	tcase_add_test(cases, test_join_refuses_selector_or_manifest_mismatch);
 	tcase_add_test(cases, test_join_refuses_damaged_bytes_and_bound);
+	tcase_add_test(cases, test_successor_current_plan_joins_next_root);
+	tcase_add_test(cases,
+		       test_successor_current_plan_refusals_preserve_output);
 	suite_add_tcase(suite, cases);
 	runner = srunner_create(suite);
 	srunner_run_all(runner, CK_NORMAL);
