@@ -1,0 +1,153 @@
+/* SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> */
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+
+#ifdef HAVE_CONFIG_H
+#include "config.h" /* IWYU pragma: keep */
+#endif
+
+#include <errno.h>
+#include <limits.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#include <check.h>
+#include <rocksdb/c.h>
+
+#include "reffs/v4_rocksdb_binding.h"
+#include "reffs/v4_rocksdb_probe.h"
+
+static const char *family_names[] = {
+	"default", "registry", "clients", "incarnations",
+	REFFS_V4_ROCKSDB_NS_FAMILY,
+	"unrecognized-extra-family",
+};
+
+static void fixture_put(const char *path, size_t nfamilies,
+			const uint8_t *value, size_t length)
+{
+	rocksdb_column_family_handle_t *handles[6] = { 0 };
+	const rocksdb_options_t *cf_opts[6];
+	rocksdb_options_t *opts = rocksdb_options_create();
+	rocksdb_writeoptions_t *wopts = rocksdb_writeoptions_create();
+	rocksdb_t *db;
+	char *err = NULL;
+
+	ck_assert(nfamilies == 4 || nfamilies == 5 || nfamilies == 6);
+	rocksdb_options_set_create_if_missing(opts, 1);
+	rocksdb_options_set_create_missing_column_families(opts, 1);
+	for (size_t i = 0; i < nfamilies; i++)
+		cf_opts[i] = opts;
+	db = rocksdb_open_column_families(opts, path, nfamilies,
+		family_names, cf_opts, handles, &err);
+	ck_assert_ptr_null(err);
+	ck_assert_ptr_nonnull(db);
+	if (value) {
+		rocksdb_writeoptions_set_sync(wopts, 1);
+		rocksdb_put_cf(db, wopts, handles[4],
+			REFFS_V4_ROCKSDB_NS_KEY,
+			sizeof(REFFS_V4_ROCKSDB_NS_KEY) - 1,
+			(const char *)value, length, &err);
+		ck_assert_ptr_null(err);
+	}
+	for (size_t i = 0; i < nfamilies; i++)
+		rocksdb_column_family_handle_destroy(handles[i]);
+	rocksdb_close(db);
+	rocksdb_writeoptions_destroy(wopts);
+	rocksdb_options_destroy(opts);
+}
+
+START_TEST(test_offline_probe_requires_existing_family_and_exact_value)
+{
+	char temp[] = "/tmp/reffs-v4-rocksdb-probe-XXXXXX";
+	char path[PATH_MAX];
+	struct reffs_v4_rocksdb_binding binding = { 0 }, decoded = { 0 };
+	uint8_t bytes[REFFS_V4_ROCKSDB_BINDING_LEN], out[sizeof(bytes)];
+	rocksdb_options_t *opts;
+	char **listed;
+	char *err = NULL;
+	size_t nfamilies;
+	int n;
+
+	ck_assert_ptr_nonnull(mkdtemp(temp));
+	n = snprintf(path, sizeof(path), "%s/namespace.rocksdb", temp);
+	ck_assert(n > 0 && (size_t)n < sizeof(path));
+	memset(out, 0xa5, sizeof(out));
+	ck_assert_int_eq(reffs_v4_rocksdb_namespace_probe_offline(temp,
+		out), -EIO);
+	ck_assert_int_eq(access(path, F_OK), -1);
+	ck_assert_int_eq(errno, ENOENT);
+	fixture_put(path, 4, NULL, 0);
+	ck_assert_int_eq(reffs_v4_rocksdb_namespace_probe_offline(temp,
+		out), -EBADMSG);
+	for (size_t i = 0; i < sizeof(out); i++)
+		ck_assert_uint_eq(out[i], 0xa5);
+	opts = rocksdb_options_create();
+	listed = rocksdb_list_column_families(opts, path, &nfamilies, &err);
+	ck_assert_ptr_null(err);
+	ck_assert_ptr_nonnull(listed);
+	ck_assert_uint_eq(nfamilies, 4);
+	rocksdb_list_column_families_destroy(listed, nfamilies);
+	rocksdb_options_destroy(opts);
+	fixture_put(path, 5, NULL, 0);
+	ck_assert_int_eq(reffs_v4_rocksdb_namespace_probe_offline(temp,
+		out), -EBADMSG);
+	for (size_t i = 0; i < sizeof(out); i++)
+		ck_assert_uint_eq(out[i], 0xa5);
+	for (unsigned int i = 0; i < 16; i++) {
+		binding.store_id[i] = i + 1;
+		binding.state_id[i] = i + 0x21;
+		binding.root_sb_id[i] = i + 0x41;
+	}
+	binding.revision = 1;
+	binding.boot_incarnation = 1;
+	binding.phase = REFFS_V4_ROCKSDB_PREPARING;
+	ck_assert_int_eq(reffs_v4_rocksdb_binding_encode(&binding, bytes), 0);
+	fixture_put(path, 5, bytes, sizeof(bytes));
+	ck_assert_int_eq(reffs_v4_rocksdb_namespace_probe_offline(temp,
+		out), 0);
+	ck_assert_mem_eq(out, bytes, sizeof(out));
+	ck_assert_int_eq(reffs_v4_rocksdb_binding_decode(out,
+		sizeof(out), &decoded), 0);
+	ck_assert_mem_eq(&decoded, &binding, sizeof(binding));
+	fixture_put(path, 5, bytes, sizeof(bytes) - 1);
+	memset(out, 0xa5, sizeof(out));
+	ck_assert_int_eq(reffs_v4_rocksdb_namespace_probe_offline(temp,
+		out), -EBADMSG);
+	for (size_t i = 0; i < sizeof(out); i++)
+		ck_assert_uint_eq(out[i], 0xa5);
+	fixture_put(path, 6, NULL, 0);
+	ck_assert_int_eq(reffs_v4_rocksdb_namespace_probe_offline(temp,
+		out), -EBADMSG);
+	for (size_t i = 0; i < sizeof(out); i++)
+		ck_assert_uint_eq(out[i], 0xa5);
+	opts = rocksdb_options_create();
+	rocksdb_destroy_db(opts, path, &err);
+	ck_assert_ptr_null(err);
+	rocksdb_options_destroy(opts);
+	ck_assert_int_eq(rmdir(temp), 0);
+}
+END_TEST
+
+static Suite *probe_suite(void)
+{
+	Suite *suite = suite_create("offline V4 RocksDB namespace probe");
+	TCase *core = tcase_create("read only existing family");
+
+	tcase_add_test(core,
+		test_offline_probe_requires_existing_family_and_exact_value);
+	suite_add_tcase(suite, core);
+	return suite;
+}
+
+int main(void)
+{
+	SRunner *runner = srunner_create(probe_suite());
+	int failed;
+
+	srunner_run_all(runner, CK_NORMAL);
+	failed = srunner_ntests_failed(runner);
+	srunner_free(runner);
+	return failed ? 1 : 0;
+}
