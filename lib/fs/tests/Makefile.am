@@ -144,6 +144,7 @@ TESTS = \
 	v4_manifest_codec_test \
 	v4_native_binding_test \
 	v4_rocksdb_binding_test \
+	v4_rocksdb_birth_test \
 	v2_policy_codec_test \
 	v2_policy_io_test \
 	v2_registry_codec_test \
@@ -193,6 +194,9 @@ v4_native_binding_test_LDADD = \
 
 v4_rocksdb_binding_test_SOURCES = v4_rocksdb_binding_test.c
 v4_rocksdb_binding_test_LDADD = $(LDADD)
+
+v4_rocksdb_birth_test_SOURCES = v4_rocksdb_birth_test.c
+v4_rocksdb_birth_test_LDADD = $(LDADD)
 
 if HAVE_ROCKSDB
 v4_rocksdb_probe_test_SOURCES = v4_rocksdb_probe_test.c
