@@ -11,6 +11,12 @@
 #include "nfs4/v4_ioerr_batch.h"
 #include "nfs4/v4_ioerr_receipt.h"
 
+/* Validate the bounded issuer shape that the offline return binder can
+ * later interpret. This checks the exact body without publishing a grant
+ * or assuming all mirrors use one checksum algorithm. */
+int reffs_v4_issued_layout_body_supported(
+	const struct reffs_v4_issued_layout *grant);
+
 /* Offline V4 check of a complete nonempty FILE return against the exact
  * retained grant body. The caller owns all inputs and serialization. This
  * does not publish a batch, release a layout, or authorize an MDS ACK. */
