@@ -2727,7 +2727,11 @@ out_shards:
 		ec_disconnect_all(&ctx);
 out_layout:
 	if (!shared_ctx) {
-		mds_layout_return(ms, &ctx.ctx_file, creds, &ctx.ctx_layout);
+		int return_ret = mds_layout_return(ms, &ctx.ctx_file, creds,
+						&ctx.ctx_layout);
+
+		if (!ret && return_ret)
+			ret = return_ret;
 		ec_layout_free(&ctx.ctx_layout);
 	}
 out_encoding:
@@ -3354,7 +3358,16 @@ out_free_shards:
 out_conns:
 	ec_disconnect_all(&ctx);
 out_layout:
-	mds_layout_return(ms, &ctx.ctx_file, creds, &ctx.ctx_layout);
+	{
+		int return_ret = mds_layout_return(ms, &ctx.ctx_file, creds,
+						&ctx.ctx_layout);
+
+		if (!ret && return_ret) {
+			ret = return_ret;
+			if (out_len)
+				*out_len = 0;
+		}
+	}
 	ec_layout_free(&ctx.ctx_layout);
 out_encoding:
 	ec_encoding_destroy(ctx.ctx_encoding);
@@ -4009,7 +4022,13 @@ out_disconnect:
 	if (ctx_built)
 		ec_disconnect_all(&ctx);
 out_layout:
-	mds_layout_return(ms, &ctx.ctx_file, NULL, &ctx.ctx_layout);
+	{
+		int return_ret = mds_layout_return(ms, &ctx.ctx_file, NULL,
+						&ctx.ctx_layout);
+
+		if (!ret && return_ret)
+			ret = return_ret;
+	}
 	ec_layout_free(&ctx.ctx_layout);
 out_encoding:
 	ec_encoding_destroy(ctx.ctx_encoding);
