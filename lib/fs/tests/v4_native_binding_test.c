@@ -2641,6 +2641,7 @@ START_TEST(native_return_acceptance_held_owner_and_cold_outcome)
 		obligations, 1, &found), 0);
 	ck_assert_uint_eq(found, 1);
 	ck_assert_str_eq(obligations[0].batch_name, result.batch_name);
+	ck_assert_uint_eq(obligations[0].grant_serial, result.grant_serial);
 	ck_assert_uint_eq(obligations[0].ordinal, 0);
 	ck_assert_mem_eq(obligations[0].report.file_id, grant.file_id, 16);
 	ck_assert_mem_eq(obligations[0].report.deviceid, server.ffv2ds_deviceid,
@@ -2739,6 +2740,13 @@ START_TEST(native_return_acceptance_held_owner_and_cold_outcome)
 		  !strcmp(obligations[1].batch_name, result.batch_name));
 	ck_assert_uint_eq(obligations[0].ordinal, 0);
 	ck_assert_uint_eq(obligations[1].ordinal, 0);
+	for (size_t i = 0; i < found; i++) {
+		uint64_t expected = !strcmp(obligations[i].batch_name,
+			before.batch_name) ? before.grant_serial :
+			result.grant_serial;
+
+		ck_assert_uint_eq(obligations[i].grant_serial, expected);
+	}
 	memcpy(obligation_before, obligations, sizeof(obligation_before));
 	found = 777;
 	ck_assert_int_eq(reffs_v4_return_directory_obligations(&owner,
@@ -2783,6 +2791,8 @@ START_TEST(native_return_acceptance_held_owner_and_cold_outcome)
 			if (strcmp(obligations[i].batch_name,
 				   duplicated.batch_name))
 				continue;
+			ck_assert_uint_eq(obligations[i].grant_serial,
+				duplicated.grant_serial);
 			ck_assert_uint_eq(obligations[i].ordinal, repeated);
 			if (!repeated)
 				first = obligations[i].report;
@@ -2825,6 +2835,8 @@ START_TEST(native_return_acceptance_held_owner_and_cold_outcome)
 			obligations[i].batch_name);
 		ck_assert_uint_eq(joined_obligations[i].ordinal,
 			obligations[i].ordinal);
+		ck_assert_uint_eq(joined_obligations[i].grant_serial,
+			obligations[i].grant_serial);
 		ck_assert_uint_eq(joined_obligations[i].report.status,
 			obligations[i].report.status);
 		ck_assert_mem_eq(joined_obligations[i].report.file_id,
@@ -2848,6 +2860,8 @@ START_TEST(native_return_acceptance_held_owner_and_cold_outcome)
 	ck_assert_uint_eq(found, 4);
 	for (size_t i = 0; i < found; i++) {
 		ck_assert_uint_eq(store_obligations[i].scope.inode_no, 17);
+		ck_assert_uint_eq(store_obligations[i].obligation.grant_serial,
+			joined_obligations[i].grant_serial);
 		ck_assert_str_eq(store_obligations[i].obligation.batch_name,
 			joined_obligations[i].batch_name);
 		ck_assert_uint_eq(store_obligations[i].obligation.ordinal,
@@ -3122,6 +3136,8 @@ START_TEST(native_return_acceptance_held_owner_and_cold_outcome)
 	ck_assert_mem_eq(store_obligations, store_before,
 		4 * sizeof(*store_before));
 	ck_assert_uint_eq(store_obligations[4].scope.inode_no, 18);
+	ck_assert_uint_eq(store_obligations[4].obligation.grant_serial,
+		second_file_grant.grant_serial);
 	ck_assert_mem_eq(store_obligations[4].obligation.report.file_id,
 		second_file_grant.file_id, 16);
 	ck_assert_str_eq(store_obligations[4].obligation.batch_name,
