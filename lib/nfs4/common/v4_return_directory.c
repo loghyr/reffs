@@ -14,6 +14,9 @@
 #include <unistd.h>
 
 #include "nfs4/v4_return_directory.h"
+#include "nfs4/v4_grant_return_stage.h"
+#include "nfs4/v4_issued_layout_io.h"
+#include "nfs4/v4_return_outcome.h"
 
 __attribute__((weak)) int reffs_v4_return_directory_sync_dir(int dirfd)
 {
@@ -251,4 +254,141 @@ int reffs_v4_return_directory_publish_scope(
 		return ret;
 	return reffs_v4_return_directory_recheck(owner, backend_path,
 						 state_path, directory);
+}
+
+int reffs_v4_return_directory_accept_offline(
+	const struct reffs_v4_retained_owner *owner,
+	const char *backend_path, const char *state_path,
+	const struct reffs_v4_return_directory *directory,
+	const char *temp_prefix, const char *outcome_temp_name,
+	const struct reffs_v4_ioerr_batch *proposed,
+	const uint8_t *raw_body, size_t raw_body_len,
+	size_t max_entries, size_t max_grants,
+	struct reffs_v4_return_acceptance *acceptance,
+	bool *batch_linked, bool *outcome_linked)
+{
+	struct reffs_v4_return_acceptance staged = { 0 };
+	struct reffs_v4_ioerr_receipt receipts[32], recovered[32];
+	struct reffs_v4_ioerr_batch candidate, joined;
+	struct reffs_v4_return_scope scope;
+	struct reffs_v4_issued_layout *grants = NULL;
+	char (*names)[REFFS_V4_IOERR_BATCH_NAME_LEN] = NULL;
+	uint8_t seals[32 * 32], joined_seals[32 * 32];
+	uint8_t *bodies = NULL;
+	bool *accepted = NULL;
+	size_t grant_count, found;
+	char outcome_name[REFFS_V4_RETURN_OUTCOME_NAME_LEN];
+	bool matched = false;
+	int ret;
+
+	if (batch_linked)
+		*batch_linked = false;
+	if (outcome_linked)
+		*outcome_linked = false;
+	if (!owner_valid(owner) || !backend_path || !state_path ||
+	    !directory || !temp_prefix || !outcome_temp_name || !proposed ||
+	    !raw_body || !raw_body_len || !acceptance || !batch_linked ||
+	    !outcome_linked || !max_entries || max_entries > 1024 ||
+	    !max_grants || max_grants > 32 || proposed->grant_serial ||
+	    memcmp(proposed->store_id, owner->native.binding.store_id, 16) ||
+	    memcmp(proposed->super_id, owner->native.binding.super_id, 16) ||
+	    memcmp(proposed->file_id, owner->native.inode.file_id, 16) ||
+	    proposed->inode_no != owner->native.inode.inode_no)
+		return -EINVAL;
+	ret = reffs_v4_return_directory_recheck(owner, backend_path,
+						state_path, directory);
+	if (ret)
+		return ret;
+	ret = reffs_v4_return_scope_read_at(directory->dirfd,
+		owner->native.binding.store_id,
+		owner->native.binding.super_id,
+		owner->native.binding.state_id,
+		owner->native.inode.file_id,
+		owner->native.inode.inode_no, &scope);
+	if (ret)
+		return ret;
+	names = calloc(max_entries, sizeof(*names));
+	accepted = calloc(max_entries, sizeof(*accepted));
+	grants = calloc(max_grants, sizeof(*grants));
+	bodies = calloc(max_grants, REFFS_V4_ISSUED_LAYOUT_MAX_BODY);
+	if (!names || !accepted || !grants || !bodies) {
+		ret = -ENOMEM;
+		goto out;
+	}
+	ret = reffs_v4_return_directory_inventory(owner, backend_path,
+		state_path, directory, max_entries,
+		REFFS_V4_IOERR_BATCH_FIXED_LEN + 32 * 32,
+		names, accepted, max_entries, &found);
+	if (ret)
+		goto out;
+	ret = reffs_v4_issued_layout_scan_at(directory->dirfd,
+		owner->native.binding.store_id,
+		owner->native.binding.super_id,
+		owner->native.inode.file_id,
+		owner->native.inode.inode_no,
+		grants, max_grants, bodies,
+		max_grants * REFFS_V4_ISSUED_LAYOUT_MAX_BODY, &grant_count);
+	if (ret)
+		goto out;
+	candidate = *proposed;
+	ret = reffs_v4_grant_return_prepare_stage_at(directory->dirfd,
+		temp_prefix, grants, grant_count, raw_body, raw_body_len,
+		&candidate, receipts, 32, seals, sizeof(seals), batch_linked);
+	if (ret)
+		goto out;
+	ret = reffs_v4_ioerr_batch_name(&candidate, staged.batch_name,
+					 sizeof(staged.batch_name));
+	if (ret)
+		goto out;
+	ret = reffs_v4_return_outcome_publish_at(directory->dirfd,
+		outcome_temp_name, staged.batch_name,
+		owner->native.binding.store_id,
+		owner->native.binding.super_id,
+		owner->native.inode.file_id,
+		owner->native.inode.inode_no,
+		REFFS_V4_IOERR_BATCH_FIXED_LEN + 32 * 32, outcome_linked);
+	if (ret)
+		goto out;
+	ret = reffs_v4_return_outcome_name(staged.batch_name, outcome_name);
+	if (ret)
+		goto out;
+	ret = reffs_v4_return_outcome_read_at(directory->dirfd,
+		outcome_name, owner->native.binding.store_id,
+		owner->native.binding.super_id,
+		owner->native.inode.file_id,
+		owner->native.inode.inode_no,
+		REFFS_V4_IOERR_BATCH_FIXED_LEN + 32 * 32,
+		&joined, joined_seals, sizeof(joined_seals),
+		recovered, 32);
+	if (ret)
+		goto out;
+	if (joined.grant_serial != candidate.grant_serial ||
+	    joined.receipt_count != candidate.receipt_count ||
+	    memcmp(joined.raw_body_digest, candidate.raw_body_digest, 32) ||
+	    memcmp(joined_seals, seals, candidate.receipt_count * 32)) {
+		ret = -EBADMSG;
+		goto out;
+	}
+	ret = reffs_v4_return_directory_inventory(owner, backend_path,
+		state_path, directory, max_entries,
+		REFFS_V4_IOERR_BATCH_FIXED_LEN + 32 * 32,
+		names, accepted, max_entries, &found);
+	if (ret)
+		goto out;
+	for (size_t i = 0; i < found; i++)
+		if (!strcmp(names[i], staged.batch_name) && accepted[i])
+			matched = true;
+	if (!matched) {
+		ret = -EBADMSG;
+		goto out;
+	}
+	staged.grant_serial = candidate.grant_serial;
+	staged.receipt_count = candidate.receipt_count;
+	*acceptance = staged;
+out:
+	free(bodies);
+	free(grants);
+	free(accepted);
+	free(names);
+	return ret;
 }

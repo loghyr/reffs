@@ -7,6 +7,7 @@
 #include <stdbool.h>
 
 #include "nfs4/v4_grant_return_recover.h"
+#include "nfs4/v4_issued_layout.h"
 #include "nfs4/v4_retained_complete.h"
 #include "nfs4/v4_return_scope.h"
 
@@ -60,6 +61,32 @@ int reffs_v4_return_directory_publish_scope(
 	const char *state_path,
 	const struct reffs_v4_return_directory *directory,
 	const char *temp_name, bool *linked);
+
+struct reffs_v4_return_acceptance {
+	char batch_name[REFFS_V4_IOERR_BATCH_NAME_LEN];
+	uint64_t grant_serial;
+	uint32_t receipt_count;
+};
+
+/* Offline, caller-serialized join of a held owner, complete bounded grant
+ * inventory, exact nonempty raw body, immutable receipts/batch and accepted
+ * outcome. The scope and owner paths are checked before and after. A zero
+ * return means the outcome was read back from the scoped directory; it does
+ * not authorize a live LAYOUTRETURN ACK or repair discharge. Refusal leaves
+ * *acceptance unchanged. Link flags report new final links even if a later
+ * step fails; false flags do not prove that no temporary/receipt files were
+ * written. Preserve all failed artifacts for explicit recovery disposition.
+ * The caller retains the owner and directory and serializes both throughout. */
+int reffs_v4_return_directory_accept_offline(
+	const struct reffs_v4_retained_owner *owner,
+	const char *backend_path, const char *state_path,
+	const struct reffs_v4_return_directory *directory,
+	const char *temp_prefix, const char *outcome_temp_name,
+	const struct reffs_v4_ioerr_batch *proposed,
+	const uint8_t *raw_body, size_t raw_body_len,
+	size_t max_entries, size_t max_grants,
+	struct reffs_v4_return_acceptance *acceptance,
+	bool *batch_linked, bool *outcome_linked);
 
 /* Offline fixture fault seam. Normal definition calls fsync(2). */
 int reffs_v4_return_directory_sync_dir(int dirfd);

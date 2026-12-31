@@ -6,6 +6,7 @@
 #endif
 
 #include <check.h>
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdint.h>
@@ -20,9 +21,11 @@
 
 #include "nfs4/chunk_checksum.h"
 #include "nfs4/v4_grant_return_recover.h"
+#include "nfs4/v4_issued_layout_io.h"
 #include "nfs4/v4_retained_complete.h"
 #include "nfs4/v4_retained_generation_file.h"
 #include "nfs4/v4_return_directory.h"
+#include "nfs4/v4_return_outcome.h"
 #include "reffs/filehandle_v2.h"
 #include "reffs/root_identity.h"
 #include "reffs/v4_inode_io.h"
@@ -40,6 +43,7 @@ static unsigned int file_sync_calls, dir_sync_calls;
 static unsigned int fail_file_sync_call, fail_dir_sync_call;
 static unsigned int return_dir_sync_calls, fail_return_dir_sync_call;
 static unsigned int scope_dir_sync_calls, fail_scope_dir_sync_call;
+static unsigned int outcome_dir_sync_calls, fail_outcome_dir_sync_call;
 static unsigned int replace_calls, fail_replace_call;
 static struct fixture *mutate_binding_on_sync;
 static struct fixture *mutate_root_on_sync;
@@ -58,6 +62,16 @@ int reffs_v4_return_scope_sync_directory(int dirfd)
 {
 	scope_dir_sync_calls++;
 	if (scope_dir_sync_calls == fail_scope_dir_sync_call) {
+		errno = EIO;
+		return -1;
+	}
+	return fsync(dirfd);
+}
+
+int reffs_v4_return_outcome_sync_directory(int dirfd)
+{
+	outcome_dir_sync_calls++;
+	if (outcome_dir_sync_calls == fail_outcome_dir_sync_call) {
 		errno = EIO;
 		return -1;
 	}
@@ -2146,6 +2160,185 @@ START_TEST(native_retained_read_batch_visible_hole_and_budget)
 }
 END_TEST
 
+START_TEST(native_return_acceptance_held_owner_and_cold_outcome)
+{
+	static const uint8_t raw_body[] = {
+		0, 0, 0, 1, 1, 2, 3, 4, 5, 6, 7, 8,
+		0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18,
+		0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27,
+		0x28, 0x29, 0x2a, 0x2b, 0x2c, 0x2d, 0x2e, 0x2f,
+		0, 0, 0, 1, 0x40, 0x41, 0x42, 0x43,
+		0x44, 0x45, 0x46, 0x47, 0x48, 0x49, 0x4a, 0x4b,
+		0x4c, 0x4d, 0x4e, 0x4f, 0, 0, 0, 5,
+		0, 0, 0, 83, 0, 0, 0, 0,
+	};
+	struct reffs_v4_retained_owner owner;
+	struct reffs_v4_return_directory directory;
+	struct reffs_v4_return_acceptance result, before;
+	struct reffs_v4_issued_layout grant = { 0 };
+	struct reffs_v4_ioerr_batch proposed = { 0 };
+	ffv2_layout4 layout = { 0 };
+	ffv2_mirror4 mirror = { 0 };
+	ffv2_stripes4 stripe = { 0 };
+	ffv2_data_server4 server = { 0 };
+	ffv2_file_info4 info = { 0 };
+	uint8_t body[REFFS_V4_ISSUED_LAYOUT_MAX_BODY];
+	char manifest_name[REFFS_V4_RETAINED_MANIFEST_NAME_LEN];
+	char second_grant_name[REFFS_V4_ISSUED_LAYOUT_NAME_LEN];
+	char handle = 1;
+	struct fixture f;
+	bool linked, batch_linked, outcome_linked;
+	DIR *stream;
+	struct dirent *entry;
+	XDR xdr;
+
+	fixture_init(&f, true);
+	make_enabled_empty_root(&f, manifest_name);
+	ck_assert_int_eq(reffs_v4_retained_owner_open(f.backend, f.state,
+		"inode", 17, 0, &owner), 0);
+	ck_assert_int_eq(reffs_v4_return_directory_open(&owner, f.backend,
+		f.state, true, &directory, &linked), 0);
+	ck_assert(linked);
+	ck_assert_int_eq(reffs_v4_return_directory_publish_scope(&owner,
+		f.backend, f.state, &directory, ".scope-test", &linked), 0);
+	ck_assert(linked);
+
+	memcpy(grant.store_id, owner.native.binding.store_id, 16);
+	memcpy(grant.super_id, owner.native.binding.super_id, 16);
+	memcpy(grant.file_id, owner.native.inode.file_id, 16);
+	memset(grant.stateid, 4, 16);
+	memset(grant.client_verifier, 5, 8);
+	grant.inode_no = 17;
+	grant.grant_serial = 8;
+	grant.clientid = 9;
+	grant.length = UINT64_MAX;
+	grant.iomode = LAYOUTIOMODE4_READ;
+	grant.encoding = FFV2_ENCODING_REPLICATED;
+	layout.ffv2l_mirrors.ffv2l_mirrors_len = 1;
+	layout.ffv2l_mirrors.ffv2l_mirrors_val = &mirror;
+	mirror.ffv2m_encoding_type_data.ffv2etd_encoding =
+		FFV2_ENCODING_REPLICATED;
+	mirror.ffv2m_encoding_type_data.ffv2_encoding_type_data4_u
+		.ffv2etd_replicated_protection.ffv2dp_data = 1;
+	mirror.ffv2m_striping = FFV2_STRIPING_DENSE;
+	mirror.ffv2m_striping_unit_size = 4096;
+	mirror.ffv2m_client_id = 1;
+	mirror.ffv2m_checksum_algorithm = CHECKSUM_ALG_CRC32;
+	mirror.ffv2m_stripes.ffv2m_stripes_len = 1;
+	mirror.ffv2m_stripes.ffv2m_stripes_val = &stripe;
+	stripe.ffv2s_data_servers.ffv2s_data_servers_len = 1;
+	stripe.ffv2s_data_servers.ffv2s_data_servers_val = &server;
+	for (unsigned int i = 0; i < 16; i++)
+		server.ffv2ds_deviceid[i] = 0x40 + i;
+	server.ffv2ds_efficiency = 1;
+	server.ffv2ds_file_info.ffv2ds_file_info_len = 1;
+	server.ffv2ds_file_info.ffv2ds_file_info_val = &info;
+	server.ffv2ds_flags = FFV2_DS_FLAGS_ACTIVE;
+	info.ffv2fi_stateid.seqid = 0x20212223;
+	for (unsigned int i = 0; i < 12; i++)
+		info.ffv2fi_stateid.other[i] = 0x24 + i;
+	info.ffv2fi_fh_vers.nfs_fh4_len = 1;
+	info.ffv2fi_fh_vers.nfs_fh4_val = &handle;
+	xdrmem_create(&xdr, (char *)body, sizeof(body), XDR_ENCODE);
+	ck_assert(xdr_ffv2_layout4(&xdr, &layout));
+	grant.body_len = xdr_getpos(&xdr);
+	xdr_destroy(&xdr);
+	grant.body = body;
+	ck_assert_int_eq(reffs_v4_issued_layout_publish_at(directory.dirfd,
+		".grant-a", &grant, &linked), 0);
+	ck_assert(linked);
+	memcpy(proposed.store_id, grant.store_id, 16);
+	memcpy(proposed.super_id, grant.super_id, 16);
+	memcpy(proposed.file_id, grant.file_id, 16);
+	memcpy(proposed.stateid, grant.stateid, 16);
+	memcpy(proposed.client_verifier, grant.client_verifier, 8);
+	proposed.inode_no = grant.inode_no;
+	proposed.clientid = grant.clientid;
+	proposed.layout_type = LAYOUT4_FLEX_FILES_V2;
+	proposed.iomode = LAYOUTIOMODE4_READ;
+	proposed.length = UINT64_MAX;
+	ck_assert_int_eq(reffs_v4_return_directory_accept_offline(&owner,
+		f.backend, f.state, &directory, ".report-a", ".outcome-a",
+		&proposed, raw_body, sizeof(raw_body), 16, 4, &result,
+		&batch_linked, &outcome_linked), 0);
+	ck_assert(batch_linked);
+	ck_assert(outcome_linked);
+	ck_assert_uint_eq(result.grant_serial, 8);
+	ck_assert_uint_eq(result.receipt_count, 1);
+	ck_assert_int_eq(reffs_v4_return_directory_accept_offline(&owner,
+		f.backend, f.state, &directory, ".report-a", ".outcome-a",
+		&proposed, raw_body, sizeof(raw_body), 16, 4, &result,
+		&batch_linked, &outcome_linked), 0);
+	ck_assert(!batch_linked);
+	ck_assert(!outcome_linked);
+	before = result;
+	proposed.file_id[0] ^= 1;
+	ck_assert_int_eq(reffs_v4_return_directory_accept_offline(&owner,
+		f.backend, f.state, &directory, ".report-wrong",
+		".outcome-wrong", &proposed, raw_body, sizeof(raw_body),
+		16, 4, &result, &batch_linked, &outcome_linked), -EINVAL);
+	ck_assert_mem_eq(&result, &before, sizeof(result));
+	proposed.file_id[0] ^= 1;
+	ck_assert_int_eq(renameat(directory.dirfd, REFFS_V4_RETURN_SCOPE_NAME,
+		directory.dirfd, ".scope-hidden"), 0);
+	ck_assert_int_eq(reffs_v4_return_directory_accept_offline(&owner,
+		f.backend, f.state, &directory, ".report-hidden",
+		".outcome-hidden", &proposed, raw_body, sizeof(raw_body),
+		16, 4, &result, &batch_linked, &outcome_linked), -ENOENT);
+	ck_assert_mem_eq(&result, &before, sizeof(result));
+	ck_assert_int_eq(renameat(directory.dirfd, ".scope-hidden",
+		directory.dirfd, REFFS_V4_RETURN_SCOPE_NAME), 0);
+	grant.grant_serial = 9;
+	ck_assert_int_eq(reffs_v4_issued_layout_publish_at(directory.dirfd,
+		".grant-b", &grant, &linked), 0);
+	ck_assert(linked);
+	ck_assert_int_eq(reffs_v4_issued_layout_name(&grant,
+		second_grant_name, sizeof(second_grant_name)), 0);
+	ck_assert_int_eq(reffs_v4_return_directory_accept_offline(&owner,
+		f.backend, f.state, &directory, ".report-limited",
+		".outcome-limited", &proposed, raw_body, sizeof(raw_body),
+		16, 1, &result, &batch_linked, &outcome_linked), -ENOSPC);
+	ck_assert_mem_eq(&result, &before, sizeof(result));
+	ck_assert_int_eq(reffs_v4_return_directory_accept_offline(&owner,
+		f.backend, f.state, &directory, ".report-ambiguous",
+		".outcome-ambiguous", &proposed, raw_body, sizeof(raw_body),
+		16, 4, &result, &batch_linked, &outcome_linked), -EEXIST);
+	ck_assert_mem_eq(&result, &before, sizeof(result));
+	ck_assert_int_eq(unlinkat(directory.dirfd, second_grant_name, 0), 0);
+	grant.stateid[0] ^= 1;
+	proposed.stateid[0] ^= 1;
+	ck_assert_int_eq(reffs_v4_issued_layout_publish_at(directory.dirfd,
+		".grant-c", &grant, &linked), 0);
+	ck_assert(linked);
+	fail_outcome_dir_sync_call = outcome_dir_sync_calls + 1;
+	ck_assert_int_eq(reffs_v4_return_directory_accept_offline(&owner,
+		f.backend, f.state, &directory, ".report-c", ".outcome-c",
+		&proposed, raw_body, sizeof(raw_body), 16, 4, &result,
+		&batch_linked, &outcome_linked), -EIO);
+	ck_assert(batch_linked);
+	ck_assert(outcome_linked);
+	ck_assert_mem_eq(&result, &before, sizeof(result));
+	fail_outcome_dir_sync_call = 0;
+
+	stream = fdopendir(dup(directory.dirfd));
+	ck_assert_ptr_nonnull(stream);
+	while ((entry = readdir(stream))) {
+		if (!strcmp(entry->d_name, ".") ||
+		    !strcmp(entry->d_name, ".."))
+			continue;
+		ck_assert_int_eq(unlinkat(directory.dirfd, entry->d_name, 0),
+			0);
+	}
+	ck_assert_int_eq(closedir(stream), 0);
+	ck_assert_int_eq(reffs_v4_return_directory_close(&directory), 0);
+	ck_assert_int_eq(unlinkat(f.state_dirfd, directory.name,
+		AT_REMOVEDIR), 0);
+	ck_assert_int_eq(reffs_v4_retained_owner_close(&owner), 0);
+	remove_empty_root(&f, manifest_name);
+	fixture_fini(&f);
+}
+END_TEST
+
 static Suite *suite(void)
 {
 	Suite *s = suite_create("V4 native root state binding");
@@ -2178,6 +2371,8 @@ static Suite *suite(void)
 		       native_complete_root_refuses_object_longer_than_stride);
 	tcase_add_test(core,
 		       native_retained_read_batch_visible_hole_and_budget);
+	tcase_add_test(core,
+		       native_return_acceptance_held_owner_and_cold_outcome);
 	suite_add_tcase(s, core);
 	return s;
 }
