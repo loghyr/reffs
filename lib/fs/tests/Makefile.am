@@ -148,6 +148,7 @@ TESTS = \
 	v4_rocksdb_birth_index_test \
 	v4_rocksdb_birth_counter_test \
 	v4_rocksdb_edge_test \
+	v4_rocksdb_root_inode_test \
 	v2_policy_codec_test \
 	v2_policy_io_test \
 	v2_registry_codec_test \
