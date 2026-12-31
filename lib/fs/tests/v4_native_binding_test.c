@@ -48,6 +48,7 @@ static unsigned int return_dir_sync_calls, fail_return_dir_sync_call;
 static unsigned int scope_dir_sync_calls, fail_scope_dir_sync_call;
 static unsigned int outcome_dir_sync_calls, fail_outcome_dir_sync_call;
 static unsigned int grant_dir_sync_calls, fail_grant_dir_sync_call;
+static unsigned int file_root_sync_calls, fail_file_root_sync_call;
 static unsigned int replace_calls, fail_replace_call;
 static struct fixture *mutate_binding_on_sync;
 static struct fixture *mutate_root_on_sync;
@@ -86,6 +87,16 @@ int reffs_v4_issued_layout_sync_directory(int dirfd)
 {
 	grant_dir_sync_calls++;
 	if (grant_dir_sync_calls == fail_grant_dir_sync_call) {
+		errno = EIO;
+		return -1;
+	}
+	return fsync(dirfd);
+}
+
+int reffs_v4_retained_file_sync_root(int dirfd)
+{
+	file_root_sync_calls++;
+	if (file_root_sync_calls == fail_file_root_sync_call) {
 		errno = EIO;
 		return -1;
 	}
@@ -2397,6 +2408,10 @@ START_TEST(native_return_acceptance_held_owner_and_cold_outcome)
 		"return-0000000000000012-52000000000000000000000000000000";
 	static const char second_file_name[] =
 		"file-0000000000000012-52000000000000000000000000000000";
+	static const char third_file_name[] =
+		"file-0000000000000013-53000000000000000000000000000000";
+	static const char fourth_file_name[] =
+		"file-0000000000000014-54000000000000000000000000000000";
 	struct reffs_v4_store_obligation store_obligations[5], store_before[5];
 	struct reffs_v4_return_child store_children[2];
 	struct reffs_v4_retained_file_identity file_children[2], file_before[2];
@@ -2413,19 +2428,24 @@ START_TEST(native_return_acceptance_held_owner_and_cold_outcome)
 		.max_batch_bytes = REFFS_V4_IOERR_BATCH_FIXED_LEN + 32 * 32,
 	};
 	struct reffs_v4_inode_record second_inode;
+	struct reffs_v4_inode_record third_preparing;
+	struct reffs_v4_retained_manifest third_manifest = { 0 };
+	struct reffs_v4_retained_file_child created_child, created_before;
 	uint8_t second_inode_bytes[REFFS_V4_INODE_MAX_LEN];
 	size_t second_inode_length;
+	char third_manifest_name[REFFS_V4_RETAINED_MANIFEST_NAME_LEN];
 	struct reffs_v4_return_scope orphan_scope = { 0 };
 	char second_manifest_name[REFFS_V4_RETAINED_MANIFEST_NAME_LEN];
 	size_t found, combined_file_count, combined_obligation_count;
 	char handle = 1;
 	struct fixture f;
-	bool linked, batch_linked, outcome_linked;
+	bool linked, batch_linked, outcome_linked, created_visible;
 	DIR *stream;
 	struct dirent *entry;
 	int file_dirfd;
 	int orphan_fd;
 	int second_file_fd;
+	int third_file_fd;
 	XDR xdr;
 
 	fixture_init(&f, true);
@@ -3081,6 +3101,90 @@ START_TEST(native_return_acceptance_held_owner_and_cold_outcome)
 		sizeof(combined_obligations_before));
 	ck_assert_int_eq(renameat(orphan_fd, ".scope-held", orphan_fd,
 		REFFS_V4_RETURN_SCOPE_NAME), 0);
+	third_preparing = second_inode;
+	third_preparing.phase = REFFS_V4_INODE_PREPARING;
+	third_preparing.revision = 1;
+	third_preparing.inode_no = 19;
+	third_preparing.file_id[0] = 0x53;
+	memcpy(third_manifest.store_id, third_preparing.store_id, 16);
+	memcpy(third_manifest.super_id, third_preparing.super_id, 16);
+	memcpy(third_manifest.file_id, third_preparing.file_id, 16);
+	third_manifest.manifest_id[0] = 0x63;
+	third_manifest.inode_no = 19;
+	third_manifest.sequence = 1;
+	third_manifest.nominal_stride = 4096;
+	third_manifest.checksum_algorithm = 1;
+	ck_assert_int_eq(reffs_v4_retained_file_child_publish_empty_offline(
+		&owner.native, f.backend, f.state, &third_preparing,
+		&third_manifest, &created_visible, &created_child), 0);
+	ck_assert(created_visible);
+	ck_assert_str_eq(created_child.name, third_file_name);
+	ck_assert_uint_eq(created_child.inode.phase, REFFS_V4_INODE_ENABLED);
+	ck_assert_uint_eq(created_child.inode.inode_no, 19);
+	created_before = created_child;
+	created_visible = true;
+	ck_assert_int_eq(reffs_v4_retained_file_child_publish_empty_offline(
+		&owner.native, f.backend, f.state, &third_preparing,
+		&third_manifest, &created_visible, &created_child), -EEXIST);
+	ck_assert(!created_visible);
+	ck_assert_mem_eq(&created_child, &created_before,
+		sizeof(created_before));
+	ck_assert_int_eq(reffs_v4_retained_file_discover_store(
+		&owner.native, f.backend, f.state, 64, 0,
+		combined_files, 3, &found), 0);
+	ck_assert_uint_eq(found, 3);
+	ck_assert_str_eq(combined_files[2].name, third_file_name);
+	memcpy(combined_files_before, combined_files,
+		sizeof(combined_files_before));
+	ck_assert_int_eq(reffs_v4_retained_file_child_close(&created_child), 0);
+	ck_assert_int_eq(reffs_v4_retained_manifest_name(
+		third_manifest.manifest_id, third_manifest_name), 0);
+	third_file_fd = openat(f.state_dirfd, third_file_name,
+		O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+	ck_assert_int_ge(third_file_fd, 0);
+	ck_assert_int_eq(unlinkat(third_file_fd, "inode", 0), 0);
+	ck_assert_int_eq(unlinkat(third_file_fd, "CURRENT", 0), 0);
+	ck_assert_int_eq(unlinkat(third_file_fd, third_manifest_name, 0), 0);
+	ck_assert_int_eq(close(third_file_fd), 0);
+	ck_assert_int_eq(unlinkat(f.state_dirfd, third_file_name,
+		AT_REMOVEDIR), 0);
+	third_preparing.inode_no = 20;
+	third_preparing.file_id[0] = 0x54;
+	third_manifest.inode_no = 20;
+	third_manifest.file_id[0] = 0x54;
+	third_manifest.manifest_id[0] = 0x64;
+	created_before = created_child;
+	fail_file_root_sync_call = file_root_sync_calls + 1;
+	ck_assert_int_eq(reffs_v4_retained_file_child_publish_empty_offline(
+		&owner.native, f.backend, f.state, &third_preparing,
+		&third_manifest, &created_visible, &created_child), -EIO);
+	ck_assert(created_visible);
+	ck_assert_mem_eq(&created_child, &created_before,
+		sizeof(created_before));
+	fail_file_root_sync_call = 0;
+	ck_assert_int_eq(fstatat(f.state_dirfd, fourth_file_name,
+		&(struct stat){ 0 }, AT_SYMLINK_NOFOLLOW), 0);
+	third_file_fd = openat(f.state_dirfd, fourth_file_name,
+		O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+	ck_assert_int_ge(third_file_fd, 0);
+	ck_assert_int_eq(fstatat(third_file_fd, "inode",
+		&(struct stat){ 0 }, AT_SYMLINK_NOFOLLOW), -1);
+	ck_assert_int_eq(errno, ENOENT);
+	ck_assert_int_eq(close(third_file_fd), 0);
+	combined_file_count = 777;
+	combined_obligation_count = 777;
+	ck_assert_int_ne(reffs_v4_store_cold_inventory(&owner.native,
+		f.backend, f.state, &cold_limits, combined_files, 3,
+		&combined_file_count, combined_obligations, 5,
+		&combined_obligation_count), 0);
+	ck_assert_uint_eq(combined_file_count, 777);
+	ck_assert_uint_eq(combined_obligation_count, 777);
+	ck_assert_mem_eq(combined_files, combined_files_before,
+		sizeof(combined_files_before));
+	ck_assert_mem_eq(combined_obligations, combined_obligations_before,
+		sizeof(combined_obligations_before));
+	ck_assert_int_eq(unlinkat(f.state_dirfd, fourth_file_name,
+		AT_REMOVEDIR), 0);
 	ck_assert_int_eq(unlinkat(orphan_fd, second_file_outcome_name, 0), 0);
 	ck_assert_int_eq(unlinkat(orphan_fd, second_file_batch_name, 0), 0);
 	ck_assert_int_eq(unlinkat(orphan_fd, second_file_receipt_name, 0), 0);

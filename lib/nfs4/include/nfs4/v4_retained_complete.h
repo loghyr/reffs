@@ -4,6 +4,7 @@
 #ifndef _REFFS_NFS4_V4_RETAINED_COMPLETE_H
 #define _REFFS_NFS4_V4_RETAINED_COMPLETE_H
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -65,6 +66,22 @@ int reffs_v4_retained_file_child_recheck(
 	const struct reffs_v4_retained_file_child *child);
 int reffs_v4_retained_file_child_close(
 	struct reffs_v4_retained_file_child *child);
+
+/* Offline publication of a new empty per-file root under an already held
+ * ENABLED store. The caller supplies a fresh PREPARING birth identity and
+ * matching empty manifest, and serializes the store root. The child name
+ * must be absent. If the directory becomes visible, *created_visible stays
+ * true on every later failure; retained files require explicit cold
+ * adjudication and are never removed here. Success opens the complete
+ * ENABLED child. No production file creation, I/O or grant is admitted. */
+int reffs_v4_retained_file_child_publish_empty_offline(
+	const struct reffs_v4_native_root_owner *root,
+	const char *backend_path, const char *state_path,
+	const struct reffs_v4_inode_record *preparing_inode,
+	const struct reffs_v4_retained_manifest *manifest,
+	bool *created_visible, struct reffs_v4_retained_file_child *child);
+
+int reffs_v4_retained_file_sync_root(int dirfd);
 
 /* Open a complete root under the held native lock. All referenced generation
  * objects must validate before *owner changes. The state directory is the
