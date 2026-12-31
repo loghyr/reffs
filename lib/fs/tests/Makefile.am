@@ -162,7 +162,7 @@ TESTS = \
 	compose_test
 
 if HAVE_ROCKSDB
-TESTS += rocksdb_test
+TESTS += rocksdb_test v4_rocksdb_probe_test
 endif
 
 posix_force_load_SOURCES = posix_force_load.c
@@ -189,6 +189,11 @@ v4_native_binding_test_LDADD = \
 
 v4_rocksdb_binding_test_SOURCES = v4_rocksdb_binding_test.c
 v4_rocksdb_binding_test_LDADD = $(LDADD)
+
+if HAVE_ROCKSDB
+v4_rocksdb_probe_test_SOURCES = v4_rocksdb_probe_test.c
+v4_rocksdb_probe_test_LDADD = $(LDADD)
+endif
 
 v2_policy_codec_test_SOURCES = v2_policy_codec_test.c
 v2_policy_codec_test_LDADD = $(LDADD)
