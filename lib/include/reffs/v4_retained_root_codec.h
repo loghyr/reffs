@@ -84,4 +84,17 @@ int reffs_v4_retained_root_join(const struct reffs_v4_inode_record *inode,
 				size_t manifest_length, uint32_t max_rows,
 				struct reffs_v4_retained_manifest **result);
 
+/* Pure successor-selector plan for a separately prepared manifest. The old
+ * CURRENT/manifest pair must join an ENABLED inode. The new manifest must
+ * keep the file identity and geometry, advance the sequence by exactly one,
+ * use a fresh manifest ID, and preserve high-water. On failure, out is
+ * unchanged. This does not inspect referenced generation objects, authorize
+ * row transitions, or publish bytes; those are separate caller obligations. */
+int reffs_v4_retained_successor_current_plan(
+	const struct reffs_v4_inode_record *inode,
+	const uint8_t *old_current, size_t old_current_len,
+	const uint8_t *old_manifest, size_t old_manifest_len,
+	const uint8_t *successor_manifest, size_t successor_manifest_len,
+	uint32_t max_rows, uint8_t out[REFFS_V4_RETAINED_CURRENT_LEN]);
+
 #endif
