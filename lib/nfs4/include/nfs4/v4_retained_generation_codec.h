@@ -56,7 +56,8 @@ enum reffs_v4_retained_generation_role {
 	REFFS_V4_RETAINED_PREDECESSOR,
 };
 
-/* Join a decoded object to one selected manifest row by exact identity.
+/* Join a decoded object to one selected manifest row by exact identity,
+ * checksum algorithm, and nominal-stride bound.
  * The caller owns and retains the object bytes and previously validated
  * manifest. The predecessor relationship is not inferred from a role.
  * On refusal, *result is unchanged. */
