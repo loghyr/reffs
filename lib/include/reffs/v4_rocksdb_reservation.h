@@ -216,6 +216,15 @@ int reffs_v4_rocksdb_publish_directory_disposable(
 	enum reffs_v4_rocksdb_directory_publish_test_fault fault,
 	struct reffs_v4_rocksdb_birth_index *result);
 
+/* Read-only exact prewrite gate for a V2 selected root and one reserved
+ * directory birth. Refusal after storage access poisons this owner. */
+int reffs_v4_rocksdb_directory_v2_prewrite_inventory_disposable(
+	struct reffs_v4_rocksdb_reservation_owner *owner,
+	const struct reffs_v4_rocksdb_sb_binding *sb,
+	const struct reffs_v4_rocksdb_birth_index *root,
+	const struct reffs_v4_rocksdb_birth_index *child,
+	const uint8_t *root_bytes, size_t root_len);
+
 /* Exact two-node cold read under the disposable owner. The expected phase
  * is caller supplied, and no transition or admission follows from success. */
 int reffs_v4_rocksdb_one_directory_inventory_disposable(

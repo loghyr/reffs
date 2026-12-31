@@ -2245,14 +2245,16 @@ static int directory_prewrite_inventory_locked(
 	const struct reffs_v4_rocksdb_sb_binding *sb,
 	const struct reffs_v4_rocksdb_birth_index *root,
 	const struct reffs_v4_rocksdb_birth_index *child,
-	const uint8_t expected_root_inode[REFFS_V4_ROCKSDB_ROOT_INODE_LEN])
+	const uint8_t *expected_root_inode, size_t expected_root_len)
 {
 	struct reffs_v4_rocksdb_birth_counter counter;
+	struct reffs_v4_rocksdb_root_inode_v2 root_v2;
+	struct reffs_v4_rocksdb_birth root_birth;
 	struct prepare_db rw = { .sbdirfd = -1, .dbdirfd = -1 };
 	const rocksdb_snapshot_t *snapshot = NULL;
 	uint8_t root_key[ROCKSDB_KEY_INO_SIZE];
 	uint8_t birth_key[REFFS_V4_ROCKSDB_BIRTH_KEY_LEN];
-	uint8_t root_bytes[REFFS_V4_ROCKSDB_ROOT_INODE_LEN];
+	uint8_t root_bytes[REFFS_V4_ROCKSDB_ROOT_V2_MAX_LEN];
 	uint8_t birth_bytes[REFFS_V4_ROCKSDB_BIRTH_LEN];
 	uint8_t sb_bytes[REFFS_V4_ROCKSDB_SB_BINDING_LEN];
 	uint8_t observed_sb[REFFS_V4_ROCKSDB_SB_BINDING_LEN];
@@ -2262,6 +2264,11 @@ static int directory_prewrite_inventory_locked(
 	uint64_t high_water;
 	int ret;
 
+	if (!expected_root_inode ||
+	    (expected_root_len != REFFS_V4_ROCKSDB_ROOT_INODE_LEN &&
+	     (expected_root_len < REFFS_V4_ROCKSDB_ROOT_V2_MIN_LEN ||
+	      expected_root_len > REFFS_V4_ROCKSDB_ROOT_V2_MAX_LEN)))
+		return -EINVAL;
 	ret = reffs_v4_rocksdb_sb_binding_encode(sb, sb_bytes);
 	if (ret)
 		return ret;
@@ -2311,15 +2318,40 @@ static int directory_prewrite_inventory_locked(
 		if (ret)
 			goto out;
 	}
-	if (inode.value_len != sizeof(root_bytes) ||
+	if (inode.value_len != expected_root_len ||
 	    sidecars[0].value_len != sizeof(sb_bytes) ||
 	    sidecars[1].value_len != sizeof(birth_bytes) ||
-	    memcmp(root_bytes, expected_root_inode, sizeof(root_bytes)) ||
+	    memcmp(root_bytes, expected_root_inode, expected_root_len) ||
 	    memcmp(observed_sb, sb_bytes, sizeof(sb_bytes))) {
 		ret = -EBADMSG;
 		goto out;
 	}
-	ret = prepare_parent_read(&rw, &owner->binding, sb, root);
+	if (expected_root_len == REFFS_V4_ROCKSDB_ROOT_INODE_LEN) {
+		ret = prepare_parent_read(&rw, &owner->binding, sb, root);
+	} else {
+		ret = reffs_v4_rocksdb_root_inode_v2_decode(root_bytes,
+			expected_root_len, &root_v2);
+		if (ret)
+			goto out;
+		ret = reffs_v4_rocksdb_root_inode_v2_join(&owner->binding,
+			sb, root, &root_v2);
+		if (ret || root_v2.inode.metadata.nlink != 2) {
+			ret = -EBADMSG;
+			goto out;
+		}
+		ret = reffs_v4_rocksdb_birth_decode(birth_bytes,
+			sizeof(birth_bytes), &root_birth);
+		if (ret)
+			goto out;
+		ret = reffs_v4_rocksdb_birth_join(&owner->binding,
+			sb, root->sb_id, root->sb_uuid, root->inode_no,
+			root->birth_id, &root_birth);
+		if (ret || root_birth.phase != REFFS_V4_ROCKSDB_BIRTH_ENABLED ||
+		    root_birth.revision != root_v2.inode.revision) {
+			ret = -EBADMSG;
+			goto out;
+		}
+	}
 	if (ret)
 		goto out;
 	ret = prepare_path_check(owner, &rw, sb_name);
@@ -2339,6 +2371,38 @@ out:
 	if (snapshot)
 		rocksdb_release_snapshot(rw.db, snapshot);
 	prepare_db_close(&rw);
+	return ret;
+}
+
+int reffs_v4_rocksdb_directory_v2_prewrite_inventory_disposable(
+	struct reffs_v4_rocksdb_reservation_owner *owner,
+	const struct reffs_v4_rocksdb_sb_binding *sb,
+	const struct reffs_v4_rocksdb_birth_index *root,
+	const struct reffs_v4_rocksdb_birth_index *child,
+	const uint8_t *root_bytes, size_t root_len)
+{
+	int ret;
+
+	if (!owner || !sb || !root || !child || !root_bytes ||
+	    root_len < REFFS_V4_ROCKSDB_ROOT_V2_MIN_LEN ||
+	    root_len > REFFS_V4_ROCKSDB_ROOT_V2_MAX_LEN)
+		return -EINVAL;
+	ret = pthread_mutex_lock(&owner->op_mutex);
+	if (ret)
+		return -ret;
+	if (owner->binding.phase != REFFS_V4_ROCKSDB_PREPARING ||
+	    root->phase != REFFS_V4_ROCKSDB_BIRTH_PUBLISHED ||
+	    child->phase != REFFS_V4_ROCKSDB_BIRTH_RESERVED ||
+	    memcmp(root->birth_id, sb->selected_root_id, 16))
+		ret = -EINVAL;
+	else if (owner->poisoned)
+		ret = -EIO;
+	else
+		ret = directory_prewrite_inventory_locked(owner, sb, root,
+			child, root_bytes, root_len);
+	if (ret && ret != -EINVAL)
+		owner->poisoned = true;
+	pthread_mutex_unlock(&owner->op_mutex);
 	return ret;
 }
 
@@ -2956,7 +3020,7 @@ static int publish_directory_locked(
 	if (ret)
 		return ret;
 	ret = directory_prewrite_inventory_locked(owner, sb, root, child,
-		root_bytes);
+		root_bytes, root_len);
 	if (ret)
 		goto poison;
 	ret = owner_scan(owner, &count, &counter);
