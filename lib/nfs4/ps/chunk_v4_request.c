@@ -124,3 +124,87 @@ int ps_v4_request_checksums_repair(const CHUNK_WRITE_REPAIR4args *args,
 	};
 	return plan(&v, algorithm, entries, capacity, entry_count);
 }
+
+static int wire_plan(const CHUNK_WRITE4args *write,
+	const CHUNK_WRITE_REPAIR4args *repair, uint32_t algorithm,
+	checksum4 **checksums, uint32_t *count)
+{
+	struct ps_v4_request_checksum *raw = NULL;
+	checksum4 *staged = NULL;
+	uint32_t chunk_size, payload_len, expected_count;
+	size_t planned = 0;
+	int ret;
+
+	if (!checksums || !count || *checksums || *count ||
+	    (!write && !repair) || (write && repair))
+		return -EINVAL;
+	chunk_size = write ? write->cwa_chunk_size : repair->cwra_chunk_size;
+	payload_len = write ? write->cwa_chunks.cwa_chunks_len :
+			       repair->cwra_chunks.cwra_chunks_len;
+	if (!chunk_size || chunk_size > CHUNK_MAX_PAYLOAD_BYTES ||
+	    payload_len > CHUNK_MAX_PAYLOAD_BYTES)
+		return -EINVAL;
+	expected_count = payload_len / chunk_size +
+		(payload_len % chunk_size != 0);
+	if (expected_count > CHUNK_MAX_CHUNKS_PER_OP)
+		return -EINVAL;
+	if (expected_count) {
+		raw = calloc(expected_count, sizeof(*raw));
+		if (!raw)
+			return -ENOMEM;
+	}
+	ret = write ? ps_v4_request_checksums_write(write, algorithm, raw,
+		expected_count, &planned) :
+		ps_v4_request_checksums_repair(repair, algorithm, raw,
+		expected_count, &planned);
+	if (ret || !planned)
+		goto out;
+	staged = calloc(planned, sizeof(*staged));
+	if (!staged) {
+		ret = -ENOMEM;
+		goto out;
+	}
+	for (size_t i = 0; i < planned; i++) {
+		ret = chunk_checksum_pack(&staged[i], algorithm, raw[i].value,
+					  raw[i].value_len);
+		if (ret)
+			goto out;
+	}
+	*checksums = staged;
+	*count = (uint32_t)planned;
+	staged = NULL;
+out:
+	if (staged) {
+		for (size_t i = 0; i < planned; i++)
+			free(staged[i].cs_value.cs_value_val);
+		free(staged);
+	}
+	free(raw);
+	return ret;
+}
+
+int ps_v4_request_checksums_wire_write(const CHUNK_WRITE4args *args,
+	uint32_t algorithm, checksum4 **checksums, uint32_t *count)
+{
+	return wire_plan(args, NULL, algorithm, checksums, count);
+}
+
+int ps_v4_request_checksums_wire_repair(const CHUNK_WRITE_REPAIR4args *args,
+	uint32_t algorithm, checksum4 **checksums, uint32_t *count)
+{
+	return wire_plan(NULL, args, algorithm, checksums, count);
+}
+
+void ps_v4_request_checksums_wire_free(checksum4 **checksums,
+	uint32_t *count)
+{
+	if (!checksums || !count)
+		return;
+	if (*checksums) {
+		for (uint32_t i = 0; i < *count; i++)
+			free((*checksums)[i].cs_value.cs_value_val);
+		free(*checksums);
+	}
+	*checksums = NULL;
+	*count = 0;
+}
