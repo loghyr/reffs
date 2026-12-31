@@ -17,6 +17,8 @@
 
 static const uint8_t binding_magic[8] = { 'R', '4', 'N', 'S', 'B', 'I', 'N', 'D' };
 static const uint8_t binding_domain[] = "REFFS-V4-ROCKSDB-NAMESPACE";
+static const uint8_t sb_magic[8] = { 'R', '4', 'S', 'B', 'B', 'I', 'N', 'D' };
+static const uint8_t sb_domain[] = "REFFS-V4-ROCKSDB-SUPERBLOCK";
 
 static bool nonzero_id(const uint8_t id[16])
 {
@@ -35,6 +37,15 @@ static bool binding_valid(const struct reffs_v4_rocksdb_binding *record)
 	       record->revision && record->boot_incarnation &&
 	       (record->phase == REFFS_V4_ROCKSDB_PREPARING ||
 		record->phase == REFFS_V4_ROCKSDB_ENABLED);
+}
+
+static bool sb_binding_valid(const struct reffs_v4_rocksdb_sb_binding *record)
+{
+	return nonzero_id(record->store_id) &&
+	       nonzero_id(record->state_id) &&
+	       nonzero_id(record->sb_uuid) &&
+	       nonzero_id(record->selected_root_id) &&
+	       record->sb_id && record->revision;
 }
 
 static void put_u16(uint8_t *dst, uint16_t value)
@@ -84,6 +95,15 @@ static int binding_digest(const uint8_t bytes[96], uint8_t digest[32])
 
 	memcpy(input, binding_domain, sizeof(binding_domain));
 	memcpy(input + sizeof(binding_domain), bytes, 96);
+	return SHA256(input, sizeof(input), digest) ? 0 : -EIO;
+}
+
+static int sb_binding_digest(const uint8_t bytes[128], uint8_t digest[32])
+{
+	uint8_t input[sizeof(sb_domain) + 128];
+
+	memcpy(input, sb_domain, sizeof(sb_domain));
+	memcpy(input + sizeof(sb_domain), bytes, 128);
 	return SHA256(input, sizeof(input), digest) ? 0 : -EIO;
 }
 
@@ -145,5 +165,88 @@ int reffs_v4_rocksdb_binding_decode(
 	if (!binding_valid(&decoded))
 		return -EBADMSG;
 	*record = decoded;
+	return 0;
+}
+
+int reffs_v4_rocksdb_sb_binding_encode(
+	const struct reffs_v4_rocksdb_sb_binding *record,
+	uint8_t out[REFFS_V4_ROCKSDB_SB_BINDING_LEN])
+{
+	uint8_t bytes[REFFS_V4_ROCKSDB_SB_BINDING_LEN] = { 0 };
+	int ret;
+
+	if (!record || !out || !sb_binding_valid(record))
+		return -EINVAL;
+	memcpy(bytes, sb_magic, sizeof(sb_magic));
+	put_u16(bytes + 8, 4);
+	put_u32(bytes + 12, REFFS_V4_ROCKSDB_SB_BINDING_LEN);
+	memcpy(bytes + 16, record->store_id, 16);
+	memcpy(bytes + 32, record->state_id, 16);
+	memcpy(bytes + 48, record->sb_uuid, 16);
+	put_u64(bytes + 64, record->sb_id);
+	put_u64(bytes + 72, record->revision);
+	memcpy(bytes + 80, record->selected_root_id, 16);
+	ret = sb_binding_digest(bytes, bytes + 128);
+	if (ret)
+		return ret;
+	memcpy(out, bytes, sizeof(bytes));
+	return 0;
+}
+
+int reffs_v4_rocksdb_sb_binding_decode(
+	const uint8_t *bytes, size_t length,
+	struct reffs_v4_rocksdb_sb_binding *record)
+{
+	struct reffs_v4_rocksdb_sb_binding decoded = { 0 };
+	uint8_t digest[SHA256_DIGEST_LENGTH];
+	uint8_t reserved = 0;
+	int ret;
+
+	if (!bytes || !record || length != REFFS_V4_ROCKSDB_SB_BINDING_LEN)
+		return -EINVAL;
+	if (memcmp(bytes, sb_magic, sizeof(sb_magic)) ||
+	    get_u16(bytes + 8) != 4 ||
+	    get_u32(bytes + 12) != REFFS_V4_ROCKSDB_SB_BINDING_LEN)
+		return -EBADMSG;
+	for (unsigned int i = 10; i < 12; i++)
+		reserved |= bytes[i];
+	for (unsigned int i = 96; i < 128; i++)
+		reserved |= bytes[i];
+	if (reserved)
+		return -EBADMSG;
+	ret = sb_binding_digest(bytes, digest);
+	if (ret)
+		return ret;
+	if (CRYPTO_memcmp(digest, bytes + 128, sizeof(digest)))
+		return -EBADMSG;
+	memcpy(decoded.store_id, bytes + 16, 16);
+	memcpy(decoded.state_id, bytes + 32, 16);
+	memcpy(decoded.sb_uuid, bytes + 48, 16);
+	decoded.sb_id = get_u64(bytes + 64);
+	decoded.revision = get_u64(bytes + 72);
+	memcpy(decoded.selected_root_id, bytes + 80, 16);
+	if (!sb_binding_valid(&decoded))
+		return -EBADMSG;
+	*record = decoded;
+	return 0;
+}
+
+int reffs_v4_rocksdb_sb_binding_join(
+	const struct reffs_v4_rocksdb_binding *namespace_record,
+	const struct reffs_v4_rocksdb_sb_binding *sb_record,
+	uint64_t expected_sb_id, const uint8_t expected_sb_uuid[16])
+{
+	if (!namespace_record || !sb_record || !expected_sb_id ||
+	    !expected_sb_uuid || !nonzero_id(expected_sb_uuid) ||
+	    !binding_valid(namespace_record) || !sb_binding_valid(sb_record))
+		return -EINVAL;
+	if (memcmp(namespace_record->store_id, sb_record->store_id, 16) ||
+	    memcmp(namespace_record->state_id, sb_record->state_id, 16) ||
+	    namespace_record->revision != sb_record->revision ||
+	    expected_sb_id != sb_record->sb_id ||
+	    memcmp(expected_sb_uuid, sb_record->sb_uuid, 16) ||
+	    (sb_record->sb_id == 1 &&
+	     memcmp(namespace_record->root_sb_id, sb_record->sb_uuid, 16)))
+		return -EBADMSG;
 	return 0;
 }

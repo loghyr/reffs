@@ -30,6 +30,21 @@ static struct reffs_v4_rocksdb_binding fixture(void)
 	return record;
 }
 
+static struct reffs_v4_rocksdb_sb_binding sb_fixture(void)
+{
+	struct reffs_v4_rocksdb_sb_binding record = { 0 };
+
+	for (unsigned int i = 0; i < 16; i++) {
+		record.store_id[i] = i + 1;
+		record.state_id[i] = i + 0x21;
+		record.sb_uuid[i] = i + 0x41;
+		record.selected_root_id[i] = i + 0x61;
+	}
+	record.sb_id = 1;
+	record.revision = UINT64_C(0x0102030405060708);
+	return record;
+}
+
 static void reseal(uint8_t bytes[REFFS_V4_ROCKSDB_BINDING_LEN])
 {
 	static const uint8_t domain[] = "REFFS-V4-ROCKSDB-NAMESPACE";
@@ -181,6 +196,117 @@ START_TEST(test_rocksdb_binding_enabled_roundtrip)
 }
 END_TEST
 
+START_TEST(test_rocksdb_sb_binding_fixed_vector_and_join)
+{
+	struct reffs_v4_rocksdb_binding ns = fixture();
+	struct reffs_v4_rocksdb_sb_binding sb = sb_fixture(), decoded = { 0 };
+	uint8_t bytes[REFFS_V4_ROCKSDB_SB_BINDING_LEN];
+	static const uint8_t header[16] = {
+		'R', '4', 'S', 'B', 'B', 'I', 'N', 'D',
+		0, 4, 0, 0, 0, 0, 0, 160,
+	};
+	static const uint8_t digest[32] = {
+		0x86, 0x36, 0xf2, 0xf6, 0x40, 0xb3, 0xfb, 0x8b,
+		0x63, 0xcf, 0xb7, 0xd3, 0xb2, 0xf6, 0x0b, 0xe5,
+		0x16, 0xb1, 0xd3, 0xd2, 0x67, 0xc2, 0x38, 0xc8,
+		0x9b, 0x20, 0x17, 0x89, 0xd3, 0x89, 0x48, 0x07,
+	};
+
+	ck_assert_int_eq(reffs_v4_rocksdb_sb_binding_encode(&sb, bytes), 0);
+	ck_assert_mem_eq(bytes, header, sizeof(header));
+	ck_assert_mem_eq(bytes + 16, sb.store_id, 16);
+	ck_assert_mem_eq(bytes + 32, sb.state_id, 16);
+	ck_assert_mem_eq(bytes + 48, sb.sb_uuid, 16);
+	ck_assert_uint_eq(bytes[71], 1);
+	ck_assert_mem_eq(bytes + 80, sb.selected_root_id, 16);
+	for (unsigned int i = 96; i < 128; i++)
+		ck_assert_uint_eq(bytes[i], 0);
+	ck_assert_mem_eq(bytes + 128, digest, sizeof(digest));
+	ck_assert_int_eq(reffs_v4_rocksdb_sb_binding_decode(bytes,
+		sizeof(bytes), &decoded), 0);
+	ck_assert_mem_eq(&decoded, &sb, sizeof(sb));
+	ck_assert_int_eq(reffs_v4_rocksdb_sb_binding_join(&ns, &decoded,
+		1, ns.root_sb_id), 0);
+	ck_assert_int_eq(reffs_v4_rocksdb_binding_decode(bytes,
+		sizeof(bytes), &ns), -EINVAL);
+}
+END_TEST
+
+START_TEST(test_rocksdb_sb_binding_refuses_damage_and_invalid_fields)
+{
+	struct reffs_v4_rocksdb_sb_binding sb = sb_fixture(), result, sentinel;
+	uint8_t bytes[REFFS_V4_ROCKSDB_SB_BINDING_LEN], damaged[sizeof(bytes)];
+	static const uint8_t domain[] = "REFFS-V4-ROCKSDB-SUPERBLOCK";
+	uint8_t input[sizeof(domain) + 128];
+
+	memset(bytes, 0xa5, sizeof(bytes));
+	sb.sb_id = 0;
+	ck_assert_int_eq(reffs_v4_rocksdb_sb_binding_encode(&sb, bytes), -EINVAL);
+	for (unsigned int i = 0; i < sizeof(bytes); i++)
+		ck_assert_uint_eq(bytes[i], 0xa5);
+	sb = sb_fixture();
+	ck_assert_int_eq(reffs_v4_rocksdb_sb_binding_encode(&sb, bytes), 0);
+	memset(&result, 0xa5, sizeof(result));
+	sentinel = result;
+	ck_assert_int_eq(reffs_v4_rocksdb_sb_binding_decode(bytes,
+		sizeof(bytes) - 1, &result), -EINVAL);
+	ck_assert_int_eq(reffs_v4_rocksdb_sb_binding_decode(NULL,
+		sizeof(bytes), &result), -EINVAL);
+	memcpy(damaged, bytes, sizeof(bytes));
+	damaged[80] ^= 1;
+	ck_assert_int_eq(reffs_v4_rocksdb_sb_binding_decode(damaged,
+		sizeof(damaged), &result), -EBADMSG);
+	memcpy(damaged, bytes, sizeof(bytes));
+	damaged[9] = 5;
+	memcpy(input, domain, sizeof(domain));
+	memcpy(input + sizeof(domain), damaged, 128);
+	ck_assert_ptr_nonnull(SHA256(input, sizeof(input), damaged + 128));
+	ck_assert_int_eq(reffs_v4_rocksdb_sb_binding_decode(damaged,
+		sizeof(damaged), &result), -EBADMSG);
+	memcpy(damaged, bytes, sizeof(bytes));
+	damaged[96] = 1;
+	memcpy(input + sizeof(domain), damaged, 128);
+	ck_assert_ptr_nonnull(SHA256(input, sizeof(input), damaged + 128));
+	ck_assert_int_eq(reffs_v4_rocksdb_sb_binding_decode(damaged,
+		sizeof(damaged), &result), -EBADMSG);
+	ck_assert_mem_eq(&result, &sentinel, sizeof(result));
+}
+END_TEST
+
+START_TEST(test_rocksdb_sb_binding_join_refuses_mismatch)
+{
+	struct reffs_v4_rocksdb_binding ns = fixture();
+	struct reffs_v4_rocksdb_sb_binding sb = sb_fixture();
+
+	ck_assert_int_eq(reffs_v4_rocksdb_sb_binding_join(&ns, &sb,
+		1, ns.root_sb_id), 0);
+	sb.store_id[0] ^= 1;
+	ck_assert_int_eq(reffs_v4_rocksdb_sb_binding_join(&ns, &sb,
+		1, ns.root_sb_id), -EBADMSG);
+	sb = sb_fixture();
+	sb.state_id[0] ^= 1;
+	ck_assert_int_eq(reffs_v4_rocksdb_sb_binding_join(&ns, &sb,
+		1, ns.root_sb_id), -EBADMSG);
+	sb = sb_fixture();
+	sb.revision++;
+	ck_assert_int_eq(reffs_v4_rocksdb_sb_binding_join(&ns, &sb,
+		1, ns.root_sb_id), -EBADMSG);
+	sb = sb_fixture();
+	sb.sb_uuid[0] ^= 1;
+	ck_assert_int_eq(reffs_v4_rocksdb_sb_binding_join(&ns, &sb,
+		1, sb.sb_uuid), -EBADMSG);
+	sb.sb_id = 3; /* A non-root has its own UUID, not namespace root UUID. */
+	ck_assert_int_eq(reffs_v4_rocksdb_sb_binding_join(&ns, &sb,
+		3, sb.sb_uuid), 0);
+	ck_assert_int_eq(reffs_v4_rocksdb_sb_binding_join(&ns, &sb,
+		4, sb.sb_uuid), -EBADMSG);
+	ck_assert_int_eq(reffs_v4_rocksdb_sb_binding_join(&ns, &sb,
+		3, ns.root_sb_id), -EBADMSG);
+	ck_assert_int_eq(reffs_v4_rocksdb_sb_binding_join(NULL, &sb,
+		3, sb.sb_uuid), -EINVAL);
+}
+END_TEST
+
 static Suite *binding_suite(void)
 {
 	Suite *suite = suite_create("V4 RocksDB namespace binding codec");
@@ -190,6 +316,9 @@ static Suite *binding_suite(void)
 	tcase_add_test(core, test_rocksdb_binding_encode_refuses_invalid_fields);
 	tcase_add_test(core, test_rocksdb_binding_decode_refuses_damage_and_unknowns);
 	tcase_add_test(core, test_rocksdb_binding_enabled_roundtrip);
+	tcase_add_test(core, test_rocksdb_sb_binding_fixed_vector_and_join);
+	tcase_add_test(core, test_rocksdb_sb_binding_refuses_damage_and_invalid_fields);
+	tcase_add_test(core, test_rocksdb_sb_binding_join_refuses_mismatch);
 	suite_add_tcase(suite, core);
 	return suite;
 }
