@@ -561,12 +561,9 @@ static nfsstat4 filehandle_xdr(XDR *xdrs, struct nfsv42_attr *nattr)
 
 static bool filehandle_equal(struct nfsv42_attr *a, struct nfsv42_attr *b)
 {
-	if (b->filehandle.nfs_fh4_len != a->filehandle.nfs_fh4_len)
-		return false;
-
-	return network_file_handles_equal(
-		(struct network_file_handle *)a->filehandle.nfs_fh4_val,
-		(struct network_file_handle *)b->filehandle.nfs_fh4_val);
+	return reffs_filehandle_bytes_equal(
+		a->filehandle.nfs_fh4_val, a->filehandle.nfs_fh4_len,
+		b->filehandle.nfs_fh4_val, b->filehandle.nfs_fh4_len);
 }
 
 static count4 fileid_count(struct nfsv42_attr *nattr)

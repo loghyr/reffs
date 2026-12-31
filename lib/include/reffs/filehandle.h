@@ -8,7 +8,9 @@
 
 #include <stdint.h>
 #include <stdbool.h>
+#include <stddef.h>
 #include <assert.h>
+#include <string.h>
 
 #define FILEHANDLE_VERSION_1 (1)
 #define FILEHANDLE_VERSION_CURR (1)
@@ -25,13 +27,20 @@ struct network_file_handle {
 static_assert(sizeof(struct network_file_handle) == 24,
 	      "network_file_handle has unexpected padding");
 
+/* NFS filehandles are opaque attribute values. Equality must include every
+ * byte, including version and any future birth-identity fields. */
+static inline bool reffs_filehandle_bytes_equal(const void *a, size_t a_len,
+						const void *b, size_t b_len)
+{
+	if (a_len != b_len || (a_len && (!a || !b)))
+		return false;
+	return !a_len || memcmp(a, b, a_len) == 0;
+}
+
 static inline bool network_file_handles_equal(struct network_file_handle *a,
 					      struct network_file_handle *b)
 {
-	return a->nfh_sb == b->nfh_sb && a->nfh_ino == b->nfh_ino &&
-	       a->nfh_reserved_1 == b->nfh_reserved_1 &&
-	       a->nfh_reserved_2 == b->nfh_reserved_2 &&
-	       a->nfh_reserved_3 == b->nfh_reserved_3;
+	return reffs_filehandle_bytes_equal(a, sizeof(*a), b, sizeof(*b));
 }
 
 static inline bool network_file_handle_empty(struct network_file_handle *nfh)
