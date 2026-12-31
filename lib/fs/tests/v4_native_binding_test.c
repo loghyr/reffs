@@ -279,6 +279,59 @@ put_empty_root(struct fixture *f, uint16_t phase,
 	free(manifest);
 }
 
+static void put_empty_file_child_root(
+	int dirfd, const struct reffs_v4_native_binding *binding,
+	uint64_t inode_no, uint8_t file_byte, uint8_t manifest_byte,
+	char manifest_name[REFFS_V4_RETAINED_MANIFEST_NAME_LEN])
+{
+	struct reffs_v4_retained_manifest *manifest = calloc(1,
+							     sizeof(*manifest));
+	struct reffs_v4_retained_current current = { 0 };
+	struct reffs_v4_inode_record inode = { 0 };
+	uint8_t inode_bytes[REFFS_V4_INODE_MAX_LEN];
+	uint8_t manifest_bytes[REFFS_V4_RETAINED_MANIFEST_HEADER +
+			       REFFS_V4_RETAINED_MANIFEST_SEAL];
+	uint8_t current_bytes[REFFS_V4_RETAINED_CURRENT_LEN];
+	size_t inode_length = 0, manifest_length = 0;
+
+	ck_assert_ptr_nonnull(manifest);
+	memcpy(inode.store_id, binding->store_id, 16);
+	memcpy(inode.super_id, binding->super_id, 16);
+	inode.file_id[0] = file_byte;
+	inode.inode_no = inode_no;
+	inode.revision = 1;
+	inode.phase = REFFS_V4_INODE_ENABLED;
+	inode.metadata.nlink = 1;
+	inode.metadata.mode = S_IFREG | 0600;
+	ck_assert_int_eq(reffs_v4_inode_encode(&inode, inode_bytes,
+					       sizeof(inode_bytes),
+					       &inode_length), 0);
+	memcpy(manifest->store_id, inode.store_id, 16);
+	memcpy(manifest->super_id, inode.super_id, 16);
+	memcpy(manifest->file_id, inode.file_id, 16);
+	manifest->manifest_id[0] = manifest_byte;
+	manifest->inode_no = inode_no;
+	manifest->sequence = 1;
+	manifest->nominal_stride = 4096;
+	manifest->checksum_algorithm = 1;
+	ck_assert_int_eq(reffs_v4_retained_manifest_encode(manifest,
+		manifest_bytes, sizeof(manifest_bytes), &manifest_length), 0);
+	memcpy(current.store_id, inode.store_id, 16);
+	memcpy(current.file_id, inode.file_id, 16);
+	memcpy(current.manifest_id, manifest->manifest_id, 16);
+	current.sequence = manifest->sequence;
+	ck_assert_ptr_nonnull(SHA256(manifest_bytes, manifest_length,
+		current.manifest_digest));
+	ck_assert_int_eq(reffs_v4_retained_current_encode(&current,
+		current_bytes), 0);
+	ck_assert_int_eq(reffs_v4_retained_manifest_name(manifest->manifest_id,
+		manifest_name), 0);
+	put_file_at(dirfd, "inode", inode_bytes, inode_length);
+	put_file_at(dirfd, "CURRENT", current_bytes, sizeof(current_bytes));
+	put_file_at(dirfd, manifest_name, manifest_bytes, manifest_length);
+	free(manifest);
+}
+
 static void remove_empty_root(struct fixture *f, const char *manifest_name)
 {
 	ck_assert_int_eq(unlinkat(f->state_dirfd, "inode", 0), 0);
@@ -2332,8 +2385,11 @@ START_TEST(native_return_acceptance_held_owner_and_cold_outcome)
 		"file-0000000000000011-51000000000000000000000000000000";
 	static const char orphan_name[] =
 		"return-0000000000000012-52000000000000000000000000000000";
+	static const char second_file_name[] =
+		"file-0000000000000012-52000000000000000000000000000000";
 	struct reffs_v4_store_obligation store_obligations[4], store_before[4];
 	struct reffs_v4_return_scope orphan_scope = { 0 };
+	char second_manifest_name[REFFS_V4_RETAINED_MANIFEST_NAME_LEN];
 	size_t found;
 	char handle = 1;
 	struct fixture f;
@@ -2342,6 +2398,7 @@ START_TEST(native_return_acceptance_held_owner_and_cold_outcome)
 	struct dirent *entry;
 	int file_dirfd;
 	int orphan_fd;
+	int second_file_fd;
 	XDR xdr;
 
 	fixture_init(&f, true);
@@ -2762,6 +2819,56 @@ START_TEST(native_return_acceptance_held_owner_and_cold_outcome)
 		REFFS_V4_RETURN_SCOPE_NAME, 0), 0);
 	ck_assert_int_eq(close(orphan_fd), 0);
 	ck_assert_int_eq(unlinkat(f.state_dirfd, orphan_name,
+		AT_REMOVEDIR), 0);
+	ck_assert_int_eq(mkdirat(f.state_dirfd, second_file_name, 0700), 0);
+	second_file_fd = openat(f.state_dirfd, second_file_name,
+		O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+	ck_assert_int_ge(second_file_fd, 0);
+	put_empty_file_child_root(second_file_fd, &owner.native.binding,
+		18, 0x52, 0x62, second_manifest_name);
+	ck_assert_int_eq(mkdirat(f.state_dirfd, orphan_name, 0700), 0);
+	orphan_fd = openat(f.state_dirfd, orphan_name,
+		O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+	ck_assert_int_ge(orphan_fd, 0);
+	ck_assert_int_eq(reffs_v4_return_scope_publish_at(orphan_fd,
+		".second-scope", &orphan_scope, &linked), 0);
+	ck_assert(linked);
+	found = 777;
+	ck_assert_int_eq(reffs_v4_return_directory_obligations_store(
+		&owner.native, f.backend, f.state, 64, 2, 0, 16,
+		REFFS_V4_IOERR_BATCH_FIXED_LEN + 32 * 32,
+		store_obligations, 4, &found), 0);
+	ck_assert_uint_eq(found, 4);
+	ck_assert_mem_eq(store_obligations, store_before,
+		sizeof(store_before));
+	ck_assert_int_eq(renameat(second_file_fd, "CURRENT",
+		second_file_fd, ".held-current"), 0);
+	found = 777;
+	ck_assert_int_eq(reffs_v4_return_directory_obligations_store(
+		&owner.native, f.backend, f.state, 64, 2, 0, 16,
+		REFFS_V4_IOERR_BATCH_FIXED_LEN + 32 * 32,
+		store_obligations, 4, &found), -EBADMSG);
+	ck_assert_uint_eq(found, 777);
+	ck_assert_mem_eq(store_obligations, store_before,
+		sizeof(store_before));
+	ck_assert_int_eq(renameat(second_file_fd, ".held-current",
+		second_file_fd, "CURRENT"), 0);
+	found = 777;
+	ck_assert_int_eq(reffs_v4_return_directory_obligations_store(
+		&owner.native, f.backend, f.state, 64, 2, 0, 16,
+		REFFS_V4_IOERR_BATCH_FIXED_LEN + 32 * 32,
+		store_obligations, 4, &found), 0);
+	ck_assert_uint_eq(found, 4);
+	ck_assert_int_eq(unlinkat(orphan_fd,
+		REFFS_V4_RETURN_SCOPE_NAME, 0), 0);
+	ck_assert_int_eq(close(orphan_fd), 0);
+	ck_assert_int_eq(unlinkat(f.state_dirfd, orphan_name,
+		AT_REMOVEDIR), 0);
+	ck_assert_int_eq(unlinkat(second_file_fd, "inode", 0), 0);
+	ck_assert_int_eq(unlinkat(second_file_fd, "CURRENT", 0), 0);
+	ck_assert_int_eq(unlinkat(second_file_fd, second_manifest_name, 0), 0);
+	ck_assert_int_eq(close(second_file_fd), 0);
+	ck_assert_int_eq(unlinkat(f.state_dirfd, second_file_name,
 		AT_REMOVEDIR), 0);
 	found = 777;
 	ck_assert_int_eq(reffs_v4_return_directory_obligations(&owner,
