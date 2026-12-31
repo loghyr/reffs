@@ -175,6 +175,16 @@ int reffs_v4_return_directory_publish_scope(
 	const struct reffs_v4_return_directory *directory,
 	const char *temp_name, bool *linked);
 
+/* Offline scope publication bound to a complete held file child. The caller
+ * serializes the store and children; a post-link failure keeps *linked true.
+ * This does not authorize live grant issuance. */
+int reffs_v4_return_directory_publish_scope_file_offline(
+	const struct reffs_v4_native_root_owner *root,
+	const char *backend_path, const char *state_path,
+	const struct reffs_v4_retained_file_child *file,
+	const struct reffs_v4_return_directory *directory,
+	const char *temp_name, bool *linked);
+
 /* Offline issued-grant publication under the same held owner and scoped
  * directory used for later return acceptance. Existing custody is inventoried
  * before and after, and the exact published grant is read back. The caller
