@@ -14,6 +14,7 @@
 #include "reffs/dstore.h"
 #include "reffs/v4_filehandle_codec.h"
 #include "reffs/v4_rocksdb_binding.h"
+#include "reffs/v4_rocksdb_birth.h"
 
 static_assert(REFFS_V4_FILEHANDLE_LEN <= DSTORE_MAX_FH,
 	"candidate handle exceeds local DS buffer");
@@ -96,8 +97,10 @@ START_TEST(test_v4_filehandle_birth_joins_offline_inode)
 	struct reffs_v4_filehandle original = fixture(), decoded = { 0 };
 	struct reffs_v4_rocksdb_binding ns = { 0 };
 	struct reffs_v4_rocksdb_sb_binding sb = { 0 };
+	struct reffs_v4_rocksdb_birth birth = { 0 }, read_birth = { 0 };
 	struct reffs_v4_inode_record inode = { 0 };
 	uint8_t bytes[REFFS_V4_FILEHANDLE_LEN];
+	uint8_t birth_bytes[REFFS_V4_ROCKSDB_BIRTH_LEN];
 
 	for (unsigned int i = 0; i < 16; i++) {
 		ns.store_id[i] = sb.store_id[i] = inode.store_id[i] = i + 1;
@@ -115,16 +118,73 @@ START_TEST(test_v4_filehandle_birth_joins_offline_inode)
 	inode.inode_no = original.inode_no;
 	inode.revision = 1;
 	inode.phase = REFFS_V4_INODE_PREPARING;
+	memcpy(birth.store_id, ns.store_id, 16);
+	memcpy(birth.sb_uuid, sb.sb_uuid, 16);
+	memcpy(birth.birth_id, original.file_id, 16);
+	birth.sb_id = original.sb_id;
+	birth.inode_no = original.inode_no;
+	birth.revision = 1;
+	birth.phase = REFFS_V4_ROCKSDB_BIRTH_PREPARING;
 	ck_assert_int_eq(reffs_v4_filehandle_encode(&original, bytes), 0);
 	ck_assert_int_eq(reffs_v4_filehandle_decode(bytes,
 		sizeof(bytes), &decoded), 0);
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_encode(&birth,
+		birth_bytes), 0);
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_decode(birth_bytes,
+		sizeof(birth_bytes), &read_birth), 0);
 	ck_assert_int_eq(reffs_v4_rocksdb_inode_identity_check(&ns, &sb,
 		decoded.sb_id, decoded.filesystem_id, decoded.inode_no,
 		decoded.file_id, &inode), 0);
-	decoded.file_id[0] ^= 1;
-	ck_assert_int_eq(reffs_v4_rocksdb_inode_identity_check(&ns, &sb,
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_regular_file_join(&ns, &sb,
 		decoded.sb_id, decoded.filesystem_id, decoded.inode_no,
-		decoded.file_id, &inode), -EBADMSG);
+		decoded.file_id, &read_birth, &inode), 0);
+	decoded.file_id[0] ^= 1;
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_regular_file_join(&ns, &sb,
+		decoded.sb_id, decoded.filesystem_id, decoded.inode_no,
+		decoded.file_id, &read_birth, &inode), -EBADMSG);
+	decoded.file_id[0] ^= 1;
+	decoded.inode_no++;
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_regular_file_join(&ns, &sb,
+		decoded.sb_id, decoded.filesystem_id, decoded.inode_no,
+		decoded.file_id, &read_birth, &inode), -EBADMSG);
+}
+END_TEST
+
+START_TEST(test_v4_directory_handle_joins_birth_sidecar)
+{
+	struct reffs_v4_filehandle handle = fixture(), decoded = { 0 };
+	struct reffs_v4_rocksdb_binding ns = { 0 };
+	struct reffs_v4_rocksdb_sb_binding sb = { 0 };
+	struct reffs_v4_rocksdb_birth birth = { 0 };
+	uint8_t bytes[REFFS_V4_FILEHANDLE_LEN];
+
+	for (unsigned int i = 0; i < 16; i++) {
+		ns.store_id[i] = sb.store_id[i] = birth.store_id[i] = i + 1;
+		ns.state_id[i] = sb.state_id[i] = i + 0x61;
+		ns.root_sb_id[i] = i + 0x81;
+		sb.selected_root_id[i] = i + 0xa1;
+	}
+	ns.revision = sb.revision = 1;
+	ns.boot_incarnation = 1;
+	ns.phase = REFFS_V4_ROCKSDB_PREPARING;
+	sb.sb_id = handle.sb_id;
+	memcpy(sb.sb_uuid, handle.filesystem_id, 16);
+	memcpy(birth.sb_uuid, handle.filesystem_id, 16);
+	memcpy(birth.birth_id, handle.file_id, 16);
+	birth.sb_id = handle.sb_id;
+	birth.inode_no = handle.inode_no;
+	birth.revision = 1;
+	birth.phase = REFFS_V4_ROCKSDB_BIRTH_PREPARING;
+	ck_assert_int_eq(reffs_v4_filehandle_encode(&handle, bytes), 0);
+	ck_assert_int_eq(reffs_v4_filehandle_decode(bytes,
+		sizeof(bytes), &decoded), 0);
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_join(&ns, &sb,
+		decoded.sb_id, decoded.filesystem_id, decoded.inode_no,
+		decoded.file_id, &birth), 0);
+	birth.sb_uuid[0] ^= 1;
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_join(&ns, &sb,
+		decoded.sb_id, decoded.filesystem_id, decoded.inode_no,
+		decoded.file_id, &birth), -EBADMSG);
 }
 END_TEST
 
@@ -136,6 +196,7 @@ static Suite *filehandle_suite(void)
 	tcase_add_test(core, test_v4_filehandle_fixed_bytes_and_roundtrip);
 	tcase_add_test(core, test_v4_filehandle_refusal_keeps_outputs);
 	tcase_add_test(core, test_v4_filehandle_birth_joins_offline_inode);
+	tcase_add_test(core, test_v4_directory_handle_joins_birth_sidecar);
 	suite_add_tcase(suite, core);
 	return suite;
 }
