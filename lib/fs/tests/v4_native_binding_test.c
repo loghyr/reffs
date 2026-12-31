@@ -2561,6 +2561,8 @@ START_TEST(native_return_acceptance_held_owner_and_cold_outcome)
 		"file-0000000000000012-52000000000000000000000000000000";
 	static const char third_file_name[] =
 		"file-0000000000000013-53000000000000000000000000000000";
+	static const char reused_inode_file_name[] =
+		"file-0000000000000011-53000000000000000000000000000000";
 	static const char fourth_file_name[] =
 		"file-0000000000000014-54000000000000000000000000000000";
 	struct reffs_v4_store_obligation store_obligations[5], store_before[5];
@@ -3595,6 +3597,30 @@ START_TEST(native_return_acceptance_held_owner_and_cold_outcome)
 	ck_assert_int_eq(unlinkat(third_file_fd, third_manifest_name, 0), 0);
 	ck_assert_int_eq(close(third_file_fd), 0);
 	ck_assert_int_eq(unlinkat(f.state_dirfd, third_file_name,
+		AT_REMOVEDIR), 0);
+	third_preparing.inode_no = 17;
+	third_manifest.inode_no = 17;
+	ck_assert_int_eq(reffs_v4_retained_file_child_publish_empty_offline(
+		&owner.native, f.backend, f.state, &third_preparing,
+		&third_manifest, &created_visible, &created_child), 0);
+	ck_assert(created_visible);
+	ck_assert_str_eq(created_child.name, reused_inode_file_name);
+	found = 777;
+	ck_assert_int_eq(reffs_v4_retained_file_discover_store(
+		&owner.native, f.backend, f.state, 64, 0,
+		combined_files, 3, &found), -EBADMSG);
+	ck_assert_uint_eq(found, 777);
+	ck_assert_mem_eq(combined_files, combined_files_before,
+		sizeof(combined_files_before));
+	ck_assert_int_eq(reffs_v4_retained_file_child_close(&created_child), 0);
+	third_file_fd = openat(f.state_dirfd, reused_inode_file_name,
+		O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+	ck_assert_int_ge(third_file_fd, 0);
+	ck_assert_int_eq(unlinkat(third_file_fd, "inode", 0), 0);
+	ck_assert_int_eq(unlinkat(third_file_fd, "CURRENT", 0), 0);
+	ck_assert_int_eq(unlinkat(third_file_fd, third_manifest_name, 0), 0);
+	ck_assert_int_eq(close(third_file_fd), 0);
+	ck_assert_int_eq(unlinkat(f.state_dirfd, reused_inode_file_name,
 		AT_REMOVEDIR), 0);
 	third_preparing.inode_no = 20;
 	third_preparing.file_id[0] = 0x54;
