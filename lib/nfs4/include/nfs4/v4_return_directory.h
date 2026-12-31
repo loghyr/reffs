@@ -104,6 +104,19 @@ int reffs_v4_return_directory_obligations(
 	size_t max_batch_bytes, struct reffs_v4_repair_obligation *out,
 	size_t capacity, size_t *count);
 
+/* Cold accepted-report inventory through an exact held file/return child
+ * join. Stages results until both path identities recheck. The caller
+ * serializes the root and both children; refusal leaves *out and *count
+ * unchanged. No repair scheduling or discharge authority follows. */
+int reffs_v4_return_directory_obligations_joined(
+	const struct reffs_v4_native_root_owner *root,
+	const char *backend_path, const char *state_path,
+	const struct reffs_v4_retained_file_child *file,
+	const struct reffs_v4_return_child *discovered,
+	const struct reffs_v4_return_directory *directory, size_t max_entries,
+	size_t max_batch_bytes, struct reffs_v4_repair_obligation *out,
+	size_t capacity, size_t *count);
+
 int reffs_v4_return_directory_close(struct reffs_v4_return_directory *directory);
 
 /* Publish the directory's exact V4 owner identity before any grant record.
