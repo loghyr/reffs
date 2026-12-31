@@ -150,6 +150,7 @@ TESTS = \
 	v4_rocksdb_edge_test \
 	v4_rocksdb_root_inode_test \
 	v4_rocksdb_directory_inode_test \
+	v4_rocksdb_cold_tree_test \
 	v2_policy_codec_test \
 	v2_policy_io_test \
 	v2_registry_codec_test \
@@ -183,6 +184,9 @@ v4_inode_codec_test_LDADD = $(LDADD)
 
 v4_rocksdb_directory_inode_test_SOURCES = v4_rocksdb_directory_inode_test.c
 v4_rocksdb_directory_inode_test_LDADD = $(LDADD)
+
+v4_rocksdb_cold_tree_test_SOURCES = v4_rocksdb_cold_tree_test.c
+v4_rocksdb_cold_tree_test_LDADD = $(LDADD)
 
 v4_inode_legacy_test_SOURCES = v4_inode_legacy_test.c
 v4_inode_legacy_test_LDADD = $(LDADD)
