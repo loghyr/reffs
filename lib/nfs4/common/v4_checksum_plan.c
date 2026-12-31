@@ -343,3 +343,136 @@ int reffs_v4_checksum_plan_read_prefix(
 	*result = staged;
 	return 0;
 }
+
+void reffs_v4_checksum_plan_read_wire_free(CHUNK_READ4res *result)
+{
+	if (!result)
+		return;
+	if (result->crr_status == NFS4_OK) {
+		CHUNK_READ4resok *ok = &result->CHUNK_READ4res_u.crr_resok4;
+
+		for (uint32_t i = 0; i < ok->crr_chunks.crr_chunks_len; i++) {
+			free(ok->crr_chunks.crr_chunks_val[i].cr_checksum
+				.cs_value.cs_value_val);
+			free(ok->crr_chunks.crr_chunks_val[i].cr_chunk
+				.cr_chunk_val);
+		}
+		free(ok->crr_chunks.crr_chunks_val);
+	}
+	memset(result, 0, sizeof(*result));
+}
+
+int reffs_v4_checksum_plan_read_wire(
+	const struct reffs_v4_read_prefix_plan *prefix,
+	const struct reffs_v4_read_entry_plan *entries,
+	uint32_t layout_algorithm, uint64_t empty_response_bytes,
+	CHUNK_READ4res *result)
+{
+	CHUNK_READ4res staged = { 0 };
+	uint64_t payload_bytes = 0, response_bytes = empty_response_bytes;
+	int checksum_len = chunk_checksum_expected_len(layout_algorithm);
+	int ret = -EINVAL;
+
+	if (!prefix || !result || checksum_len < 0 ||
+	    empty_response_bytes < 12 ||
+	    prefix->count > CHUNK_MAX_CHUNKS_PER_OP ||
+	    (prefix->count && !entries))
+		return -EINVAL;
+	if (prefix->status == NFS4ERR_REP_TOO_BIG) {
+		if (prefix->count || prefix->eof || prefix->payload_bytes ||
+		    prefix->encoded_bytes)
+			return -EINVAL;
+		staged.crr_status = NFS4ERR_REP_TOO_BIG;
+		if (xdr_sizeof((xdrproc_t)xdr_CHUNK_READ4res, &staged) != 4)
+			return -EBADMSG;
+		*result = staged;
+		return 0;
+	}
+	if (prefix->status != NFS4_OK ||
+	    prefix->encoded_bytes < empty_response_bytes)
+		return -EINVAL;
+	staged.crr_status = NFS4_OK;
+	CHUNK_READ4resok *ok = &staged.CHUNK_READ4res_u.crr_resok4;
+
+	ok->crr_eof = prefix->eof;
+	ok->crr_chunks.crr_chunks_len = prefix->count;
+	if (prefix->count) {
+		ok->crr_chunks.crr_chunks_val =
+			calloc(prefix->count, sizeof(read_chunk4));
+		if (!ok->crr_chunks.crr_chunks_val)
+			return -ENOMEM;
+	}
+	for (uint32_t i = 0; i < prefix->count; i++) {
+		const struct reffs_v4_read_entry_plan *entry = &entries[i];
+		read_chunk4 *wire = &ok->crr_chunks.crr_chunks_val[i];
+		u_long width;
+
+		if ((entry->status != NFS4_OK &&
+		     entry->status != NFS4ERR_NOENT) ||
+		    !entry->payload || !entry->effective_len ||
+		    entry->effective_len > CHUNK_MAX_PAYLOAD_BYTES - payload_bytes ||
+		    entry->response_checksum_len != (uint32_t)checksum_len)
+			goto out;
+		if (entry->status == NFS4ERR_NOENT &&
+		    (entry->owner.co_cohort_id || entry->owner.co_client_id ||
+		     entry->owner.co_id || entry->current_guard.cg_gen_id ||
+		     entry->current_guard.cg_client_id || entry->payload_id))
+			goto out;
+		if (entry->status == NFS4ERR_NOENT)
+			for (uint32_t byte = 0; byte < entry->effective_len;
+			     byte++)
+				if (entry->payload[byte])
+					goto out;
+		wire->cr_checksum.cs_algorithm = layout_algorithm;
+		wire->cr_checksum.cs_value.cs_value_len = checksum_len;
+		if (checksum_len) {
+			wire->cr_checksum.cs_value.cs_value_val =
+				malloc(checksum_len);
+			if (!wire->cr_checksum.cs_value.cs_value_val) {
+				ret = -ENOMEM;
+				goto out;
+			}
+			memcpy(wire->cr_checksum.cs_value.cs_value_val,
+				entry->response_checksum, checksum_len);
+		}
+		wire->cr_chunk.cr_chunk_val = malloc(entry->effective_len);
+		if (!wire->cr_chunk.cr_chunk_val) {
+			ret = -ENOMEM;
+			goto out;
+		}
+		memcpy(wire->cr_chunk.cr_chunk_val, entry->payload,
+		       entry->effective_len);
+		wire->cr_chunk.cr_chunk_len = entry->effective_len;
+		wire->cr_effective_len = entry->effective_len;
+		wire->cr_owner = entry->owner;
+		wire->cr_guard = entry->current_guard;
+		wire->cr_payload_id = entry->payload_id;
+		wire->cr_status = entry->status;
+		if (chunk_checksum_generation_verify(&wire->cr_checksum,
+			&wire->cr_guard, &wire->cr_owner, wire->cr_payload_id,
+			(const uint8_t *)wire->cr_chunk.cr_chunk_val,
+			wire->cr_effective_len)) {
+			ret = -EBADMSG;
+			goto out;
+		}
+		width = xdr_sizeof((xdrproc_t)xdr_read_chunk4, wire);
+		if (!width || width > UINT64_MAX - response_bytes) {
+			ret = -EBADMSG;
+			goto out;
+		}
+		response_bytes += width;
+		payload_bytes += entry->effective_len;
+	}
+	if (prefix->payload_bytes != payload_bytes ||
+	    prefix->encoded_bytes != response_bytes ||
+	    xdr_sizeof((xdrproc_t)xdr_CHUNK_READ4res, &staged) !=
+		(response_bytes - empty_response_bytes) + 12) {
+		ret = -EBADMSG;
+		goto out;
+	}
+	*result = staged;
+	return 0;
+out:
+	reffs_v4_checksum_plan_read_wire_free(&staged);
+	return ret;
+}

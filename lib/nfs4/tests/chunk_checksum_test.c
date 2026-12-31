@@ -1202,6 +1202,134 @@ START_TEST(test_v4_read_prefix_fixed_payload_ceiling)
 }
 END_TEST
 
+START_TEST(test_v4_read_wire_materialization_and_void_error)
+{
+	uint8_t visible[] = { 0x41, 0x42, 0x43 };
+	uint8_t hole[] = { 0, 0, 0 };
+	uint8_t encoded[256];
+	struct reffs_v4_read_entry_plan entries[2] = {
+		{ .status = NFS4_OK, .payload = visible,
+			.effective_len = sizeof(visible),
+			.owner = { .co_cohort_id = 7, .co_client_id = 8,
+				.co_id = 9 },
+			.current_guard = { .cg_gen_id = 11,
+				.cg_client_id = 8 }, .payload_id = 12 },
+		{ .status = NFS4ERR_NOENT, .payload = hole,
+			.effective_len = sizeof(hole) },
+	};
+	struct reffs_v4_read_prefix_plan prefix;
+	CHUNK_READ4res wire, decoded = { 0 }, unchanged;
+	XDR xdr;
+	unsigned int length;
+
+	for (unsigned int i = 0; i < 2; i++)
+		ck_assert_int_eq(chunk_checksum_generation_digest(
+			CHECKSUM_ALG_CRC32, &entries[i].current_guard,
+			&entries[i].owner, entries[i].payload_id,
+			entries[i].payload, entries[i].effective_len,
+			entries[i].response_checksum,
+			&entries[i].response_checksum_len), 0);
+	ck_assert_int_eq(reffs_v4_checksum_plan_read_prefix(entries, 2, 0,
+		2, 2, CHECKSUM_ALG_CRC32, 100, 220, &prefix), 0);
+	ck_assert_int_eq(reffs_v4_checksum_plan_read_wire(&prefix, entries,
+		CHECKSUM_ALG_CRC32, 100, &wire), 0);
+	ck_assert_int_eq(wire.crr_status, NFS4_OK);
+	ck_assert_uint_eq(wire.CHUNK_READ4res_u.crr_resok4.crr_chunks
+		.crr_chunks_len, 2);
+	ck_assert(wire.CHUNK_READ4res_u.crr_resok4.crr_eof);
+	ck_assert_uint_eq(xdr_sizeof((xdrproc_t)xdr_CHUNK_READ4res,
+		&wire), 132);
+	visible[0] ^= 1;
+	ck_assert_uint_eq((unsigned char)wire.CHUNK_READ4res_u.crr_resok4
+		.crr_chunks.crr_chunks_val[0].cr_chunk.cr_chunk_val[0], 0x41);
+	xdrmem_create(&xdr, (char *)encoded, sizeof(encoded), XDR_ENCODE);
+	ck_assert(xdr_CHUNK_READ4res(&xdr, &wire));
+	length = xdr_getpos(&xdr);
+	xdr_destroy(&xdr);
+	ck_assert_uint_eq(length, 132);
+	xdrmem_create(&xdr, (char *)encoded, length, XDR_DECODE);
+	ck_assert(xdr_CHUNK_READ4res(&xdr, &decoded));
+	xdr_destroy(&xdr);
+	ck_assert_int_eq(decoded.crr_status, NFS4_OK);
+	ck_assert_uint_eq(decoded.CHUNK_READ4res_u.crr_resok4.crr_chunks
+		.crr_chunks_len, 2);
+	ck_assert_int_eq(decoded.CHUNK_READ4res_u.crr_resok4.crr_chunks
+		.crr_chunks_val[1].cr_status, NFS4ERR_NOENT);
+	ck_assert_mem_eq(decoded.CHUNK_READ4res_u.crr_resok4.crr_chunks
+		.crr_chunks_val[1].cr_chunk.cr_chunk_val, hole, sizeof(hole));
+	xdr_free((xdrproc_t)xdr_CHUNK_READ4res, (char *)&decoded);
+	reffs_v4_checksum_plan_read_wire_free(&wire);
+	ck_assert_uint_eq(wire.crr_status, 0);
+	visible[0] ^= 1;
+	ck_assert_int_eq(reffs_v4_checksum_plan_read_prefix(entries, 2, 0,
+		2, 2, CHECKSUM_ALG_CRC32, 100, 160, &prefix), 0);
+	ck_assert_uint_eq(prefix.count, 1);
+	ck_assert_int_eq(reffs_v4_checksum_plan_read_wire(&prefix, entries,
+		CHECKSUM_ALG_CRC32, 100, &wire), 0);
+	ck_assert_uint_eq(wire.CHUNK_READ4res_u.crr_resok4.crr_chunks
+		.crr_chunks_len, 1);
+	ck_assert(!wire.CHUNK_READ4res_u.crr_resok4.crr_eof);
+	reffs_v4_checksum_plan_read_wire_free(&wire);
+	ck_assert_int_eq(reffs_v4_checksum_plan_read_prefix(entries, 2, 0,
+		2, 2, CHECKSUM_ALG_CRC32, 100, 159, &prefix), 0);
+	ck_assert_int_eq(reffs_v4_checksum_plan_read_wire(&prefix, entries,
+		CHECKSUM_ALG_CRC32, 100, &wire), 0);
+	ck_assert_int_eq(wire.crr_status, NFS4ERR_REP_TOO_BIG);
+	ck_assert_uint_eq(xdr_sizeof((xdrproc_t)xdr_CHUNK_READ4res,
+		&wire), 4);
+	xdrmem_create(&xdr, (char *)encoded, sizeof(encoded), XDR_ENCODE);
+	ck_assert(xdr_CHUNK_READ4res(&xdr, &wire));
+	ck_assert_uint_eq(xdr_getpos(&xdr), 4);
+	xdr_destroy(&xdr);
+	reffs_v4_checksum_plan_read_wire_free(&wire);
+	ck_assert_int_eq(reffs_v4_checksum_plan_read_prefix(entries, 0, 2,
+		1, 2, CHECKSUM_ALG_CRC32, 100, 100, &prefix), 0);
+	ck_assert(prefix.eof);
+	ck_assert_int_eq(reffs_v4_checksum_plan_read_wire(&prefix, NULL,
+		CHECKSUM_ALG_CRC32, 100, &wire), 0);
+	ck_assert(wire.CHUNK_READ4res_u.crr_resok4.crr_eof);
+	ck_assert_uint_eq(xdr_sizeof((xdrproc_t)xdr_CHUNK_READ4res,
+		&wire), 12);
+	reffs_v4_checksum_plan_read_wire_free(&wire);
+
+	memset(&wire, 0xa5, sizeof(wire));
+	unchanged = wire;
+	ck_assert_int_eq(reffs_v4_checksum_plan_read_wire(&prefix, NULL,
+		CHECKSUM_ALG_CRC32, 99, &wire), -EBADMSG);
+	ck_assert_mem_eq(&wire, &unchanged, sizeof(wire));
+	ck_assert_int_eq(reffs_v4_checksum_plan_read_prefix(entries, 1, 0,
+		2, 2, CHECKSUM_ALG_CRC32, 100, 160, &prefix), 0);
+	entries[0].response_checksum[0] ^= 1;
+	ck_assert_int_eq(reffs_v4_checksum_plan_read_wire(&prefix, entries,
+		CHECKSUM_ALG_CRC32, 100, &wire), -EBADMSG);
+	ck_assert_mem_eq(&wire, &unchanged, sizeof(wire));
+	entries[0].response_checksum[0] ^= 1;
+	prefix.encoded_bytes--;
+	ck_assert_int_eq(reffs_v4_checksum_plan_read_wire(&prefix, entries,
+		CHECKSUM_ALG_CRC32, 100, &wire), -EBADMSG);
+	ck_assert_mem_eq(&wire, &unchanged, sizeof(wire));
+	ck_assert_int_eq(reffs_v4_checksum_plan_read_prefix(entries, 2, 0,
+		2, 2, CHECKSUM_ALG_CRC32, 100, 220, &prefix), 0);
+	hole[0] = 1;
+	ck_assert_int_eq(chunk_checksum_generation_digest(
+		CHECKSUM_ALG_CRC32, &entries[1].current_guard,
+		&entries[1].owner, entries[1].payload_id,
+		hole, sizeof(hole), entries[1].response_checksum,
+		&entries[1].response_checksum_len), 0);
+	ck_assert_int_eq(reffs_v4_checksum_plan_read_wire(&prefix, entries,
+		CHECKSUM_ALG_CRC32, 100, &wire), -EINVAL);
+	ck_assert_mem_eq(&wire, &unchanged, sizeof(wire));
+	hole[0] = 0;
+	ck_assert_int_eq(reffs_v4_checksum_plan_read_prefix(NULL, 0, 2,
+		1, 2, CHECKSUM_ALG_CRC32, UINT64_MAX, UINT64_MAX,
+		&prefix), 0);
+	ck_assert_int_eq(reffs_v4_checksum_plan_read_wire(&prefix, NULL,
+		CHECKSUM_ALG_CRC32, UINT64_MAX, &wire), 0);
+	ck_assert(wire.CHUNK_READ4res_u.crr_resok4.crr_eof);
+	reffs_v4_checksum_plan_read_wire_free(&wire);
+}
+END_TEST
+
 START_TEST(test_v4_write_retained_read_flow)
 {
 	uint32_t ids[3] = { 41, 42, 43 };
@@ -1293,6 +1421,7 @@ static Suite *chunk_checksum_suite(void)
 	tcase_add_test(test_case, test_v4_read_plan_hole_is_exact_and_bounded);
 	tcase_add_test(test_case, test_v4_read_prefix_budgets_and_continuation);
 	tcase_add_test(test_case, test_v4_read_prefix_fixed_payload_ceiling);
+	tcase_add_test(test_case, test_v4_read_wire_materialization_and_void_error);
 	tcase_add_test(test_case, test_v4_write_retained_read_flow);
 	suite_add_tcase(suite, test_case);
 	return suite;
