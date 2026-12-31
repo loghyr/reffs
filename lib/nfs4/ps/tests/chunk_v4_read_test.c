@@ -219,7 +219,7 @@ START_TEST(test_aggregate_payload_ceiling_preserves_outputs)
 	memset(output, 0xa5, (size_t)length * 2);
 	ck_assert_int_eq(ps_v4_read_prefix_materialize(&wire, 2, length,
 		expected, CHECKSUM_ALG_CRC32, output, (size_t)length * 2,
-		NULL, 0, NULL, 0, &result), -ENOSPC);
+		NULL, 0, NULL, 0, &result), -EMSGSIZE);
 	ck_assert_mem_eq(&result, &before, sizeof(result));
 	ck_assert_uint_eq(output[0], 0xa5);
 	ck_assert_uint_eq(output[length], 0xa5);
@@ -229,6 +229,52 @@ START_TEST(test_aggregate_payload_ceiling_preserves_outputs)
 	free(output);
 	free(second);
 	free(first);
+}
+END_TEST
+
+START_TEST(test_verified_prefix_continuation)
+{
+	struct ps_v4_read_prefix prefix = {
+		.returned = 2, .payload_bytes = 6, .eof = false,
+	};
+	struct ps_v4_read_next next = { .action = PS_V4_READ_WAIT,
+		.offset = 99, .remaining = 99 }, before;
+
+	ck_assert_int_eq(ps_v4_read_next_plan(40, 3, &prefix, &next), 0);
+	ck_assert_int_eq(next.action, PS_V4_READ_CONTINUE);
+	ck_assert_uint_eq(next.offset, 42);
+	ck_assert_uint_eq(next.remaining, 1);
+	prefix.returned = 0;
+	ck_assert_int_eq(ps_v4_read_next_plan(40, 3, &prefix, &next), 0);
+	ck_assert_int_eq(next.action, PS_V4_READ_WAIT);
+	ck_assert_uint_eq(next.offset, 40);
+	ck_assert_uint_eq(next.remaining, 3);
+	prefix.eof = true;
+	ck_assert_int_eq(ps_v4_read_next_plan(40, 3, &prefix, &next), 0);
+	ck_assert_int_eq(next.action, PS_V4_READ_DONE);
+	ck_assert_uint_eq(next.remaining, 0);
+	prefix.eof = false;
+	prefix.returned = 3;
+	ck_assert_int_eq(ps_v4_read_next_plan(40, 3, &prefix, &next), 0);
+	ck_assert_int_eq(next.action, PS_V4_READ_DONE);
+	prefix.returned = 0;
+	ck_assert_int_eq(ps_v4_read_next_plan(UINT64_MAX, 0, &prefix,
+		&next), 0);
+	ck_assert_int_eq(next.action, PS_V4_READ_DONE);
+
+	before = next;
+	prefix.returned = 4;
+	ck_assert_int_eq(ps_v4_read_next_plan(40, 3, &prefix, &next), -EINVAL);
+	ck_assert_mem_eq(&next, &before, sizeof(next));
+	prefix.returned = 1;
+	ck_assert_int_eq(ps_v4_read_next_plan(UINT64_MAX - 1, 3,
+		&prefix, &next), -EINVAL);
+	ck_assert_mem_eq(&next, &before, sizeof(next));
+	ck_assert_int_eq(ps_v4_read_next_plan(0,
+		CHUNK_MAX_CHUNKS_PER_OP + 1, &prefix, &next), -EINVAL);
+	ck_assert_mem_eq(&next, &before, sizeof(next));
+	ck_assert_int_eq(ps_v4_read_next_plan(40, 3, NULL, &next), -EINVAL);
+	ck_assert_mem_eq(&next, &before, sizeof(next));
 }
 END_TEST
 
@@ -242,6 +288,7 @@ int main(void)
 	tcase_add_test(tc, test_short_prefix_hole_and_eof);
 	tcase_add_test(tc, test_later_refusal_preserves_all_outputs);
 	tcase_add_test(tc, test_aggregate_payload_ceiling_preserves_outputs);
+	tcase_add_test(tc, test_verified_prefix_continuation);
 	suite_add_tcase(suite, tc);
 	runner = srunner_create(suite);
 	srunner_run_all(runner, CK_NORMAL);

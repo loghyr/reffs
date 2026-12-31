@@ -59,8 +59,9 @@ int ps_v4_read_prefix_materialize(const CHUNK_READ4res *response,
 		if (ret)
 			return ret;
 		aggregate += entry->cr_chunk.cr_chunk_len;
-		if (aggregate > CHUNK_MAX_PAYLOAD_BYTES ||
-		    length > payload_capacity - published)
+		if (aggregate > CHUNK_MAX_PAYLOAD_BYTES)
+			return -EMSGSIZE;
+		if (length > payload_capacity - published)
 			return -ENOSPC;
 		published += length;
 	}
@@ -82,5 +83,38 @@ int ps_v4_read_prefix_materialize(const CHUNK_READ4res *response,
 		.payload_bytes = published,
 		.eof = ok->crr_eof,
 	};
+	return 0;
+}
+
+int ps_v4_read_next_plan(uint64_t request_offset, uint32_t requested_count,
+	const struct ps_v4_read_prefix *prefix, struct ps_v4_read_next *next)
+{
+	struct ps_v4_read_next staged;
+
+	if (!prefix || !next || requested_count > CHUNK_MAX_CHUNKS_PER_OP ||
+	    prefix->returned > requested_count ||
+	    (requested_count &&
+	     request_offset > UINT64_MAX - (requested_count - 1)))
+		return -EINVAL;
+	if (prefix->returned == requested_count || prefix->eof) {
+		staged = (struct ps_v4_read_next) {
+			.action = PS_V4_READ_DONE,
+			.offset = request_offset,
+			.remaining = 0,
+		};
+	} else if (!prefix->returned) {
+		staged = (struct ps_v4_read_next) {
+			.action = PS_V4_READ_WAIT,
+			.offset = request_offset,
+			.remaining = requested_count,
+		};
+	} else {
+		staged = (struct ps_v4_read_next) {
+			.action = PS_V4_READ_CONTINUE,
+			.offset = request_offset + prefix->returned,
+			.remaining = requested_count - prefix->returned,
+		};
+	}
+	*next = staged;
 	return 0;
 }
