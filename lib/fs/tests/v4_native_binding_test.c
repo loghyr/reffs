@@ -2596,6 +2596,114 @@ START_TEST(native_return_acceptance_held_owner_and_cold_outcome)
 }
 END_TEST
 
+START_TEST(native_return_directory_discovers_scoped_children)
+{
+	static const char other_name[] =
+		"return-0000000000000012-52000000000000000000000000000000";
+	struct reffs_v4_return_child children[2], before[2];
+	struct reffs_v4_retained_owner owner;
+	struct reffs_v4_return_directory selected;
+	struct reffs_v4_return_scope other_scope;
+	char manifest_name[REFFS_V4_RETAINED_MANIFEST_NAME_LEN];
+	uint8_t scope_bytes[REFFS_V4_RETURN_SCOPE_LEN];
+	size_t count = 77;
+	struct fixture f;
+	bool linked;
+	int other;
+
+	fixture_init(&f, true);
+	make_enabled_empty_root(&f, manifest_name);
+	ck_assert_int_eq(reffs_v4_retained_owner_open(f.backend, f.state,
+		"inode", 17, 0, &owner), 0);
+	ck_assert_int_eq(reffs_v4_return_directory_open(&owner, f.backend,
+		f.state, true, &selected, &linked), 0);
+	ck_assert(linked);
+	ck_assert_int_eq(reffs_v4_return_directory_publish_scope(&owner,
+		f.backend, f.state, &selected, ".scope-test", &linked), 0);
+	ck_assert(linked);
+	ck_assert_int_eq(mkdirat(f.state_dirfd, other_name, 0700), 0);
+	other = openat(f.state_dirfd, other_name,
+		O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+	ck_assert_int_ge(other, 0);
+	memcpy(other_scope.store_id, owner.native.binding.store_id, 16);
+	memcpy(other_scope.super_id, owner.native.binding.super_id, 16);
+	memcpy(other_scope.state_id, owner.native.binding.state_id, 16);
+	memset(other_scope.file_id, 0, 16);
+	other_scope.file_id[0] = 0x52;
+	other_scope.inode_no = 18;
+	memset(children, 0xa5, sizeof(children));
+	memcpy(before, children, sizeof(before));
+	ck_assert_int_eq(reffs_v4_return_directory_discover(&owner,
+		f.backend, f.state, 64, children, 2, &count), -ENOENT);
+	ck_assert_uint_eq(count, 77);
+	ck_assert_mem_eq(children, before, sizeof(children));
+	ck_assert_int_eq(reffs_v4_return_scope_publish_at(other,
+		".other-scope", &other_scope, &linked), 0);
+	ck_assert(linked);
+	ck_assert_int_eq(reffs_v4_return_directory_discover(&owner,
+		f.backend, f.state, 64, children, 1, &count), -ENOSPC);
+	ck_assert_uint_eq(count, 77);
+	ck_assert_mem_eq(children, before, sizeof(children));
+	ck_assert_int_eq(reffs_v4_return_directory_discover(&owner,
+		f.backend, f.state, 1, children, 2, &count), -E2BIG);
+	ck_assert_uint_eq(count, 77);
+	ck_assert_mem_eq(children, before, sizeof(children));
+	ck_assert_int_eq(reffs_v4_return_directory_discover(&owner,
+		f.backend, f.state, 64, children, 2, &count), 0);
+	ck_assert_uint_eq(count, 2);
+	ck_assert_str_eq(children[0].name, selected.name);
+	ck_assert_str_eq(children[1].name, other_name);
+	ck_assert_uint_eq(children[0].scope.inode_no, 17);
+	ck_assert_uint_eq(children[1].scope.inode_no, 18);
+	ck_assert_uint_eq(children[1].scope.file_id[0], 0x52);
+	ck_assert_mem_eq(children[1].scope.state_id,
+		owner.native.binding.state_id, 16);
+	ck_assert_int_eq(mkdirat(f.state_dirfd, "return-malformed", 0700), 0);
+	memcpy(before, children, sizeof(before));
+	count = 77;
+	ck_assert_int_eq(reffs_v4_return_directory_discover(&owner,
+		f.backend, f.state, 64, children, 2, &count), -EBADMSG);
+	ck_assert_uint_eq(count, 77);
+	ck_assert_mem_eq(children, before, sizeof(children));
+	ck_assert_int_eq(unlinkat(f.state_dirfd, "return-malformed",
+		AT_REMOVEDIR), 0);
+	other_scope.state_id[0] ^= 1;
+	ck_assert_int_eq(reffs_v4_return_scope_encode(&other_scope,
+		scope_bytes), 0);
+	put_file_at(other, REFFS_V4_RETURN_SCOPE_NAME, scope_bytes,
+		sizeof(scope_bytes));
+	ck_assert_int_eq(reffs_v4_return_directory_discover(&owner,
+		f.backend, f.state, 64, children, 2, &count), -EXDEV);
+	ck_assert_uint_eq(count, 77);
+	ck_assert_mem_eq(children, before, sizeof(children));
+	other_scope.state_id[0] ^= 1;
+	ck_assert_int_eq(reffs_v4_return_scope_encode(&other_scope,
+		scope_bytes), 0);
+	put_file_at(other, REFFS_V4_RETURN_SCOPE_NAME, scope_bytes,
+		sizeof(scope_bytes));
+	ck_assert_int_eq(reffs_v4_return_directory_discover(&owner,
+		f.backend, f.state, 64, children, 2, &count), 0);
+	ck_assert_uint_eq(count, 2);
+	count = 77;
+	ck_assert_int_eq(unlinkat(other, REFFS_V4_RETURN_SCOPE_NAME, 0), 0);
+	ck_assert_int_eq(reffs_v4_return_directory_discover(&owner,
+		f.backend, f.state, 64, children, 2, &count), -ENOENT);
+	ck_assert_uint_eq(count, 77);
+	ck_assert_mem_eq(children, before, sizeof(children));
+	ck_assert_int_eq(close(other), 0);
+	ck_assert_int_eq(unlinkat(f.state_dirfd, other_name,
+		AT_REMOVEDIR), 0);
+	ck_assert_int_eq(unlinkat(selected.dirfd,
+		REFFS_V4_RETURN_SCOPE_NAME, 0), 0);
+	ck_assert_int_eq(reffs_v4_return_directory_close(&selected), 0);
+	ck_assert_int_eq(unlinkat(f.state_dirfd, selected.name,
+		AT_REMOVEDIR), 0);
+	ck_assert_int_eq(reffs_v4_retained_owner_close(&owner), 0);
+	remove_empty_root(&f, manifest_name);
+	fixture_fini(&f);
+}
+END_TEST
+
 static Suite *suite(void)
 {
 	Suite *s = suite_create("V4 native root state binding");
@@ -2630,6 +2738,7 @@ static Suite *suite(void)
 		       native_retained_read_batch_visible_hole_and_budget);
 	tcase_add_test(core,
 		       native_return_acceptance_held_owner_and_cold_outcome);
+	tcase_add_test(core, native_return_directory_discovers_scoped_children);
 	suite_add_tcase(s, core);
 	return s;
 }
