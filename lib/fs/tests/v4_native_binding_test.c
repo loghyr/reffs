@@ -44,6 +44,7 @@ static unsigned int fail_file_sync_call, fail_dir_sync_call;
 static unsigned int return_dir_sync_calls, fail_return_dir_sync_call;
 static unsigned int scope_dir_sync_calls, fail_scope_dir_sync_call;
 static unsigned int outcome_dir_sync_calls, fail_outcome_dir_sync_call;
+static unsigned int grant_dir_sync_calls, fail_grant_dir_sync_call;
 static unsigned int replace_calls, fail_replace_call;
 static struct fixture *mutate_binding_on_sync;
 static struct fixture *mutate_root_on_sync;
@@ -72,6 +73,16 @@ int reffs_v4_return_outcome_sync_directory(int dirfd)
 {
 	outcome_dir_sync_calls++;
 	if (outcome_dir_sync_calls == fail_outcome_dir_sync_call) {
+		errno = EIO;
+		return -1;
+	}
+	return fsync(dirfd);
+}
+
+int reffs_v4_issued_layout_sync_directory(int dirfd)
+{
+	grant_dir_sync_calls++;
+	if (grant_dir_sync_calls == fail_grant_dir_sync_call) {
 		errno = EIO;
 		return -1;
 	}
@@ -2244,9 +2255,23 @@ START_TEST(native_return_acceptance_held_owner_and_cold_outcome)
 	grant.body_len = xdr_getpos(&xdr);
 	xdr_destroy(&xdr);
 	grant.body = body;
-	ck_assert_int_eq(reffs_v4_issued_layout_publish_at(directory.dirfd,
-		".grant-a", &grant, &linked), 0);
+	grant.file_id[0] ^= 1;
+	linked = true;
+	ck_assert_int_eq(reffs_v4_return_directory_publish_grant_offline(
+		&owner, f.backend, f.state, &directory,
+		".grant-wrong", &grant, 16, &linked), -EINVAL);
+	ck_assert(!linked);
+	grant.file_id[0] ^= 1;
+	fail_grant_dir_sync_call = grant_dir_sync_calls + 1;
+	ck_assert_int_eq(reffs_v4_return_directory_publish_grant_offline(
+		&owner, f.backend, f.state, &directory,
+		".grant-a", &grant, 16, &linked), -EIO);
 	ck_assert(linked);
+	fail_grant_dir_sync_call = 0;
+	ck_assert_int_eq(reffs_v4_return_directory_publish_grant_offline(
+		&owner, f.backend, f.state, &directory,
+		".grant-a", &grant, 16, &linked), 0);
+	ck_assert(!linked);
 	memcpy(proposed.store_id, grant.store_id, 16);
 	memcpy(proposed.super_id, grant.super_id, 16);
 	memcpy(proposed.file_id, grant.file_id, 16);
@@ -2271,6 +2296,11 @@ START_TEST(native_return_acceptance_held_owner_and_cold_outcome)
 		&batch_linked, &outcome_linked), 0);
 	ck_assert(!batch_linked);
 	ck_assert(!outcome_linked);
+	linked = true;
+	ck_assert_int_eq(reffs_v4_return_directory_publish_grant_offline(
+		&owner, f.backend, f.state, &directory,
+		".grant-limited", &grant, 1, &linked), -E2BIG);
+	ck_assert(!linked);
 	before = result;
 	proposed.file_id[0] ^= 1;
 	ck_assert_int_eq(reffs_v4_return_directory_accept_offline(&owner,
@@ -2289,8 +2319,9 @@ START_TEST(native_return_acceptance_held_owner_and_cold_outcome)
 	ck_assert_int_eq(renameat(directory.dirfd, ".scope-hidden",
 		directory.dirfd, REFFS_V4_RETURN_SCOPE_NAME), 0);
 	grant.grant_serial = 9;
-	ck_assert_int_eq(reffs_v4_issued_layout_publish_at(directory.dirfd,
-		".grant-b", &grant, &linked), 0);
+	ck_assert_int_eq(reffs_v4_return_directory_publish_grant_offline(
+		&owner, f.backend, f.state, &directory,
+		".grant-b", &grant, 16, &linked), 0);
 	ck_assert(linked);
 	ck_assert_int_eq(reffs_v4_issued_layout_name(&grant,
 		second_grant_name, sizeof(second_grant_name)), 0);
@@ -2307,8 +2338,9 @@ START_TEST(native_return_acceptance_held_owner_and_cold_outcome)
 	ck_assert_int_eq(unlinkat(directory.dirfd, second_grant_name, 0), 0);
 	grant.stateid[0] ^= 1;
 	proposed.stateid[0] ^= 1;
-	ck_assert_int_eq(reffs_v4_issued_layout_publish_at(directory.dirfd,
-		".grant-c", &grant, &linked), 0);
+	ck_assert_int_eq(reffs_v4_return_directory_publish_grant_offline(
+		&owner, f.backend, f.state, &directory,
+		".grant-c", &grant, 16, &linked), 0);
 	ck_assert(linked);
 	fail_outcome_dir_sync_call = outcome_dir_sync_calls + 1;
 	ck_assert_int_eq(reffs_v4_return_directory_accept_offline(&owner,

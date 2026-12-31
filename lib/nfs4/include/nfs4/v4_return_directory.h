@@ -62,6 +62,18 @@ int reffs_v4_return_directory_publish_scope(
 	const struct reffs_v4_return_directory *directory,
 	const char *temp_name, bool *linked);
 
+/* Offline issued-grant publication under the same held owner and scoped
+ * directory used for later return acceptance. Existing custody is inventoried
+ * before and after, and the exact published grant is read back. The caller
+ * serializes both directories throughout and preserves any post-link failure
+ * for recovery. Success does not authorize a live LAYOUTGET grant. */
+int reffs_v4_return_directory_publish_grant_offline(
+	const struct reffs_v4_retained_owner *owner,
+	const char *backend_path, const char *state_path,
+	const struct reffs_v4_return_directory *directory,
+	const char *temp_name, const struct reffs_v4_issued_layout *grant,
+	size_t max_entries, bool *linked);
+
 struct reffs_v4_return_acceptance {
 	char batch_name[REFFS_V4_IOERR_BATCH_NAME_LEN];
 	uint64_t grant_serial;
