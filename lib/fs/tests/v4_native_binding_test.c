@@ -20,6 +20,7 @@
 #include <openssl/sha.h>
 
 #include "nfs4/chunk_checksum.h"
+#include "nfs4/v4_grant_return_bind.h"
 #include "nfs4/v4_grant_return_recover.h"
 #include "nfs4/v4_issued_layout_io.h"
 #include "nfs4/v4_retained_complete.h"
@@ -2294,8 +2295,35 @@ START_TEST(native_return_acceptance_held_owner_and_cold_outcome)
 	ck_assert_int_eq((unsigned char)names[0][0], 0xa5);
 	ck_assert_int_eq(((unsigned char *)accepted)[0], 0xa5);
 	ck_assert_int_eq(unlinkat(directory.dirfd, bad_grant_name, 0), 0);
+	bad_grant.encoding = FFV2_ENCODING_REPLICATED;
+	ck_assert_uint_eq(body[31], CHECKSUM_ALG_CRC32);
+	body[31] = 0xff; /* unknown nonzero mirror checksum algorithm */
+	ck_assert_int_eq(reffs_v4_issued_layout_body_supported(&bad_grant),
+		-EBADMSG);
+	ck_assert_int_eq(reffs_v4_issued_layout_publish_at(directory.dirfd,
+		".grant-retained-bad-checksum", &bad_grant, &linked), 0);
+	ck_assert(linked);
+	found = 777;
+	ck_assert_int_eq(reffs_v4_return_directory_inventory(&owner,
+		f.backend, f.state, &directory, 16,
+		REFFS_V4_IOERR_BATCH_FIXED_LEN + 32 * 32,
+		names, accepted, 16, &found), -EBADMSG);
+	ck_assert_uint_eq(found, 777);
+	ck_assert_int_eq((unsigned char)names[0][0], 0xa5);
+	ck_assert_int_eq(((unsigned char *)accepted)[0], 0xa5);
+	ck_assert_int_eq(unlinkat(directory.dirfd, bad_grant_name, 0), 0);
+	body[31] = CHECKSUM_ALG_SHA256;
+	ck_assert_int_eq(reffs_v4_issued_layout_body_supported(&grant), 0);
+	body[31] = CHECKSUM_ALG_CRC32;
 	ck_assert_int_eq(reffs_v4_issued_layout_name(&grant, grant_name,
 						 sizeof(grant_name)), 0);
+	body[31] = 0xff;
+	linked = true;
+	ck_assert_int_eq(reffs_v4_return_directory_publish_grant_offline(
+		&owner, f.backend, f.state, &directory,
+		".grant-unknown-checksum", &grant, 16, &linked), -EBADMSG);
+	ck_assert(!linked);
+	body[31] = CHECKSUM_ALG_CRC32;
 	grant.body_len--;
 	linked = true;
 	ck_assert_int_eq(reffs_v4_return_directory_publish_grant_offline(
