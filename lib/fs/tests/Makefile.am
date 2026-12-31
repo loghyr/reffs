@@ -142,6 +142,7 @@ TESTS = \
 	v4_inode_io_test \
 	v4_manifest_codec_test \
 	v4_native_binding_test \
+	v4_rocksdb_binding_test \
 	v2_policy_codec_test \
 	v2_policy_io_test \
 	v2_registry_codec_test \
@@ -185,6 +186,9 @@ v4_manifest_codec_test_LDADD = $(LDADD)
 v4_native_binding_test_SOURCES = v4_native_binding_test.c
 v4_native_binding_test_LDADD = \
 	$(top_builddir)/lib/nfs4/common/libreffs_nfs4_cold.la $(LDADD)
+
+v4_rocksdb_binding_test_SOURCES = v4_rocksdb_binding_test.c
+v4_rocksdb_binding_test_LDADD = $(LDADD)
 
 v2_policy_codec_test_SOURCES = v2_policy_codec_test.c
 v2_policy_codec_test_LDADD = $(LDADD)
