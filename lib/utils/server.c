@@ -17,6 +17,7 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <pthread.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <time.h>
 
@@ -37,6 +38,7 @@
 #include "reffs/server_persist.h"
 #include "reffs/server.h"
 #include "reffs/client_persist.h"
+#include "reffs/v4_native_binding.h"
 
 #define DEFAULT_LEASE_TIME 45U /* seconds, per RFC 8881 s2.10.6 */
 #define DEFAULT_GRACE_TIME 45U
@@ -266,6 +268,28 @@ unavailable:
 /* ------------------------------------------------------------------ */
 /* Init / fini                                                         */
 
+/* Refuse the V4 state marker before saving a V1 boot incarnation. The
+ * namespace initializer repeats this check for callers without a server. */
+static int server_refuse_v4_binding(const char *state_path)
+{
+	struct stat marker;
+	int dirfd, ret;
+
+	if (!state_path || !*state_path)
+		return 0;
+	dirfd = open(state_path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	if (dirfd < 0)
+		return errno == ENOENT ? 0 : -errno;
+	if (!fstatat(dirfd, REFFS_V4_NATIVE_BINDING_NAME, &marker,
+		     AT_SYMLINK_NOFOLLOW))
+		ret = -EOPNOTSUPP;
+	else
+		ret = errno == ENOENT ? 0 : -errno;
+	if (close(dirfd) && !ret)
+		ret = -errno;
+	return ret;
+}
+
 struct server_state *
 server_state_init(const char *state_path, int port,
 		  enum reffs_text_case case_mode,
@@ -276,6 +300,13 @@ server_state_init(const char *state_path, int port,
 	struct server_state *ss;
 	uint8_t prev_clean_shutdown;
 	int ret;
+
+	ret = server_refuse_v4_binding(state_path);
+	if (ret) {
+		LOG("server_state_init: V1 startup refused by V4 state marker: %d",
+		    ret);
+		return NULL;
+	}
 
 	ss = calloc(1, sizeof(*ss));
 	if (!ss)
