@@ -2445,6 +2445,7 @@ START_TEST(native_return_acceptance_held_owner_and_cold_outcome)
 	struct reffs_v4_return_scope orphan_scope = { 0 };
 	char second_manifest_name[REFFS_V4_RETAINED_MANIFEST_NAME_LEN];
 	size_t found, combined_file_count, combined_obligation_count;
+	size_t snapshot_grant_count;
 	char handle = 1;
 	struct fixture f;
 	bool linked, batch_linked, outcome_linked, created_visible;
@@ -3200,6 +3201,53 @@ START_TEST(native_return_acceptance_held_owner_and_cold_outcome)
 		sizeof(combined_files_before));
 	memcpy(combined_obligations_before, combined_obligations,
 		sizeof(combined_obligations_before));
+	memcpy(cold_grants_before, cold_grants, sizeof(cold_grants));
+	memcpy(cold_grant_bodies_before, cold_grant_bodies,
+		sizeof(cold_grant_bodies));
+	combined_file_count = 777;
+	combined_obligation_count = 777;
+	snapshot_grant_count = 777;
+	ck_assert_int_eq(reffs_v4_store_cold_snapshot(&owner.native,
+		f.backend, f.state, &cold_limits, combined_files, 3,
+		&combined_file_count, combined_obligations, 5,
+		&combined_obligation_count, cold_grants, 3,
+		cold_grant_bodies,
+		3 * REFFS_V4_ISSUED_LAYOUT_MAX_BODY,
+		&snapshot_grant_count), -ENOSPC);
+	ck_assert_uint_eq(combined_file_count, 777);
+	ck_assert_uint_eq(combined_obligation_count, 777);
+	ck_assert_uint_eq(snapshot_grant_count, 777);
+	ck_assert_mem_eq(combined_files, combined_files_before,
+		sizeof(combined_files_before));
+	ck_assert_mem_eq(combined_obligations,
+		combined_obligations_before,
+		sizeof(combined_obligations_before));
+	ck_assert_mem_eq(cold_grants, cold_grants_before,
+		sizeof(cold_grants_before));
+	ck_assert_mem_eq(cold_grant_bodies, cold_grant_bodies_before,
+		sizeof(cold_grant_bodies_before));
+	ck_assert_int_eq(reffs_v4_store_cold_snapshot(&owner.native,
+		f.backend, f.state, &cold_limits, combined_files, 3,
+		&combined_file_count, combined_obligations, 5,
+		&combined_obligation_count, cold_grants, 4,
+		cold_grant_bodies, sizeof(cold_grant_bodies),
+		&snapshot_grant_count), 0);
+	ck_assert_uint_eq(combined_file_count, 2);
+	ck_assert_uint_eq(combined_obligation_count, 5);
+	ck_assert_uint_eq(snapshot_grant_count, 4);
+	ck_assert_mem_eq(combined_files, combined_files_before,
+		sizeof(combined_files_before));
+	ck_assert_mem_eq(combined_obligations,
+		combined_obligations_before,
+		sizeof(combined_obligations_before));
+	for (size_t i = 0; i < snapshot_grant_count; i++) {
+		ck_assert_uint_eq(cold_grants[i].grant.grant_serial, 8 + i);
+		ck_assert_ptr_eq(cold_grants[i].grant.body,
+			cold_grant_bodies +
+				i * REFFS_V4_ISSUED_LAYOUT_MAX_BODY);
+		ck_assert_mem_eq(cold_grants[i].grant.body, body,
+			grant.body_len);
+	}
 	ck_assert_int_eq(mkdirat(f.state_dirfd,
 		"file-0000000000000013-53000000000000000000000000000000",
 		0700), 0);

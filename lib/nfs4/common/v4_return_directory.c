@@ -904,6 +904,93 @@ out_free:
 	return ret;
 }
 
+int reffs_v4_store_cold_snapshot(
+	const struct reffs_v4_native_root_owner *root,
+	const char *backend_path, const char *state_path,
+	const struct reffs_v4_store_cold_limits *limits,
+	struct reffs_v4_retained_file_identity *files, size_t file_capacity,
+	size_t *file_count, struct reffs_v4_store_obligation *obligations,
+	size_t obligation_capacity, size_t *obligation_count,
+	struct reffs_v4_store_grant *grants, size_t grant_capacity,
+	uint8_t *grant_body_slots, size_t grant_body_bytes,
+	size_t *grant_count)
+{
+	struct reffs_v4_retained_file_identity *staged_files = NULL;
+	struct reffs_v4_store_obligation *staged_obligations = NULL;
+	struct reffs_v4_store_grant *staged_grants = NULL;
+	uint8_t *staged_bodies = NULL;
+	size_t found_files = 0, found_obligations = 0, found_grants = 0;
+	int ret;
+
+	if (!file_count || !obligation_count || !grant_count ||
+	    file_count == obligation_count || file_count == grant_count ||
+	    obligation_count == grant_count ||
+	    file_capacity > 65536 || obligation_capacity > 65536 ||
+	    grant_capacity > 1024 ||
+	    (file_capacity && !files) ||
+	    (obligation_capacity && !obligations) ||
+	    (grant_capacity && (!grants || !grant_body_slots)))
+		return -EINVAL;
+	if (grant_body_bytes <
+	    grant_capacity * REFFS_V4_ISSUED_LAYOUT_MAX_BODY)
+		return -ENOSPC;
+	if (file_capacity)
+		staged_files = calloc(file_capacity, sizeof(*staged_files));
+	if (obligation_capacity)
+		staged_obligations = calloc(obligation_capacity,
+					    sizeof(*staged_obligations));
+	if (grant_capacity) {
+		staged_grants = calloc(grant_capacity, sizeof(*staged_grants));
+		staged_bodies = calloc(grant_capacity,
+			REFFS_V4_ISSUED_LAYOUT_MAX_BODY);
+	}
+	if ((file_capacity && !staged_files) ||
+	    (obligation_capacity && !staged_obligations) ||
+	    (grant_capacity && (!staged_grants || !staged_bodies))) {
+		ret = -ENOMEM;
+		goto out_free;
+	}
+	ret = reffs_v4_store_cold_inventory(root, backend_path, state_path,
+		limits, staged_files, file_capacity, &found_files,
+		staged_obligations, obligation_capacity, &found_obligations);
+	if (ret)
+		goto out_free;
+	ret = reffs_v4_store_grants_cold_inventory(root, backend_path,
+		state_path, limits, staged_grants, grant_capacity,
+		staged_bodies,
+		grant_capacity * REFFS_V4_ISSUED_LAYOUT_MAX_BODY,
+		&found_grants);
+	if (ret)
+		goto out_free;
+	ret = reffs_v4_native_root_owner_recheck(root, backend_path,
+		state_path);
+	if (ret)
+		goto out_free;
+	if (found_files)
+		memcpy(files, staged_files, found_files * sizeof(*files));
+	if (found_obligations)
+		memcpy(obligations, staged_obligations,
+		       found_obligations * sizeof(*obligations));
+	for (size_t i = 0; i < found_grants; i++) {
+		uint8_t *slot = grant_body_slots +
+			i * REFFS_V4_ISSUED_LAYOUT_MAX_BODY;
+
+		memcpy(slot, staged_grants[i].grant.body,
+		       staged_grants[i].grant.body_len);
+		grants[i] = staged_grants[i];
+		grants[i].grant.body = slot;
+	}
+	*file_count = found_files;
+	*obligation_count = found_obligations;
+	*grant_count = found_grants;
+out_free:
+	free(staged_bodies);
+	free(staged_grants);
+	free(staged_obligations);
+	free(staged_files);
+	return ret;
+}
+
 int reffs_v4_return_directory_publish_scope(
 	const struct reffs_v4_retained_owner *owner, const char *backend_path,
 	const char *state_path,
