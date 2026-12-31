@@ -30,4 +30,11 @@ int reffs_v4_rocksdb_root_inode_v2_join(
 	const struct reffs_v4_rocksdb_birth_index *root_index,
 	const struct reffs_v4_rocksdb_root_inode_v2 *root);
 
+/* Pure one-directory parent transition. Both records must already be
+ * enabled V2 roots. Only revision, nlink, changeid, ctime and mtime may
+ * change; each counter increases by one. This does not publish a root. */
+int reffs_v4_rocksdb_root_inode_v2_directory_transition(
+	const struct reffs_v4_rocksdb_root_inode_v2 *before,
+	const struct reffs_v4_rocksdb_root_inode_v2 *after);
+
 #endif

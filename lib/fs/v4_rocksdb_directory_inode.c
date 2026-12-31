@@ -277,6 +277,58 @@ int reffs_v4_rocksdb_root_inode_v2_decode(const uint8_t *bytes,
 		&root->inode);
 }
 
+static bool root_time_before(const struct reffs_v4_inode_time *a,
+	const struct reffs_v4_inode_time *b)
+{
+	return a->seconds < b->seconds ||
+		(a->seconds == b->seconds && a->nanoseconds < b->nanoseconds);
+}
+
+int reffs_v4_rocksdb_root_inode_v2_directory_transition(
+	const struct reffs_v4_rocksdb_root_inode_v2 *before,
+	const struct reffs_v4_rocksdb_root_inode_v2 *after)
+{
+	struct reffs_v4_rocksdb_root_inode_v2 expected;
+	uint8_t before_bytes[REFFS_V4_ROCKSDB_ROOT_V2_MAX_LEN];
+	uint8_t after_bytes[REFFS_V4_ROCKSDB_ROOT_V2_MAX_LEN];
+	uint8_t expected_bytes[REFFS_V4_ROCKSDB_ROOT_V2_MAX_LEN];
+	size_t before_len, after_len, expected_len;
+	int ret;
+
+	if (!before || !after)
+		return -EINVAL;
+	ret = reffs_v4_rocksdb_root_inode_v2_encode(before, before_bytes,
+		sizeof(before_bytes), &before_len);
+	if (ret)
+		return ret;
+	ret = reffs_v4_rocksdb_root_inode_v2_encode(after, after_bytes,
+		sizeof(after_bytes), &after_len);
+	if (ret)
+		return ret;
+	if (before->inode.phase != REFFS_V4_ROCKSDB_DIR_ENABLED ||
+	    after->inode.phase != REFFS_V4_ROCKSDB_DIR_ENABLED ||
+	    before->inode.revision == UINT64_MAX ||
+	    before->inode.metadata.changeid == UINT64_MAX ||
+	    before->inode.metadata.nlink == UINT32_MAX ||
+	    root_time_before(&after->inode.metadata.times[2],
+		&before->inode.metadata.times[2]) ||
+	    root_time_before(&after->inode.metadata.times[3],
+		&before->inode.metadata.times[3]))
+		return -EBADMSG;
+	expected = *before;
+	expected.inode.revision++;
+	expected.inode.metadata.nlink++;
+	expected.inode.metadata.changeid++;
+	expected.inode.metadata.times[2] = after->inode.metadata.times[2];
+	expected.inode.metadata.times[3] = after->inode.metadata.times[3];
+	ret = reffs_v4_rocksdb_root_inode_v2_encode(&expected,
+		expected_bytes, sizeof(expected_bytes), &expected_len);
+	if (ret)
+		return ret;
+	return expected_len == after_len &&
+		!memcmp(expected_bytes, after_bytes, after_len) ? 0 : -EBADMSG;
+}
+
 int reffs_v4_rocksdb_root_inode_v2_join(
 	const struct reffs_v4_rocksdb_binding *namespace_record,
 	const struct reffs_v4_rocksdb_sb_binding *sb_record,
