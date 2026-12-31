@@ -31,6 +31,7 @@
 #include "reffs/ns.h"
 #include "reffs/root_identity.h"
 #include "reffs/super_block.h"
+#include "reffs/v4_native_binding.h"
 
 struct fixture {
 	char backend[64];
@@ -1186,6 +1187,46 @@ START_TEST(root_identity_rejects_legacy_and_inventory)
 }
 END_TEST
 
+START_TEST(root_identity_namespace_refuses_v4_binding_early)
+{
+	struct fixture f;
+	char marker[128], root_dir[128];
+	struct stat st;
+	int fd;
+
+	fixture_init(&f);
+	ck_assert_int_lt(snprintf(marker, sizeof(marker), "%s/%s", f.state,
+		REFFS_V4_NATIVE_BINDING_NAME), (int)sizeof(marker));
+	ck_assert_int_lt(snprintf(root_dir, sizeof(root_dir), "%s/sb_1",
+		f.backend), (int)sizeof(root_dir));
+	fd = open(marker, O_WRONLY | O_CREAT | O_EXCL, 0600);
+	ck_assert_int_ge(fd, 0);
+	ck_assert_int_eq(write(fd, "v", 1), 1);
+	ck_assert_int_eq(close(fd), 0);
+	reffs_fs_set_storage(REFFS_STORAGE_POSIX, f.backend);
+	ck_assert_int_eq(reffs_ns_init_with_state(f.state), -EOPNOTSUPP);
+	ck_assert_int_eq(stat(root_dir, &st), -1);
+	ck_assert_int_eq(errno, ENOENT);
+	ck_assert_int_eq(stat(marker, &st), 0);
+	ck_assert_int_eq(st.st_size, 1);
+	reffs_fs_set_storage(REFFS_STORAGE_ROCKSDB, f.backend);
+	ck_assert_int_eq(reffs_ns_init_with_state(f.state), -EOPNOTSUPP);
+	ck_assert_int_eq(stat(root_dir, &st), -1);
+	ck_assert_int_eq(errno, ENOENT);
+	ck_assert_int_eq(unlink(marker), 0);
+	ck_assert_int_eq(symlink("missing-synthetic-target", marker), 0);
+	reffs_fs_set_storage(REFFS_STORAGE_POSIX, f.backend);
+	ck_assert_int_eq(reffs_ns_init_with_state(f.state), -EOPNOTSUPP);
+	ck_assert_int_eq(stat(root_dir, &st), -1);
+	ck_assert_int_eq(errno, ENOENT);
+	ck_assert_int_eq(unlink(marker), 0);
+	ck_assert_int_eq(reffs_ns_init_with_state(f.state), 0);
+	ck_assert_int_eq(reffs_ns_fini(), 0);
+	rcu_barrier();
+	fixture_fini(&f);
+}
+END_TEST
+
 START_TEST(root_identity_creation_failure_is_closed)
 {
 	struct fixture f;
@@ -1311,6 +1352,7 @@ static Suite *root_identity_suite(void)
 	tcase_add_test(core, root_identity_rejects_partial_creation);
 	tcase_add_test(core, root_identity_rejects_unsupported_and_conflict);
 	tcase_add_test(core, root_identity_rejects_legacy_and_inventory);
+	tcase_add_test(core, root_identity_namespace_refuses_v4_binding_early);
 	tcase_add_test(core, root_identity_creation_failure_is_closed);
 	tcase_add_test(core, root_identity_creation_race);
 	suite_add_tcase(suite, core);
