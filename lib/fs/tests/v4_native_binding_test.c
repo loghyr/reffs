@@ -2388,6 +2388,7 @@ START_TEST(native_return_acceptance_held_owner_and_cold_outcome)
 	static const char second_file_name[] =
 		"file-0000000000000012-52000000000000000000000000000000";
 	struct reffs_v4_store_obligation store_obligations[4], store_before[4];
+	struct reffs_v4_return_child store_children[2];
 	struct reffs_v4_return_scope orphan_scope = { 0 };
 	char second_manifest_name[REFFS_V4_RETAINED_MANIFEST_NAME_LEN];
 	size_t found;
@@ -2833,6 +2834,13 @@ START_TEST(native_return_acceptance_held_owner_and_cold_outcome)
 	ck_assert_int_eq(reffs_v4_return_scope_publish_at(orphan_fd,
 		".second-scope", &orphan_scope, &linked), 0);
 	ck_assert(linked);
+	found = 777;
+	ck_assert_int_eq(reffs_v4_return_directory_discover_store(
+		&owner.native, f.backend, f.state, 64, store_children, 2,
+		&found), 0);
+	ck_assert_uint_eq(found, 2);
+	ck_assert_str_eq(store_children[0].name, directory.name);
+	ck_assert_str_eq(store_children[1].name, orphan_name);
 	found = 777;
 	ck_assert_int_eq(reffs_v4_return_directory_obligations_store(
 		&owner.native, f.backend, f.state, 64, 2, 0, 16,
