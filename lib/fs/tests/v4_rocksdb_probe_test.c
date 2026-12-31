@@ -627,6 +627,19 @@ START_TEST(test_offline_birth_index_and_sidecar_join_two_databases)
 	ck_assert_int_eq(reffs_v4_rocksdb_birth_index_inventory_probe_offline(
 		temp, &read_ns, 2, inventory, &inventory_count), 0);
 	ck_assert_uint_eq(inventory_count, 2);
+	index.allocation_serial--;
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_index_encode(&index,
+		index_bytes), 0);
+	fixture_put_key(ns_path, family_names, 5,
+		(const char *)index_key, sizeof(index_key),
+		index_bytes, sizeof(index_bytes));
+	memset(inventory, 0xa5, sizeof(inventory));
+	inventory_count = 99;
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_index_inventory_probe_offline(
+		temp, &read_ns, 2, inventory, &inventory_count), -EBADMSG);
+	ck_assert_uint_eq(inventory_count, 99);
+	for (size_t i = 0; i < sizeof(inventory); i++)
+		ck_assert_uint_eq(((uint8_t *)inventory)[i], 0xa5);
 	opts = rocksdb_options_create();
 	rocksdb_destroy_db(opts, sb_path, &err);
 	ck_assert_ptr_null(err);
