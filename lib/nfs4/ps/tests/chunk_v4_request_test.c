@@ -311,6 +311,114 @@ START_TEST(test_ps_request_to_retained_generation_and_read)
 }
 END_TEST
 
+START_TEST(test_owned_wire_arrays_verify_decoded_entries)
+{
+	uint8_t payload[7] = { 1, 2, 3, 4, 5, 6, 7 };
+	uint32_t ids[3] = { 100, 101, 102 };
+	CHUNK_WRITE4args write = write_args(payload, sizeof(payload), ids, 3);
+	CHUNK_WRITE_REPAIR4args repair = {
+		.cwra_cohort_id = write.cwa_cohort_id,
+		.cwra_client_id = write.cwa_client_id,
+		.cwra_co_ids = { .cwra_co_ids_len = 3, .cwra_co_ids_val = ids },
+		.cwra_payload_id = write.cwa_payload_id,
+		.cwra_chunk_size = write.cwa_chunk_size,
+		.cwra_chunks = { .cwra_chunks_len = sizeof(payload),
+			.cwra_chunks_val = (char *)payload },
+	};
+	checksum4 *write_checksums = NULL, *repair_checksums = NULL;
+	uint32_t write_count = 0, repair_count = 0;
+
+	write.cwa_guard.cwg_check = TRUE;
+	write.cwa_guard.write_chunk_guard4_u.cwg_guard =
+		(chunk_guard4) { .cg_gen_id = 27, .cg_client_id = 9 };
+	ck_assert_int_eq(ps_v4_request_checksums_wire_write(&write,
+		CHECKSUM_ALG_CRC32, &write_checksums, &write_count), 0);
+	ck_assert_uint_eq(write_count, 3);
+	write.cwa_checksums.cwa_checksums_val = write_checksums;
+	write.cwa_checksums.cwa_checksums_len = write_count;
+	for (uint32_t i = 0; i < write_count; i++) {
+		ck_assert_int_eq(write_checksums[i].cs_algorithm,
+			CHECKSUM_ALG_CRC32);
+		ck_assert_uint_eq(write_checksums[i].cs_value.cs_value_len, 4);
+		ck_assert_int_eq(chunk_checksum_write_entry_verify(&write, i), 0);
+	}
+	ck_assert_int_eq(ps_v4_request_checksums_wire_repair(&repair,
+		CHECKSUM_ALG_CRC32, &repair_checksums, &repair_count), 0);
+	ck_assert_uint_eq(repair_count, 3);
+	repair.cwra_checksums.cwra_checksums_val = repair_checksums;
+	repair.cwra_checksums.cwra_checksums_len = repair_count;
+	for (uint32_t i = 0; i < repair_count; i++) {
+		ck_assert_int_eq(chunk_checksum_repair_entry_verify(
+			&repair, i), 0);
+		ck_assert_int_ne(memcmp(
+			write_checksums[i].cs_value.cs_value_val,
+			repair_checksums[i].cs_value.cs_value_val, 4), 0);
+	}
+	ps_v4_request_checksums_wire_free(&write_checksums, &write_count);
+	ps_v4_request_checksums_wire_free(&repair_checksums, &repair_count);
+	ck_assert_ptr_null(write_checksums);
+	ck_assert_ptr_null(repair_checksums);
+	ck_assert_uint_eq(write_count, 0);
+	ck_assert_uint_eq(repair_count, 0);
+}
+END_TEST
+
+START_TEST(test_owned_wire_refusal_and_empty)
+{
+	uint8_t payload[7] = { 1, 2, 3, 4, 5, 6, 7 };
+	uint32_t ids[3] = { 100, 101, 102 };
+	CHUNK_WRITE4args write = write_args(payload, sizeof(payload), ids, 3);
+	CHUNK_WRITE_REPAIR4args repair = {
+		.cwra_cohort_id = write.cwa_cohort_id,
+		.cwra_client_id = write.cwa_client_id,
+		.cwra_co_ids = { .cwra_co_ids_len = 3, .cwra_co_ids_val = ids },
+		.cwra_payload_id = write.cwa_payload_id,
+		.cwra_chunk_size = write.cwa_chunk_size,
+		.cwra_chunks = { .cwra_chunks_len = sizeof(payload),
+			.cwra_chunks_val = (char *)payload },
+	};
+	checksum4 marker = { 0 }, *result = &marker;
+	uint32_t count = 0;
+
+	ck_assert_int_eq(ps_v4_request_checksums_wire_write(&write,
+		CHECKSUM_ALG_CRC32, &result, &count), -EINVAL);
+	ck_assert_ptr_eq(result, &marker);
+	ck_assert_uint_eq(count, 0);
+	result = NULL;
+	count = 7;
+	ck_assert_int_eq(ps_v4_request_checksums_wire_write(&write,
+		CHECKSUM_ALG_CRC32, &result, &count), -EINVAL);
+	ck_assert_ptr_null(result);
+	ck_assert_uint_eq(count, 7);
+	count = 0;
+	ids[1] = ids[0];
+	ck_assert_int_eq(ps_v4_request_checksums_wire_write(&write,
+		CHECKSUM_ALG_CRC32, &result, &count), -EINVAL);
+	ck_assert_ptr_null(result);
+	ck_assert_uint_eq(count, 0);
+	ids[1] = 101;
+	ck_assert_int_eq(ps_v4_request_checksums_wire_repair(&repair, 99,
+		&result, &count), -EINVAL);
+	ck_assert_ptr_null(result);
+	ck_assert_uint_eq(count, 0);
+	write.cwa_chunk_size = 4;
+	write.cwa_chunks.cwa_chunks_len = 6;
+	write.cwa_co_ids.cwa_co_ids_len = 2;
+	ck_assert_int_eq(ps_v4_request_checksums_wire_write(&write,
+		CHECKSUM_ALG_FLETCHER4, &result, &count), -EINVAL);
+	ck_assert_ptr_null(result);
+	ck_assert_uint_eq(count, 0);
+	write.cwa_chunks.cwa_chunks_len = 0;
+	write.cwa_co_ids.cwa_co_ids_len = 0;
+	write.cwa_co_ids.cwa_co_ids_val = NULL;
+	write.cwa_chunks.cwa_chunks_val = NULL;
+	ck_assert_int_eq(ps_v4_request_checksums_wire_write(&write,
+		CHECKSUM_ALG_NONE, &result, &count), 0);
+	ck_assert_ptr_null(result);
+	ck_assert_uint_eq(count, 0);
+}
+END_TEST
+
 int main(void)
 {
 	Suite *suite = suite_create("PS V4 request checksums");
@@ -323,6 +431,8 @@ int main(void)
 	tcase_add_test(tc, test_refusal_keeps_all_outputs);
 	tcase_add_test(tc, test_empty_request);
 	tcase_add_test(tc, test_ps_request_to_retained_generation_and_read);
+	tcase_add_test(tc, test_owned_wire_arrays_verify_decoded_entries);
+	tcase_add_test(tc, test_owned_wire_refusal_and_empty);
 	suite_add_tcase(suite, tc);
 	runner = srunner_create(suite);
 	srunner_run_all(runner, CK_NORMAL);
