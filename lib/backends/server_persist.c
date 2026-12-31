@@ -21,6 +21,7 @@
 #include "reffs/log.h"
 #include "reffs/posix_shims.h"
 #include "reffs/server_persist.h"
+#include "reffs/v4_native_binding.h"
 
 #define SERVER_STATE_FILE "server_state"
 
@@ -50,6 +51,26 @@ static int make_state_path(char *buf, size_t bufsz, const char *dir,
 		return -ENAMETOOLONG;
 	}
 	return 0;
+}
+
+int server_persist_refuse_v4_binding(const char *dir)
+{
+	struct stat marker;
+	int dirfd, ret;
+
+	if (!dir || !*dir)
+		return 0;
+	dirfd = open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	if (dirfd < 0)
+		return errno == ENOENT ? 0 : -errno;
+	if (!fstatat(dirfd, REFFS_V4_NATIVE_BINDING_NAME, &marker,
+		     AT_SYMLINK_NOFOLLOW))
+		ret = -EOPNOTSUPP;
+	else
+		ret = errno == ENOENT ? 0 : -errno;
+	if (close(dirfd) && !ret)
+		ret = -errno;
+	return ret;
 }
 
 int server_persist_load(const char *dir, struct server_persistent_state *sps)
@@ -152,6 +173,10 @@ int server_persist_save(const char *dir,
 
 	if (!dir)
 		return -ENOENT;
+
+	ret = server_persist_refuse_v4_binding(dir);
+	if (ret)
+		return ret;
 
 	ret = make_state_path(path, sizeof(path), dir, SERVER_STATE_FILE);
 	if (ret)
