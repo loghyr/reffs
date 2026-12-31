@@ -1939,7 +1939,7 @@ int reffs_v4_rocksdb_root_sibling_inventory_disposable(
 struct nested_inventory_buffers {
 	uint8_t inode_keys[3][ROCKSDB_KEY_INO_SIZE];
 	uint8_t birth_keys[3][REFFS_V4_ROCKSDB_BIRTH_KEY_LEN];
-	uint8_t root_bytes[REFFS_V4_ROCKSDB_ROOT_INODE_LEN];
+	uint8_t root_bytes[REFFS_V4_ROCKSDB_ROOT_V2_MAX_LEN];
 	uint8_t dir_bytes[REFFS_V4_ROCKSDB_DIR_INODE_MAX_LEN];
 	uint8_t file_bytes[REFFS_V4_INODE_MAX_LEN];
 	uint8_t birth_bytes[3][REFFS_V4_ROCKSDB_BIRTH_LEN];
@@ -1966,6 +1966,7 @@ static int nested_inventory_locked(
 	struct reffs_v4_rocksdb_birth_counter counter;
 	struct reffs_v4_rocksdb_birth births[3];
 	struct reffs_v4_rocksdb_root_inode root;
+	struct reffs_v4_rocksdb_root_inode_v2 root_v2;
 	struct reffs_v4_rocksdb_directory_inode directory;
 	struct reffs_v4_inode_record file;
 	struct reffs_v4_rocksdb_edge edges[2];
@@ -1975,11 +1976,14 @@ static int nested_inventory_locked(
 	uint64_t high_water;
 	char sb_name[32];
 	uint8_t encoded_index[REFFS_V4_ROCKSDB_BIRTH_INDEX_LEN];
+	uint64_t root_revision;
 	int ret;
 
 	if (!owner || !sb || !root_index || !root_dir || !dir_file ||
 	    !expected_root_inode || !directory_result || !file_result ||
-	    root_len != REFFS_V4_ROCKSDB_ROOT_INODE_LEN ||
+	    (root_len != REFFS_V4_ROCKSDB_ROOT_INODE_LEN &&
+	     (root_len < REFFS_V4_ROCKSDB_ROOT_V2_MIN_LEN ||
+	      root_len > REFFS_V4_ROCKSDB_ROOT_V2_MAX_LEN)) ||
 	    owner->binding.phase != REFFS_V4_ROCKSDB_PREPARING)
 		return -EINVAL;
 	if (owner->poisoned)
@@ -2094,12 +2098,25 @@ static int nested_inventory_locked(
 		ret = -EBADMSG;
 		goto out;
 	}
-	ret = reffs_v4_rocksdb_root_inode_decode(b->root_bytes,
-		root_len, &root);
-	if (ret)
-		goto out;
-	ret = reffs_v4_rocksdb_root_inode_join(&owner->binding, sb,
-		root_index, &root);
+	if (root_len == REFFS_V4_ROCKSDB_ROOT_INODE_LEN) {
+		ret = reffs_v4_rocksdb_root_inode_decode(b->root_bytes,
+			root_len, &root);
+		if (ret)
+			goto out;
+		ret = reffs_v4_rocksdb_root_inode_join(&owner->binding, sb,
+			root_index, &root);
+		root_revision = root.revision;
+	} else {
+		ret = reffs_v4_rocksdb_root_inode_v2_decode(b->root_bytes,
+			root_len, &root_v2);
+		if (ret)
+			goto out;
+		ret = reffs_v4_rocksdb_root_inode_v2_join(&owner->binding,
+			sb, root_index, &root_v2);
+		if (!ret && root_v2.inode.metadata.nlink != 3)
+			ret = -EBADMSG;
+		root_revision = root_v2.inode.revision;
+	}
 	if (ret)
 		goto out;
 	ret = reffs_v4_rocksdb_directory_inode_decode(b->dir_bytes,
@@ -2113,7 +2130,7 @@ static int nested_inventory_locked(
 	for (size_t i = 0; i < 3; i++) {
 		const struct reffs_v4_rocksdb_birth_index *index = i == 0 ?
 			root_index : &members[i - 1].child;
-		uint64_t revision = i == 0 ? root.revision :
+		uint64_t revision = i == 0 ? root_revision :
 			(i == 1 ? directory.revision : file.revision);
 		uint16_t expected_phase = i == 2 &&
 			dir_file->edge.phase == REFFS_V4_ROCKSDB_EDGE_PREPARING ?
@@ -2160,6 +2177,11 @@ static int nested_inventory_locked(
 		&edges[0], &directory);
 	if (ret)
 		goto out;
+	if (root_len != REFFS_V4_ROCKSDB_ROOT_INODE_LEN &&
+	    directory.metadata.nlink != 2) {
+		ret = -EBADMSG;
+		goto out;
+	}
 	ret = reffs_v4_rocksdb_birth_regular_file_join(&owner->binding,
 		sb, dir_file->child.sb_id, dir_file->child.sb_uuid,
 		dir_file->child.inode_no, dir_file->child.birth_id,

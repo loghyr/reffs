@@ -2766,6 +2766,71 @@ static size_t prepare_fixture_set_root_v2(struct prepare_fixture *f,
 	return root_len;
 }
 
+START_TEST(test_disposable_nested_inventory_root_v2)
+{
+	for (unsigned int mode = 0; mode < 4; mode++) {
+		struct prepare_fixture f = { 0 };
+		struct reffs_v4_rocksdb_edge_member members[2] = { 0 };
+		struct reffs_v4_rocksdb_directory_inode expected_dir = { 0 };
+		struct reffs_v4_rocksdb_directory_inode observed_dir, sentinel_dir;
+		struct reffs_v4_rocksdb_root_inode_v2 root;
+		struct reffs_v4_inode_record expected_file = { 0 };
+		struct reffs_v4_inode_record observed_file, sentinel_file;
+		uint8_t root_bytes[REFFS_V4_ROCKSDB_ROOT_V2_MAX_LEN];
+		uint8_t inode_bytes[REFFS_V4_ROCKSDB_DIR_INODE_MAX_LEN];
+		uint8_t inode_key[12] = { 'i', 'n', 'o', ':' };
+		size_t root_len, inode_len;
+
+		nested_fixture_write(&f, members, &expected_dir, &expected_file);
+		root_len = prepare_fixture_set_root_v2(&f, root_bytes,
+			mode == 2);
+		ck_assert_int_eq(reffs_v4_rocksdb_root_inode_v2_decode(
+			root_bytes, root_len, &root), 0);
+		if (mode != 1)
+			root.inode.metadata.nlink = 3;
+		ck_assert_int_eq(reffs_v4_rocksdb_root_inode_v2_encode(&root,
+			root_bytes, sizeof(root_bytes), &root_len), 0);
+		inode_key[11] = f.parent.inode_no;
+		fixture_put_key_at(f.sb_path, sb_family_names, 7, 1,
+			(const char *)inode_key, sizeof(inode_key),
+			root_bytes, root_len);
+		if (mode == 3) {
+			expected_dir.metadata.nlink = 3;
+			ck_assert_int_eq(reffs_v4_rocksdb_directory_inode_encode(
+				&expected_dir, inode_bytes, sizeof(inode_bytes),
+				&inode_len), 0);
+			inode_key[11] = f.child.inode_no;
+			fixture_put_key_at(f.sb_path, sb_family_names, 7, 1,
+				(const char *)inode_key, sizeof(inode_key),
+				inode_bytes, inode_len);
+		}
+		ck_assert_int_eq(
+			reffs_v4_rocksdb_reservation_owner_open_disposable(
+				f.temp, &f.ns, 3, &f.owner), 0);
+		memset(&observed_dir, 0xa5, sizeof(observed_dir));
+		memset(&observed_file, 0xa5, sizeof(observed_file));
+		sentinel_dir = observed_dir;
+		sentinel_file = observed_file;
+		ck_assert_int_eq(reffs_v4_rocksdb_nested_inventory_disposable(
+			f.owner, &f.sb, &f.parent, &members[0], &members[1],
+			root_bytes, root_len, &observed_dir, &observed_file),
+			mode ? -EBADMSG : 0);
+		if (mode) {
+			ck_assert_mem_eq(&observed_dir, &sentinel_dir,
+				sizeof(observed_dir));
+			ck_assert_mem_eq(&observed_file, &sentinel_file,
+				sizeof(observed_file));
+		} else {
+			ck_assert_mem_eq(&observed_dir, &expected_dir,
+				sizeof(observed_dir));
+			ck_assert_mem_eq(&observed_file, &expected_file,
+				sizeof(observed_file));
+		}
+		prepare_fixture_destroy(&f);
+	}
+}
+END_TEST
+
 START_TEST(test_disposable_directory_v2_prewrite_inventory)
 {
 	for (unsigned int mode = 0; mode < 3; mode++) {
@@ -3564,6 +3629,7 @@ static Suite *probe_suite(void)
 	tcase_add_test(core, test_disposable_three_siblings_refuse_mismatch);
 	tcase_add_test(core, test_disposable_nested_exact_inventory);
 	tcase_add_test(core, test_disposable_nested_refusal_controls);
+	tcase_add_test(core, test_disposable_nested_inventory_root_v2);
 	tcase_add_test(core, test_disposable_publish_directory_success);
 	tcase_add_test(core, test_disposable_directory_v2_prewrite_inventory);
 	tcase_add_test(core, test_disposable_directory_v2_prepare_cuts);
