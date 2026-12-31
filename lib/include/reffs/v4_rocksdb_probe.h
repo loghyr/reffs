@@ -9,6 +9,7 @@
 #include "reffs/v4_rocksdb_binding.h"
 #include "reffs/v4_rocksdb_birth.h"
 #include "reffs/v4_rocksdb_birth_index.h"
+#include "reffs/v4_rocksdb_birth_counter.h"
 
 /* Candidate names for disposable offline V4 namespace fixtures only. */
 #define REFFS_V4_ROCKSDB_NS_FAMILY "v4-namespace-binding-1"
@@ -44,6 +45,15 @@ int reffs_v4_rocksdb_birth_index_inventory_probe_offline(
 	const struct reffs_v4_rocksdb_binding *expected_binding,
 	size_t max_records, struct reffs_v4_rocksdb_birth_index *records,
 	size_t *count_out);
+
+/* Counter-aware variant: requires exactly one sealed high-water row in the
+ * same snapshot as the binding and complete index. Refusal preserves all
+ * outputs. A matching snapshot is structural evidence, not issuer custody. */
+int reffs_v4_rocksdb_birth_counter_inventory_probe_offline(
+	const char *state_dir,
+	const struct reffs_v4_rocksdb_binding *expected_binding,
+	size_t max_records, struct reffs_v4_rocksdb_birth_index *records,
+	size_t *count_out, struct reffs_v4_rocksdb_birth_counter *counter_out);
 
 /* Analogous disposable per-SB probe. It does not create sb_<id> or open a
  * service backend. The caller must externally hold the directory and DB
