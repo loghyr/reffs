@@ -1396,6 +1396,97 @@ START_TEST(test_v4_write_retained_read_flow)
 }
 END_TEST
 
+START_TEST(test_v4_write_wire_materializes_all_outcomes)
+{
+	struct reffs_v4_write_result_entry entries[3] = {
+		{ .status = NFS4_OK, .owner = { 17, 23, 41 } },
+		{ .status = NFS4ERR_IO, .owner = { 17, 23, 42 } },
+		{ .status = NFS4_OK, .activated = true,
+		  .owner = { 17, 23, 43 } },
+	};
+	const uint8_t verifier[NFS4_VERIFIER_SIZE] = { 1, 2, 3, 4, 5, 6, 7, 8 };
+	CHUNK_WRITE4res wire = { 0 }, decoded = { 0 }, unchanged;
+	CHUNK_WRITE4res too_big = { .cwr_status = NFS4ERR_REP_TOO_BIG };
+	uint8_t encoded[128];
+	CHUNK_WRITE4resok *ok;
+	XDR xdr;
+	u_int length;
+
+	ck_assert_int_eq(reffs_v4_checksum_plan_write_wire(entries, 3,
+		UNSTABLE4, FILE_SYNC4, verifier, 104, &wire), 0);
+	ck_assert_int_eq(wire.cwr_status, NFS4_OK);
+	ok = &wire.CHUNK_WRITE4res_u.cwr_resok4;
+	ck_assert_uint_eq(ok->cwr_count, 2);
+	ck_assert_int_eq(ok->cwr_committed, FILE_SYNC4);
+	ck_assert_mem_eq(ok->cwr_writeverf, verifier, sizeof(verifier));
+	ck_assert_uint_eq(ok->cwr_block_status.cwr_block_status_len, 3);
+	ck_assert_uint_eq(ok->cwr_block_activated.cwr_block_activated_len, 3);
+	ck_assert_uint_eq(ok->cwr_owners.cwr_owners_len, 3);
+	ck_assert_int_eq(ok->cwr_block_status.cwr_block_status_val[1],
+		NFS4ERR_IO);
+	ck_assert(!ok->cwr_block_activated.cwr_block_activated_val[1]);
+	ck_assert(ok->cwr_block_activated.cwr_block_activated_val[2]);
+	ck_assert_uint_eq(ok->cwr_owners.cwr_owners_val[1].co_id, 42);
+	ck_assert_uint_eq(xdr_sizeof((xdrproc_t)xdr_CHUNK_WRITE4res,
+		&wire), 104);
+	xdrmem_create(&xdr, (char *)encoded, sizeof(encoded), XDR_ENCODE);
+	ck_assert(xdr_CHUNK_WRITE4res(&xdr, &wire));
+	length = xdr_getpos(&xdr);
+	xdr_destroy(&xdr);
+	ck_assert_uint_eq(length, 104);
+	xdrmem_create(&xdr, (char *)encoded, length, XDR_DECODE);
+	ck_assert(xdr_CHUNK_WRITE4res(&xdr, &decoded));
+	xdr_destroy(&xdr);
+	ck_assert_uint_eq(decoded.CHUNK_WRITE4res_u.cwr_resok4.cwr_count, 2);
+	ck_assert_uint_eq(decoded.CHUNK_WRITE4res_u.cwr_resok4.cwr_owners
+		.cwr_owners_val[2].co_id, 43);
+	xdr_free((xdrproc_t)xdr_CHUNK_WRITE4res, (char *)&decoded);
+	reffs_v4_checksum_plan_write_wire_free(&wire);
+	ck_assert_int_eq(reffs_v4_checksum_plan_write_wire(NULL, 0,
+		FILE_SYNC4, FILE_SYNC4, verifier, 32, &wire), 0);
+	ck_assert_uint_eq(wire.CHUNK_WRITE4res_u.cwr_resok4.cwr_count, 0);
+	ck_assert_uint_eq(xdr_sizeof((xdrproc_t)xdr_CHUNK_WRITE4res,
+		&wire), 32);
+	reffs_v4_checksum_plan_write_wire_free(&wire);
+	ck_assert_int_eq(reffs_v4_checksum_plan_write_wire_budget(3, 104), 0);
+	ck_assert_int_eq(reffs_v4_checksum_plan_write_wire_budget(3, 103),
+		-EMSGSIZE);
+	ck_assert_uint_eq(xdr_sizeof((xdrproc_t)xdr_CHUNK_WRITE4res,
+		&too_big), 4);
+	entries[0].status = NFS4ERR_IO;
+	entries[2].status = NFS4ERR_IO;
+	entries[2].activated = false;
+	ck_assert_int_eq(reffs_v4_checksum_plan_write_wire(entries, 3,
+		UNSTABLE4, FILE_SYNC4, verifier, 104, &wire), 0);
+	ck_assert_uint_eq(wire.CHUNK_WRITE4res_u.cwr_resok4.cwr_count, 0);
+	ck_assert_uint_eq(wire.CHUNK_WRITE4res_u.cwr_resok4.cwr_block_status
+		.cwr_block_status_len, 3);
+	ck_assert_uint_eq(wire.CHUNK_WRITE4res_u.cwr_resok4.cwr_owners
+		.cwr_owners_val[2].co_id, 43);
+	reffs_v4_checksum_plan_write_wire_free(&wire);
+	memset(&wire, 0xa5, sizeof(wire));
+	unchanged = wire;
+	ck_assert_int_eq(reffs_v4_checksum_plan_write_wire(entries, 3,
+		UNSTABLE4, FILE_SYNC4, verifier, 103, &wire), -EMSGSIZE);
+	ck_assert_mem_eq(&wire, &unchanged, sizeof(wire));
+	ck_assert_int_eq(reffs_v4_checksum_plan_write_wire(entries, 3,
+		UNSTABLE4, FILE_SYNC4, verifier, 3, &wire), -ENOSPC);
+	ck_assert_mem_eq(&wire, &unchanged, sizeof(wire));
+	entries[1].activated = true;
+	ck_assert_int_eq(reffs_v4_checksum_plan_write_wire(entries, 3,
+		UNSTABLE4, FILE_SYNC4, verifier, 104, &wire), -EINVAL);
+	ck_assert_mem_eq(&wire, &unchanged, sizeof(wire));
+	entries[1].activated = false;
+	ck_assert_int_eq(reffs_v4_checksum_plan_write_wire(entries, 3,
+		FILE_SYNC4, UNSTABLE4, verifier, 104, &wire), -EINVAL);
+	ck_assert_mem_eq(&wire, &unchanged, sizeof(wire));
+	entries[0].owner.co_client_id = 0;
+	ck_assert_int_eq(reffs_v4_checksum_plan_write_wire(entries, 3,
+		UNSTABLE4, FILE_SYNC4, verifier, 104, &wire), -EINVAL);
+	ck_assert_mem_eq(&wire, &unchanged, sizeof(wire));
+}
+END_TEST
+
 static Suite *chunk_checksum_suite(void)
 {
 	Suite *suite = suite_create("chunk_checksum");
@@ -1416,6 +1507,7 @@ static Suite *chunk_checksum_suite(void)
 	tcase_add_test(test_case, test_v4_checksum_plan_absent_checksums_and_repair);
 	tcase_add_test(test_case, test_v4_checksum_plan_refusal_keeps_outputs);
 	tcase_add_test(test_case, test_v4_checksum_plan_empty_payload);
+	tcase_add_test(test_case, test_v4_write_wire_materializes_all_outcomes);
 	tcase_add_test(test_case,
 		       test_v4_read_plan_verifies_stored_then_covers_current_guard);
 	tcase_add_test(test_case, test_v4_read_plan_hole_is_exact_and_bounded);
