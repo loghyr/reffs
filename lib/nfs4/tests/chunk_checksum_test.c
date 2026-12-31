@@ -15,6 +15,7 @@
 #include <check.h>
 
 #include "nfs4/chunk_checksum.h"
+#include "nfs4/v4_checksum_plan.h"
 
 struct checksum_vector {
 	uint32_t algorithm;
@@ -764,6 +765,187 @@ START_TEST(test_canonical_stored_and_noent_corpus_vectors)
 }
 END_TEST
 
+static void plan_fixture(CHUNK_WRITE4args *args, checksum4 checksums[3],
+			 uint8_t values[3][4], uint32_t ids[3], char payload[7])
+{
+	*args = (CHUNK_WRITE4args) {
+		.cwa_cohort_id = 17,
+		.cwa_client_id = 23,
+		.cwa_co_ids = { .cwa_co_ids_len = 3,
+			.cwa_co_ids_val = ids },
+		.cwa_payload_id = 31,
+		.cwa_guard = { .cwg_check = FALSE },
+		.cwa_chunk_size = 3,
+		.cwa_checksums = { .cwa_checksums_len = 3,
+			.cwa_checksums_val = checksums },
+		.cwa_chunks = { .cwa_chunks_len = 7,
+			.cwa_chunks_val = payload },
+	};
+	for (uint32_t i = 0; i < 3; i++) {
+		chunk_owner4 owner = {
+			.co_cohort_id = 17,
+			.co_client_id = 23,
+			.co_id = ids[i],
+		};
+		uint32_t len = i == 2 ? 1 : 3;
+		uint32_t value_len = 0;
+
+		ck_assert_int_eq(chunk_checksum_request_digest(
+			CHECKSUM_ALG_CRC32, &args->cwa_guard, &owner, 31,
+			(const uint8_t *)payload + i * 3, len, values[i],
+			&value_len), 0);
+		ck_assert_uint_eq(value_len, 4);
+		checksums[i] = (checksum4) {
+			.cs_algorithm = CHECKSUM_ALG_CRC32,
+			.cs_value = { .cs_value_len = 4,
+				.cs_value_val = (char *)values[i] },
+		};
+	}
+}
+
+START_TEST(test_v4_checksum_plan_multichunk_and_binding)
+{
+	uint32_t ids[3] = { 41, 42, 43 };
+	char payload[7] = { 1, 2, 3, 4, 5, 6, 7 };
+	uint8_t values[3][4];
+	checksum4 checksums[3];
+	CHUNK_WRITE4args args;
+	chunk_guard4 guards[3] = {
+		{ .cg_gen_id = 1, .cg_client_id = 23 },
+		{ .cg_gen_id = 2, .cg_client_id = 23 },
+		{ .cg_gen_id = 3, .cg_client_id = 23 },
+	};
+	struct reffs_v4_checksum_entry out[3];
+	uint8_t expected[64];
+	uint32_t expected_len = 0;
+	size_t count = 0, successes = 0;
+
+	plan_fixture(&args, checksums, values, ids, payload);
+	ck_assert_int_eq(reffs_v4_checksum_plan_write(&args, guards, 3,
+		CHECKSUM_ALG_CRC32, out, 3, &count, &successes), 0);
+	ck_assert_uint_eq(count, 3);
+	ck_assert_uint_eq(successes, 3);
+	for (uint32_t i = 0; i < 3; i++) {
+		ck_assert_int_eq(out[i].status, NFS4_OK);
+		ck_assert_uint_eq(out[i].owner.co_id, ids[i]);
+		ck_assert_uint_eq(out[i].assigned_guard.cg_gen_id, i + 1);
+		ck_assert_uint_eq(out[i].effective_len, i == 2 ? 1 : 3);
+		ck_assert_uint_eq(out[i].stored_checksum_len, 4);
+		ck_assert_int_eq(chunk_checksum_generation_digest(
+			CHECKSUM_ALG_CRC32, &guards[i], &out[i].owner, 31,
+			(const uint8_t *)payload + i * 3,
+			out[i].effective_len, expected, &expected_len), 0);
+		ck_assert_int_eq(memcmp(out[i].stored_checksum, expected, 4), 0);
+	}
+	/* A request digest is not the stored-generation digest. */
+	ck_assert_int_ne(memcmp(out[0].stored_checksum, values[0], 4), 0);
+	values[1][0] ^= 1;
+	ck_assert_int_eq(reffs_v4_checksum_plan_write(&args, guards, 3,
+		CHECKSUM_ALG_CRC32, out, 3, &count, &successes), 0);
+	ck_assert_uint_eq(successes, 2);
+	ck_assert_int_eq(out[0].status, NFS4_OK);
+	ck_assert_int_eq(out[1].status, NFS4ERR_IO);
+	ck_assert_uint_eq(out[1].stored_checksum_len, 0);
+	ck_assert_int_eq(out[2].status, NFS4_OK);
+	values[1][0] ^= 1;
+	args.cwa_payload_id++;
+	ck_assert_int_eq(reffs_v4_checksum_plan_write(&args, guards, 3,
+		CHECKSUM_ALG_CRC32, out, 3, &count, &successes), 0);
+	ck_assert_uint_eq(successes, 0);
+	for (uint32_t i = 0; i < 3; i++)
+		ck_assert_int_eq(out[i].status, NFS4ERR_IO);
+}
+END_TEST
+
+START_TEST(test_v4_checksum_plan_absent_checksums_and_repair)
+{
+	uint32_t ids[3] = { 41, 42, 43 };
+	char payload[7] = { 1, 2, 3, 4, 5, 6, 7 };
+	uint8_t values[3][4];
+	checksum4 checksums[3];
+	CHUNK_WRITE4args args;
+	CHUNK_WRITE_REPAIR4args repair;
+	chunk_guard4 guards[3] = {
+		{ .cg_gen_id = 1, .cg_client_id = 23 },
+		{ .cg_gen_id = 2, .cg_client_id = 23 },
+		{ .cg_gen_id = 3, .cg_client_id = 23 },
+	};
+	struct reffs_v4_checksum_entry out[3];
+	size_t count = 0, successes = 0;
+
+	plan_fixture(&args, checksums, values, ids, payload);
+	args.cwa_checksums.cwa_checksums_len = 0;
+	args.cwa_checksums.cwa_checksums_val = NULL;
+	ck_assert_int_eq(reffs_v4_checksum_plan_write(&args, guards, 3,
+		CHECKSUM_ALG_CRC32, out, 3, &count, &successes), 0);
+	ck_assert_uint_eq(successes, 3);
+	for (uint32_t i = 0; i < 3; i++)
+		ck_assert_uint_eq(out[i].stored_checksum_len, 4);
+	repair = (CHUNK_WRITE_REPAIR4args) {
+		.cwra_cohort_id = 17,
+		.cwra_client_id = 23,
+		.cwra_co_ids = { .cwra_co_ids_len = 3,
+			.cwra_co_ids_val = ids },
+		.cwra_payload_id = 31,
+		.cwra_chunk_size = 3,
+		.cwra_checksums = { .cwra_checksums_len = 3,
+			.cwra_checksums_val = checksums },
+		.cwra_chunks = { .cwra_chunks_len = 7,
+			.cwra_chunks_val = payload },
+	};
+	ck_assert_int_eq(reffs_v4_checksum_plan_repair(&repair, guards, 3,
+		CHECKSUM_ALG_CRC32, out, 3, &count, &successes), 0);
+	ck_assert_uint_eq(successes, 3);
+	values[2][0] ^= 1;
+	ck_assert_int_eq(reffs_v4_checksum_plan_repair(&repair, guards, 3,
+		CHECKSUM_ALG_CRC32, out, 3, &count, &successes), 0);
+	ck_assert_uint_eq(successes, 2);
+	ck_assert_int_eq(out[2].status, NFS4ERR_IO);
+}
+END_TEST
+
+START_TEST(test_v4_checksum_plan_refusal_keeps_outputs)
+{
+	uint32_t ids[3] = { 41, 42, 43 };
+	char payload[7] = { 1, 2, 3, 4, 5, 6, 7 };
+	uint8_t values[3][4];
+	checksum4 checksums[3];
+	CHUNK_WRITE4args args;
+	chunk_guard4 guards[3] = {
+		{ .cg_client_id = 23 }, { .cg_client_id = 23 },
+		{ .cg_client_id = 23 },
+	};
+	struct reffs_v4_checksum_entry out[3], original[3];
+	size_t count = 55, successes = 66;
+
+	plan_fixture(&args, checksums, values, ids, payload);
+	memset(out, 0xa5, sizeof(out));
+	memcpy(original, out, sizeof(out));
+#define CHECK_REFUSAL() do { \
+	ck_assert_int_eq(reffs_v4_checksum_plan_write(&args, guards, 3, \
+		CHECKSUM_ALG_CRC32, out, 3, &count, &successes), -EINVAL); \
+	ck_assert_int_eq(memcmp(out, original, sizeof(out)), 0); \
+	ck_assert_uint_eq(count, 55); \
+	ck_assert_uint_eq(successes, 66); \
+} while (0)
+	args.cwa_chunk_size = CHUNK_MAX_PAYLOAD_BYTES + 1;
+	CHECK_REFUSAL();
+	args.cwa_chunk_size = 3;
+	ids[1] = ids[0];
+	CHECK_REFUSAL();
+	ids[1] = 42;
+	checksums[1].cs_value.cs_value_len = 3;
+	CHECK_REFUSAL();
+	checksums[1].cs_value.cs_value_len = 4;
+	guards[2].cg_client_id = 99;
+	CHECK_REFUSAL();
+	guards[2].cg_client_id = 23;
+	args.cwa_checksums.cwa_checksums_len = 2;
+	CHECK_REFUSAL();
+#undef CHECK_REFUSAL
+}
+END_TEST
+
 static Suite *chunk_checksum_suite(void)
 {
 	Suite *suite = suite_create("chunk_checksum");
@@ -780,6 +962,9 @@ static Suite *chunk_checksum_suite(void)
 	tcase_add_test(test_case, test_canonical_decoded_entry_binding);
 	tcase_add_test(test_case, test_canonical_streaming_equivalence_and_refusal);
 	tcase_add_test(test_case, test_canonical_stored_and_noent_corpus_vectors);
+	tcase_add_test(test_case, test_v4_checksum_plan_multichunk_and_binding);
+	tcase_add_test(test_case, test_v4_checksum_plan_absent_checksums_and_repair);
+	tcase_add_test(test_case, test_v4_checksum_plan_refusal_keeps_outputs);
 	suite_add_tcase(suite, test_case);
 	return suite;
 }

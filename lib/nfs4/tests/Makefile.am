@@ -20,6 +20,10 @@ layout_conflict_scan_test_LDADD = \
 	$(builddir)/libdstore_mock.la			\
 	$(LDADD)
 
+chunk_checksum_test_LDADD = \
+	$(top_builddir)/lib/nfs4/common/libreffs_nfs4_common.la \
+	$(LDADD)
+
 LDADD = \
 	@CHECK_LIBS@					\
 	$(top_builddir)/lib/tests/libreffs_test.la	\
