@@ -138,8 +138,10 @@ int reffs_v4_rocksdb_root_sibling_inventory_disposable(
 	struct reffs_v4_inode_record *result);
 
 /* Exact disposable three-node graph: selected root -> non-root directory ->
- * regular file. The two edge members have independent caller provenance.
- * Refusal preserves both outputs; no writer or service selects this shape. */
+ * regular file. A V2 root must have nlink 3 and the sole child directory
+ * nlink 2; its root birth sidecar must match its revision. The two edge
+ * members have independent caller provenance. Refusal preserves both
+ * outputs; no writer or service selects this shape. */
 int reffs_v4_rocksdb_nested_inventory_disposable(
 	struct reffs_v4_rocksdb_reservation_owner *owner,
 	const struct reffs_v4_rocksdb_sb_binding *expected_sb,
