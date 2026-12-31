@@ -25,6 +25,7 @@
 #include "reffs/v4_rocksdb_probe.h"
 #include "reffs/v4_rocksdb_reservation.h"
 #include "reffs/v4_rocksdb_root_inode.h"
+#include "reffs/v4_rocksdb_root_inode_v2.h"
 
 static const char *family_names[] = {
 	"default", "registry", "clients", "incarnations",
@@ -2756,6 +2757,90 @@ START_TEST(test_disposable_publish_directory_success)
 }
 END_TEST
 
+START_TEST(test_disposable_directory_inventory_root_v2)
+{
+	struct prepare_fixture f = { 0 };
+	struct reffs_v4_rocksdb_directory_inode prepared, cold, sentinel;
+	struct reffs_v4_rocksdb_root_inode_v2 root = { 0 };
+	struct reffs_v4_rocksdb_birth parent_birth = { 0 };
+	struct reffs_v4_rocksdb_birth_index published = { 0 };
+	struct reffs_v4_rocksdb_edge enabled_edge;
+	uint8_t root_bytes[REFFS_V4_ROCKSDB_ROOT_V2_MAX_LEN];
+	uint8_t birth_bytes[REFFS_V4_ROCKSDB_BIRTH_LEN];
+	uint8_t birth_key[REFFS_V4_ROCKSDB_BIRTH_KEY_LEN];
+	uint8_t inode_key[12] = { 'i', 'n', 'o', ':' };
+	size_t root_len;
+
+	prepare_fixture_init(&f);
+	prepared = prepared_directory(&f);
+	ck_assert_int_eq(reffs_v4_rocksdb_publish_directory_disposable(
+		f.owner, &f.sb, &f.parent, &f.child, &prepared, &f.edge,
+		f.root_bytes, sizeof(f.root_bytes),
+		REFFS_V4_ROCKSDB_DIR_PUBLISH_NO_FAULT, &published), 0);
+	reffs_v4_rocksdb_reservation_owner_close_disposable(f.owner);
+	f.owner = NULL;
+	memcpy(root.inode.store_id, f.ns.store_id, 16);
+	memcpy(root.inode.sb_uuid, f.sb.sb_uuid, 16);
+	memcpy(root.inode.birth_id, f.parent.birth_id, 16);
+	memcpy(root.inode.parent_birth_id, f.parent.birth_id, 16);
+	root.inode.inode_no = f.parent.inode_no;
+	root.inode.revision = 2;
+	root.inode.phase = REFFS_V4_ROCKSDB_DIR_ENABLED;
+	root.inode.metadata.mode = S_IFDIR | 0750;
+	root.inode.metadata.nlink = 3;
+	root.inode.metadata.parent_ino = f.parent.inode_no;
+	root.inode.metadata.changeid = 2;
+	ck_assert_int_eq(reffs_v4_rocksdb_root_inode_v2_encode(&root,
+		root_bytes, sizeof(root_bytes), &root_len), 0);
+	inode_key[11] = f.parent.inode_no;
+	fixture_put_key_at(f.sb_path, sb_family_names, 7, 1,
+		(const char *)inode_key, sizeof(inode_key),
+		root_bytes, root_len);
+	memcpy(parent_birth.store_id, f.parent.store_id, 16);
+	memcpy(parent_birth.sb_uuid, f.parent.sb_uuid, 16);
+	memcpy(parent_birth.birth_id, f.parent.birth_id, 16);
+	parent_birth.sb_id = f.parent.sb_id;
+	parent_birth.inode_no = f.parent.inode_no;
+	parent_birth.revision = root.inode.revision;
+	parent_birth.phase = REFFS_V4_ROCKSDB_BIRTH_ENABLED;
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_key_encode(
+		f.parent.inode_no, birth_key), 0);
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_encode(&parent_birth,
+		birth_bytes), 0);
+	fixture_put_key(f.sb_path, sb_family_names, 7,
+		(const char *)birth_key, sizeof(birth_key),
+		birth_bytes, sizeof(birth_bytes));
+	ck_assert_int_eq(reffs_v4_rocksdb_reservation_owner_open_disposable(
+		f.temp, &f.ns, 2, &f.owner), 0);
+	enabled_edge = f.edge;
+	enabled_edge.phase = REFFS_V4_ROCKSDB_EDGE_ENABLED;
+	ck_assert_int_eq(reffs_v4_rocksdb_one_directory_inventory_disposable(
+		f.owner, &f.sb, &f.parent, &published, &enabled_edge,
+		root_bytes, root_len, REFFS_V4_ROCKSDB_CHILD_PUBLISHED,
+		&cold), 0);
+	prepared.phase = REFFS_V4_ROCKSDB_DIR_ENABLED;
+	ck_assert_mem_eq(&cold, &prepared, sizeof(prepared));
+	reffs_v4_rocksdb_reservation_owner_close_disposable(f.owner);
+	f.owner = NULL;
+	parent_birth.revision--;
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_encode(&parent_birth,
+		birth_bytes), 0);
+	fixture_put_key(f.sb_path, sb_family_names, 7,
+		(const char *)birth_key, sizeof(birth_key),
+		birth_bytes, sizeof(birth_bytes));
+	ck_assert_int_eq(reffs_v4_rocksdb_reservation_owner_open_disposable(
+		f.temp, &f.ns, 2, &f.owner), 0);
+	memset(&cold, 0xa5, sizeof(cold));
+	sentinel = cold;
+	ck_assert_int_eq(reffs_v4_rocksdb_one_directory_inventory_disposable(
+		f.owner, &f.sb, &f.parent, &published, &enabled_edge,
+		root_bytes, root_len, REFFS_V4_ROCKSDB_CHILD_PUBLISHED,
+		&cold), -EBADMSG);
+	ck_assert_mem_eq(&cold, &sentinel, sizeof(cold));
+	prepare_fixture_destroy(&f);
+}
+END_TEST
+
 START_TEST(test_disposable_publish_directory_cut_states)
 {
 	static const enum reffs_v4_rocksdb_directory_publish_test_fault faults[] = {
@@ -2970,6 +3055,7 @@ static Suite *probe_suite(void)
 	tcase_add_test(core, test_disposable_nested_exact_inventory);
 	tcase_add_test(core, test_disposable_nested_refusal_controls);
 	tcase_add_test(core, test_disposable_publish_directory_success);
+	tcase_add_test(core, test_disposable_directory_inventory_root_v2);
 	tcase_add_test(core, test_disposable_publish_directory_cut_states);
 	tcase_add_test(core,
 		test_disposable_publish_directory_refuses_identity_and_extra_row);
