@@ -33,6 +33,7 @@ static int validate_request(const struct request_view *v,
 
 	if (!v || !v->guard || !v->co_ids || !v->payload ||
 	    !accepted_guards || expected_len < 0 ||
+	    !v->client_id || v->client_id == UINT32_MAX ||
 	    !v->chunk_size || v->chunk_size > CHUNK_MAX_PAYLOAD_BYTES ||
 	    !v->payload_len || v->payload_len > CHUNK_MAX_PAYLOAD_BYTES)
 		return -EINVAL;
