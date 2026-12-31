@@ -93,6 +93,7 @@ int reffs_v4_return_directory_inventory(
 
 struct reffs_v4_repair_obligation {
 	char batch_name[REFFS_V4_IOERR_BATCH_NAME_LEN];
+	uint64_t grant_serial;
 	uint32_t ordinal;
 	struct reffs_v4_ioerr_receipt report;
 };
@@ -100,7 +101,9 @@ struct reffs_v4_repair_obligation {
 /* Read every accepted return's exact retained error reports under the held
  * owner. Include batch provenance and original report ordinal, preserving
  * duplicate reports. No repair or discharge authority is assigned here.
- * The caller serializes the directory throughout. Corrupt evidence or short
+ * Each report carries the retained batch's grant serial so recovery can
+ * correlate it with the separately inventoried issued grant. The caller
+ * serializes the directory throughout. Corrupt evidence or short
  * output refuses all results with *count and the array unchanged. This is
  * offline inventory only. */
 int reffs_v4_return_directory_obligations(
