@@ -1,0 +1,181 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com>
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ */
+#include <errno.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "nfs4/chunk_checksum.h"
+#include "nfs4/v4_checksum_plan.h"
+
+struct request_view {
+	const write_chunk_guard4 *guard;
+	uint64_t cohort_id;
+	uint32_t client_id;
+	const uint32_t *co_ids;
+	uint32_t co_ids_len;
+	uint32_t payload_id;
+	uint32_t chunk_size;
+	const checksum4 *checksums;
+	uint32_t checksums_len;
+	const uint8_t *payload;
+	uint32_t payload_len;
+};
+
+static int validate_request(const struct request_view *v,
+		const chunk_guard4 *accepted_guards, size_t guard_count,
+		uint32_t stored_algorithm, size_t entry_capacity,
+		uint32_t *count)
+{
+	uint32_t n;
+	int expected_len = chunk_checksum_expected_len(stored_algorithm);
+
+	if (!v || !v->guard || !v->co_ids || !v->payload ||
+	    !accepted_guards || expected_len < 0 ||
+	    !v->chunk_size || v->chunk_size > CHUNK_MAX_PAYLOAD_BYTES ||
+	    !v->payload_len || v->payload_len > CHUNK_MAX_PAYLOAD_BYTES)
+		return -EINVAL;
+	n = v->payload_len / v->chunk_size +
+		(v->payload_len % v->chunk_size != 0);
+	if (!n || n > CHUNK_MAX_CHUNKS_PER_OP ||
+	    v->co_ids_len != n || guard_count != n || entry_capacity < n ||
+	    (v->checksums_len != 0 && v->checksums_len != n) ||
+	    (v->checksums_len && !v->checksums))
+		return -EINVAL;
+	for (uint32_t i = 0; i < n; i++) {
+		if (accepted_guards[i].cg_client_id != v->client_id)
+			return -EINVAL;
+		for (uint32_t j = i + 1; j < n; j++)
+			if (v->co_ids[i] == v->co_ids[j])
+				return -EINVAL;
+		if (v->checksums_len) {
+			const checksum4 *cs = &v->checksums[i];
+
+			if (cs->cs_algorithm != stored_algorithm ||
+			    cs->cs_value.cs_value_len != (uint32_t)expected_len ||
+			    (expected_len && !cs->cs_value.cs_value_val))
+				return -EINVAL;
+		}
+	}
+	*count = n;
+	return 0;
+}
+
+static int plan(const struct request_view *v,
+		const chunk_guard4 *accepted_guards, size_t guard_count,
+		uint32_t stored_algorithm, struct reffs_v4_checksum_entry *entries,
+		size_t entry_capacity, size_t *entry_count,
+		size_t *success_count)
+{
+	struct reffs_v4_checksum_entry *staged;
+	size_t successes = 0;
+	uint32_t n;
+	int ret;
+
+	if (!entries || !entry_count || !success_count)
+		return -EINVAL;
+	ret = validate_request(v, accepted_guards, guard_count,
+			stored_algorithm, entry_capacity, &n);
+	if (ret)
+		return ret;
+	staged = calloc(n, sizeof(*staged));
+	if (!staged)
+		return -ENOMEM;
+	for (uint32_t i = 0; i < n; i++) {
+		struct reffs_v4_checksum_entry *e = &staged[i];
+		size_t offset = (size_t)i * v->chunk_size;
+		uint32_t len = v->payload_len - offset;
+
+		if (len > v->chunk_size)
+			len = v->chunk_size;
+		e->owner = (chunk_owner4) {
+			.co_cohort_id = v->cohort_id,
+			.co_client_id = v->client_id,
+			.co_id = v->co_ids[i],
+		};
+		e->assigned_guard = accepted_guards[i];
+		e->effective_len = len;
+		if (v->checksums_len) {
+			ret = chunk_checksum_request_verify(&v->checksums[i],
+				v->guard, &e->owner, v->payload_id,
+				v->payload + offset, len);
+			if (ret == -EBADMSG) {
+				e->status = NFS4ERR_IO;
+				ret = 0;
+				continue;
+			}
+			if (ret)
+				goto out;
+		}
+		ret = chunk_checksum_generation_digest(stored_algorithm,
+			&e->assigned_guard, &e->owner, v->payload_id,
+			v->payload + offset, len, e->stored_checksum,
+			&e->stored_checksum_len);
+		if (ret)
+			goto out;
+		e->status = NFS4_OK;
+		successes++;
+	}
+	memcpy(entries, staged, n * sizeof(*staged));
+	*entry_count = n;
+	*success_count = successes;
+out:
+	free(staged);
+	return ret;
+}
+
+int reffs_v4_checksum_plan_write(const CHUNK_WRITE4args *args,
+		const chunk_guard4 *accepted_guards, size_t guard_count,
+		uint32_t stored_algorithm, struct reffs_v4_checksum_entry *entries,
+		size_t entry_capacity, size_t *entry_count,
+		size_t *success_count)
+{
+	struct request_view v;
+
+	if (!args)
+		return -EINVAL;
+	v = (struct request_view) {
+		.guard = &args->cwa_guard,
+		.cohort_id = args->cwa_cohort_id,
+		.client_id = args->cwa_client_id,
+		.co_ids = args->cwa_co_ids.cwa_co_ids_val,
+		.co_ids_len = args->cwa_co_ids.cwa_co_ids_len,
+		.payload_id = args->cwa_payload_id,
+		.chunk_size = args->cwa_chunk_size,
+		.checksums = args->cwa_checksums.cwa_checksums_val,
+		.checksums_len = args->cwa_checksums.cwa_checksums_len,
+		.payload = (const uint8_t *)args->cwa_chunks.cwa_chunks_val,
+		.payload_len = args->cwa_chunks.cwa_chunks_len,
+	};
+	return plan(&v, accepted_guards, guard_count, stored_algorithm,
+		entries, entry_capacity, entry_count, success_count);
+}
+
+int reffs_v4_checksum_plan_repair(const CHUNK_WRITE_REPAIR4args *args,
+		const chunk_guard4 *accepted_guards, size_t guard_count,
+		uint32_t stored_algorithm, struct reffs_v4_checksum_entry *entries,
+		size_t entry_capacity, size_t *entry_count,
+		size_t *success_count)
+{
+	write_chunk_guard4 unchecked = { .cwg_check = FALSE };
+	struct request_view v;
+
+	if (!args)
+		return -EINVAL;
+	v = (struct request_view) {
+		.guard = &unchecked,
+		.cohort_id = args->cwra_cohort_id,
+		.client_id = args->cwra_client_id,
+		.co_ids = args->cwra_co_ids.cwra_co_ids_val,
+		.co_ids_len = args->cwra_co_ids.cwra_co_ids_len,
+		.payload_id = args->cwra_payload_id,
+		.chunk_size = args->cwra_chunk_size,
+		.checksums = args->cwra_checksums.cwra_checksums_val,
+		.checksums_len = args->cwra_checksums.cwra_checksums_len,
+		.payload = (const uint8_t *)args->cwra_chunks.cwra_chunks_val,
+		.payload_len = args->cwra_chunks.cwra_chunks_len,
+	};
+	return plan(&v, accepted_guards, guard_count, stored_algorithm,
+		entries, entry_capacity, entry_count, success_count);
+}
