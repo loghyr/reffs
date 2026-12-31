@@ -17,6 +17,14 @@
 
 #include "reffs/v4_rocksdb_probe.h"
 
+static int compare_serials(const void *left, const void *right)
+{
+	uint64_t a = *(const uint64_t *)left;
+	uint64_t b = *(const uint64_t *)right;
+
+	return (a > b) - (a < b);
+}
+
 static int probe_existing_binding(const char *path, const char *const *names,
 				  size_t name_count, const char *key,
 				  size_t key_length, uint8_t *out,
@@ -171,6 +179,7 @@ int reffs_v4_rocksdb_birth_index_inventory_probe_offline(
 	rocksdb_iterator_t *it = NULL;
 	const rocksdb_snapshot_t *snapshot = NULL;
 	struct reffs_v4_rocksdb_birth_index *staged = NULL;
+	uint64_t *serials = NULL;
 	rocksdb_t *db = NULL;
 	char **listed = NULL;
 	char *err = NULL;
@@ -183,7 +192,8 @@ int reffs_v4_rocksdb_birth_index_inventory_probe_offline(
 	if (!state_dir || !*state_dir || !expected_binding || !max_records ||
 	    !records || !count_out)
 		return -EINVAL;
-	if (max_records > SIZE_MAX / sizeof(*staged))
+	if (max_records > SIZE_MAX / sizeof(*staged) ||
+	    max_records > SIZE_MAX / sizeof(*serials))
 		return -E2BIG;
 	ret = reffs_v4_rocksdb_binding_encode(expected_binding, binding);
 	if (ret)
@@ -192,9 +202,10 @@ int reffs_v4_rocksdb_birth_index_inventory_probe_offline(
 	if (n < 0 || (size_t)n >= sizeof(path))
 		return -ENAMETOOLONG;
 	staged = calloc(max_records, sizeof(*staged));
+	serials = calloc(max_records, sizeof(*serials));
 	opts = rocksdb_options_create();
 	ropts = rocksdb_readoptions_create();
-	if (!staged || !opts || !ropts) {
+	if (!staged || !serials || !opts || !ropts) {
 		ret = -ENOMEM;
 		goto out;
 	}
@@ -290,6 +301,7 @@ int reffs_v4_rocksdb_birth_index_inventory_probe_offline(
 			ret = -EBADMSG;
 			goto check_iter_error;
 		}
+		serials[count] = staged[count].allocation_serial;
 		count++;
 		rocksdb_iter_next(it);
 	}
@@ -298,6 +310,15 @@ check_iter_error:
 	rocksdb_iter_get_error(it, &err);
 	if (err)
 		ret = -EIO;
+	if (!ret) {
+		qsort(serials, count, sizeof(*serials), compare_serials);
+		for (size_t i = 1; i < count; i++) {
+			if (serials[i] == serials[i - 1]) {
+				ret = -EBADMSG;
+				break;
+			}
+		}
+	}
 	if (!ret) {
 		memcpy(records, staged, count * sizeof(*records));
 		*count_out = count;
@@ -321,6 +342,7 @@ out:
 	if (opts)
 		rocksdb_options_destroy(opts);
 	free(staged);
+	free(serials);
 	return ret;
 }
 

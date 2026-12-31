@@ -35,7 +35,8 @@ int reffs_v4_rocksdb_birth_index_probe_offline(
 
 /* One-snapshot, bounded scan of the exact candidate namespace V4 family.
  * The expected binding must have independent provenance; the caller must
- * externally hold the DB path and exclude writers. A successful scan only
+ * externally hold the DB path and exclude writers. Duplicate allocation
+ * serials are refused. A successful scan only
  * publishes decoded structural records, not an issuer or admission proof.
  * Refusal preserves records and count_out. */
 int reffs_v4_rocksdb_birth_index_inventory_probe_offline(
