@@ -198,6 +198,78 @@ START_TEST(test_offline_sb_probe_requires_exact_existing_family_set)
 }
 END_TEST
 
+START_TEST(test_offline_probe_snapshot_rejects_cross_db_identity_mismatch)
+{
+	char temp[] = "/tmp/reffs-v4-rocksdb-join-XXXXXX";
+	char ns_path[PATH_MAX], sbdir[PATH_MAX], sb_path[PATH_MAX];
+	struct reffs_v4_rocksdb_binding ns = { 0 }, result, sentinel;
+	struct reffs_v4_rocksdb_sb_binding sb = { 0 };
+	struct reffs_v4_rocksdb_expected_sb expected = { .sb_id = 1 };
+	struct reffs_v4_rocksdb_record_slice slice;
+	uint8_t ns_bytes[REFFS_V4_ROCKSDB_BINDING_LEN];
+	uint8_t sb_bytes[REFFS_V4_ROCKSDB_SB_BINDING_LEN];
+	uint8_t read_ns[sizeof(ns_bytes)], read_sb[sizeof(sb_bytes)];
+	rocksdb_options_t *opts;
+	char *err = NULL;
+	int n;
+
+	ck_assert_ptr_nonnull(mkdtemp(temp));
+	n = snprintf(ns_path, sizeof(ns_path), "%s/namespace.rocksdb", temp);
+	ck_assert(n > 0 && (size_t)n < sizeof(ns_path));
+	n = snprintf(sbdir, sizeof(sbdir), "%s/sb_1", temp);
+	ck_assert(n > 0 && (size_t)n < sizeof(sbdir));
+	n = snprintf(sb_path, sizeof(sb_path), "%s/md.rocksdb", sbdir);
+	ck_assert(n > 0 && (size_t)n < sizeof(sb_path));
+	ck_assert_int_eq(mkdir(sbdir, 0700), 0);
+	for (unsigned int i = 0; i < 16; i++) {
+		ns.store_id[i] = sb.store_id[i] = i + 1;
+		ns.state_id[i] = sb.state_id[i] = i + 0x21;
+		ns.root_sb_id[i] = sb.sb_uuid[i] = i + 0x41;
+		sb.selected_root_id[i] = i + 0x61;
+	}
+	ns.revision = sb.revision = 1;
+	ns.boot_incarnation = 1;
+	ns.phase = REFFS_V4_ROCKSDB_PREPARING;
+	sb.sb_id = 1;
+	expected.sb_id = 1;
+	memcpy(expected.sb_uuid, sb.sb_uuid, 16);
+	ck_assert_int_eq(reffs_v4_rocksdb_binding_encode(&ns, ns_bytes), 0);
+	ck_assert_int_eq(reffs_v4_rocksdb_sb_binding_encode(&sb, sb_bytes), 0);
+	fixture_put(ns_path, family_names, 5, ns_bytes, sizeof(ns_bytes));
+	fixture_put(sb_path, sb_family_names, 7, sb_bytes, sizeof(sb_bytes));
+	ck_assert_int_eq(reffs_v4_rocksdb_namespace_probe_offline(temp,
+		read_ns), 0);
+	ck_assert_int_eq(reffs_v4_rocksdb_sb_probe_offline(temp, 1,
+		read_sb), 0);
+	slice = (struct reffs_v4_rocksdb_record_slice) {
+		.bytes = read_sb,
+		.length = sizeof(read_sb),
+	};
+	memset(&result, 0xa5, sizeof(result));
+	ck_assert_int_eq(reffs_v4_rocksdb_snapshot_validate(read_ns,
+		sizeof(read_ns), &slice, 1, &expected, 1, &result), 0);
+	ck_assert_mem_eq(&result, &ns, sizeof(ns));
+	sb.state_id[0] ^= 1;
+	ck_assert_int_eq(reffs_v4_rocksdb_sb_binding_encode(&sb, sb_bytes), 0);
+	fixture_put(sb_path, sb_family_names, 7, sb_bytes, sizeof(sb_bytes));
+	ck_assert_int_eq(reffs_v4_rocksdb_sb_probe_offline(temp, 1,
+		read_sb), 0);
+	memset(&result, 0xa5, sizeof(result));
+	sentinel = result;
+	ck_assert_int_eq(reffs_v4_rocksdb_snapshot_validate(read_ns,
+		sizeof(read_ns), &slice, 1, &expected, 1, &result), -EBADMSG);
+	ck_assert_mem_eq(&result, &sentinel, sizeof(result));
+	opts = rocksdb_options_create();
+	rocksdb_destroy_db(opts, sb_path, &err);
+	ck_assert_ptr_null(err);
+	rocksdb_destroy_db(opts, ns_path, &err);
+	ck_assert_ptr_null(err);
+	rocksdb_options_destroy(opts);
+	ck_assert_int_eq(rmdir(sbdir), 0);
+	ck_assert_int_eq(rmdir(temp), 0);
+}
+END_TEST
+
 static Suite *probe_suite(void)
 {
 	Suite *suite = suite_create("offline V4 RocksDB namespace probe");
@@ -207,6 +279,8 @@ static Suite *probe_suite(void)
 		test_offline_probe_requires_existing_family_and_exact_value);
 	tcase_add_test(core,
 		test_offline_sb_probe_requires_exact_existing_family_set);
+	tcase_add_test(core,
+		test_offline_probe_snapshot_rejects_cross_db_identity_mismatch);
 	suite_add_tcase(suite, core);
 	return suite;
 }
