@@ -5,6 +5,7 @@
 #include "config.h" /* IWYU pragma: keep */
 #endif
 
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdint.h>
@@ -58,6 +59,175 @@ static bool owner_valid(const struct reffs_v4_retained_owner *owner)
 		       owner->native.binding.super_id, 16) &&
 	       !memcmp(owner->native.inode.file_id, owner->manifest->file_id,
 		       16);
+}
+
+static int return_hex(char digit)
+{
+	if (digit >= '0' && digit <= '9')
+		return digit - '0';
+	if (digit >= 'a' && digit <= 'f')
+		return digit - 'a' + 10;
+	return -1;
+}
+
+static int return_name_identity(const char *name, uint64_t *inode_no,
+				uint8_t file_id[16])
+{
+	uint64_t number = 0;
+	uint8_t any = 0;
+	int digit;
+
+	if (strlen(name) != REFFS_V4_RETURN_DIRECTORY_NAME_LEN - 1 ||
+	    strncmp(name, "return-", 7) || name[23] != '-')
+		return -EBADMSG;
+	for (unsigned int i = 7; i < 23; i++) {
+		digit = return_hex(name[i]);
+		if (digit < 0)
+			return -EBADMSG;
+		number = (number << 4) | (unsigned int)digit;
+	}
+	for (unsigned int i = 0; i < 16; i++) {
+		int high = return_hex(name[24 + i * 2]);
+		int low = return_hex(name[25 + i * 2]);
+
+		if (high < 0 || low < 0)
+			return -EBADMSG;
+		file_id[i] = (high << 4) | low;
+		any |= file_id[i];
+	}
+	if (!number || !any)
+		return -EBADMSG;
+	*inode_no = number;
+	return 0;
+}
+
+static int compare_return_child(const void *left, const void *right)
+{
+	const struct reffs_v4_return_child *a = left, *b = right;
+
+	return strcmp(a->name, b->name);
+}
+
+int reffs_v4_return_directory_discover(
+	const struct reffs_v4_retained_owner *owner,
+	const char *backend_path, const char *state_path, size_t max_entries,
+	struct reffs_v4_return_child *out, size_t capacity, size_t *count)
+{
+	struct reffs_v4_return_child *staged = NULL;
+	struct dirent *entry;
+	DIR *directory;
+	size_t entries = 0, found = 0;
+	int fd, ret;
+
+	if (!owner_valid(owner) || !backend_path || !state_path || !count ||
+	    max_entries > 65536 || capacity > 65536 || (capacity && !out) ||
+	    capacity > SIZE_MAX / sizeof(*staged))
+		return -EINVAL;
+	if (capacity) {
+		staged = calloc(capacity, sizeof(*staged));
+		if (!staged)
+			return -ENOMEM;
+	}
+	ret = reffs_v4_native_root_owner_recheck(&owner->native, backend_path,
+						 state_path);
+	if (ret)
+		goto out;
+	/* A fresh description does not alter the held state directory offset. */
+	fd = openat(owner->native.state_dirfd, ".",
+		    O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	if (fd < 0) {
+		ret = -errno;
+		goto out;
+	}
+	directory = fdopendir(fd);
+	if (!directory) {
+		ret = -errno;
+		close(fd);
+		goto out;
+	}
+	for (;;) {
+		struct stat before, held, after;
+		uint8_t file_id[16];
+		uint64_t inode_no;
+		int child;
+
+		errno = 0;
+		entry = readdir(directory);
+		if (!entry) {
+			if (errno)
+				ret = -errno;
+			break;
+		}
+		if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, ".."))
+			continue;
+		if (entries++ == max_entries) {
+			ret = -E2BIG;
+			break;
+		}
+		if (strncmp(entry->d_name, "return-", 7))
+			continue;
+		ret = return_name_identity(entry->d_name, &inode_no, file_id);
+		if (ret)
+			break;
+		if (found == capacity) {
+			ret = -ENOSPC;
+			break;
+		}
+		if (fstatat(owner->native.state_dirfd, entry->d_name, &before,
+			    AT_SYMLINK_NOFOLLOW)) {
+			ret = -errno;
+			break;
+		}
+		if (!S_ISDIR(before.st_mode)) {
+			ret = -EBADMSG;
+			break;
+		}
+		child = openat(owner->native.state_dirfd, entry->d_name,
+			       O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+		if (child < 0) {
+			ret = -errno;
+			break;
+		}
+		if (fstat(child, &held))
+			ret = -errno;
+		else if (held.st_dev != before.st_dev ||
+			 held.st_ino != before.st_ino)
+			ret = -EXDEV;
+		if (!ret)
+			ret = reffs_v4_return_scope_read_at(
+				child, owner->native.binding.store_id,
+				owner->native.binding.super_id,
+				owner->native.binding.state_id,
+				file_id, inode_no, &staged[found].scope);
+		if (!ret && fstatat(owner->native.state_dirfd, entry->d_name,
+					 &after, AT_SYMLINK_NOFOLLOW))
+			ret = -errno;
+		if (!ret && (after.st_dev != held.st_dev ||
+			     after.st_ino != held.st_ino))
+			ret = -EXDEV;
+		if (close(child) && !ret)
+			ret = -errno;
+		if (ret)
+			break;
+		memcpy(staged[found++].name, entry->d_name,
+		       REFFS_V4_RETURN_DIRECTORY_NAME_LEN);
+	}
+	if (closedir(directory) && !ret)
+		ret = -errno;
+	if (ret)
+		goto out;
+	ret = reffs_v4_native_root_owner_recheck(&owner->native, backend_path,
+						 state_path);
+	if (ret)
+		goto out;
+	if (found > 1)
+		qsort(staged, found, sizeof(*staged), compare_return_child);
+	if (found)
+		memcpy(out, staged, found * sizeof(*out));
+	*count = found;
+out:
+	free(staged);
+	return ret;
 }
 
 int reffs_v4_return_directory_recheck(

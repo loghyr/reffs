@@ -21,6 +21,23 @@ struct reffs_v4_return_directory {
 	char name[REFFS_V4_RETURN_DIRECTORY_NAME_LEN];
 };
 
+struct reffs_v4_return_child {
+	char name[REFFS_V4_RETURN_DIRECTORY_NAME_LEN];
+	struct reffs_v4_return_scope scope;
+};
+
+/* Discover every scoped return child beneath the held state root, including
+ * files outside the selected inode's namespace. The caller serializes that
+ * root for the whole call. max_entries bounds all non-dot directory entries;
+ * capacity bounds return children. A malformed return name, missing scope,
+ * changed child, or short output refuses the whole inventory. Outputs remain
+ * unchanged on refusal. A valid child still needs a complete inode/root join
+ * and per-child record inventory before it can enter recovery. */
+int reffs_v4_return_directory_discover(
+	const struct reffs_v4_retained_owner *owner,
+	const char *backend_path, const char *state_path, size_t max_entries,
+	struct reffs_v4_return_child *out, size_t capacity, size_t *count);
+
 /* Open an existing child, or create and sync one under caller serialization.
  * A newly created child remains visible if a later step fails; in that case
  * *created_visible is true and *directory is unchanged. Existing children
