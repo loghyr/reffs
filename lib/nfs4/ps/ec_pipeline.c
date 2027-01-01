@@ -1417,8 +1417,8 @@ int ec_v2_plain_read_mirrors(struct ec_context *ctx, uint8_t *buf,
 				return 0;
 			}
 			if (!got && ++zero_progress == 3) {
-				last_error = -EIO;
-				report = true;
+				/* A bounded non-EOF stall is not a DS I/O error. */
+				last_error = -EAGAIN;
 				break;
 			}
 			if (got)

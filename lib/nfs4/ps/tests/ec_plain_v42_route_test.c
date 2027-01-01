@@ -30,6 +30,8 @@ enum route_mode {
 	ROUTE_WRONG_ENCODING,
 	ROUTE_SHORT_NON_EOF,
 	ROUTE_ZERO_NON_EOF,
+	ROUTE_ZERO_STALLED_FIRST,
+	ROUTE_ZERO_STALLED_ALL,
 	ROUTE_EOF_NORMAL,
 	ROUTE_EOF_CONFLICT,
 	ROUTE_EOF_CHANGED,
@@ -181,7 +183,9 @@ int __wrap_ds_v42_plain_read_once(struct mds_session *ds,
 		memset(data, 0x41, 2);
 		*nread = 2;
 		*eof = g_mode != ROUTE_SHORT_NON_EOF;
-	} else if (!mirror && !g_read && g_mode == ROUTE_ZERO_NON_EOF) {
+	} else if ((!mirror && !g_read && g_mode == ROUTE_ZERO_NON_EOF) ||
+		   ((g_mode == ROUTE_ZERO_STALLED_FIRST && !mirror) ||
+		    g_mode == ROUTE_ZERO_STALLED_ALL)) {
 		*nread = 0;
 		*eof = false;
 	} else {
@@ -475,6 +479,45 @@ START_TEST(test_v2_plain_read_continues_zero_non_eof)
 }
 END_TEST
 
+START_TEST(test_v2_plain_read_tries_copy_after_zero_stall)
+{
+	uint8_t data[4] = { 0 };
+	size_t out_len = 99;
+
+	g_mode = ROUTE_ZERO_STALLED_FIRST;
+	ck_assert_int_eq(plain_read(&g_mds, "fixture", data,
+				     sizeof(data), &out_len,
+				     LAYOUT4_FLEX_FILES_V2), 0);
+	ck_assert_uint_eq(out_len, sizeof(data));
+	for (size_t i = 0; i < sizeof(data); i++)
+		ck_assert_uint_eq(data[i], 0x42);
+	ck_assert_uint_eq(g_read, 4);
+	ck_assert_uint_eq(g_read_mirror, 1);
+	ck_assert_uint_eq(g_error, 0);
+	ck_assert_uint_eq(g_return, 1);
+	ck_assert_uint_eq(g_close, 1);
+}
+END_TEST
+
+START_TEST(test_v2_plain_read_all_zero_stalls_are_retryable)
+{
+	uint8_t data[4] = { 0xA5, 0xA5, 0xA5, 0xA5 };
+	size_t out_len = 99;
+
+	g_mode = ROUTE_ZERO_STALLED_ALL;
+	ck_assert_int_eq(plain_read(&g_mds, "fixture", data,
+				     sizeof(data), &out_len,
+				     LAYOUT4_FLEX_FILES_V2), -EAGAIN);
+	ck_assert_uint_eq(out_len, 99);
+	for (size_t i = 0; i < sizeof(data); i++)
+		ck_assert_uint_eq(data[i], 0xA5);
+	ck_assert_uint_eq(g_read, 6);
+	ck_assert_uint_eq(g_error, 0);
+	ck_assert_uint_eq(g_return, 1);
+	ck_assert_uint_eq(g_close, 1);
+}
+END_TEST
+
 START_TEST(test_v2_plain_read_accepts_consistent_eof)
 {
 	uint8_t data[4] = { 0 };
@@ -549,6 +592,8 @@ static Suite *route_suite(void)
 	tcase_add_test(tc, test_v2_plain_read_keeps_encoded_gate);
 	tcase_add_test(tc, test_v2_plain_read_continues_short_non_eof);
 	tcase_add_test(tc, test_v2_plain_read_continues_zero_non_eof);
+	tcase_add_test(tc, test_v2_plain_read_tries_copy_after_zero_stall);
+	tcase_add_test(tc, test_v2_plain_read_all_zero_stalls_are_retryable);
 	tcase_add_test(tc, test_v2_plain_read_accepts_consistent_eof);
 	tcase_add_test(tc, test_v2_plain_read_retries_conflicting_eof);
 	tcase_add_test(tc, test_v2_plain_read_refreshes_changed_eof_view);
