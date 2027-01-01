@@ -11,6 +11,27 @@
 #include "nfs4/v4_ioerr_batch.h"
 #include "nfs4/v4_ioerr_receipt.h"
 
+#define REFFS_V4_TRUSTED_GRANT_MAX_ENTRIES 32U
+#define REFFS_V4_TRUSTED_GRANT_MAX_FH 128U
+
+struct reffs_v4_trusted_grant_entry {
+	uint8_t deviceid[16];
+	uint8_t stateid[16]; /* exact trusted wire stateid, seqid zero */
+	uint32_t client_tag; /* ffv2m_client_id, not a principal */
+	uint32_t filehandle_len;
+	uint8_t filehandle[REFFS_V4_TRUSTED_GRANT_MAX_FH];
+};
+
+/* Offline all-or-nothing extraction from one retained REPLICATED body.
+ * The caller retains grant's store/file birth, clientid, common layout
+ * stateid, range and iomode as the plan's context. The entries describe
+ * only selected physical members; they are not registered grants. On any
+ * refusal, entries and *entry_count are unchanged. */
+int reffs_v4_trusted_grant_plan(
+	const struct reffs_v4_issued_layout *grant,
+	struct reffs_v4_trusted_grant_entry *entries, size_t capacity,
+	size_t *entry_count);
+
 /* Validate the bounded issuer shape that the offline return binder can
  * later interpret. This checks the exact body without publishing a grant
  * or assuming all mirrors use one checksum algorithm. */

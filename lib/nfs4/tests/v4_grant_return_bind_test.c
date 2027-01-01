@@ -369,6 +369,110 @@ START_TEST(test_trusted_issued_members_have_distinct_non_special_tokens)
 }
 END_TEST
 
+START_TEST(test_trusted_grant_plan_extracts_exact_members_atomically)
+{
+	struct fixture f;
+	struct reffs_v4_trusted_grant_entry entries[2];
+	struct reffs_v4_trusted_grant_entry before[2];
+	size_t count = 99;
+
+	fixture_init(&f, 2);
+	memset(entries, 0xa5, sizeof(entries));
+	memcpy(before, entries, sizeof(before));
+	ck_assert_int_eq(reffs_v4_trusted_grant_plan(NULL, entries, 2,
+						    &count), -EINVAL);
+	ck_assert_int_eq(reffs_v4_trusted_grant_plan(&f.grant, NULL, 2,
+						    &count), -EINVAL);
+	ck_assert_int_eq(reffs_v4_trusted_grant_plan(&f.grant, entries, 2,
+						    NULL), -EINVAL);
+	ck_assert_uint_eq(count, 99);
+	ck_assert_mem_eq(entries, before, sizeof(entries));
+	ck_assert_int_eq(reffs_v4_trusted_grant_plan(&f.grant, entries, 1,
+						    &count), -ENOSPC);
+	ck_assert_uint_eq(count, 99);
+	ck_assert_mem_eq(entries, before, sizeof(entries));
+	ck_assert_int_eq(reffs_v4_trusted_grant_plan(&f.grant, entries, 2,
+						    &count), 0);
+	ck_assert_uint_eq(count, 2);
+	for (size_t i = 0; i < count; i++) {
+		ck_assert_uint_eq(entries[i].deviceid[0], 0x20 + i);
+		ck_assert_uint_eq(entries[i].stateid[0], 0);
+		ck_assert_uint_eq(entries[i].stateid[4], 0x30 + i);
+		ck_assert_uint_eq(entries[i].client_tag, 1);
+		ck_assert_uint_eq(entries[i].filehandle_len, 1);
+		ck_assert_uint_eq(entries[i].filehandle[0], i + 1);
+	}
+	ck_assert_mem_ne(entries[0].stateid + 4, entries[1].stateid + 4,
+			 12);
+
+	memset(entries, 0xa5, sizeof(entries));
+	count = 99;
+	f.grant.body_len--;
+	ck_assert_int_eq(reffs_v4_trusted_grant_plan(&f.grant, entries, 2,
+						    &count), -EBADMSG);
+	ck_assert_uint_eq(count, 99);
+	ck_assert_mem_eq(entries, before, sizeof(entries));
+
+	fixture_init(&f, 2);
+	/* XDR mirror count is one word; client tag is mirror word six. */
+	ck_assert_uint_eq(f.issued_body[24], 0);
+	ck_assert_uint_eq(f.issued_body[27], 1);
+	memset(f.issued_body + 24, 0xff, 4);
+	ck_assert_int_eq(reffs_v4_trusted_grant_plan(&f.grant, entries, 2,
+						    &count), -EBADMSG);
+	ck_assert_uint_eq(count, 99);
+	ck_assert_mem_eq(entries, before, sizeof(entries));
+
+	fixture_init(&f, 2);
+	memset(fixture_trusted_other(&f, 0x31), 0x30, 12);
+	ck_assert_int_eq(reffs_v4_trusted_grant_plan(&f.grant, entries, 2,
+						    &count), -EBADMSG);
+	ck_assert_uint_eq(count, 99);
+	ck_assert_mem_eq(entries, before, sizeof(entries));
+
+	fixture_init(&f, 2);
+	memset(f.grant.stateid + 4, 0, 12);
+	ck_assert_int_eq(reffs_v4_trusted_grant_plan(&f.grant, entries, 2,
+						    &count), -EBADMSG);
+	ck_assert_uint_eq(count, 99);
+	ck_assert_mem_eq(entries, before, sizeof(entries));
+
+	fixture_init_coding(&f, 2, FFV2_ENCODING_PASSTHROUGH);
+	ck_assert_int_eq(reffs_v4_trusted_grant_plan(&f.grant, entries, 2,
+						    &count), -EOPNOTSUPP);
+	ck_assert_uint_eq(count, 99);
+	ck_assert_mem_eq(entries, before, sizeof(entries));
+}
+END_TEST
+
+START_TEST(test_trusted_grant_plan_preserves_exact_handle_and_padding)
+{
+	struct fixture f;
+	struct reffs_v4_trusted_grant_entry entries[2], prior[2];
+	uint8_t *other;
+	size_t count = 99;
+
+	fixture_init(&f, 2);
+	other = fixture_trusted_other(&f, 0x30);
+	/* The XDR opaque length follows the 12-byte stateid other. */
+	ck_assert_uint_eq(other[15], 1);
+	other[15] = 2;
+	other[17] = 0x7b; /* second handle byte, formerly padding */
+	ck_assert_int_eq(reffs_v4_trusted_grant_plan(&f.grant, entries, 2,
+						    &count), 0);
+	ck_assert_uint_eq(count, 2);
+	ck_assert_uint_eq(entries[0].filehandle_len, 2);
+	ck_assert_uint_eq(entries[0].filehandle[0], 1);
+	ck_assert_uint_eq(entries[0].filehandle[1], 0x7b);
+	memcpy(prior, entries, sizeof(prior));
+	other[18] = 1; /* nonzero XDR padding is not a handle byte */
+	ck_assert_int_eq(reffs_v4_trusted_grant_plan(&f.grant, entries, 2,
+						    &count), -EBADMSG);
+	ck_assert_uint_eq(count, 2);
+	ck_assert_mem_eq(entries, prior, sizeof(prior));
+}
+END_TEST
+
 static int bind_fixture(const struct fixture *f, unsigned int count)
 {
 	return reffs_v4_grant_return_bind(&f->grant, &f->batch, f->raw_body,
@@ -1855,6 +1959,10 @@ int main(void)
 	tcase_add_test(cases, test_exact_one_and_two_member_returns);
 	tcase_add_test(cases,
 		       test_trusted_issued_members_have_distinct_non_special_tokens);
+	tcase_add_test(cases,
+		       test_trusted_grant_plan_extracts_exact_members_atomically);
+	tcase_add_test(cases,
+		       test_trusted_grant_plan_preserves_exact_handle_and_padding);
 	tcase_add_test(cases, test_select_unique_return_identity);
 	tcase_add_test(cases, test_collect_raw_return_receipts_bind);
 	tcase_add_test(cases, test_collect_refusals_preserve_outputs);

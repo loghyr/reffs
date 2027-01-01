@@ -17,8 +17,8 @@
 #include "nfs4/chunk_checksum.h"
 #include "nfs4/v4_grant_return_bind.h"
 
-#define MAX_ISSUED_MEMBERS 32U
-#define MAX_ISSUED_FH 128U
+#define MAX_ISSUED_MEMBERS REFFS_V4_TRUSTED_GRANT_MAX_ENTRIES
+#define MAX_ISSUED_FH REFFS_V4_TRUSTED_GRANT_MAX_FH
 #define MAX_ISSUED_NAME 128U
 
 struct cursor {
@@ -29,7 +29,12 @@ struct cursor {
 struct member {
 	uint8_t deviceid[16];
 	uint8_t stateid[16];
+	uint32_t client_tag;
+	uint32_t filehandle_len;
+	uint8_t filehandle[MAX_ISSUED_FH];
 };
+
+static bool nonzero(const uint8_t *bytes, size_t length);
 
 static bool special_trusted_other(const uint8_t other[12])
 {
@@ -75,8 +80,9 @@ static bool read_u64(struct cursor *cursor, uint64_t *value)
 	return true;
 }
 
-static bool skip_opaque(struct cursor *cursor, uint32_t minimum,
-			uint32_t maximum)
+static bool take_opaque(struct cursor *cursor, uint32_t minimum,
+			uint32_t maximum, const uint8_t **value,
+			uint32_t *value_len)
 {
 	uint32_t length;
 	size_t padded;
@@ -91,7 +97,17 @@ static bool skip_opaque(struct cursor *cursor, uint32_t minimum,
 	for (size_t i = length; i < padded; i++)
 		if (bytes[i])
 			return false;
+	if (value)
+		*value = bytes;
+	if (value_len)
+		*value_len = length;
 	return true;
+}
+
+static bool skip_opaque(struct cursor *cursor, uint32_t minimum,
+			uint32_t maximum)
+{
+	return take_opaque(cursor, minimum, maximum, NULL, NULL);
 }
 
 static bool range_contains(uint64_t outer_offset, uint64_t outer_length,
@@ -122,7 +138,8 @@ static int issued_members(const struct reffs_v4_issued_layout *grant,
 	struct cursor cursor = { grant->body, grant->body_len };
 	uint32_t mirrors, stripes, servers, infos, value;
 	uint32_t coding, data, parity, striping, unit, client_id, checksum;
-	const uint8_t *deviceid, *stateid;
+	const uint8_t *deviceid, *stateid, *filehandle;
+	uint32_t filehandle_len;
 	size_t count = 0;
 
 	if (grant->encoding != FFV2_ENCODING_PASSTHROUGH &&
@@ -145,7 +162,9 @@ static int issued_members(const struct reffs_v4_issued_layout *grant,
 		    servers > MAX_ISSUED_MEMBERS - count ||
 		    coding != grant->encoding ||
 		    striping != FFV2_STRIPING_DENSE || unit < 64 ||
-		    !client_id || !checksum ||
+		    !client_id ||
+		    (coding == FFV2_ENCODING_REPLICATED &&
+		     client_id == UINT32_MAX) || !checksum ||
 		    chunk_checksum_expected_len(checksum) < 0 || servers != 1 ||
 		    (coding == FFV2_ENCODING_PASSTHROUGH &&
 		     (data != 1 || parity != mirrors - 1)) ||
@@ -159,7 +178,8 @@ static int issued_members(const struct reffs_v4_issued_layout *grant,
 				return -EBADMSG;
 			stateid = take(&cursor, 16);
 			if (!stateid ||
-			    !skip_opaque(&cursor, 1, MAX_ISSUED_FH) ||
+			    !take_opaque(&cursor, 1, MAX_ISSUED_FH,
+					 &filehandle, &filehandle_len) ||
 			    !skip_opaque(&cursor, 0, MAX_ISSUED_NAME) ||
 			    !skip_opaque(&cursor, 0, MAX_ISSUED_NAME) ||
 			    !read_u32(&cursor, &value))
@@ -180,6 +200,10 @@ static int issued_members(const struct reffs_v4_issued_layout *grant,
 			}
 			memcpy(members[count].deviceid, deviceid, 16);
 			memcpy(members[count].stateid, stateid, 16);
+			members[count].client_tag = client_id;
+			members[count].filehandle_len = filehandle_len;
+			memcpy(members[count].filehandle, filehandle,
+			       filehandle_len);
 			count++;
 		}
 	}
@@ -199,6 +223,51 @@ int reffs_v4_issued_layout_body_supported(
 	if (!grant)
 		return -EINVAL;
 	return issued_members(grant, members, &member_count);
+}
+
+int reffs_v4_trusted_grant_plan(
+	const struct reffs_v4_issued_layout *grant,
+	struct reffs_v4_trusted_grant_entry *entries, size_t capacity,
+	size_t *entry_count)
+{
+	struct member members[MAX_ISSUED_MEMBERS] = { 0 };
+	size_t count;
+	int ret;
+
+	if (!grant || !entries || !entry_count)
+		return -EINVAL;
+	if (grant->encoding != FFV2_ENCODING_REPLICATED)
+		return -EOPNOTSUPP;
+	if (!nonzero(grant->store_id, 16) ||
+	    !nonzero(grant->super_id, 16) ||
+	    !nonzero(grant->file_id, 16) ||
+	    !grant->inode_no || !grant->grant_serial || !grant->clientid ||
+	    special_trusted_other(grant->stateid + 4) ||
+	    (grant->iomode != LAYOUTIOMODE4_READ &&
+	     grant->iomode != LAYOUTIOMODE4_RW) ||
+	    !grant->length ||
+	    (grant->length == UINT64_MAX && grant->offset) ||
+	    (grant->length != UINT64_MAX &&
+	     grant->offset > UINT64_MAX - grant->length))
+		return -EBADMSG;
+	ret = issued_members(grant, members, &count);
+	if (ret)
+		return ret;
+	if (count > capacity)
+		return -ENOSPC;
+	for (size_t i = 0; i < count; i++) {
+		struct reffs_v4_trusted_grant_entry staged = { 0 };
+
+		memcpy(staged.deviceid, members[i].deviceid, 16);
+		memcpy(staged.stateid, members[i].stateid, 16);
+		staged.client_tag = members[i].client_tag;
+		staged.filehandle_len = members[i].filehandle_len;
+		memcpy(staged.filehandle, members[i].filehandle,
+		       members[i].filehandle_len);
+		entries[i] = staged;
+	}
+	*entry_count = count;
+	return 0;
 }
 
 static bool member_matches(const struct member *members, size_t count,
