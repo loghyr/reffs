@@ -31,6 +31,17 @@ struct member {
 	uint8_t stateid[16];
 };
 
+static bool special_trusted_other(const uint8_t other[12])
+{
+	uint8_t any = 0, not_ones = 0;
+
+	for (size_t i = 0; i < 12; i++) {
+		any |= other[i];
+		not_ones |= other[i] ^ 0xff;
+	}
+	return !any || !not_ones;
+}
+
 static const uint8_t *take(struct cursor *cursor, size_t length)
 {
 	const uint8_t *bytes;
@@ -153,11 +164,20 @@ static int issued_members(const struct reffs_v4_issued_layout *grant,
 			    !skip_opaque(&cursor, 0, MAX_ISSUED_NAME) ||
 			    !read_u32(&cursor, &value))
 				return -EBADMSG;
-			for (size_t i = 0; i < count; i++)
-				if (!memcmp(members[i].deviceid, deviceid,
-					    16) &&
+			if (coding == FFV2_ENCODING_REPLICATED &&
+			    (stateid[0] || stateid[1] || stateid[2] ||
+			     stateid[3] || special_trusted_other(stateid + 4) ||
+			     !memcmp(stateid + 4, grant->stateid + 4, 12)))
+				return -EBADMSG;
+			for (size_t i = 0; i < count; i++) {
+				if (coding == FFV2_ENCODING_REPLICATED &&
+				    !memcmp(members[i].stateid + 4,
+					    stateid + 4, 12))
+					return -EBADMSG;
+				if (!memcmp(members[i].deviceid, deviceid, 16) &&
 				    !memcmp(members[i].stateid, stateid, 16))
 					return -EBADMSG;
+			}
 			memcpy(members[count].deviceid, deviceid, 16);
 			memcpy(members[count].stateid, stateid, 16);
 			count++;
