@@ -1939,6 +1939,32 @@ int default_coding_resolve_segment(const struct reffs_coding_spec *coding,
 	return 0;
 }
 
+/* The current device-address encoder advertises only trusted dstores as
+ * NFSv4.2. A CHUNK layout cannot name one of its NFSv3 loose tuples. */
+bool ffv2_chunk_devices_v42_available(const struct layout_segment *seg,
+					      uint32_t encoding)
+{
+	uint32_t selected;
+
+	if (!seg || !seg->ls_files || !seg->ls_nfiles ||
+	    encoding == FFV2_ENCODING_PASSTHROUGH)
+		return false;
+	selected = encoding == FFV2_ENCODING_REPLICATED ?
+		seg->ls_k : seg->ls_nfiles;
+	if (!selected || selected > seg->ls_nfiles)
+		return false;
+	for (uint32_t i = 0; i < selected; i++) {
+		struct dstore *ds = dstore_find(seg->ls_files[i].ldf_dstore_id);
+		bool available = ds && dstore_is_available(ds) &&
+				 ds->ds_tight_coupled;
+
+		dstore_put(ds);
+		if (!available)
+			return false;
+	}
+	return true;
+}
+
 bool ffv2_new_layout_stripe_unit_valid(
 	uint32_t layout_type, uint32_t configured_unit,
 	const struct reffs_coding_spec *coding)
@@ -3092,6 +3118,14 @@ uint32_t nfs4_op_layoutget(struct compound *compound)
 			goto out_stateid;
 		}
 		build_seg = &view;
+	}
+	if (build_seg->ls_layout_type == LAYOUT4_FLEX_FILES_V2 &&
+	    ffv2_encoding_type != FFV2_ENCODING_PASSTHROUGH &&
+	    !ffv2_chunk_devices_v42_available(build_seg,
+						ffv2_encoding_type)) {
+		*status = NFS4ERR_LAYOUTUNAVAILABLE;
+		migration_release_view(&view);
+		goto out_stateid;
 	}
 
 	/*
