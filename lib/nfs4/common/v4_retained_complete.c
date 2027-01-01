@@ -788,11 +788,56 @@ int reffs_v4_retained_candidate_references_check_at(
 	return ret;
 }
 
+static int check_pending_write_transitions(
+	int dirfd, const struct reffs_v4_retained_manifest *prior,
+	const struct reffs_v4_retained_manifest *next,
+	const uint64_t *changed_indices, uint32_t changed_count)
+{
+	const uint8_t empty_id[16] = { 0 };
+
+	for (uint32_t i = 0; i < changed_count; i++) {
+		const struct reffs_v4_retained_row *old =
+			find_row(prior, changed_indices[i]);
+		const struct reffs_v4_retained_row *row =
+			find_row(next, changed_indices[i]);
+		const uint8_t *prior_visible = old ? old->visible_id : empty_id;
+		struct reffs_v4_retained_generation generation;
+		uint8_t *bytes = NULL;
+		size_t length = 0;
+		int ret;
+
+		if (!row)
+			return -EBADMSG;
+		if (old && old->successor_phase)
+			return -EOPNOTSUPP;
+		if (row->visible_phase != (old ? old->visible_phase : 0) ||
+		    memcmp(row->visible_id, prior_visible, 16) ||
+		    (old &&
+		     memcmp(row->predecessor_id, old->predecessor_id, 16)) ||
+		    (!old && nonzero_id(row->predecessor_id)) ||
+		    row->successor_phase != 1 || row->guard_never_written)
+			return -EBADMSG;
+		ret = reffs_v4_retained_generation_read_join_at(
+			dirfd, next, row->index, REFFS_V4_RETAINED_SUCCESSOR,
+			&bytes, &length, &generation);
+		if (ret)
+			return ret == -ENOENT ? -EBADMSG : ret;
+		ret = memcmp(generation.predecessor_id, prior_visible, 16) ?
+			      -EBADMSG :
+			      0;
+		free(bytes);
+		if (ret)
+			return ret;
+	}
+	return 0;
+}
+
 int reffs_v4_retained_write_manifest_stage_checked_at(
 	const struct reffs_v4_retained_write_stage_inputs *inputs,
 	bool *manifest_linked,
 	uint8_t planned_current[REFFS_V4_RETAINED_CURRENT_LEN])
 {
+	struct reffs_v4_retained_manifest *prior = NULL, *next = NULL;
 	struct reffs_v4_inode_record inode;
 	uint8_t staged[REFFS_V4_RETAINED_CURRENT_LEN];
 	int ret;
@@ -823,12 +868,27 @@ int reffs_v4_retained_write_manifest_stage_checked_at(
 		staged);
 	if (ret)
 		return ret;
+	ret = reffs_v4_retained_manifest_decode(inputs->old_manifest,
+						inputs->old_manifest_length,
+						inputs->max_rows, &prior);
+	if (ret)
+		return ret;
+	ret = reffs_v4_retained_manifest_decode(
+		inputs->successor_manifest, inputs->successor_manifest_length,
+		inputs->max_rows, &next);
+	if (ret)
+		goto out;
+	ret = check_pending_write_transitions(inputs->dirfd, prior, next,
+					      inputs->changed_indices,
+					      inputs->changed_count);
+	if (ret)
+		goto out;
 	ret = reffs_v4_retained_candidate_references_check_at(
 		inputs->dirfd, &inode, staged, sizeof(staged),
 		inputs->successor_manifest, inputs->successor_manifest_length,
 		inputs->max_rows);
 	if (ret)
-		return ret;
+		goto out;
 	ret = reffs_v4_retained_write_manifest_stage_at(
 		inputs->dirfd, inputs->inode_name, inputs->manifest_temp_name,
 		inputs->store_id, inputs->super_id, inputs->inode_no,
@@ -838,13 +898,16 @@ int reffs_v4_retained_write_manifest_stage_checked_at(
 		inputs->max_rows, inputs->changed_indices, inputs->changed_count,
 		manifest_linked, staged);
 	if (ret)
-		return ret;
+		goto out;
 	ret = reffs_v4_retained_candidate_references_check_at(
 		inputs->dirfd, &inode, staged, sizeof(staged),
 		inputs->successor_manifest, inputs->successor_manifest_length,
 		inputs->max_rows);
 	if (!ret)
 		memcpy(planned_current, staged, sizeof(staged));
+out:
+	reffs_v4_retained_manifest_free(next);
+	reffs_v4_retained_manifest_free(prior);
 	return ret;
 }
 
