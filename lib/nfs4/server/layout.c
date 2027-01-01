@@ -3127,6 +3127,14 @@ uint32_t nfs4_op_layoutget(struct compound *compound)
 		migration_release_view(&view);
 		goto out_stateid;
 	}
+	/* Ordinary CHUNK grants have no registered per-identity data stateid. */
+	if (build_seg->ls_layout_type == LAYOUT4_FLEX_FILES_V2 &&
+	    ffv2_encoding_type != FFV2_ENCODING_PASSTHROUGH &&
+	    fixed_assignment != 1) {
+		*status = NFS4ERR_LAYOUTTRYLATER;
+		migration_release_view(&view);
+		goto out_stateid;
+	}
 
 	/*
 	 * Bump the layout stateid's seqid and pack it before the body is

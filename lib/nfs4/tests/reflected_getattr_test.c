@@ -2462,6 +2462,38 @@ static void fixed_layoutget_response_free(LAYOUTGET4res *res)
 	ok->logr_layout.logr_layout_len = 0;
 }
 
+START_TEST(test_ordinary_chunk_layoutget_waits_for_registered_grants)
+{
+	struct rg_ctx *ctx = fixed_layoutget_context(65536);
+	LAYOUTGET4res *res =
+		&ctx->compound->c_res->resarray.resarray_val[0]
+			 .nfs_resop4_u.oplayoutget;
+	struct layout_segments *lss = make_inband_layout(1);
+	struct layout_segment *seg = &lss->lss_segs[0];
+
+	/* Use the fixture's checked checkpoint, but no fixed assignment. */
+	fixed_dm->dm_ds->ds_prototype_config.fixed_inventory = false;
+	seg->ls_layout_type = LAYOUT4_FLEX_FILES_V2;
+	seg->ls_encoding_type = FFV2_ENCODING_REPLICATED;
+	seg->ls_stripe_unit = 4096;
+	seg->ls_checksum_algorithm = LAYOUT_CHECKSUM_ALG_CRC32;
+	seg->ls_files[0].ldf_dstore_id = fixed_dm->dm_ds->ds_id;
+	atomic_store(&lss->lss_disk_version, REFFS_DISK_VERSION_2);
+	inode_a->i_layout_segments = lss;
+
+	ck_assert_uint_eq(nfs4_op_layoutget(ctx->compound), 0);
+	ck_assert_int_eq(res->logr_status, NFS4ERR_LAYOUTTRYLATER);
+	ck_assert_uint_eq(res->LAYOUTGET4res_u.logr_resok4.logr_layout
+			     .logr_layout_len, 0);
+	ck_assert(!inode_has_write_layout(inode_a));
+	ck_assert_uint_eq(dstore_mock_trust_calls(fixed_dm), 0);
+
+	free_rg_ctx(ctx);
+	layout_segments_free(inode_a->i_layout_segments);
+	inode_a->i_layout_segments = NULL;
+}
+END_TEST
+
 START_TEST(test_fixed_layoutget_refuses_loose_selected_ds_before_grant)
 {
 	struct rg_ctx *ctx = fixed_layoutget_context(65536);
@@ -4285,6 +4317,8 @@ Suite *reflected_getattr_suite(void)
 		       test_fixed_layoutget_separates_clientid_namespaces);
 	tcase_add_test(tc_g_fixed,
 		       test_fixed_layoutget_refuses_loose_selected_ds_before_grant);
+	tcase_add_test(tc_g_fixed,
+		       test_ordinary_chunk_layoutget_waits_for_registered_grants);
 	tcase_add_test(tc_g_fixed,
 		       test_fixed_layoutget_checkpoint_failure_retries_before_grant);
 	tcase_add_test(tc_g_fixed,
