@@ -14,6 +14,20 @@
 #include "nfsv42_xdr.h"
 #include "nfs4/v4_retained_generation_codec.h"
 
+struct reffs_v4_request_checksum {
+	uint32_t algorithm;
+	uint32_t value_len;
+	uint8_t value[64];
+};
+
+/* Plan the canonical per-chunk request checksums without changing XDR args.
+ * The caller converts successful entries to checksum4 for a selected V4
+ * route. No current V3 wire caller uses this helper. On failure, entries
+ * and *entry_count are unchanged. An empty payload publishes count zero. */
+int reffs_v4_checksum_plan_request(const CHUNK_WRITE4args *args,
+	uint32_t algorithm, struct reffs_v4_request_checksum *entries,
+	size_t entry_capacity, size_t *entry_count);
+
 struct reffs_v4_checksum_entry {
 	nfsstat4 status;
 	chunk_owner4 owner;
