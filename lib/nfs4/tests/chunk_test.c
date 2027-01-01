@@ -8556,7 +8556,140 @@ static Suite *chunk_suite(void)
 	return s;
 }
 
+static int attr90_restart_helper(void)
+{
+	const char *phase = getenv("REFFS_ATTR90_RESTART_PHASE");
+	const char *backend = getenv("REFFS_ATTR90_RESTART_BACKEND");
+	const char *route = getenv("REFFS_ATTR90_RESTART_ROUTE");
+	const char *state_dir = getenv("REFFS_ATTR90_RESTART_DIR");
+	const char *ino_text = getenv("REFFS_ATTR90_RESTART_INO");
+	enum reffs_storage_type type;
+	struct super_block *sb;
+	struct inode *inode;
+	struct cm_ctx *cm = NULL;
+	uint64_t ino;
+	int ret = 1;
+
+	if (!phase || !backend || !route || !state_dir ||
+	    (strcmp(phase, "write") && strcmp(phase, "read")) ||
+	    (strcmp(route, "wire") && strcmp(route, "local")))
+		return 2;
+	if (!strcmp(backend, "posix"))
+		type = REFFS_STORAGE_POSIX;
+	else if (!strcmp(backend, "rocksdb"))
+		type = REFFS_STORAGE_ROCKSDB;
+	else
+		return 2;
+	if (!strcmp(phase, "read")) {
+		char *end;
+
+		if (!ino_text)
+			return 2;
+		errno = 0;
+		ino = strtoull(ino_text, &end, 10);
+		if (errno || *end)
+			return 2;
+	}
+
+	nfs4_test_setup();
+	sb = super_block_alloc(8939, "/attr90_process", type, state_dir);
+	if (!sb)
+		goto out_setup;
+	if (super_block_dirent_create(sb, NULL,
+				      reffs_life_action_birth) != 0)
+		goto out_sb;
+	inode = inode_alloc(sb, strcmp(phase, "write") ? ino : 0);
+	if (!inode)
+		goto out_sb;
+
+	if (!strcmp(phase, "write")) {
+		struct network_file_handle fh;
+		struct dstore ds = { 0 };
+		uint32_t bits[3];
+		char val[4];
+
+		inode->i_mode = S_IFREG | 0640;
+		ino = inode->i_ino;
+		fh = (struct network_file_handle){
+			.nfh_vers = FILEHANDLE_VERSION_CURR,
+			.nfh_sb = sb->sb_id,
+			.nfh_ino = ino,
+		};
+		if (!strcmp(route, "wire")) {
+			char *saved_dir;
+			nfsstat4 status;
+
+			cm = cm_alloc(1);
+			cm_set_inode(cm, inode);
+			cm->compound->c_nfs4_client->nc_exchgid_flags =
+				EXCHGID4_FLAG_USE_PNFS_MDS;
+			set_chunked_attr_args(cm, true, bits, val);
+			saved_dir = cm->compound->c_server_state->ss_state_dir;
+			cm->compound->c_server_state->ss_state_dir =
+				(char *)state_dir;
+			status = run_setattr(cm);
+			cm->compound->c_server_state->ss_state_dir = saved_dir;
+			if (status != NFS4_OK)
+				goto out_inode;
+		} else {
+			if (snprintf(ds.ds_state_dir,
+				     sizeof(ds.ds_state_dir), "%s",
+				     state_dir) >= (int)sizeof(ds.ds_state_dir))
+				goto out_inode;
+			if (dstore_ops_local.set_chunked(
+				    &ds, (const uint8_t *)&fh, sizeof(fh),
+				    true, NULL) != 0)
+				goto out_inode;
+		}
+		if (inode_chunked_state(inode) != INODE_CHUNKED_YES)
+			goto out_inode;
+		printf("ATTR90_RESTART_WRITE ino=%" PRIu64 " class=YES\n", ino);
+		ret = 0;
+	} else {
+		if (inode_chunked_state(inode) != INODE_CHUNKED_YES)
+			goto out_inode;
+		cm = cm_alloc(1);
+		cm_set_inode(cm, inode);
+		if (dispatch_one(cm, OP_ACCESS) != NFS4ERR_NOTSUPP)
+			goto out_inode;
+		printf("ATTR90_RESTART_READ ino=%" PRIu64
+		       " class=YES access=NOTSUPP\n", ino);
+		ret = 0;
+	}
+	fflush(stdout);
+
+out_inode:
+	cm_free(cm);
+	inode_active_put(inode);
+out_sb:
+	super_block_drain(sb);
+	super_block_release_dirents(sb);
+	super_block_put(sb);
+	rcu_barrier();
+out_setup:
+	nfs4_test_teardown();
+	return ret;
+}
+
+START_TEST(test_attr90_process_helper)
+{
+	ck_assert_int_eq(attr90_restart_helper(), 0);
+}
+END_TEST
+
+static int run_attr90_process_helper_suite(void)
+{
+	Suite *suite = suite_create("attr90 process helper");
+	TCase *tc = tcase_create("phase");
+
+	tcase_add_test(tc, test_attr90_process_helper);
+	suite_add_tcase(suite, tc);
+	return reffs_test_run_suite(suite, NULL, NULL);
+}
+
 int main(void)
 {
+	if (getenv("REFFS_ATTR90_RESTART_PHASE"))
+		return run_attr90_process_helper_suite();
 	return reffs_test_run_suite(chunk_suite(), NULL, NULL);
 }
