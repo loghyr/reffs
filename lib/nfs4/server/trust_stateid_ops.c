@@ -259,7 +259,8 @@ uint32_t nfs4_op_revoke_stateid(struct compound *compound)
 		*status = NFS4ERR_WRONG_TYPE;
 		return 0;
 	}
-	if (inode_chunked_state(compound->c_inode) == INODE_CHUNKED_NO) {
+	if (inode_chunked_state_snapshot(compound->c_inode) ==
+	    INODE_CHUNKED_NO) {
 		*status = NFS4ERR_NOTSUPP;
 		return 0;
 	}

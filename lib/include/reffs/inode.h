@@ -208,6 +208,18 @@ inode_chunked_state(const struct inode *inode)
 		       INODE_CHUNKED_NO;
 }
 
+/* One synchronized classification snapshot; do not call with i_attr_mutex held. */
+static inline enum inode_chunked_state
+inode_chunked_state_snapshot(struct inode *inode)
+{
+	enum inode_chunked_state state;
+
+	pthread_mutex_lock(&inode->i_attr_mutex);
+	state = inode_chunked_state(inode);
+	pthread_mutex_unlock(&inode->i_attr_mutex);
+	return state;
+}
+
 struct inode_disk {
 	uint64_t id_uid; /* reffs_id */
 	uint64_t id_gid; /* reffs_id */

@@ -276,9 +276,10 @@ static bool nfs4_is_chunk_op(uint32_t op)
 static bool chunk_gate_rejects(const struct compound *compound, uint32_t op)
 {
 	return compound->c_inode &&
-	       inode_chunked_state(compound->c_inode) == INODE_CHUNKED_YES &&
 	       !op_allowed_on_chunked_data_file(op) &&
-	       !compound_on_control_session(compound);
+	       !compound_on_control_session(compound) &&
+	       inode_chunked_state_snapshot(compound->c_inode) ==
+		       INODE_CHUNKED_YES;
 }
 
 bool dispatch_compound(struct compound *compound)
