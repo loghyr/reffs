@@ -10,6 +10,8 @@
 
 #include "reffs/v4_inode_codec.h"
 
+struct super_block;
+
 #define REFFS_V4_NATIVE_BINDING_LEN 112U
 #define REFFS_V4_NATIVE_BINDING_NAME "v4-native-binding"
 #define REFFS_V4_NATIVE_PREPARING 1U
@@ -59,6 +61,13 @@ int reffs_v4_native_root_owner_open_store(
 int reffs_v4_native_root_owner_recheck(
 	const struct reffs_v4_native_root_owner *owner,
 	const char *backend_path, const char *state_path);
+
+/* Offline comparison with a caller-pinned, native local superblock. The
+ * caller owns the state-path selection and serializes both objects. This
+ * check does not join a live inode or permit V4 grant admission. */
+int reffs_v4_native_root_owner_match_superblock(
+	const struct reffs_v4_native_root_owner *owner,
+	const struct super_block *sb, const char *state_path);
 
 /* Close every held descriptor, releasing the root lock last. */
 int reffs_v4_native_root_owner_close(
