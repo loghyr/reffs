@@ -1079,6 +1079,10 @@ int reffs_config_load(struct reffs_config *cfg, const char *path)
 			if (d.ok)
 				pmc->mds_probe = (uint16_t)d.u.i;
 
+			d = toml_bool_in(pm_tbl, "ffv2_trust_stateid");
+			if (d.ok)
+				pmc->ffv2_trust_stateid = (bool)d.u.b;
+
 			/*
 			 * TLS for the PS-MDS session.  An empty /
 			 * absent tls_cert leaves tls_mode at OFF and the

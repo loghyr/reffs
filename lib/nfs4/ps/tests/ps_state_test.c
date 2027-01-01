@@ -15,6 +15,7 @@
 
 #include "reffs/settings.h"
 
+#include "ec_client.h"
 #include "ps_state.h"
 
 static void setup(void)
@@ -74,6 +75,50 @@ START_TEST(test_register_and_find)
 
 	/* Second call returns the same pointer. */
 	ck_assert_ptr_eq(pls, ps_state_find(1));
+}
+END_TEST
+
+START_TEST(test_proxy_trust_identity_is_opted_in_and_distinct)
+{
+	struct reffs_proxy_mds_config cfg = make_cfg(7, "10.0.0.5");
+	struct mds_session legacy = { 0 }, opted = { 0 }, renewed = { 0 };
+	const struct ps_listener_state *pls;
+	size_t len;
+
+	ck_assert_int_eq(ps_session_prepare_upstream_identity(NULL, 7, true),
+			 -EINVAL);
+	ck_assert_int_eq(ps_session_prepare_upstream_identity(&opted, 0, true),
+			 -EINVAL);
+	ck_assert_int_eq(ps_session_prepare_upstream_identity(&legacy, 7,
+								 false), 0);
+	ck_assert_uint_eq(legacy.ms_exchgid_flags,
+			 EXCHGID4_FLAG_USE_PROXY_SERVER);
+	len = strlen(legacy.ms_owner);
+	ck_assert(len >= strlen(":reffs-ps-7"));
+	ck_assert_str_eq(legacy.ms_owner + len - strlen(":reffs-ps-7"),
+			 ":reffs-ps-7");
+
+	cfg.ffv2_trust_stateid = true;
+	ck_assert_int_eq(ps_state_register(&cfg), 0);
+	pls = ps_state_find(7);
+	ck_assert_ptr_nonnull(pls);
+	ck_assert(pls->pls_ffv2_trust_stateid);
+	ck_assert_int_eq(ps_session_prepare_upstream_identity(&opted, cfg.id,
+						  cfg.ffv2_trust_stateid), 0);
+	ck_assert_int_eq(ps_session_prepare_upstream_identity(&renewed,
+				pls->pls_listener_id, pls->pls_ffv2_trust_stateid), 0);
+	ck_assert_str_eq(opted.ms_owner, renewed.ms_owner);
+	ck_assert_str_ne(opted.ms_owner, legacy.ms_owner);
+	ck_assert_uint_eq(opted.ms_exchgid_flags,
+			 EXCHGID4_FLAG_USE_PROXY_SERVER |
+			 EXCHGID4_FLAG_USE_TRUST_STATEID);
+	ck_assert_uint_eq(renewed.ms_exchgid_flags,
+			     opted.ms_exchgid_flags);
+	ck_assert_uint_eq(opted.ms_exchgid_ack_flags, 0);
+	len = strlen(opted.ms_owner);
+	ck_assert_str_eq(opted.ms_owner + len -
+			 strlen(":reffs-ps-7-ffv2-trust"),
+			 ":reffs-ps-7-ffv2-trust");
 }
 END_TEST
 
@@ -642,6 +687,7 @@ static Suite *ps_state_suite(void)
 	tcase_add_checked_fixture(tc, setup, teardown);
 	tcase_add_test(tc, test_find_empty_returns_null);
 	tcase_add_test(tc, test_register_and_find);
+	tcase_add_test(tc, test_proxy_trust_identity_is_opted_in_and_distinct);
 	tcase_add_test(tc, test_register_empty_address);
 	tcase_add_test(tc, test_register_id_zero_rejected);
 	tcase_add_test(tc, test_register_duplicate_rejected);
