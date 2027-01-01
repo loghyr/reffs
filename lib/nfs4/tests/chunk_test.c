@@ -4107,6 +4107,76 @@ START_TEST(test_attr90_mds_setattr_on_empty_accepted)
 }
 END_TEST
 
+START_TEST(test_attr90_mds_setattr_reply_budget_before_checkpoint)
+{
+	struct cm_ctx *cm = cm_alloc(1);
+	const struct reffs_storage_ops *saved_ops = g_sb->sb_ops;
+	struct reffs_storage_ops checked_ops = *saved_ops;
+	struct nfs4_session session = { 0 };
+	COMPOUND4res trial;
+	nfs_resop4 slot = { 0 };
+	SETATTR4res *res;
+	u_long success_size;
+	uint32_t bits[3];
+	char val[4];
+
+	checked_ops.inode_sync_checked = attr90_checkpoint_success;
+	g_sb->sb_ops = &checked_ops;
+	cm_set_inode(cm, g_inode);
+	cm->compound->c_nfs4_client->nc_exchgid_flags =
+		EXCHGID4_FLAG_USE_PNFS_MDS;
+	set_chunked_attr_args(cm, true, bits, val);
+	trial = *cm->compound->c_res;
+	trial.status = NFS4_OK;
+	trial.resarray.resarray_len = 1;
+	trial.resarray.resarray_val = &slot;
+	slot.resop = OP_SETATTR;
+	slot.nfs_resop4_u.opsetattr.status = NFS4_OK;
+	slot.nfs_resop4_u.opsetattr.attrsset =
+		cm->compound->c_args->argarray.argarray_val[0]
+			.nfs_argop4_u.opsetattr.obj_attributes.attrmask;
+	success_size = xdr_sizeof((xdrproc_t)xdr_COMPOUND4res, &trial);
+	ck_assert_uint_gt(success_size, 0);
+	cm->rt.rt_info.ri_cred.rc_flavor = AUTH_SYS;
+	session.ns_maxoperations = 1;
+	session.ns_maxresponsesize = success_size + CHUNK_RPC_HEADER_BYTES - 1;
+	cm->compound->c_session = &session;
+	res = &cm->compound->c_res->resarray.resarray_val[0]
+		       .nfs_resop4_u.opsetattr;
+	nfs4_op_setattr(cm->compound);
+	ck_assert_int_eq(res->status, NFS4ERR_REP_TOO_BIG);
+	ck_assert_uint_eq(res->attrsset.bitmap4_len, 0);
+	ck_assert_int_eq(inode_chunked_state(g_inode),
+			 INODE_CHUNKED_UNIDENTIFIED);
+
+	cm_reset_slot(cm, 0);
+	set_chunked_attr_args(cm, true, bits, val);
+	session.ns_maxresponsesize = success_size + CHUNK_RPC_HEADER_BYTES;
+	cm->rt.rt_info.ri_cred.rc_flavor = RPCSEC_GSS;
+	nfs4_op_setattr(cm->compound);
+	ck_assert_int_eq(res->status, NFS4ERR_REP_TOO_BIG);
+	ck_assert_uint_eq(res->attrsset.bitmap4_len, 0);
+	ck_assert_int_eq(inode_chunked_state(g_inode),
+			 INODE_CHUNKED_UNIDENTIFIED);
+
+	cm_reset_slot(cm, 0);
+	set_chunked_attr_args(cm, true, bits, val);
+	cm->rt.rt_info.ri_cred.rc_flavor = AUTH_SYS;
+	nfs4_op_setattr(cm->compound);
+	ck_assert_int_eq(res->status, NFS4_OK);
+	ck_assert_uint_eq(res->attrsset.bitmap4_len, 3);
+	ck_assert_uint_eq(res->attrsset.bitmap4_val[2], bits[2]);
+	ck_assert_uint_eq(xdr_sizeof((xdrproc_t)xdr_COMPOUND4res,
+					cm->compound->c_res), success_size);
+	bitmap4_destroy(&res->attrsset);
+	ck_assert_int_eq(inode_chunked_state(g_inode), INODE_CHUNKED_YES);
+
+	cm->compound->c_session = NULL;
+	g_sb->sb_ops = saved_ops;
+	cm_free(cm);
+}
+END_TEST
+
 static int attr90_checkpoint_failure(struct inode *inode
 				     __attribute__((unused)),
 				     bool *renamed __attribute__((unused)))
@@ -7929,6 +7999,7 @@ static Suite *chunk_suite(void)
 	tcase_add_test(tc_h, test_chunk_write_stale_guard_rejected);
 	tcase_add_test(tc_h, test_attr90_client_setattr_rejected);
 	tcase_add_test(tc_h, test_attr90_mds_setattr_on_empty_accepted);
+	tcase_add_test(tc_h, test_attr90_mds_setattr_reply_budget_before_checkpoint);
 	tcase_add_test(tc_h, test_attr90_mds_checkpoint_failure);
 	tcase_add_test(tc_h, test_attr90_mds_without_checked_sync_keeps_class);
 	tcase_add_test(tc_h, test_attr90_local_setter_empty_and_retained_store);
