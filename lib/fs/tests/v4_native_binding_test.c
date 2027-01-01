@@ -2603,7 +2603,7 @@ START_TEST(native_return_acceptance_held_owner_and_cold_outcome)
 	static const uint8_t raw_body[] = {
 		0, 0, 0, 1, 1, 2, 3, 4, 5, 6, 7, 8,
 		0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18,
-		0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27,
+		0, 0, 0, 0, 0x24, 0x25, 0x26, 0x27,
 		0x28, 0x29, 0x2a, 0x2b, 0x2c, 0x2d, 0x2e, 0x2f,
 		0, 0, 0, 1, 0x40, 0x41, 0x42, 0x43,
 		0x44, 0x45, 0x46, 0x47, 0x48, 0x49, 0x4a, 0x4b,
@@ -2747,7 +2747,7 @@ START_TEST(native_return_acceptance_held_owner_and_cold_outcome)
 	server.ffv2ds_file_info.ffv2ds_file_info_len = 1;
 	server.ffv2ds_file_info.ffv2ds_file_info_val = &info;
 	server.ffv2ds_flags = FFV2_DS_FLAGS_ACTIVE;
-	info.ffv2fi_stateid.seqid = 0x20212223;
+	info.ffv2fi_stateid.seqid = 0; /* trusted member stateid */
 	for (unsigned int i = 0; i < 12; i++)
 		info.ffv2fi_stateid.other[i] = 0x24 + i;
 	info.ffv2fi_fh_vers.nfs_fh4_len = 1;
