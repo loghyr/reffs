@@ -682,6 +682,65 @@ START_TEST(test_write_delta_refuses_inexact_set_and_root_drift)
 }
 END_TEST
 
+START_TEST(test_write_current_plan_requires_exact_delta)
+{
+	struct reffs_v4_inode_record inode = matching_inode();
+	struct reffs_v4_retained_manifest *old = two_rows();
+	struct reffs_v4_retained_manifest *next = two_rows();
+	struct reffs_v4_retained_current selected = { 0 };
+	const uint64_t changed[] = { 0 };
+	uint8_t old_bytes[300], next_bytes[300], current[128];
+	uint8_t out[128], before[128], expected[128];
+	size_t old_len = 0, next_len = 0;
+
+	inode.phase = REFFS_V4_INODE_ENABLED;
+	ck_assert_int_eq(reffs_v4_retained_manifest_encode(old, old_bytes,
+		sizeof(old_bytes), &old_len), 0);
+	ck_assert_uint_eq(old_len, sizeof(old_bytes));
+	memcpy(selected.store_id, old->store_id, 16);
+	memcpy(selected.file_id, old->file_id, 16);
+	memcpy(selected.manifest_id, old->manifest_id, 16);
+	selected.sequence = old->sequence;
+	ck_assert_ptr_nonnull(SHA256(old_bytes, old_len,
+		selected.manifest_digest));
+	ck_assert_int_eq(reffs_v4_retained_current_encode(&selected, current),
+		0);
+	next->sequence++;
+	next->manifest_id[0] ^= 1;
+	next->rows[0].guard_generation++;
+	next->rows[1].guard_writer++;
+	ck_assert_int_eq(reffs_v4_retained_manifest_encode(next, next_bytes,
+		sizeof(next_bytes), &next_len), 0);
+	ck_assert_int_eq(reffs_v4_retained_successor_current_plan(&inode,
+		current, sizeof(current), old_bytes, old_len, next_bytes,
+		next_len, 2, expected), 0);
+	memset(out, 0xa5, sizeof(out));
+	memcpy(before, out, sizeof(out));
+	ck_assert_int_eq(reffs_v4_retained_write_current_plan(&inode,
+		current, sizeof(current), old_bytes, old_len, next_bytes,
+		next_len, 2, changed, 1, out), -EBADMSG);
+	ck_assert_mem_eq(out, before, sizeof(out));
+	next->rows[1].guard_writer--;
+	ck_assert_int_eq(reffs_v4_retained_manifest_encode(next, next_bytes,
+		sizeof(next_bytes), &next_len), 0);
+	ck_assert_int_eq(reffs_v4_retained_successor_current_plan(&inode,
+		current, sizeof(current), old_bytes, old_len, next_bytes,
+		next_len, 2, expected), 0);
+	ck_assert_int_eq(reffs_v4_retained_write_current_plan(&inode,
+		current, sizeof(current), old_bytes, old_len, next_bytes,
+		next_len, 2, changed, 1, out), 0);
+	ck_assert_mem_eq(out, expected, sizeof(out));
+	memcpy(out, before, sizeof(out));
+	next_bytes[next_len - 1] ^= 1;
+	ck_assert_int_ne(reffs_v4_retained_write_current_plan(&inode,
+		current, sizeof(current), old_bytes, old_len, next_bytes,
+		next_len, 2, changed, 1, out), 0);
+	ck_assert_mem_eq(out, before, sizeof(out));
+	free(next);
+	free(old);
+}
+END_TEST
+
 int main(void)
 {
 	Suite *suite = suite_create("v4-retained-root-codec");
@@ -703,6 +762,7 @@ int main(void)
 		       test_successor_current_plan_refusals_preserve_output);
 	tcase_add_test(cases, test_write_delta_exact_overlay_and_insertion);
 	tcase_add_test(cases, test_write_delta_refuses_inexact_set_and_root_drift);
+	tcase_add_test(cases, test_write_current_plan_requires_exact_delta);
 	suite_add_tcase(suite, cases);
 	runner = srunner_create(suite);
 	srunner_run_all(runner, CK_NORMAL);
