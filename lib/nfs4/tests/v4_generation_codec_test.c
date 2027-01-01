@@ -564,6 +564,118 @@ static struct reffs_v4_inode_record decoded_inode(void)
 	return output;
 }
 
+START_TEST(test_cold_file_format_selection)
+{
+	uint8_t object[171], manifest[256], conflicting[256];
+	struct reffs_v4_inode_record inode = decoded_inode();
+	struct reffs_v4_cold_object object_ref;
+	struct reffs_v4_cold_slot slots[2] = { 0 };
+	struct reffs_v4_file_selection selected = {
+		.format = REFFS_V4_FILE_ENABLED,
+		.manifest = (void *)0x1,
+		.selected_slot = 99,
+	};
+	int ret;
+
+	literal(object);
+	matching_manifest_bytes(object, sizeof(object), manifest);
+	object_ref = (struct reffs_v4_cold_object) {
+		0, 7, object, sizeof(object)
+	};
+	ret = reffs_v4_file_format_select_offline(true, NULL, true, true,
+						    slots, NULL, 0, &selected);
+	ck_assert_int_eq(ret, 0);
+	ck_assert_int_eq(selected.format, REFFS_V4_FILE_LEGACY);
+	ck_assert_ptr_null(selected.manifest);
+	ck_assert_uint_eq(selected.selected_slot, 0);
+
+	slots[0] = (struct reffs_v4_cold_slot) { manifest, sizeof(manifest) };
+	selected.manifest = (void *)0x1;
+	selected.selected_slot = 99;
+	ret = reffs_v4_file_format_select_offline(true, NULL, true, false,
+						    slots, NULL, 0, &selected);
+	ck_assert_int_eq(ret, -EBADMSG);
+	ck_assert_ptr_eq(selected.manifest, (void *)0x1);
+	ck_assert_uint_eq(selected.selected_slot, 99);
+
+	inode.phase = REFFS_V4_INODE_PREPARING;
+	ret = reffs_v4_file_format_select_offline(false, &inode, false,
+						    false, slots, &object_ref, 1,
+						    &selected);
+	ck_assert_int_eq(ret, 0);
+	ck_assert_int_eq(selected.format, REFFS_V4_FILE_PREPARING);
+	ck_assert_ptr_null(selected.manifest);
+	ck_assert_uint_eq(selected.selected_slot, 0);
+	/* PREPARING remains nonadmitting even with no root yet. */
+	slots[0] = (struct reffs_v4_cold_slot) { NULL, 0 };
+	ret = reffs_v4_file_format_select_offline(false, &inode, false,
+						    false, slots, NULL, 0,
+						    &selected);
+	ck_assert_int_eq(ret, 0);
+	ck_assert_int_eq(selected.format, REFFS_V4_FILE_PREPARING);
+	ret = reffs_v4_file_format_select_offline(false, &inode, true,
+						    false, slots, NULL, 0,
+						    &selected);
+	ck_assert_int_eq(ret, -EBADMSG);
+	ck_assert_int_eq(selected.format, REFFS_V4_FILE_PREPARING);
+
+	inode.phase = REFFS_V4_INODE_ENABLED;
+	selected.manifest = (void *)0x1;
+	selected.selected_slot = 99;
+	ret = reffs_v4_file_format_select_offline(false, &inode, false,
+						    true, slots, NULL, 0,
+						    &selected);
+	ck_assert_int_eq(ret, -EBADMSG);
+	ck_assert_ptr_eq(selected.manifest, (void *)0x1);
+	ret = reffs_v4_file_format_select_offline(false, &inode, false,
+						    false, slots, NULL, 0,
+						    &selected);
+	ck_assert_int_eq(ret, -ENOENT);
+	ck_assert_ptr_eq(selected.manifest, (void *)0x1);
+	ck_assert_uint_eq(selected.selected_slot, 99);
+	slots[0] = (struct reffs_v4_cold_slot) { manifest, sizeof(manifest) };
+	inode.file_id[0] ^= 1;
+	ret = reffs_v4_file_format_select_offline(false, &inode, false,
+						    false, slots, &object_ref, 1,
+						    &selected);
+	ck_assert_int_eq(ret, -EBADMSG);
+	ck_assert_ptr_eq(selected.manifest, (void *)0x1);
+	inode.file_id[0] ^= 1;
+	memcpy(conflicting, manifest, sizeof(conflicting));
+	conflicting[10] ^= 1; /* damage the second slot's sealed header */
+	slots[1] = (struct reffs_v4_cold_slot) {
+		conflicting, sizeof(conflicting)
+	};
+	ret = reffs_v4_file_format_select_offline(false, &inode, false,
+						    false, slots, &object_ref, 1,
+						    &selected);
+	ck_assert_int_ne(ret, 0);
+	ck_assert_ptr_eq(selected.manifest, (void *)0x1);
+	memcpy(conflicting, manifest, sizeof(conflicting));
+	conflicting[91] = 1; /* valid equal-sequence, divergent high-water */
+	reseal(conflicting, sizeof(conflicting));
+	ret = reffs_v4_file_format_select_offline(false, &inode, false,
+						    false, slots, &object_ref, 1,
+						    &selected);
+	ck_assert_int_eq(ret, -EBADMSG);
+	ck_assert_ptr_eq(selected.manifest, (void *)0x1);
+	slots[1] = (struct reffs_v4_cold_slot) { NULL, 0 };
+	ret = reffs_v4_file_format_select_offline(false, &inode, false,
+						    false, slots, NULL, 0,
+						    &selected);
+	ck_assert_int_ne(ret, 0); /* missing referenced generation */
+	ck_assert_ptr_eq(selected.manifest, (void *)0x1);
+	ret = reffs_v4_file_format_select_offline(false, &inode, false,
+						    false, slots, &object_ref, 1,
+						    &selected);
+	ck_assert_int_eq(ret, 0);
+	ck_assert_int_eq(selected.format, REFFS_V4_FILE_ENABLED);
+	ck_assert_ptr_nonnull(selected.manifest);
+	ck_assert_uint_eq(selected.selected_slot, 0);
+	reffs_v4_manifest_free(selected.manifest);
+}
+END_TEST
+
 static void inode_join_refuse_unchanged(
 		const struct reffs_v4_inode_record *inode,
 		const struct reffs_v4_cold_slot slots[2],
@@ -1529,6 +1641,7 @@ int main(void)
 	tcase_add_test(tc, test_cold_select_requires_unique_object_keys);
 	tcase_add_test(tc, test_cold_select_checks_private_and_predecessor_refs);
 	tcase_add_test(tc, test_cold_inode_enabled_exact_root);
+	tcase_add_test(tc, test_cold_file_format_selection);
 	tcase_add_test(tc, test_cold_inode_none_generation_uses_internal_integrity);
 	tcase_add_test(tc, test_cold_inode_preparing_never_selects);
 	tcase_add_test(tc, test_cold_inode_all_identity_components_required);

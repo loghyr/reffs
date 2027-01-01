@@ -4,6 +4,7 @@
 #ifndef _REFFS_NFS4_V4_COLD_SELECT_H
 #define _REFFS_NFS4_V4_COLD_SELECT_H
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -23,6 +24,33 @@ struct reffs_v4_cold_object {
 	const uint8_t *bytes;
 	size_t length;
 };
+
+/* Read-only classification of a caller-owned, externally serialized file.
+ * LEGACY may retain exact V3 bytes. PREPARING admits no canonical I/O.
+ * ENABLED carries a validated cold manifest. This does not prove exclusion
+ * of older service processes or select a production backend. */
+enum reffs_v4_file_format {
+	REFFS_V4_FILE_LEGACY,
+	REFFS_V4_FILE_PREPARING,
+	REFFS_V4_FILE_ENABLED,
+};
+
+struct reffs_v4_file_selection {
+	enum reffs_v4_file_format format;
+	struct reffs_v4_manifest *manifest; /* owned only for ENABLED */
+	unsigned int selected_slot;
+};
+
+/* legacy_inode means an exact, independently validated old inode record;
+ * otherwise inode must be a decoded V4 marker. Legacy bytes cannot overlap
+ * a V4 marker or root. On refusal, *result remains unchanged. This is an
+ * offline policy helper, not a production I/O admission interface. */
+int reffs_v4_file_format_select_offline(
+	bool legacy_inode, const struct reffs_v4_inode_record *inode,
+	bool v3_sidecar, bool legacy_payload,
+	const struct reffs_v4_cold_slot slots[2],
+	const struct reffs_v4_cold_object *objects, size_t object_count,
+	struct reffs_v4_file_selection *result);
 
 /* Fetch exactly one referenced object. A successful fetch returns borrowed
  * bytes valid until release; release is called once on every successful
