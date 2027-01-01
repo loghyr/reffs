@@ -718,6 +718,33 @@ out_free:
 	return ret;
 }
 
+struct output_span {
+	const void *ptr;
+	size_t length;
+};
+
+static bool output_spans_overlap(struct output_span a, struct output_span b)
+{
+	uintptr_t first = (uintptr_t)a.ptr, second = (uintptr_t)b.ptr;
+
+	if (!a.length || !b.length)
+		return false;
+	if (a.length > UINTPTR_MAX - first ||
+	    b.length > UINTPTR_MAX - second)
+		return true;
+	return first < second + b.length && second < first + a.length;
+}
+
+static bool output_spans_conflict(const struct output_span *spans,
+				  size_t count)
+{
+	for (size_t i = 0; i < count; i++)
+		for (size_t j = i + 1; j < count; j++)
+			if (output_spans_overlap(spans[i], spans[j]))
+				return true;
+	return false;
+}
+
 int reffs_v4_store_cold_inventory(
 	const struct reffs_v4_native_root_owner *root,
 	const char *backend_path, const char *state_path,
@@ -739,6 +766,15 @@ int reffs_v4_store_cold_inventory(
 	    limits->max_file_children > 65536 ||
 	    !limits->max_return_children ||
 	    limits->max_return_children > 1024)
+		return -EINVAL;
+	const struct output_span spans[] = {
+		{ files, file_capacity * sizeof(*files) },
+		{ obligations, obligation_capacity * sizeof(*obligations) },
+		{ file_count, sizeof(*file_count) },
+		{ obligation_count, sizeof(*obligation_count) },
+	};
+
+	if (output_spans_conflict(spans, sizeof(spans) / sizeof(spans[0])))
 		return -EINVAL;
 	file_slots = file_capacity < limits->max_file_children ?
 		file_capacity : limits->max_file_children;
@@ -809,6 +845,14 @@ int reffs_v4_store_grants_cold_inventory(
 		return -EINVAL;
 	if (body_bytes < capacity * REFFS_V4_ISSUED_LAYOUT_MAX_BODY)
 		return -ENOSPC;
+	const struct output_span spans[] = {
+		{ out, capacity * sizeof(*out) },
+		{ body_slots, capacity ? body_bytes : 0 },
+		{ count, sizeof(*count) },
+	};
+
+	if (output_spans_conflict(spans, sizeof(spans) / sizeof(spans[0])))
+		return -EINVAL;
 	children = calloc(limits->max_return_children, sizeof(*children));
 	names = calloc(limits->max_return_entries, sizeof(*names));
 	accepted = calloc(limits->max_return_entries, sizeof(*accepted));
@@ -905,24 +949,6 @@ out_free:
 	return ret;
 }
 
-struct snapshot_span {
-	const void *ptr;
-	size_t length;
-};
-
-static bool snapshot_spans_overlap(struct snapshot_span a,
-				   struct snapshot_span b)
-{
-	uintptr_t first = (uintptr_t)a.ptr, second = (uintptr_t)b.ptr;
-
-	if (!a.length || !b.length)
-		return false;
-	if (a.length > UINTPTR_MAX - first ||
-	    b.length > UINTPTR_MAX - second)
-		return true;
-	return first < second + b.length && second < first + a.length;
-}
-
 int reffs_v4_store_cold_snapshot(
 	const struct reffs_v4_native_root_owner *root,
 	const char *backend_path, const char *state_path,
@@ -953,7 +979,7 @@ int reffs_v4_store_cold_snapshot(
 	if (grant_body_bytes <
 	    grant_capacity * REFFS_V4_ISSUED_LAYOUT_MAX_BODY)
 		return -ENOSPC;
-	const struct snapshot_span spans[] = {
+	const struct output_span spans[] = {
 		{ files, file_capacity * sizeof(*files) },
 		{ obligations, obligation_capacity * sizeof(*obligations) },
 		{ grants, grant_capacity * sizeof(*grants) },
@@ -963,10 +989,8 @@ int reffs_v4_store_cold_snapshot(
 		{ grant_count, sizeof(*grant_count) },
 	};
 
-	for (size_t i = 0; i < sizeof(spans) / sizeof(spans[0]); i++)
-		for (size_t j = i + 1; j < sizeof(spans) / sizeof(spans[0]); j++)
-			if (snapshot_spans_overlap(spans[i], spans[j]))
-				return -EINVAL;
+	if (output_spans_conflict(spans, sizeof(spans) / sizeof(spans[0])))
+		return -EINVAL;
 	if (file_capacity)
 		staged_files = calloc(file_capacity, sizeof(*staged_files));
 	if (obligation_capacity)
