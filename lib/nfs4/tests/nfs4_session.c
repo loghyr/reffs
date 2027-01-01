@@ -23,6 +23,7 @@
 #include <check.h>
 
 #include "nfsv42_xdr.h"
+#include "reffs/rpc.h"
 #include "reffs/rcu.h"
 #include "reffs/server.h"
 #include "nfs4/client.h"
@@ -125,6 +126,136 @@ static void teardown(void)
 	g_ss = NULL;
 	nfs4_test_teardown();
 }
+
+static nfsstat4 exchange_feature_request(uint32_t flags, clientid4 *clid,
+					 uint32_t *reply_flags)
+{
+	struct rpc_trans rt = { 0 };
+	struct compound c = { 0 };
+	COMPOUND4args cargs = { 0 };
+	COMPOUND4res cres = { 0 };
+	nfs_argop4 arg = { 0 };
+	nfs_resop4 res = { 0 };
+	EXCHANGE_ID4args *ea = &arg.nfs_argop4_u.opexchange_id;
+	EXCHANGE_ID4res *er = &res.nfs_resop4_u.opexchange_id;
+	static char owner[] = "session-feature-client";
+	nfsstat4 status;
+
+	cargs.argarray.argarray_val = &arg;
+	cargs.argarray.argarray_len = 1;
+	cres.resarray.resarray_val = &res;
+	cres.resarray.resarray_len = 1;
+	c.c_args = &cargs;
+	c.c_res = &cres;
+	c.c_rt = &rt;
+	c.c_server_state = g_ss;
+	c.c_ap.aup_uid = 1000;
+	ea->eia_clientowner.co_ownerid.co_ownerid_val = owner;
+	ea->eia_clientowner.co_ownerid.co_ownerid_len = sizeof(owner) - 1;
+	memset(&ea->eia_clientowner.co_verifier, 0x5a,
+	       sizeof(ea->eia_clientowner.co_verifier));
+	ea->eia_flags = flags;
+	ea->eia_state_protect.spa_how = SP4_NONE;
+
+	nfs4_op_exchange_id(&c);
+	status = er->eir_status;
+	if (status == NFS4_OK) {
+		EXCHANGE_ID4resok *ok = &er->EXCHANGE_ID4res_u.eir_resok4;
+
+		if (clid)
+			*clid = ok->eir_clientid;
+		if (reply_flags)
+			*reply_flags = ok->eir_flags;
+		free(ok->eir_server_owner.so_major_id.so_major_id_val);
+		free(ok->eir_server_scope.eir_server_scope_val);
+	}
+	nfs4_client_put(c.c_nfs4_client);
+	return status;
+}
+
+START_TEST(test_exchange_trust_request_no_unsupported_ack)
+{
+	clientid4 clid;
+	uint32_t reply;
+	uint32_t saved = g_ss->ss_exchgid_flags;
+	struct nfs4_client *nc;
+
+	/* Even a configured bit cannot advertise an unwired grant path. */
+	g_ss->ss_exchgid_flags |= EXCHGID4_FLAG_USE_TRUST_STATEID |
+		EXCHGID4_FLAG_USE_PNFS_CONTROL;
+	ck_assert_int_eq(exchange_feature_request(
+		EXCHGID4_FLAG_USE_NON_PNFS |
+		EXCHGID4_FLAG_USE_TRUST_STATEID, &clid, &reply), NFS4_OK);
+	ck_assert_uint_eq(reply & (EXCHGID4_FLAG_USE_TRUST_STATEID |
+					 EXCHGID4_FLAG_USE_PNFS_CONTROL), 0);
+	ck_assert_int_eq(exchange_feature_request(
+		EXCHGID4_FLAG_USE_PNFS_CONTROL, NULL, NULL), NFS4ERR_INVAL);
+	ck_assert_int_eq(exchange_feature_request(
+		EXCHGID4_FLAG_USE_PNFS_DS |
+		EXCHGID4_FLAG_USE_PNFS_MDS |
+		EXCHGID4_FLAG_USE_PNFS_CONTROL, NULL, NULL), NFS4ERR_INVAL);
+	ck_assert_int_eq(exchange_feature_request(
+		EXCHGID4_FLAG_USE_PNFS_DS |
+		EXCHGID4_FLAG_USE_NON_PNFS |
+		EXCHGID4_FLAG_USE_PNFS_CONTROL, NULL, NULL), NFS4ERR_INVAL);
+
+	nc = nfs4_client_find(clid);
+	ck_assert_ptr_nonnull(nc);
+	nc->nc_confirmed = true;
+	ck_assert_int_eq(exchange_feature_request(
+		EXCHGID4_FLAG_USE_NON_PNFS, NULL, NULL), NFS4ERR_INVAL);
+	ck_assert_uint_eq(nc->nc_exchgid_flags &
+			  EXCHGID4_FLAG_USE_TRUST_STATEID,
+			  EXCHGID4_FLAG_USE_TRUST_STATEID);
+	ck_assert_int_eq(exchange_feature_request(
+		EXCHGID4_FLAG_USE_NON_PNFS |
+		EXCHGID4_FLAG_USE_TRUST_STATEID, NULL, &reply), NFS4_OK);
+	ck_assert_uint_eq(reply & EXCHGID4_FLAG_USE_TRUST_STATEID, 0);
+	g_ss->ss_exchgid_flags = saved;
+	nfs4_client_expire(g_ss, nc);
+}
+END_TEST
+
+START_TEST(test_exchange_control_request_is_unacknowledged)
+{
+	clientid4 clid;
+	uint32_t reply;
+	struct nfs4_client *nc;
+
+	ck_assert_int_eq(exchange_feature_request(
+		EXCHGID4_FLAG_USE_PNFS_DS |
+		EXCHGID4_FLAG_USE_PNFS_CONTROL |
+		EXCHGID4_FLAG_USE_TRUST_STATEID, &clid, &reply), NFS4_OK);
+	ck_assert_uint_eq(reply & (EXCHGID4_FLAG_USE_PNFS_CONTROL |
+					 EXCHGID4_FLAG_USE_TRUST_STATEID), 0);
+	nc = nfs4_client_find(clid);
+	ck_assert_ptr_nonnull(nc);
+	ck_assert_uint_eq(nc->nc_exchgid_flags &
+			  (EXCHGID4_FLAG_USE_PNFS_CONTROL |
+			   EXCHGID4_FLAG_USE_TRUST_STATEID),
+			  EXCHGID4_FLAG_USE_PNFS_CONTROL |
+			  EXCHGID4_FLAG_USE_TRUST_STATEID);
+	nfs4_client_expire(g_ss, nc);
+}
+END_TEST
+
+START_TEST(test_exchange_control_without_trust_is_valid)
+{
+	clientid4 clid;
+	uint32_t reply;
+	struct nfs4_client *nc;
+
+	ck_assert_int_eq(exchange_feature_request(
+		EXCHGID4_FLAG_USE_PNFS_DS |
+		EXCHGID4_FLAG_USE_PNFS_CONTROL, &clid, &reply), NFS4_OK);
+	ck_assert_uint_eq(reply & EXCHGID4_FLAG_USE_PNFS_CONTROL, 0);
+	nc = nfs4_client_find(clid);
+	ck_assert_ptr_nonnull(nc);
+	ck_assert_uint_eq(nc->nc_exchgid_flags &
+			  EXCHGID4_FLAG_USE_TRUST_STATEID, 0);
+	nfs4_client_expire(g_ss, nc);
+}
+END_TEST
 
 /* ------------------------------------------------------------------ */
 /* Lifecycle                                                           */
@@ -594,6 +725,9 @@ Suite *nfs4_session_suite(void)
 
 	tc = tcase_create("lifecycle");
 	tcase_add_checked_fixture(tc, setup, teardown);
+	tcase_add_test(tc, test_exchange_trust_request_no_unsupported_ack);
+	tcase_add_test(tc, test_exchange_control_request_is_unacknowledged);
+	tcase_add_test(tc, test_exchange_control_without_trust_is_valid);
 	tcase_add_test(tc, test_session_alloc_basic);
 	tcase_add_test(tc, test_session_unhash_removes);
 	tcase_add_test(tc, test_session_unhash_idempotent);
