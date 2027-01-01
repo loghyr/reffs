@@ -10,6 +10,7 @@
 #include <limits.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -39,8 +40,9 @@ static bool basename_valid(const char *name)
 	       strnlen(name, NAME_MAX + 1) <= NAME_MAX && !strchr(name, '/');
 }
 
-static int verify_exact_at(int dirfd, const char *name, const uint8_t *expected,
-			   size_t length)
+static int verify_exact_mode_at(int dirfd, const char *name,
+				const uint8_t *expected, size_t length,
+				bool sync_file)
 {
 	struct stat before, after;
 	uint8_t bytes[4096], extra;
@@ -97,12 +99,18 @@ static int verify_exact_at(int dirfd, const char *name, const uint8_t *expected,
 	    before.st_ctim.tv_sec != after.st_ctim.tv_sec ||
 	    before.st_ctim.tv_nsec != after.st_ctim.tv_nsec)
 		ret = -EBADMSG;
-	if (!ret && reffs_v4_retained_sync_file(fd) < 0)
+	if (!ret && sync_file && reffs_v4_retained_sync_file(fd) < 0)
 		ret = -errno;
 out:
 	if (close(fd) < 0 && !ret)
 		ret = -errno;
 	return ret;
+}
+
+static int verify_exact_at(int dirfd, const char *name, const uint8_t *expected,
+			   size_t length)
+{
+	return verify_exact_mode_at(dirfd, name, expected, length, true);
 }
 
 static int publish_one_at(int dirfd, const char *temp_name,
@@ -310,5 +318,137 @@ int reffs_v4_retained_write_manifest_stage_at(
 			     manifest_linked);
 	if (!ret)
 		memcpy(planned_current, staged, sizeof(staged));
+	return ret;
+}
+
+int reffs_v4_retained_write_current_replace_at(
+	int dirfd, const char *temp_name, const uint8_t *old_current_bytes,
+	const uint8_t *next_current_bytes, const uint8_t *next_manifest_bytes,
+	size_t next_manifest_length, bool *selection_visible)
+{
+	struct reffs_v4_retained_current old_current, next_current;
+	struct reffs_v4_retained_manifest *next_manifest = NULL;
+	char next_name[REFFS_V4_RETAINED_MANIFEST_NAME_LEN];
+	uint8_t digest[SHA256_DIGEST_LENGTH];
+	size_t done = 0;
+	int fd, ret;
+
+	if (selection_visible)
+		*selection_visible = false;
+	if (dirfd < 0 || !basename_valid(temp_name) ||
+	    !strcmp(temp_name, "CURRENT") || !old_current_bytes ||
+	    !next_current_bytes || !next_manifest_bytes || !selection_visible)
+		return -EINVAL;
+	ret = reffs_v4_retained_current_decode(
+		old_current_bytes, REFFS_V4_RETAINED_CURRENT_LEN, &old_current);
+	if (ret)
+		return ret;
+	ret = reffs_v4_retained_current_decode(next_current_bytes,
+					       REFFS_V4_RETAINED_CURRENT_LEN,
+					       &next_current);
+	if (ret)
+		return ret;
+	ret = reffs_v4_retained_manifest_decode(next_manifest_bytes,
+						next_manifest_length,
+						REFFS_V4_RETAINED_MAX_ROWS,
+						&next_manifest);
+	if (ret)
+		return ret;
+	if (old_current.sequence == UINT64_MAX ||
+	    next_current.sequence != old_current.sequence + 1 ||
+	    memcmp(old_current.store_id, next_current.store_id, 16) ||
+	    memcmp(old_current.file_id, next_current.file_id, 16) ||
+	    memcmp(next_current.store_id, next_manifest->store_id, 16) ||
+	    memcmp(next_current.file_id, next_manifest->file_id, 16) ||
+	    memcmp(next_current.manifest_id, next_manifest->manifest_id, 16) ||
+	    next_current.sequence != next_manifest->sequence ||
+	    !SHA256(next_manifest_bytes, next_manifest_length, digest) ||
+	    memcmp(next_current.manifest_digest, digest, sizeof(digest))) {
+		ret = -EBADMSG;
+		goto out;
+	}
+	ret = reffs_v4_retained_manifest_name(next_current.manifest_id,
+					      next_name);
+	if (ret)
+		goto out;
+	if (!strcmp(temp_name, next_name)) {
+		ret = -EINVAL;
+		goto out;
+	}
+	ret = verify_exact_at(dirfd, next_name, next_manifest_bytes,
+			      next_manifest_length);
+	if (ret)
+		goto out;
+	ret = verify_exact_mode_at(dirfd, "CURRENT", next_current_bytes,
+				   REFFS_V4_RETAINED_CURRENT_LEN, false);
+	if (!ret) {
+		*selection_visible = true;
+		ret = verify_exact_at(dirfd, "CURRENT", next_current_bytes,
+				      REFFS_V4_RETAINED_CURRENT_LEN);
+		if (!ret && reffs_v4_retained_sync_directory(dirfd) < 0)
+			ret = -errno;
+		if (!ret)
+			ret = verify_exact_at(dirfd, "CURRENT",
+					      next_current_bytes,
+					      REFFS_V4_RETAINED_CURRENT_LEN);
+		goto out;
+	}
+	if (ret != -EBADMSG)
+		goto out;
+	ret = verify_exact_mode_at(dirfd, "CURRENT", old_current_bytes,
+				   REFFS_V4_RETAINED_CURRENT_LEN, false);
+	if (ret)
+		goto out;
+	fd = openat(dirfd, temp_name,
+		    O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);
+	if (fd < 0) {
+		ret = -errno;
+		goto out;
+	}
+	while (done < REFFS_V4_RETAINED_CURRENT_LEN) {
+		ssize_t n = write(fd, next_current_bytes + done,
+				  REFFS_V4_RETAINED_CURRENT_LEN - done);
+
+		if (n > 0) {
+			done += (size_t)n;
+			continue;
+		}
+		if (n < 0 && errno == EINTR)
+			continue;
+		ret = n < 0 ? -errno : -EIO;
+		break;
+	}
+	if (!ret && reffs_v4_retained_sync_file(fd) < 0)
+		ret = -errno;
+	if (close(fd) < 0 && !ret)
+		ret = -errno;
+	if (ret)
+		goto out; /* Retain temp on an uncertain write/sync/close. */
+	ret = verify_exact_at(dirfd, temp_name, next_current_bytes,
+			      REFFS_V4_RETAINED_CURRENT_LEN);
+	if (ret)
+		goto out;
+	ret = verify_exact_mode_at(dirfd, "CURRENT", old_current_bytes,
+				   REFFS_V4_RETAINED_CURRENT_LEN, false);
+	if (ret)
+		goto out;
+	ret = verify_exact_at(dirfd, next_name, next_manifest_bytes,
+			      next_manifest_length);
+	if (ret)
+		goto out;
+	/* A rename error can leave selection uncertain on some filesystems. */
+	*selection_visible = true;
+	if (renameat(dirfd, temp_name, dirfd, "CURRENT") < 0) {
+		ret = -errno;
+		goto out;
+	}
+	if (reffs_v4_retained_sync_directory(dirfd) < 0) {
+		ret = -errno;
+		goto out;
+	}
+	ret = verify_exact_at(dirfd, "CURRENT", next_current_bytes,
+			      REFFS_V4_RETAINED_CURRENT_LEN);
+out:
+	reffs_v4_retained_manifest_free(next_manifest);
 	return ret;
 }
