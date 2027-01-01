@@ -14,6 +14,7 @@
 #endif
 
 #include <errno.h>
+#include <fcntl.h>
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -31,6 +32,7 @@
 #include "reffs/inode.h"
 #include "reffs/layout_segment.h"
 #include "reffs/super_block.h"
+#include "reffs/v4_inode_codec.h"
 #include "fs_test_harness.h"
 #include "nfsv42_xdr.h"
 
@@ -190,6 +192,57 @@ START_TEST(test_compose_posix_chunked_flag_reload)
 	ck_assert_ptr_nonnull(loaded);
 	ck_assert_int_eq(inode_chunked_state(loaded), INODE_CHUNKED_YES);
 	inode_active_put(loaded);
+	super_block_release_dirents(sb);
+	super_block_put(sb);
+}
+END_TEST
+
+START_TEST(test_compose_posix_v4_inode_refused_without_replacement)
+{
+	struct reffs_v4_inode_record record = {
+		.store_id = { 1 }, .super_id = { 2 }, .file_id = { 3 },
+		.inode_no = 17, .revision = 2,
+		.phase = REFFS_V4_INODE_ENABLED,
+		.metadata = { .nlink = 1, .mode = S_IFREG | 0640,
+			      .attr_flags = INODE_CHUNKED_ATTR_PRESENT |
+					    INODE_IS_CHUNKED_DATA_FILE },
+	};
+	struct super_block *sb = super_block_alloc(
+		206, "/compose_v4_refusal", REFFS_STORAGE_POSIX,
+		state_dir);
+	uint8_t encoded[REFFS_V4_INODE_MAX_LEN], readback[sizeof(encoded)];
+	char path[512];
+	size_t length = 0, done = 0;
+	int fd, n;
+
+	ck_assert_ptr_nonnull(sb);
+	ck_assert_int_eq(super_block_dirent_create(
+		sb, NULL, reffs_life_action_birth), 0);
+	ck_assert_int_eq(reffs_v4_inode_encode(
+		&record, encoded, sizeof(encoded), &length), 0);
+	n = snprintf(path, sizeof(path), "%s/sb_206/ino_17.meta",
+		     state_dir);
+	ck_assert(n > 0 && (size_t)n < sizeof(path));
+	fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+	ck_assert_int_ge(fd, 0);
+	while (done < length) {
+		ssize_t n = write(fd, encoded + done, length - done);
+		ck_assert_int_gt(n, 0);
+		done += (size_t)n;
+	}
+	ck_assert_int_eq(close(fd), 0);
+	ck_assert_ptr_null(inode_alloc(sb, record.inode_no));
+	fd = open(path, O_RDONLY | O_CLOEXEC);
+	ck_assert_int_ge(fd, 0);
+	done = 0;
+	while (done < length) {
+		ssize_t got = read(fd, readback + done, length - done);
+		ck_assert_int_gt(got, 0);
+		done += (size_t)got;
+	}
+	ck_assert_mem_eq(readback, encoded, length);
+	ck_assert_int_eq(read(fd, readback, 1), 0);
+	ck_assert_int_eq(close(fd), 0);
 	super_block_release_dirents(sb);
 	super_block_put(sb);
 }
@@ -533,6 +586,7 @@ static Suite *compose_suite(void)
 	tcase_add_checked_fixture(tc, compose_setup, compose_teardown);
 	tcase_add_test(tc, test_compose_posix_inode_roundtrip);
 	tcase_add_test(tc, test_compose_posix_chunked_flag_reload);
+	tcase_add_test(tc, test_compose_posix_v4_inode_refused_without_replacement);
 	tcase_add_test(tc, test_compose_posix_checked_layout_sync);
 	tcase_add_test(tc, test_compose_posix_data_roundtrip);
 	tcase_add_test(tc, test_compose_inode_free_cleans_both);
