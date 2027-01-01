@@ -70,6 +70,21 @@ int reffs_v4_retained_write_manifest_stage_at(
 	bool *manifest_linked,
 	uint8_t planned_current[REFFS_V4_RETAINED_CURRENT_LEN]);
 
+/* Offline FINALIZE/COMMIT manifest stage with an exact old on-disk selector
+ * basis. Only the immutable next manifest is linked and synced; CURRENT is
+ * unchanged. Referenced-object and owner checks remain caller obligations. */
+int reffs_v4_retained_lifecycle_manifest_stage_at(
+	int dirfd, const char *inode_name, const char *manifest_temp_name,
+	const uint8_t store_id[16], const uint8_t super_id[16],
+	uint64_t inode_no, const uint8_t *old_current_bytes,
+	size_t old_current_length, const uint8_t *old_manifest_bytes,
+	size_t old_manifest_length, const uint8_t *next_manifest_bytes,
+	size_t next_manifest_length, uint32_t max_rows,
+	enum reffs_v4_retained_lifecycle_step step,
+	const uint64_t *changed_indices, uint32_t changed_count,
+	bool *manifest_linked,
+	uint8_t planned_current[REFFS_V4_RETAINED_CURRENT_LEN]);
+
 /* Offline selector replacement under the caller's exclusive directory
  * serializer. The caller must already have validated the old-to-new WRITE
  * transition, all referenced generations and authorization context. The

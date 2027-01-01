@@ -1729,6 +1729,163 @@ START_TEST(test_lifecycle_candidate_rejects_duplicate_owner)
 }
 END_TEST
 
+START_TEST(test_lifecycle_select_finalize_commit_and_retry)
+{
+	struct reffs_v4_retained_manifest *next, *selected = NULL;
+	struct reffs_v4_retained_lifecycle_check_inputs inputs = { 0 };
+	struct reffs_v4_inode_record inode;
+	struct fixture f;
+	const uint64_t index[] = { 0 };
+	chunk_owner4 owner = { .co_cohort_id = 9,
+			       .co_client_id = 10,
+			       .co_id = 11 };
+	char pending_name[REFFS_V4_RETAINED_MANIFEST_NAME_LEN];
+	char finalized_name[REFFS_V4_RETAINED_MANIFEST_NAME_LEN];
+	uint8_t pending[REFFS_V4_RETAINED_MANIFEST_HEADER +
+			REFFS_V4_RETAINED_MANIFEST_ROW +
+			REFFS_V4_RETAINED_MANIFEST_SEAL];
+	uint8_t finalized[sizeof(pending)], committed[sizeof(pending)];
+	uint8_t pending_current[128], finalized_current[128],
+		selected_current[128];
+	uint8_t committed_expected[128];
+	bool manifest_linked = false, selection_visible = false;
+	size_t pending_len, finalized_len, committed_len;
+
+	fixture_init(&f, REFFS_V4_INODE_ENABLED);
+	put_file(f.dirfd, selected_name, f.manifest, f.manifest_length);
+	publish_generation_id(&f, 0, 1, 0, 5, 2);
+	publish_generation_id(&f, 0, 0x91, 1, 6, 0);
+	next = one_pending_successor(&f);
+	pending_len = encode_one_pending_successor(&f, next, pending);
+	memcpy(pending_name, f.successor_name, sizeof(pending_name));
+	ck_assert_int_eq(stage_checked_indices(&f, pending, pending_len, index,
+					       1, &manifest_linked,
+					       pending_current),
+			 0);
+	ck_assert(manifest_linked);
+	ck_assert_int_eq(reffs_v4_retained_write_current_replace_at(
+				 f.dirfd, "temp-write-current", f.current,
+				 pending_current, pending, pending_len,
+				 &selection_visible),
+			 0);
+	ck_assert(selection_visible);
+	next->sequence++;
+	next->manifest_id[0] ^= 0x20;
+	next->rows[0].successor_phase = 2;
+	finalized_len = encode_one_pending_successor(&f, next, finalized);
+	memcpy(finalized_name, f.successor_name, sizeof(finalized_name));
+	inputs = (struct reffs_v4_retained_lifecycle_check_inputs){
+		.dirfd = f.dirfd,
+		.inode = &f.inode,
+		.old_current = pending_current,
+		.old_current_length = sizeof(pending_current),
+		.old_manifest = pending,
+		.old_manifest_length = pending_len,
+		.next_manifest = finalized,
+		.next_manifest_length = finalized_len,
+		.max_rows = 1,
+		.step = REFFS_V4_RETAINED_FINALIZE,
+		.changed_indices = index,
+		.owners = &owner,
+		.changed_count = 1,
+	};
+	memset(selected_current, 0xa5, sizeof(selected_current));
+	inputs.old_current = f.current;
+	ck_assert_int_eq(reffs_v4_retained_lifecycle_select_checked_at(
+				 &inputs, "inode", "temp-successor",
+				 "temp-write-current", &manifest_linked,
+				 &selection_visible, selected_current),
+			 -EBADMSG);
+	ck_assert(!manifest_linked);
+	ck_assert(!selection_visible);
+	inputs.old_current = pending_current;
+	ck_assert_int_eq(reffs_v4_retained_lifecycle_select_checked_at(
+				 &inputs, "inode", "temp-successor",
+				 "temp-write-current", &manifest_linked,
+				 &selection_visible, selected_current),
+			 0);
+	ck_assert(manifest_linked);
+	ck_assert(selection_visible);
+	memcpy(finalized_current, selected_current, sizeof(finalized_current));
+	ck_assert_int_eq(reffs_v4_retained_root_select_at(
+				 f.dirfd, "inode", f.inode.store_id,
+				 f.inode.super_id, f.inode.inode_no, 1, &inode,
+				 &selected),
+			 0);
+	ck_assert_uint_eq(selected->rows[0].successor_phase, 2);
+	ck_assert_uint_eq(selected->rows[0].visible_id[0], 1);
+	reffs_v4_retained_manifest_free(selected);
+	selected = NULL;
+	memset(selected_current, 0xa5, sizeof(selected_current));
+	ck_assert_int_eq(reffs_v4_retained_lifecycle_select_checked_at(
+				 &inputs, "inode", "temp-successor",
+				 "temp-write-current", &manifest_linked,
+				 &selection_visible, selected_current),
+			 0);
+	ck_assert(!manifest_linked);
+	ck_assert(selection_visible);
+	ck_assert_mem_eq(selected_current, finalized_current,
+			 sizeof(selected_current));
+	memcpy(next->rows[0].predecessor_id, next->rows[0].visible_id, 16);
+	memcpy(next->rows[0].visible_id, next->rows[0].successor_id, 16);
+	memset(next->rows[0].successor_id, 0, 16);
+	next->rows[0].visible_phase = 3;
+	next->rows[0].successor_phase = 0;
+	next->sequence++;
+	next->manifest_id[0] ^= 0x10;
+	committed_len = encode_one_pending_successor(&f, next, committed);
+	inputs.old_current = finalized_current;
+	inputs.old_manifest = finalized;
+	inputs.old_manifest_length = finalized_len;
+	inputs.next_manifest = committed;
+	inputs.next_manifest_length = committed_len;
+	inputs.step = REFFS_V4_RETAINED_COMMIT;
+	memset(selected_current, 0xa5, sizeof(selected_current));
+	retained_dir_sync_calls = 0;
+	retained_dir_sync_cut = 2;
+	ck_assert_int_eq(reffs_v4_retained_lifecycle_select_checked_at(
+				 &inputs, "inode", "temp-successor",
+				 "temp-write-current", &manifest_linked,
+				 &selection_visible, selected_current),
+			 -EIO);
+	ck_assert(manifest_linked);
+	ck_assert(selection_visible);
+	for (size_t i = 0; i < sizeof(selected_current); i++)
+		ck_assert_uint_eq(selected_current[i], 0xa5);
+	ck_assert_int_eq(
+		reffs_v4_retained_lifecycle_current_plan(
+			&f.inode, finalized_current, sizeof(finalized_current),
+			finalized, finalized_len, committed, committed_len, 1,
+			REFFS_V4_RETAINED_COMMIT, index, 1, committed_expected),
+		0);
+	assert_file_exact(f.dirfd, "CURRENT", committed_expected,
+			  sizeof(committed_expected));
+	retained_dir_sync_cut = 0;
+	ck_assert_int_eq(reffs_v4_retained_lifecycle_select_checked_at(
+				 &inputs, "inode", "temp-successor",
+				 "temp-write-current", &manifest_linked,
+				 &selection_visible, selected_current),
+			 0);
+	ck_assert(!manifest_linked);
+	ck_assert(selection_visible);
+	ck_assert_mem_eq(selected_current, committed_expected,
+			 sizeof(selected_current));
+	ck_assert_int_eq(reffs_v4_retained_root_select_at(
+				 f.dirfd, "inode", f.inode.store_id,
+				 f.inode.super_id, f.inode.inode_no, 1, &inode,
+				 &selected),
+			 0);
+	ck_assert_uint_eq(selected->rows[0].visible_id[0], 0x91);
+	ck_assert_uint_eq(selected->rows[0].predecessor_id[0], 1);
+	ck_assert_uint_eq(selected->rows[0].successor_phase, 0);
+	reffs_v4_retained_manifest_free(selected);
+	reffs_v4_retained_manifest_free(next);
+	ck_assert_int_eq(unlinkat(f.dirfd, pending_name, 0), 0);
+	ck_assert_int_eq(unlinkat(f.dirfd, finalized_name, 0), 0);
+	fixture_done(&f);
+}
+END_TEST
+
 START_TEST(test_write_checked_stage_refuses_guard_wrap)
 {
 	struct reffs_v4_retained_manifest *old = NULL, *next;
@@ -2046,6 +2203,7 @@ int main(void)
 	tcase_add_test(cases, test_write_checked_stage_never_written_row);
 	tcase_add_test(cases, test_lifecycle_candidate_owner_and_predecessor);
 	tcase_add_test(cases, test_lifecycle_candidate_rejects_duplicate_owner);
+	tcase_add_test(cases, test_lifecycle_select_finalize_commit_and_retry);
 	tcase_add_test(cases, test_write_checked_stage_refuses_guard_wrap);
 	tcase_add_test(
 		cases,

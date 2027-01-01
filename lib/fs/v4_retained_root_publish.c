@@ -240,15 +240,15 @@ out:
 	return ret;
 }
 
-int reffs_v4_retained_write_manifest_stage_at(
+static int retained_manifest_stage_at(
 	int dirfd, const char *inode_name, const char *manifest_temp_name,
 	const uint8_t store_id[16], const uint8_t super_id[16],
 	uint64_t inode_no, const uint8_t *old_current_bytes,
 	size_t old_current_length, const uint8_t *old_manifest_bytes,
 	size_t old_manifest_length, const uint8_t *successor_manifest_bytes,
 	size_t successor_manifest_length, uint32_t max_rows,
-	const uint64_t *changed_indices, uint32_t changed_count,
-	bool *manifest_linked,
+	const uint64_t *changed_indices, uint32_t changed_count, bool write,
+	enum reffs_v4_retained_lifecycle_step step, bool *manifest_linked,
 	uint8_t planned_current[REFFS_V4_RETAINED_CURRENT_LEN])
 {
 	struct reffs_v4_inode_record inode;
@@ -277,11 +277,18 @@ int reffs_v4_retained_write_manifest_stage_at(
 		return ret;
 	if (inode.phase != REFFS_V4_INODE_ENABLED)
 		return -EALREADY;
-	ret = reffs_v4_retained_write_current_plan(
-		&inode, old_current_bytes, old_current_length,
-		old_manifest_bytes, old_manifest_length,
-		successor_manifest_bytes, successor_manifest_length, max_rows,
-		changed_indices, changed_count, staged);
+	ret = write ? reffs_v4_retained_write_current_plan(
+			      &inode, old_current_bytes, old_current_length,
+			      old_manifest_bytes, old_manifest_length,
+			      successor_manifest_bytes,
+			      successor_manifest_length, max_rows,
+			      changed_indices, changed_count, staged) :
+		      reffs_v4_retained_lifecycle_current_plan(
+			      &inode, old_current_bytes, old_current_length,
+			      old_manifest_bytes, old_manifest_length,
+			      successor_manifest_bytes,
+			      successor_manifest_length, max_rows, step,
+			      changed_indices, changed_count, staged);
 	if (ret)
 		return ret;
 	ret = reffs_v4_retained_current_decode(old_current_bytes,
@@ -319,6 +326,46 @@ int reffs_v4_retained_write_manifest_stage_at(
 	if (!ret)
 		memcpy(planned_current, staged, sizeof(staged));
 	return ret;
+}
+
+int reffs_v4_retained_write_manifest_stage_at(
+	int dirfd, const char *inode_name, const char *manifest_temp_name,
+	const uint8_t store_id[16], const uint8_t super_id[16],
+	uint64_t inode_no, const uint8_t *old_current_bytes,
+	size_t old_current_length, const uint8_t *old_manifest_bytes,
+	size_t old_manifest_length, const uint8_t *successor_manifest_bytes,
+	size_t successor_manifest_length, uint32_t max_rows,
+	const uint64_t *changed_indices, uint32_t changed_count,
+	bool *manifest_linked,
+	uint8_t planned_current[REFFS_V4_RETAINED_CURRENT_LEN])
+{
+	return retained_manifest_stage_at(
+		dirfd, inode_name, manifest_temp_name, store_id, super_id,
+		inode_no, old_current_bytes, old_current_length,
+		old_manifest_bytes, old_manifest_length,
+		successor_manifest_bytes, successor_manifest_length, max_rows,
+		changed_indices, changed_count, true,
+		REFFS_V4_RETAINED_FINALIZE, manifest_linked, planned_current);
+}
+
+int reffs_v4_retained_lifecycle_manifest_stage_at(
+	int dirfd, const char *inode_name, const char *manifest_temp_name,
+	const uint8_t store_id[16], const uint8_t super_id[16],
+	uint64_t inode_no, const uint8_t *old_current_bytes,
+	size_t old_current_length, const uint8_t *old_manifest_bytes,
+	size_t old_manifest_length, const uint8_t *next_manifest_bytes,
+	size_t next_manifest_length, uint32_t max_rows,
+	enum reffs_v4_retained_lifecycle_step step,
+	const uint64_t *changed_indices, uint32_t changed_count,
+	bool *manifest_linked,
+	uint8_t planned_current[REFFS_V4_RETAINED_CURRENT_LEN])
+{
+	return retained_manifest_stage_at(
+		dirfd, inode_name, manifest_temp_name, store_id, super_id,
+		inode_no, old_current_bytes, old_current_length,
+		old_manifest_bytes, old_manifest_length, next_manifest_bytes,
+		next_manifest_length, max_rows, changed_indices, changed_count,
+		false, step, manifest_linked, planned_current);
 }
 
 int reffs_v4_retained_write_current_replace_at(

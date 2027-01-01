@@ -246,6 +246,18 @@ int reffs_v4_retained_lifecycle_candidate_check_at(
 	const struct reffs_v4_retained_lifecycle_check_inputs *inputs,
 	uint8_t planned_current[REFFS_V4_RETAINED_CURRENT_LEN]);
 
+/* Offline lifecycle publication under one caller-owned directory serializer.
+ * The checked candidate is staged, then CURRENT is atomically replaced. An
+ * exact already-selected retry is rechecked. selection_visible is true once
+ * replacement may have happened, including on a later refusal; never infer
+ * an unchanged per-item outcome from such a failure. No grant or wire caller. */
+int reffs_v4_retained_lifecycle_select_checked_at(
+	const struct reffs_v4_retained_lifecycle_check_inputs *inputs,
+	const char *inode_name, const char *manifest_temp_name,
+	const char *current_temp_name, bool *manifest_linked,
+	bool *selection_visible,
+	uint8_t selected_current[REFFS_V4_RETAINED_CURRENT_LEN]);
+
 /* The caller supplies a trusted inode basename and expected superblock
  * number. A V2 handle is only a lookup key; its unkeyed digest is not
  * admission authority. The complete root and the handle's identities,
