@@ -56,6 +56,7 @@ const char *__asan_default_options(void)
 #include "reffs/client_persist.h"
 #include "reffs/super_block.h"
 #include "reffs/v4_rocksdb_probe.h"
+#include "reffs/v4_inode_codec.h"
 #include "fs_test_harness.h"
 #include "nfsv42_xdr.h"
 #include "../../backends/rocksdb_keys.h"
@@ -1189,6 +1190,53 @@ START_TEST(test_rocksdb_inode_extension_refuses_cold_recovery)
 }
 END_TEST
 
+START_TEST(test_rocksdb_v4_inode_refused_without_replacement)
+{
+	const uint64_t sb_id = 313;
+	struct reffs_v4_inode_record record = {
+		.store_id = { 1 }, .super_id = { 2 }, .file_id = { 3 },
+		.inode_no = 17, .revision = 2,
+		.phase = REFFS_V4_INODE_ENABLED,
+		.metadata = { .nlink = 1, .mode = S_IFREG | 0640,
+			      .attr_flags = INODE_CHUNKED_ATTR_PRESENT |
+					    INODE_IS_CHUNKED_DATA_FILE },
+	};
+	uint8_t encoded[REFFS_V4_INODE_MAX_LEN];
+	struct super_block *sb;
+	char *actual;
+	size_t length = 0, actual_len;
+
+	sb = super_block_alloc(sb_id, "/rdb_v4_inode_refusal",
+			       REFFS_STORAGE_ROCKSDB, state_dir);
+	ck_assert_ptr_nonnull(sb);
+	ck_assert_int_eq(super_block_dirent_create(
+		sb, NULL, reffs_life_action_birth), 0);
+	super_block_release_dirents(sb);
+	super_block_put(sb);
+	rcu_barrier();
+	ck_assert_int_eq(reffs_v4_inode_encode(
+		&record, encoded, sizeof(encoded), &length), 0);
+	ck_assert_int_ne(length, sizeof(struct inode_disk));
+	actual = inode_value(sb_id, record.inode_no, &actual_len,
+			     encoded, length);
+	ck_assert_uint_eq(actual_len, length);
+	ck_assert_int_eq(memcmp(actual, encoded, length), 0);
+	rocksdb_free(actual);
+
+	sb = super_block_alloc(sb_id, "/rdb_v4_inode_refusal",
+			       REFFS_STORAGE_ROCKSDB, state_dir);
+	ck_assert_ptr_nonnull(sb);
+	ck_assert_ptr_null(inode_alloc(sb, record.inode_no));
+	super_block_release_dirents(sb);
+	super_block_put(sb);
+	rcu_barrier();
+	actual = inode_value(sb_id, record.inode_no, &actual_len, NULL, 0);
+	ck_assert_uint_eq(actual_len, length);
+	ck_assert_int_eq(memcmp(actual, encoded, length), 0);
+	rocksdb_free(actual);
+}
+END_TEST
+
 START_TEST(test_rocksdb_key_ordering)
 {
 	/* Verify BE64 keys sort correctly in RocksDB */
@@ -1669,6 +1717,7 @@ static Suite *rocksdb_suite(void)
 	tcase_add_test(tc, test_rocksdb_corrupt_descendant_layout_stops_recovery);
 	tcase_add_test(tc, test_rocksdb_old_reader_rejects_versioned_prefix);
 	tcase_add_test(tc, test_rocksdb_inode_extension_refuses_cold_recovery);
+	tcase_add_test(tc, test_rocksdb_v4_inode_refused_without_replacement);
 	tcase_add_test(tc, test_rocksdb_key_ordering);
 	suite_add_tcase(s, tc);
 
