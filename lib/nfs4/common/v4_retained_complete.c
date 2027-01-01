@@ -750,6 +750,16 @@ static int check_references(int dirfd,
 			free(bytes);
 			if (ret)
 				return ret == -ENOENT ? -EBADMSG : ret;
+			/* A pending successor owns the current CAS guard; the
+			 * retained visible and predecessor objects may be older. */
+			if ((role == REFFS_V4_RETAINED_SUCCESSOR ||
+			     (role == REFFS_V4_RETAINED_VISIBLE &&
+			      !nonzero_id(row->successor_id))) &&
+			    (row->guard_never_written ||
+			     decoded.guard_gen != row->guard_generation ||
+			     decoded.guard_client != row->guard_writer ||
+			     decoded.guard_client != decoded.owner_client))
+				return -EBADMSG;
 		}
 	}
 	return 0;

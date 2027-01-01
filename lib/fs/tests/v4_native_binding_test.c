@@ -382,6 +382,8 @@ static void put_nonempty_root_roles(struct fixture *f,
 	manifest->count = 1;
 	manifest->rows[0].visible_id[0] = 1;
 	manifest->rows[0].visible_phase = 3;
+	manifest->rows[0].guard_generation = 7;
+	manifest->rows[0].guard_writer = 10;
 	if (successor) {
 		manifest->rows[0].successor_id[0] = 2;
 		manifest->rows[0].successor_phase = 1;
@@ -858,7 +860,7 @@ START_TEST(native_binding_complete_retained_root_inspection)
 	struct reffs_v4_inode_record inode, saved_inode;
 	struct reffs_filehandle_v2 handle = { .superblock_no = 7,
 					      .inode_no = 17 };
-	chunk_guard4 guard = { .cg_gen_id = 7, .cg_client_id = 8 };
+	chunk_guard4 guard = { .cg_gen_id = 7, .cg_client_id = 10 };
 	chunk_owner4 owner = { .co_cohort_id = 9,
 			       .co_client_id = 10,
 			       .co_id = 11 };
@@ -956,6 +958,33 @@ START_TEST(native_binding_complete_retained_root_inspection)
 	ck_assert_uint_eq(manifest->count, 1);
 	ck_assert_uint_eq(manifest->rows[0].visible_id[0], 1);
 	reffs_v4_retained_manifest_free(manifest);
+	generation.guard_gen++;
+	guard.cg_gen_id++;
+	ck_assert_int_eq(chunk_checksum_generation_digest(
+		generation.algorithm, &guard, &owner,
+		generation.payload_id, payload, sizeof(payload),
+		generation.checksum, &generation.checksum_len), 0);
+	ck_assert_int_eq(reffs_v4_retained_generation_encode(
+		&generation, object_bytes, sizeof(object_bytes),
+		&object_length), 0);
+	put_file_at(f.state_dirfd, generation_name, object_bytes,
+		    object_length);
+	manifest = (void *)1;
+	ck_assert_int_eq(reffs_v4_retained_complete_inspect_at(
+		f.backend, f.state_dirfd, f.state_dirfd, "inode", 17, 1,
+		&binding, &inode, &manifest), -EBADMSG);
+	ck_assert_ptr_eq(manifest, (void *)1);
+	generation.guard_gen--;
+	guard.cg_gen_id--;
+	ck_assert_int_eq(chunk_checksum_generation_digest(
+		generation.algorithm, &guard, &owner,
+		generation.payload_id, payload, sizeof(payload),
+		generation.checksum, &generation.checksum_len), 0);
+	ck_assert_int_eq(reffs_v4_retained_generation_encode(
+		&generation, object_bytes, sizeof(object_bytes),
+		&object_length), 0);
+	put_file_at(f.state_dirfd, generation_name, object_bytes,
+		    object_length);
 	ck_assert_int_eq(reffs_v4_retained_owner_open(
 		f.backend, f.state, "inode", 17, 1, &retained_owner), 0);
 	ck_assert_uint_eq(retained_owner.manifest->count, 1);
@@ -2513,10 +2542,16 @@ START_TEST(native_retained_read_batch_visible_hole_and_budget)
 	generation.algorithm = CHECKSUM_ALG_CRC32;
 	for (unsigned int i = 0; i < 2; i++) {
 		generation.generation_id[0] = i + 1;
+		generation.guard_gen = i ? manifest->rows[0].guard_generation :
+					    accepted.cg_gen_id;
+		chunk_guard4 stored_guard = {
+			.cg_gen_id = generation.guard_gen,
+			.cg_client_id = accepted.cg_client_id,
+		};
 		generation.payload = i ? private_payload : visible_payload;
 		generation.payload_len = sizeof(visible_payload);
 		ck_assert_int_eq(chunk_checksum_generation_digest(
-			generation.algorithm, &accepted, &writer,
+			generation.algorithm, &stored_guard, &writer,
 			generation.payload_id, generation.payload,
 			generation.payload_len, generation.checksum,
 			&generation.checksum_len), 0);

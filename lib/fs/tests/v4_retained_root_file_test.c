@@ -298,6 +298,8 @@ static size_t successor_manifest_count(struct fixture *f, uint32_t count,
 		next->rows[i].index = i;
 		next->rows[i].successor_id[0] = 0x91 + i;
 		next->rows[i].successor_phase = 1;
+		next->rows[i].guard_generation = 7;
+		next->rows[i].guard_writer = 10;
 	}
 	ck_assert_int_eq(reffs_v4_retained_manifest_name(next->manifest_id,
 		f->successor_name), 0);
@@ -331,7 +333,7 @@ static void publish_generation(struct fixture *f, uint32_t index)
 {
 	static const uint8_t payload[] = { 0x41, 0x42, 0x43 };
 	struct reffs_v4_retained_generation generation = { 0 };
-	chunk_guard4 guard = { .cg_gen_id = 7, .cg_client_id = 8 };
+	chunk_guard4 guard = { .cg_gen_id = 7, .cg_client_id = 10 };
 	chunk_owner4 owner = { .co_cohort_id = 9, .co_client_id = 10,
 			       .co_id = 11 };
 	uint8_t bytes[256];
