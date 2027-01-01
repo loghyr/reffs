@@ -167,6 +167,7 @@ static int vfs_remove_common_locked(struct inode *dir, const char *name,
 {
 	struct reffs_dirent *rd = NULL;
 	struct inode *rd_inode = NULL;
+	bool target_admitted = false;
 	struct reffs_dirent *de_dir = vfs_dir_dirent(dir);
 	int ret = 0;
 	enum reffs_text_case rtc = reffs_case_get();
@@ -189,6 +190,11 @@ static int vfs_remove_common_locked(struct inode *dir, const char *name,
 		ret = -EAGAIN;
 		goto out;
 	}
+	if (!inode_class_admission_acquire(rd_inode)) {
+		ret = inode_chunk_class_quarantined(rd_inode) ? -EIO : -EAGAIN;
+		goto out;
+	}
+	target_admitted = true;
 
 	if (is_dir && !S_ISDIR(rd_inode->i_mode)) {
 		ret = -ENOTDIR;
@@ -238,6 +244,8 @@ static int vfs_remove_common_locked(struct inode *dir, const char *name,
 	dirent_sync_to_disk(de_dir);
 
 out:
+	if (target_admitted)
+		inode_class_admission_release(rd_inode);
 	inode_active_put(rd_inode);
 	dirent_put(rd);
 	return ret;
@@ -352,6 +360,8 @@ static int vfs_rename_locked(struct inode *old_dir, const char *old_name,
 {
 	struct inode *inode_src_file = NULL;
 	struct inode *inode_dst_file = NULL;
+	bool src_admitted = false;
+	bool dst_admitted = false;
 	struct reffs_dirent *rd_src = NULL;
 	struct reffs_dirent *rd_dst = NULL;
 	struct reffs_dirent *de_old_dir = vfs_dir_dirent(old_dir);
@@ -381,6 +391,20 @@ static int vfs_rename_locked(struct inode *old_dir, const char *old_name,
 	if (check_expected && inode_dst_file != expected_dst) {
 		ret = -EAGAIN;
 		goto out;
+	}
+	if (!inode_class_admission_acquire(inode_src_file)) {
+		ret = inode_chunk_class_quarantined(inode_src_file) ? -EIO :
+									-EAGAIN;
+		goto out;
+	}
+	src_admitted = true;
+	if (inode_dst_file) {
+		if (!inode_class_admission_acquire(inode_dst_file)) {
+			ret = inode_chunk_class_quarantined(inode_dst_file) ?
+				-EIO : -EAGAIN;
+			goto out;
+		}
+		dst_admitted = true;
 	}
 	if (inode_chunk_class_quarantined(inode_src_file) ||
 	    (inode_dst_file &&
@@ -509,6 +533,10 @@ static int vfs_rename_locked(struct inode *old_dir, const char *old_name,
 		dirent_sync_to_disk(de_new_dir);
 
 out:
+	if (dst_admitted)
+		inode_class_admission_release(inode_dst_file);
+	if (src_admitted)
+		inode_class_admission_release(inode_src_file);
 	inode_active_put(inode_src_file);
 	inode_active_put(inode_dst_file);
 	dirent_put(rd_src);
@@ -1086,6 +1114,8 @@ static int vfs_link_common(struct inode *inode, struct inode *dir,
 
 	if (S_ISDIR(inode->i_mode))
 		return -EPERM;
+	if (!inode_class_admission_acquire(inode))
+		return inode_chunk_class_quarantined(inode) ? -EIO : -EAGAIN;
 
 	/*
 	 * Lock ordering: attr_mutex low-ino first, then rd_rwlock.
@@ -1153,6 +1183,7 @@ out_unlock:
 	pthread_rwlock_unlock(&de_dir->rd_rwlock);
 	pthread_mutex_unlock(&inode->i_attr_mutex);
 	pthread_mutex_unlock(&dir->i_attr_mutex);
+	inode_class_admission_release(inode);
 	dirent_put(rd);
 	return ret;
 }
