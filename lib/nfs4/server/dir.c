@@ -1263,16 +1263,6 @@ uint32_t nfs4_op_link(struct compound *compound)
 		*status = NFS4ERR_ISDIR;
 		goto out;
 	}
-	/* LINK names the saved source file, not the current directory. */
-	pthread_mutex_lock(&src_inode->i_attr_mutex);
-	bool source_is_chunked =
-		inode_chunked_state(src_inode) == INODE_CHUNKED_YES;
-	pthread_mutex_unlock(&src_inode->i_attr_mutex);
-	if (source_is_chunked && !compound_on_control_session(compound)) {
-		*status = NFS4ERR_NOTSUPP;
-		goto out;
-	}
-
 	/*
 	 * Proxy-SB fast path: forward LINK to upstream MDS so the new
 	 * name actually appears on the upstream.  Both the source file
@@ -1357,6 +1347,16 @@ uint32_t nfs4_op_link(struct compound *compound)
 		 * placeholder attrs -- the lazy path above is one
 		 * fewer round-trip per LINK.
 		 */
+		goto out;
+	}
+
+	/* LINK names the saved data file only on the local DS path. */
+	pthread_mutex_lock(&src_inode->i_attr_mutex);
+	bool source_is_chunked = inode_chunked_state(src_inode) ==
+				 INODE_CHUNKED_YES;
+	pthread_mutex_unlock(&src_inode->i_attr_mutex);
+	if (source_is_chunked && !compound_on_control_session(compound)) {
+		*status = NFS4ERR_NOTSUPP;
 		goto out;
 	}
 
