@@ -167,6 +167,31 @@ int reffs_v4_rocksdb_nested_file_prewrite_inventory_disposable(
 	const uint8_t *root_bytes, size_t root_len,
 	struct reffs_v4_rocksdb_directory_inode *result);
 
+enum reffs_v4_rocksdb_nested_file_prepare_fault {
+	REFFS_V4_ROCKSDB_NESTED_FILE_PREPARE_NO_FAULT = 0,
+	REFFS_V4_ROCKSDB_NESTED_FILE_PREPARE_FAIL_BEFORE_WRITE,
+	REFFS_V4_ROCKSDB_NESTED_FILE_PREPARE_FAIL_AFTER_WRITE,
+	REFFS_V4_ROCKSDB_NESTED_FILE_PREPARE_FAIL_READBACK,
+};
+
+/* Disposable first file-under-directory cut only. With an exact prewrite
+ * graph, write the PREPARING file inode/birth/edge in one synchronous per-SB
+ * batch; leave its namespace birth RESERVED. A cold exact nested inventory
+ * precedes result publication. An uncertain write poisons the owner. */
+int reffs_v4_rocksdb_nested_file_prepare_disposable(
+	struct reffs_v4_rocksdb_reservation_owner *owner,
+	const struct reffs_v4_rocksdb_sb_binding *sb,
+	const struct reffs_v4_rocksdb_birth_index *root,
+	const struct reffs_v4_rocksdb_birth_index *directory,
+	const struct reffs_v4_rocksdb_birth_index *reserved_file,
+	const struct reffs_v4_rocksdb_edge *root_edge,
+	const struct reffs_v4_rocksdb_directory_inode *expected_directory,
+	const uint8_t *root_bytes, size_t root_len,
+	const struct reffs_v4_inode_record *file_inode,
+	const struct reffs_v4_rocksdb_edge *file_edge,
+	enum reffs_v4_rocksdb_nested_file_prepare_fault fault,
+	struct reffs_v4_rocksdb_birth *result);
+
 /* Compatibility wrapper for the existing two-child fixture. */
 int reffs_v4_rocksdb_two_child_inventory_disposable(
 	struct reffs_v4_rocksdb_reservation_owner *owner,
