@@ -205,6 +205,7 @@ START_TEST(test_ps_request_to_retained_generation_and_read)
 	chunk_guard4 current = { .cg_gen_id = 31, .cg_client_id = 9 };
 	struct reffs_v4_checksum_entry planned[3];
 	struct reffs_v4_retained_generation record = { 0 }, decoded = { 0 };
+	struct reffs_v4_write_request_check checked, untouched;
 	struct reffs_v4_read_entry_plan response = { 0 };
 	uint8_t encoded[256];
 	size_t count = 0, successes = 0, encoded_len = 0;
@@ -282,6 +283,30 @@ START_TEST(test_ps_request_to_retained_generation_and_read)
 		encoded_len, &decoded), 0);
 	ck_assert_uint_eq(decoded.owner_id, ids[1]);
 	ck_assert_mem_eq(decoded.payload, payload + 3, 3);
+	memset(&checked, 0xa5, sizeof(checked));
+	untouched = checked;
+	ids[0] = ids[2];
+	ck_assert_int_eq(reffs_v4_checksum_write_request_check(
+				 &write, CHECKSUM_ALG_CRC32, &checked),
+			 -EINVAL);
+	ck_assert_mem_eq(&checked, &untouched, sizeof(checked));
+	ids[0] = 100;
+	wire[0].cs_algorithm = CHECKSUM_ALG_SHA256;
+	ck_assert_int_eq(reffs_v4_checksum_write_request_check(
+				 &write, CHECKSUM_ALG_CRC32, &checked),
+			 -EINVAL);
+	ck_assert_mem_eq(&checked, &untouched, sizeof(checked));
+	wire[0].cs_algorithm = CHECKSUM_ALG_CRC32;
+	ck_assert_int_eq(reffs_v4_checksum_write_request_check(
+				 &write, CHECKSUM_ALG_CRC32, &checked),
+			 0);
+	ck_assert_uint_eq(checked.count, 3);
+	ck_assert_int_eq(reffs_v4_checksum_write_generation_match_checked(
+				 &checked, 1, &accepted[1], &decoded),
+			 0);
+	ck_assert_int_eq(reffs_v4_checksum_write_generation_match_checked(
+				 &checked, 0, &accepted[1], &decoded),
+			 -EBADMSG);
 	ck_assert_int_eq(reffs_v4_checksum_write_generation_match(
 				 &write, 1, &accepted[1], &decoded),
 			 0);

@@ -303,18 +303,16 @@ int reffs_v4_checksum_plan_repair(const CHUNK_WRITE_REPAIR4args *args,
 		entries, entry_capacity, entry_count, success_count);
 }
 
-int reffs_v4_checksum_write_generation_match(
-	const CHUNK_WRITE4args *args, uint32_t position,
-	const chunk_guard4 *assigned_guard,
-	const struct reffs_v4_retained_generation *joined)
+int reffs_v4_checksum_write_request_check(
+	const CHUNK_WRITE4args *args, uint32_t algorithm,
+	struct reffs_v4_write_request_check *checked)
 {
-	checksum4 stored_checksum;
-	chunk_owner4 owner;
-	size_t offset;
-	uint32_t count, length;
-	int expected_len, ret;
+	struct reffs_v4_write_request_check staged;
+	uint32_t count;
+	int expected_len;
 
-	if (!args || !assigned_guard || !joined || !args->cwa_client_id ||
+	expected_len = chunk_checksum_expected_len(algorithm);
+	if (!args || !checked || expected_len < 0 || !args->cwa_client_id ||
 	    args->cwa_client_id == UINT32_MAX ||
 	    (args->cwa_guard.cwg_check != FALSE &&
 	     args->cwa_guard.cwg_check != TRUE) ||
@@ -328,7 +326,7 @@ int reffs_v4_checksum_write_generation_match(
 		return -EINVAL;
 	count = args->cwa_chunks.cwa_chunks_len / args->cwa_chunk_size +
 		(args->cwa_chunks.cwa_chunks_len % args->cwa_chunk_size != 0);
-	if (count > CHUNK_MAX_CHUNKS_PER_OP || position >= count ||
+	if (count > CHUNK_MAX_CHUNKS_PER_OP ||
 	    args->cwa_offset > UINT64_MAX - (uint64_t)(count - 1) ||
 	    args->cwa_co_ids.cwa_co_ids_len != count ||
 	    !args->cwa_co_ids.cwa_co_ids_val ||
@@ -336,12 +334,6 @@ int reffs_v4_checksum_write_generation_match(
 	     args->cwa_checksums.cwa_checksums_len != count) ||
 	    (args->cwa_checksums.cwa_checksums_len &&
 	     !args->cwa_checksums.cwa_checksums_val))
-		return -EINVAL;
-	expected_len = chunk_checksum_expected_len(joined->algorithm);
-	if (expected_len < 0 ||
-	    joined->checksum_len != (uint32_t)expected_len ||
-	    !joined->payload || !joined->payload_len ||
-	    joined->payload_len > CHUNK_MAX_PAYLOAD_BYTES)
 		return -EINVAL;
 	for (uint32_t i = 0; i < count; i++) {
 		for (uint32_t j = i + 1; j < count; j++)
@@ -352,13 +344,43 @@ int reffs_v4_checksum_write_generation_match(
 			const checksum4 *cs =
 				&args->cwa_checksums.cwa_checksums_val[i];
 
-			if (cs->cs_algorithm != joined->algorithm ||
+			if (cs->cs_algorithm != algorithm ||
 			    cs->cs_value.cs_value_len !=
 				    (uint32_t)expected_len ||
 			    (expected_len && !cs->cs_value.cs_value_val))
 				return -EINVAL;
 		}
 	}
+	staged = (struct reffs_v4_write_request_check){
+		.args = args,
+		.count = count,
+		.algorithm = algorithm,
+	};
+	*checked = staged;
+	return 0;
+}
+
+int reffs_v4_checksum_write_generation_match_checked(
+	const struct reffs_v4_write_request_check *checked, uint32_t position,
+	const chunk_guard4 *assigned_guard,
+	const struct reffs_v4_retained_generation *joined)
+{
+	const CHUNK_WRITE4args *args;
+	checksum4 stored_checksum;
+	chunk_owner4 owner;
+	size_t offset;
+	uint32_t length;
+	int ret;
+
+	if (!checked || !checked->args || !assigned_guard || !joined ||
+	    position >= checked->count ||
+	    joined->algorithm != checked->algorithm ||
+	    joined->checksum_len !=
+		    (uint32_t)chunk_checksum_expected_len(checked->algorithm) ||
+	    !joined->payload || !joined->payload_len ||
+	    joined->payload_len > CHUNK_MAX_PAYLOAD_BYTES)
+		return -EINVAL;
+	args = checked->args;
 	offset = (size_t)position * args->cwa_chunk_size;
 	length = args->cwa_chunks.cwa_chunks_len - offset;
 	if (length > args->cwa_chunk_size)
@@ -400,6 +422,24 @@ int reffs_v4_checksum_write_generation_match(
 	return chunk_checksum_generation_verify(
 		&stored_checksum, assigned_guard, &owner, joined->payload_id,
 		joined->payload, joined->payload_len);
+}
+
+int reffs_v4_checksum_write_generation_match(
+	const CHUNK_WRITE4args *args, uint32_t position,
+	const chunk_guard4 *assigned_guard,
+	const struct reffs_v4_retained_generation *joined)
+{
+	struct reffs_v4_write_request_check checked;
+	int ret;
+
+	if (!joined || !assigned_guard)
+		return -EINVAL;
+	ret = reffs_v4_checksum_write_request_check(args, joined->algorithm,
+						    &checked);
+	if (ret)
+		return ret;
+	return reffs_v4_checksum_write_generation_match_checked(
+		&checked, position, assigned_guard, joined);
 }
 
 void reffs_v4_checksum_plan_write_wire_free(CHUNK_WRITE4res *result)

@@ -71,6 +71,23 @@ int reffs_v4_checksum_write_generation_match(
 	const chunk_guard4 *assigned_guard,
 	const struct reffs_v4_retained_generation *joined);
 
+/* A caller holding the request and selected manifest stable may validate
+ * the complete request once, then compare each selected successor. The
+ * standalone comparator above performs the same validation for one entry. */
+struct reffs_v4_write_request_check {
+	const CHUNK_WRITE4args *args;
+	uint32_t count;
+	uint32_t algorithm;
+};
+
+int reffs_v4_checksum_write_request_check(
+	const CHUNK_WRITE4args *args, uint32_t algorithm,
+	struct reffs_v4_write_request_check *checked);
+int reffs_v4_checksum_write_generation_match_checked(
+	const struct reffs_v4_write_request_check *checked, uint32_t position,
+	const chunk_guard4 *assigned_guard,
+	const struct reffs_v4_retained_generation *joined);
+
 struct reffs_v4_write_result_entry {
 	nfsstat4 status;
 	bool activated;

@@ -1100,6 +1100,7 @@ int reffs_v4_retained_write_select_request_checked_at(
 	uint8_t selected_current[REFFS_V4_RETAINED_CURRENT_LEN])
 {
 	struct reffs_v4_retained_manifest *next = NULL;
+	struct reffs_v4_write_request_check checked;
 	int ret;
 
 	if (manifest_linked)
@@ -1131,6 +1132,12 @@ int reffs_v4_retained_write_select_request_checked_at(
 		reffs_v4_retained_manifest_free(next);
 		return -EINVAL;
 	}
+	ret = reffs_v4_checksum_write_request_check(
+		request, next->checksum_algorithm, &checked);
+	if (ret) {
+		reffs_v4_retained_manifest_free(next);
+		return ret;
+	}
 	for (uint32_t i = 0; i < inputs->changed_count; i++) {
 		struct reffs_v4_retained_generation generation;
 		uint8_t *bytes = NULL;
@@ -1154,8 +1161,8 @@ int reffs_v4_retained_write_select_request_checked_at(
 			.cg_gen_id = generation.guard_gen,
 			.cg_client_id = generation.guard_client,
 		};
-		ret = reffs_v4_checksum_write_generation_match(
-			request, (uint32_t)position, &assigned, &generation);
+		ret = reffs_v4_checksum_write_generation_match_checked(
+			&checked, (uint32_t)position, &assigned, &generation);
 		free(bytes);
 		if (ret)
 			break;
