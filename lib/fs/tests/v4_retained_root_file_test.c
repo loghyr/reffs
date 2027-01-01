@@ -300,7 +300,7 @@ static size_t successor_manifest_count(struct fixture *f, uint32_t count,
 		next->rows[i].index = i;
 		next->rows[i].successor_id[0] = 0x91 + i;
 		next->rows[i].successor_phase = 1;
-		next->rows[i].guard_generation = 7;
+		next->rows[i].guard_generation = 0;
 		next->rows[i].guard_writer = 10;
 	}
 	ck_assert_int_eq(reffs_v4_retained_manifest_name(next->manifest_id,
@@ -385,13 +385,14 @@ static void publish_generation_id(struct fixture *f, uint32_t index,
 static void publish_generation(struct fixture *f, uint32_t index)
 {
 	ck_assert_uint_lt(index, 2);
-	publish_generation_id(f, index, 0x91 + index, 0, 7, index);
+	publish_generation_id(f, index, 0x91 + index, 0, 0, index);
 }
 
-static int stage_checked_indices(struct fixture *f, const uint8_t *next,
-				 size_t next_length, const uint64_t *indices,
-				 uint32_t count, bool *linked,
-				 uint8_t planned[REFFS_V4_RETAINED_CURRENT_LEN])
+static int stage_checked_guard_indices(
+	struct fixture *f, const uint8_t *next, size_t next_length,
+	const uint64_t *indices, uint32_t count, bool guard_check,
+	uint32_t expected_generation, uint32_t expected_writer, uint32_t writer,
+	bool *linked, uint8_t planned[REFFS_V4_RETAINED_CURRENT_LEN])
 {
 	const struct reffs_v4_retained_write_stage_inputs inputs = {
 		.dirfd = f->dirfd,
@@ -409,10 +410,23 @@ static int stage_checked_indices(struct fixture *f, const uint8_t *next,
 		.max_rows = 2,
 		.changed_indices = indices,
 		.changed_count = count,
+		.guard_check = guard_check,
+		.expected_guard_generation = expected_generation,
+		.expected_guard_writer = expected_writer,
+		.writer_client_id = writer,
 	};
 
 	return reffs_v4_retained_write_manifest_stage_checked_at(
 		&inputs, linked, planned);
+}
+
+static int stage_checked_indices(struct fixture *f, const uint8_t *next,
+				 size_t next_length, const uint64_t *indices,
+				 uint32_t count, bool *linked,
+				 uint8_t planned[REFFS_V4_RETAINED_CURRENT_LEN])
+{
+	return stage_checked_guard_indices(f, next, next_length, indices, count,
+					   false, 0, 0, 10, linked, planned);
 }
 
 static int stage_checked(struct fixture *f, const uint8_t *next,
@@ -460,7 +474,7 @@ one_pending_successor(struct fixture *f)
 	next->sequence++;
 	next->rows[0].successor_id[0] = 0x91;
 	next->rows[0].successor_phase = 1;
-	next->rows[0].guard_generation = 7;
+	next->rows[0].guard_generation = 6;
 	next->rows[0].guard_writer = 10;
 	return next;
 }
@@ -1098,6 +1112,71 @@ START_TEST(test_write_checked_stage_reports_postlink_failure)
 }
 END_TEST
 
+START_TEST(test_write_checked_stage_first_guard_and_cas)
+{
+	struct reffs_v4_retained_manifest *next = NULL;
+	struct fixture f;
+	const uint64_t indices[] = { 0, 1 };
+	uint8_t successor[300], altered[300];
+	uint8_t planned[REFFS_V4_RETAINED_CURRENT_LEN];
+	bool linked = true;
+	size_t length, altered_length;
+
+	fixture_init(&f, REFFS_V4_INODE_ENABLED);
+	fixture_empty(&f);
+	length = successor_manifest(&f, successor);
+	publish_generation(&f, 0);
+	publish_generation(&f, 1);
+	memset(planned, 0xa5, sizeof(planned));
+	ck_assert_int_eq(stage_checked_guard_indices(&f, successor, length,
+						     indices, 2, true, 1, 0, 10,
+						     &linked, planned),
+			 -EAGAIN);
+	ck_assert(!linked);
+	ck_assert_int_eq(stage_checked_guard_indices(&f, successor, length,
+						     indices, 2, false, 1, 0,
+						     10, &linked, planned),
+			 -EINVAL);
+	ck_assert(!linked);
+	ck_assert_int_eq(stage_checked_guard_indices(&f, successor, length,
+						     indices, 2, true, 0, 0, 0,
+						     &linked, planned),
+			 -EINVAL);
+	ck_assert(!linked);
+	ck_assert_int_eq(stage_checked_guard_indices(&f, successor, length,
+						     indices, 2, true, 0, 0, 11,
+						     &linked, planned),
+			 -EBADMSG);
+	ck_assert(!linked);
+	ck_assert_int_eq(reffs_v4_retained_manifest_decode(successor, length, 2,
+							   &next),
+			 0);
+	next->rows[1].guard_generation = 1;
+	ck_assert_int_eq(reffs_v4_retained_manifest_encode(next, altered,
+							   sizeof(altered),
+							   &altered_length),
+			 0);
+	ck_assert_int_eq(stage_checked_guard_indices(
+				 &f, altered, altered_length, indices, 2, true,
+				 0, 0, 10, &linked, planned),
+			 -EBADMSG);
+	ck_assert(!linked);
+	ck_assert_int_eq(faccessat(f.dirfd, f.successor_name, F_OK, 0), -1);
+	for (size_t i = 0; i < sizeof(planned); i++)
+		ck_assert_uint_eq(planned[i], 0xa5);
+	assert_file_exact(f.dirfd, "CURRENT", f.current, sizeof(f.current));
+	ck_assert_int_eq(stage_checked_guard_indices(&f, successor, length,
+						     indices, 2, true, 0, 0, 10,
+						     &linked, planned),
+			 0);
+	ck_assert(linked);
+	ck_assert_mem_ne(planned, f.current, sizeof(planned));
+	assert_file_exact(f.dirfd, "CURRENT", f.current, sizeof(f.current));
+	reffs_v4_retained_manifest_free(next);
+	fixture_done(&f);
+}
+END_TEST
+
 START_TEST(test_write_checked_stage_committed_to_pending_only)
 {
 	struct reffs_v4_retained_manifest *next;
@@ -1113,7 +1192,7 @@ START_TEST(test_write_checked_stage_committed_to_pending_only)
 	fixture_init(&f, REFFS_V4_INODE_ENABLED);
 	put_file(f.dirfd, selected_name, f.manifest, f.manifest_length);
 	publish_generation_id(&f, 0, 1, 0, 5, 2);
-	publish_generation_id(&f, 0, 0x91, 1, 7, 0);
+	publish_generation_id(&f, 0, 0x91, 1, 6, 0);
 	ck_assert_int_eq(reffs_v4_retained_candidate_references_check_at(
 				 f.dirfd, &f.inode, f.current,
 				 sizeof(f.current), f.manifest,
@@ -1152,13 +1231,134 @@ START_TEST(test_write_checked_stage_committed_to_pending_only)
 	ck_assert_mem_eq(planned, before, sizeof(planned));
 	ck_assert_int_eq(faccessat(f.dirfd, f.successor_name, F_OK, 0), -1);
 	length = encode_one_pending_successor(&f, next, successor);
-	ck_assert_int_eq(stage_checked_indices(&f, successor, length, index, 1,
-					       &linked, planned),
+	ck_assert_int_eq(stage_checked_guard_indices(&f, successor, length,
+						     index, 1, true, 5, 11, 10,
+						     &linked, planned),
+			 -EAGAIN);
+	ck_assert(!linked);
+	ck_assert_int_eq(stage_checked_guard_indices(&f, successor, length,
+						     index, 1, true, 4, 10, 10,
+						     &linked, planned),
+			 -EAGAIN);
+	ck_assert(!linked);
+	ck_assert_int_eq(faccessat(f.dirfd, f.successor_name, F_OK, 0), -1);
+	ck_assert_mem_eq(planned, before, sizeof(planned));
+	ck_assert_int_eq(stage_checked_guard_indices(&f, successor, length,
+						     index, 1, true, 5, 10, 10,
+						     &linked, planned),
 			 0);
 	ck_assert(linked);
 	ck_assert_mem_ne(planned, before, sizeof(planned));
 	assert_file_exact(f.dirfd, "CURRENT", f.current, sizeof(f.current));
 	reffs_v4_retained_manifest_free(next);
+	fixture_done(&f);
+}
+END_TEST
+
+START_TEST(test_write_checked_stage_never_written_row)
+{
+	struct reffs_v4_retained_manifest *old = NULL, *next;
+	struct reffs_v4_retained_current current;
+	struct fixture f;
+	const uint64_t index[] = { 0 };
+	uint8_t successor[REFFS_V4_RETAINED_MANIFEST_HEADER +
+			  REFFS_V4_RETAINED_MANIFEST_ROW +
+			  REFFS_V4_RETAINED_MANIFEST_SEAL];
+	uint8_t planned[REFFS_V4_RETAINED_CURRENT_LEN];
+	bool linked = true;
+	size_t length;
+
+	fixture_init(&f, REFFS_V4_INODE_ENABLED);
+	ck_assert_int_eq(reffs_v4_retained_manifest_decode(
+				 f.manifest, f.manifest_length, 1, &old),
+			 0);
+	memset(old->rows[0].visible_id, 0, 16);
+	old->rows[0].visible_phase = 0;
+	old->rows[0].guard_generation = 0;
+	old->rows[0].guard_writer = 0;
+	old->rows[0].guard_never_written = 1;
+	ck_assert_int_eq(reffs_v4_retained_manifest_encode(old, f.manifest,
+							   sizeof(f.manifest),
+							   &f.manifest_length),
+			 0);
+	ck_assert_int_eq(reffs_v4_retained_current_decode(
+				 f.current, sizeof(f.current), &current),
+			 0);
+	ck_assert_ptr_nonnull(
+		SHA256(f.manifest, f.manifest_length, current.manifest_digest));
+	ck_assert_int_eq(reffs_v4_retained_current_encode(&current, f.current),
+			 0);
+	put_file(f.dirfd, selected_name, f.manifest, f.manifest_length);
+	put_file(f.dirfd, "CURRENT", f.current, sizeof(f.current));
+	publish_generation_id(&f, 0, 0x91, 0, 0, 0);
+	next = one_pending_successor(&f);
+	next->rows[0].guard_generation = 0;
+	next->rows[0].guard_never_written = 0;
+	length = encode_one_pending_successor(&f, next, successor);
+	memset(planned, 0xa5, sizeof(planned));
+	ck_assert_int_eq(stage_checked_guard_indices(&f, successor, length,
+						     index, 1, true, 1, 0, 10,
+						     &linked, planned),
+			 -EAGAIN);
+	ck_assert(!linked);
+	ck_assert_int_eq(stage_checked_guard_indices(&f, successor, length,
+						     index, 1, true, 0, 0, 10,
+						     &linked, planned),
+			 0);
+	ck_assert(linked);
+	assert_file_exact(f.dirfd, "CURRENT", f.current, sizeof(f.current));
+	reffs_v4_retained_manifest_free(next);
+	reffs_v4_retained_manifest_free(old);
+	fixture_done(&f);
+}
+END_TEST
+
+START_TEST(test_write_checked_stage_refuses_guard_wrap)
+{
+	struct reffs_v4_retained_manifest *old = NULL, *next;
+	struct reffs_v4_retained_current current;
+	struct fixture f;
+	const uint64_t index[] = { 0 };
+	uint8_t successor[REFFS_V4_RETAINED_MANIFEST_HEADER +
+			  REFFS_V4_RETAINED_MANIFEST_ROW +
+			  REFFS_V4_RETAINED_MANIFEST_SEAL];
+	uint8_t planned[REFFS_V4_RETAINED_CURRENT_LEN];
+	bool linked = true;
+	size_t length;
+
+	fixture_init(&f, REFFS_V4_INODE_ENABLED);
+	ck_assert_int_eq(reffs_v4_retained_manifest_decode(
+				 f.manifest, f.manifest_length, 1, &old),
+			 0);
+	old->rows[0].guard_generation = UINT32_MAX;
+	ck_assert_int_eq(reffs_v4_retained_manifest_encode(old, f.manifest,
+							   sizeof(f.manifest),
+							   &f.manifest_length),
+			 0);
+	ck_assert_int_eq(reffs_v4_retained_current_decode(
+				 f.current, sizeof(f.current), &current),
+			 0);
+	ck_assert_ptr_nonnull(
+		SHA256(f.manifest, f.manifest_length, current.manifest_digest));
+	ck_assert_int_eq(reffs_v4_retained_current_encode(&current, f.current),
+			 0);
+	put_file(f.dirfd, selected_name, f.manifest, f.manifest_length);
+	put_file(f.dirfd, "CURRENT", f.current, sizeof(f.current));
+	publish_generation_id(&f, 0, 1, 0, UINT32_MAX, 2);
+	next = one_pending_successor(&f);
+	length = encode_one_pending_successor(&f, next, successor);
+	memset(planned, 0xa5, sizeof(planned));
+	ck_assert_int_eq(stage_checked_guard_indices(&f, successor, length,
+						     index, 1, true, UINT32_MAX,
+						     10, 10, &linked, planned),
+			 -EOVERFLOW);
+	ck_assert(!linked);
+	ck_assert_int_eq(faccessat(f.dirfd, f.successor_name, F_OK, 0), -1);
+	for (size_t i = 0; i < sizeof(planned); i++)
+		ck_assert_uint_eq(planned[i], 0xa5);
+	assert_file_exact(f.dirfd, "CURRENT", f.current, sizeof(f.current));
+	reffs_v4_retained_manifest_free(next);
+	reffs_v4_retained_manifest_free(old);
 	fixture_done(&f);
 }
 END_TEST
@@ -1178,7 +1378,7 @@ START_TEST(test_write_checked_stage_refuses_wrong_object_predecessor)
 	fixture_init(&f, REFFS_V4_INODE_ENABLED);
 	put_file(f.dirfd, selected_name, f.manifest, f.manifest_length);
 	publish_generation_id(&f, 0, 1, 0, 5, 2);
-	publish_generation_id(&f, 0, 0x91, 0, 7, 0);
+	publish_generation_id(&f, 0, 0x91, 0, 6, 0);
 	ck_assert_int_eq(reffs_v4_retained_candidate_references_check_at(
 				 f.dirfd, &f.inode, f.current,
 				 sizeof(f.current), f.manifest,
@@ -1420,8 +1620,11 @@ int main(void)
 	tcase_add_test(cases, test_write_successor_stage_and_exact_retry);
 	tcase_add_test(cases, test_write_checked_stage_requires_all_references);
 	tcase_add_test(cases, test_write_checked_stage_reports_postlink_failure);
+	tcase_add_test(cases, test_write_checked_stage_first_guard_and_cas);
 	tcase_add_test(cases,
 		       test_write_checked_stage_committed_to_pending_only);
+	tcase_add_test(cases, test_write_checked_stage_never_written_row);
+	tcase_add_test(cases, test_write_checked_stage_refuses_guard_wrap);
 	tcase_add_test(
 		cases,
 		test_write_checked_stage_refuses_wrong_object_predecessor);
