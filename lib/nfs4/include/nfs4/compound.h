@@ -140,6 +140,14 @@ struct compound {
 	uint32_t c_listener_id;
 };
 
+/* MDS control sessions may administer identified CHUNK data files. */
+static inline bool compound_on_control_session(const struct compound *compound)
+{
+	return compound->c_nfs4_client &&
+	       (compound->c_nfs4_client->nc_exchgid_flags &
+		EXCHGID4_FLAG_USE_PNFS_MDS);
+}
+
 /* COMPOUND XDR bytes available after the accepted RPC reply header. */
 uint32_t nfs4_compound_response_body_limit(const struct compound *compound);
 
