@@ -169,6 +169,35 @@ int reffs_v4_retained_candidate_references_check_at(
 	const uint8_t *candidate_manifest, size_t manifest_length,
 	uint32_t max_rows);
 
+struct reffs_v4_retained_write_stage_inputs {
+	int dirfd;
+	const char *inode_name;
+	const char *manifest_temp_name;
+	const uint8_t *store_id;
+	const uint8_t *super_id;
+	uint64_t inode_no;
+	const uint8_t *old_current;
+	size_t old_current_length;
+	const uint8_t *old_manifest;
+	size_t old_manifest_length;
+	const uint8_t *successor_manifest;
+	size_t successor_manifest_length;
+	uint32_t max_rows;
+	const uint64_t *changed_indices;
+	uint32_t changed_count;
+};
+
+/* Offline composition of the exact old-basis WRITE stager and full candidate
+ * generation-reference check. Missing/damaged references refuse before any
+ * manifest creation. A post-stage failure preserves *manifest_linked to
+ * report final-name visibility, but never publishes planned_current. The
+ * caller serializes the directory through the whole call. CURRENT remains
+ * unchanged; grant, response, and production admission are separate. */
+int reffs_v4_retained_write_manifest_stage_checked_at(
+	const struct reffs_v4_retained_write_stage_inputs *inputs,
+	bool *manifest_linked,
+	uint8_t planned_current[REFFS_V4_RETAINED_CURRENT_LEN]);
+
 /* The caller supplies a trusted inode basename and expected superblock
  * number. A V2 handle is only a lookup key; its unkeyed digest is not
  * admission authority. The complete root and the handle's identities,

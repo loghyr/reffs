@@ -16,6 +16,9 @@
 #include <check.h>
 #include <openssl/sha.h>
 
+#include "nfs4/chunk_checksum.h"
+#include "nfs4/v4_retained_complete.h"
+#include "nfs4/v4_retained_generation_file.h"
 #include "reffs/v4_inode_codec.h"
 #include "reffs/v4_inode_io.h"
 #include "reffs/v4_retained_root_file.h"
@@ -23,6 +26,7 @@
 struct fixture {
 	char path[64];
 	char successor_name[REFFS_V4_RETAINED_MANIFEST_NAME_LEN];
+	char generation_names[2][REFFS_V4_RETAINED_GENERATION_NAME_LEN];
 	int dirfd;
 	struct reffs_v4_inode_record inode;
 	uint8_t manifest[228];
@@ -234,6 +238,9 @@ static void fixture_unpublished(struct fixture *f)
 
 static void fixture_done(struct fixture *f)
 {
+	for (size_t i = 0; i < 2; i++)
+		if (f->generation_names[i][0])
+			(void)unlinkat(f->dirfd, f->generation_names[i], 0);
 	if (f->successor_name[0])
 		(void)unlinkat(f->dirfd, f->successor_name, 0);
 	(void)unlinkat(f->dirfd, "temp-successor", 0);
@@ -318,6 +325,74 @@ static int stage_successor(struct fixture *f, const uint8_t *next,
 		f->inode.super_id, f->inode.inode_no, f->current,
 		sizeof(f->current), f->manifest, f->manifest_length, next,
 		next_length, 2, indices, count, linked, planned);
+}
+
+static void publish_generation(struct fixture *f, uint32_t index)
+{
+	static const uint8_t payload[] = { 0x41, 0x42, 0x43 };
+	struct reffs_v4_retained_generation generation = { 0 };
+	chunk_guard4 guard = { .cg_gen_id = 7, .cg_client_id = 8 };
+	chunk_owner4 owner = { .co_cohort_id = 9, .co_client_id = 10,
+			       .co_id = 11 };
+	uint8_t bytes[256];
+	size_t length = 0;
+	bool linked = false;
+
+	ck_assert_uint_lt(index, 2);
+	memcpy(generation.store_id, f->inode.store_id, 16);
+	memcpy(generation.super_id, f->inode.super_id, 16);
+	memcpy(generation.file_id, f->inode.file_id, 16);
+	generation.generation_id[0] = 0x91 + index;
+	generation.inode_no = f->inode.inode_no;
+	generation.index = index;
+	generation.guard_gen = guard.cg_gen_id;
+	generation.guard_client = guard.cg_client_id;
+	generation.owner_cohort = owner.co_cohort_id;
+	generation.owner_client = owner.co_client_id;
+	generation.owner_id = owner.co_id;
+	generation.payload_id = 12;
+	generation.algorithm = CHECKSUM_ALG_CRC32;
+	generation.payload = payload;
+	generation.payload_len = sizeof(payload);
+	ck_assert_int_eq(chunk_checksum_generation_digest(
+		generation.algorithm, &guard, &owner,
+		generation.payload_id, payload, sizeof(payload),
+		generation.checksum, &generation.checksum_len), 0);
+	ck_assert_int_eq(reffs_v4_retained_generation_encode(
+		&generation, bytes, sizeof(bytes), &length), 0);
+	ck_assert_int_eq(reffs_v4_retained_generation_name(
+		generation.generation_id, f->generation_names[index]), 0);
+	ck_assert_int_eq(reffs_v4_retained_generation_publish_at(
+		f->dirfd, index ? "gen-temp-1" : "gen-temp-0",
+		bytes, length, &linked), 0);
+	ck_assert(linked);
+}
+
+static int stage_checked(struct fixture *f, const uint8_t *next,
+			 size_t next_length, bool *linked,
+			 uint8_t planned[REFFS_V4_RETAINED_CURRENT_LEN])
+{
+	const uint64_t indices[] = { 0, 1 };
+	const struct reffs_v4_retained_write_stage_inputs inputs = {
+		.dirfd = f->dirfd,
+		.inode_name = "inode",
+		.manifest_temp_name = "temp-successor",
+		.store_id = f->inode.store_id,
+		.super_id = f->inode.super_id,
+		.inode_no = f->inode.inode_no,
+		.old_current = f->current,
+		.old_current_length = sizeof(f->current),
+		.old_manifest = f->manifest,
+		.old_manifest_length = f->manifest_length,
+		.successor_manifest = next,
+		.successor_manifest_length = next_length,
+		.max_rows = 2,
+		.changed_indices = indices,
+		.changed_count = 2,
+	};
+
+	return reffs_v4_retained_write_manifest_stage_checked_at(
+		&inputs, linked, planned);
 }
 
 START_TEST(test_preparing_and_enabled_readback)
@@ -881,6 +956,78 @@ START_TEST(test_write_successor_stage_and_exact_retry)
 }
 END_TEST
 
+START_TEST(test_write_checked_stage_requires_all_references)
+{
+	struct fixture f;
+	uint8_t successor[300], planned[128], before[128];
+	bool linked = true;
+	size_t length;
+
+	fixture_init(&f, REFFS_V4_INODE_ENABLED);
+	fixture_empty(&f);
+	length = successor_manifest(&f, successor);
+	memset(planned, 0xa5, sizeof(planned));
+	memcpy(before, planned, sizeof(before));
+	ck_assert_int_eq(stage_checked(&f, successor, length, &linked,
+				       planned), -EBADMSG);
+	ck_assert(!linked);
+	ck_assert_mem_eq(planned, before, sizeof(planned));
+	ck_assert_int_eq(faccessat(f.dirfd, f.successor_name, F_OK, 0), -1);
+	ck_assert_int_eq(faccessat(f.dirfd, "temp-successor", F_OK, 0), -1);
+	publish_generation(&f, 0);
+	ck_assert_int_eq(stage_checked(&f, successor, length, &linked,
+				       planned), -EBADMSG);
+	ck_assert(!linked);
+	ck_assert_int_eq(faccessat(f.dirfd, f.successor_name, F_OK, 0), -1);
+	publish_generation(&f, 1);
+	ck_assert_int_eq(stage_checked(&f, successor, length, &linked,
+				       planned), 0);
+	ck_assert(linked);
+	ck_assert_mem_ne(planned, before, sizeof(planned));
+	assert_file_exact(f.dirfd, "CURRENT", f.current, sizeof(f.current));
+	memcpy(before, planned, sizeof(before));
+	memset(planned, 0xa5, sizeof(planned));
+	linked = true;
+	ck_assert_int_eq(stage_checked(&f, successor, length, &linked,
+				       planned), 0);
+	ck_assert(!linked);
+	ck_assert_mem_eq(planned, before, sizeof(planned));
+	fixture_done(&f);
+}
+END_TEST
+
+START_TEST(test_write_checked_stage_reports_postlink_failure)
+{
+	struct fixture f;
+	uint8_t successor[300], planned[128], before[128];
+	bool linked = false;
+	size_t length;
+
+	fixture_init(&f, REFFS_V4_INODE_ENABLED);
+	fixture_empty(&f);
+	length = successor_manifest(&f, successor);
+	publish_generation(&f, 0);
+	publish_generation(&f, 1);
+	memset(planned, 0xa5, sizeof(planned));
+	memcpy(before, planned, sizeof(before));
+	retained_dir_sync_calls = 0;
+	retained_dir_sync_cut = 1;
+	ck_assert_int_eq(stage_checked(&f, successor, length, &linked,
+				       planned), -EIO);
+	ck_assert(linked);
+	ck_assert_mem_eq(planned, before, sizeof(planned));
+	ck_assert_int_eq(faccessat(f.dirfd, f.successor_name, F_OK, 0), 0);
+	assert_file_exact(f.dirfd, "CURRENT", f.current, sizeof(f.current));
+	retained_dir_sync_cut = 0;
+	linked = true;
+	ck_assert_int_eq(stage_checked(&f, successor, length, &linked,
+				       planned), 0);
+	ck_assert(!linked);
+	ck_assert_mem_ne(planned, before, sizeof(planned));
+	fixture_done(&f);
+}
+END_TEST
+
 START_TEST(test_write_successor_stage_refuses_bad_basis_and_conflict)
 {
 	struct fixture f;
@@ -1041,6 +1188,8 @@ int main(void)
 	tcase_add_test(cases,
 		       test_initial_current_directory_sync_stop_and_retry);
 	tcase_add_test(cases, test_write_successor_stage_and_exact_retry);
+	tcase_add_test(cases, test_write_checked_stage_requires_all_references);
+	tcase_add_test(cases, test_write_checked_stage_reports_postlink_failure);
 	tcase_add_test(cases,
 		       test_write_successor_stage_refuses_bad_basis_and_conflict);
 	tcase_add_test(cases,
