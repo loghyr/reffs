@@ -263,6 +263,8 @@ uint32_t nfs4_op_open(struct compound *compound)
 	struct open_stateid *os = NULL;
 	struct reffs_share *share = NULL;
 	struct inode *child = NULL; /* active ref; owned for CLAIM_NULL */
+	struct inode *class_target = NULL;
+	bool class_target_admitted = false;
 	struct reffs_dirent *child_de = NULL;
 	char *name = NULL;
 	bool new_file = false;
@@ -925,6 +927,18 @@ uint32_t nfs4_op_open(struct compound *compound)
 		goto out;
 	}
 
+	/* Join the resolved local target before existing-file createattrs,
+	 * truncation, or share-state work. CLAIM_NULL name resolution and new
+	 * file creation precede this point and need separate accounting. */
+	class_target = inode_active_get(target);
+	if (!class_target || !inode_class_admission_acquire(class_target)) {
+		*status = class_target &&
+			  inode_chunk_class_quarantined(class_target) ?
+				  NFS4ERR_IO : NFS4ERR_DELAY;
+		goto out;
+	}
+	class_target_admitted = true;
+
 	/*
 	 * POSIX access check for the requested modes.
 	 * RFC 8881 S18.16.3: SHOULD NOT check file access permissions
@@ -1256,6 +1270,11 @@ uint32_t nfs4_op_open(struct compound *compound)
 	}
 
 out:
+	if (class_target) {
+		if (class_target_admitted)
+			inode_class_admission_release(class_target);
+		inode_active_put(class_target);
+	}
 	/*
 	 * Free any attrset bitmap allocated during the operation.  On
 	 * the success path bitmap4_destroy was already called at the end
