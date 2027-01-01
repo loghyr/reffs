@@ -93,8 +93,13 @@
 #include "reffs/fixed_inventory.h"
 #include "reffs/fixed_layout.h"
 #include "reffs/layout_segment.h"
+#include "reffs/runway.h"
 #include "reffs/vfs.h"
 #include "dstore_mock.h"
+
+int layoutget_settle_files(struct layout_data_file *files, uint32_t nfiles,
+			   bool chunked, uint32_t fence_min,
+			   uint32_t fence_max);
 
 /* ------------------------------------------------------------------ */
 /* Shared test fixture                                                 */
@@ -2254,6 +2259,148 @@ END_TEST
 /* Group G: LAYOUTGET standalone tests                                */
 /* ------------------------------------------------------------------ */
 
+START_TEST(test_layoutget_settlement_failure_publishes_no_layout)
+{
+	struct dstore_mock *dm = dstore_mock_alloc(28);
+	struct runway *rw = calloc(1, sizeof(*rw));
+	uint32_t old_layout_types = test_sb->sb_layout_types;
+	uint32_t old_ndstores = test_sb->sb_ndstores;
+	uint32_t old_layout_width;
+
+	ck_assert_ptr_nonnull(dm);
+	ck_assert_ptr_nonnull(rw);
+	rw->rw_ds = dstore_find(dm->dm_ds->ds_id);
+	ck_assert_ptr_nonnull(rw->rw_ds);
+	rw->rw_entries = calloc(8, sizeof(*rw->rw_entries));
+	ck_assert_ptr_nonnull(rw->rw_entries);
+	rw->rw_capacity = 8;
+	rw->rw_count = 3; /* stay above the replenishment threshold */
+	for (uint32_t i = 0; i < rw->rw_count; i++) {
+		rw->rw_entries[i].re_fh_len = 1;
+		rw->rw_entries[i].re_fh[0] = (uint8_t)(i + 1);
+	}
+	ck_assert_int_eq(pthread_mutex_init(&rw->rw_mutex, NULL), 0);
+	atomic_store(&dm->dm_ds->ds_runway, rw);
+	test_sb->sb_layout_types |= SB_LAYOUT_FLEX_FILES_V2;
+	test_sb->sb_ndstores = 1;
+	test_sb->sb_dstore_ids[0] = dm->dm_ds->ds_id;
+	old_layout_width = g_ss->ss_layout_width;
+	g_ss->ss_layout_width = 1;
+
+	for (uint32_t attempt = 0; attempt < 2; attempt++) {
+		struct rg_ctx *ctx = make_rg_ctx(1);
+		struct compound *c = ctx->compound;
+		LAYOUTGET4res *res = &c->c_res->resarray.resarray_val[0]
+						 .nfs_resop4_u.oplayoutget;
+		LAYOUTGET4args *la = &c->c_args->argarray.argarray_val[0]
+						  .nfs_argop4_u.oplayoutget;
+
+		dstore_mock_reset(dm);
+		if (attempt == 0)
+			dm->dm_fence_error = -EIO;
+		else
+			dm->dm_chmod_error = -EIO;
+		set_compound_current_inode(ctx, inode_a);
+		c->c_nfs4_client = g_nc;
+		c->c_curr_op = 0;
+		c->c_args->argarray.argarray_val[0].argop = OP_LAYOUTGET;
+		la->loga_layout_type = LAYOUT4_FLEX_FILES_V2;
+		la->loga_length = UINT64_MAX;
+		la->loga_iomode = LAYOUTIOMODE4_RW;
+		la->loga_maxcount = 65536;
+
+		ck_assert_uint_eq(nfs4_op_layoutget(c), 0);
+		ck_assert_int_eq(res->logr_status,
+				 NFS4ERR_LAYOUTUNAVAILABLE);
+		ck_assert_ptr_null(inode_a->i_layout_segments);
+		ck_assert(!inode_has_write_layout(inode_a));
+		ck_assert_uint_eq(dstore_mock_fence_calls(dm), 1);
+		ck_assert_uint_eq(dstore_mock_chmod_calls(dm), attempt);
+		free_rg_ctx(ctx);
+	}
+
+	g_ss->ss_layout_width = old_layout_width;
+	test_sb->sb_layout_types = old_layout_types;
+	test_sb->sb_ndstores = old_ndstores;
+	atomic_store(&dm->dm_ds->ds_runway, NULL);
+	runway_destroy(rw);
+	dstore_mock_free(dm);
+}
+END_TEST
+
+START_TEST(test_layoutget_settlement_refuses_each_failed_step)
+{
+	struct dstore_mock *first = dstore_mock_alloc(26);
+	struct dstore_mock *second = dstore_mock_alloc(27);
+	struct layout_data_file files[2] = { 0 };
+
+	ck_assert_ptr_nonnull(first);
+	ck_assert_ptr_nonnull(second);
+	for (uint32_t i = 0; i < 2; i++) {
+		files[i].ldf_dstore_id = i ? 27 : 26;
+		files[i].ldf_fh_len = 1;
+		files[i].ldf_fh[0] = (uint8_t)i;
+	}
+
+	first->dm_fence_error = -EIO;
+	ck_assert_int_eq(layoutget_settle_files(files, 2, true, 100, 200),
+			 -EIO);
+	ck_assert_uint_eq(dstore_mock_fence_calls(first), 1);
+	ck_assert_uint_eq(dstore_mock_chmod_calls(first), 0);
+	ck_assert_uint_eq(dstore_mock_set_chunked_calls(first), 0);
+	ck_assert_uint_eq(dstore_mock_fence_calls(second), 0);
+
+	dstore_mock_reset(first);
+	first->dm_chmod_error = -EIO;
+	ck_assert_int_eq(layoutget_settle_files(files, 2, true, 100, 200),
+			 -EIO);
+	ck_assert_uint_eq(dstore_mock_fence_calls(first), 1);
+	ck_assert_uint_eq(dstore_mock_chmod_calls(first), 1);
+	ck_assert_uint_eq(dstore_mock_set_chunked_calls(first), 0);
+	ck_assert_uint_eq(dstore_mock_fence_calls(second), 0);
+
+	dstore_mock_reset(first);
+	first->dm_set_chunked_error = -EIO;
+	ck_assert_int_eq(layoutget_settle_files(files, 2, true, 100, 200),
+			 -EIO);
+	ck_assert_uint_eq(dstore_mock_set_chunked_calls(first), 1);
+	ck_assert_uint_eq(dstore_mock_fence_calls(second), 0);
+
+	dstore_mock_reset(first);
+	ck_assert_int_eq(layoutget_settle_files(files, 2, false, 100, 200),
+			 0);
+	ck_assert_uint_eq(dstore_mock_set_chunked_calls(first), 0);
+	ck_assert_uint_eq(dstore_mock_set_chunked_calls(second), 0);
+	ck_assert_uint_eq(dstore_mock_fence_calls(second), 1);
+	ck_assert_uint_eq(dstore_mock_chmod_calls(second), 1);
+
+	dstore_mock_reset(first);
+	dstore_mock_reset(second);
+	ck_assert_int_eq(layoutget_settle_files(files, 2, true, 100, 200),
+			 0);
+	ck_assert_uint_eq(dstore_mock_set_chunked_calls(first), 1);
+	ck_assert_uint_eq(dstore_mock_set_chunked_calls(second), 1);
+
+	/* An older DS without attribute 90 may use the draft's other
+	 * identification methods; a supported setter's refusal may not. */
+	dstore_mock_reset(first);
+	dstore_mock_reset(second);
+	first->dm_ops.set_chunked = NULL;
+	ck_assert_int_eq(layoutget_settle_files(files, 2, true, 100, 200),
+			 0);
+	ck_assert_uint_eq(dstore_mock_set_chunked_calls(first), 0);
+	ck_assert_uint_eq(dstore_mock_set_chunked_calls(second), 1);
+
+	files[0].ldf_dstore_id = UINT32_MAX;
+	ck_assert_int_eq(layoutget_settle_files(files, 2, false, 100, 200),
+			 -ENODEV);
+	ck_assert_uint_eq(dstore_mock_fence_calls(second), 1);
+
+	dstore_mock_free(first);
+	dstore_mock_free(second);
+}
+END_TEST
+
 /*
  * LAYOUTGET with an empty filehandle must fail with NFS4ERR_NOFILEHANDLE.
  */
@@ -4345,6 +4492,9 @@ Suite *reflected_getattr_suite(void)
 	tcase_add_test(tc_g, test_layoutget_no_fh);
 	tcase_add_test(tc_g, test_layoutget_layout_unavailable);
 	tcase_add_test(tc_g, test_layoutget_no_dstores);
+	tcase_add_test(tc_g, test_layoutget_settlement_refuses_each_failed_step);
+	tcase_add_test(tc_g,
+		       test_layoutget_settlement_failure_publishes_no_layout);
 	tcase_add_test(tc_g, test_layoutget_toosmall);
 	tcase_add_test(tc_g, test_layoutget_build_v1_grid);
 	suite_add_tcase(s, tc_g);

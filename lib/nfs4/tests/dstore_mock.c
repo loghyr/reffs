@@ -92,7 +92,7 @@ static int mock_fence(struct dstore *ds,
 	struct dstore_mock *dm = mock_from_ds(ds);
 
 	atomic_fetch_add_explicit(&dm->dm_fence_calls, 1, memory_order_relaxed);
-	return 0;
+	return dm->dm_fence_error;
 }
 
 static int mock_chmod(struct dstore *ds,
@@ -103,7 +103,20 @@ static int mock_chmod(struct dstore *ds,
 	struct dstore_mock *dm = mock_from_ds(ds);
 
 	atomic_fetch_add_explicit(&dm->dm_chmod_calls, 1, memory_order_relaxed);
-	return 0;
+	return dm->dm_chmod_error;
+}
+
+static int mock_set_chunked(struct dstore *ds,
+			    const uint8_t *fh __attribute__((unused)),
+			    uint32_t fh_len __attribute__((unused)),
+			    bool chunked __attribute__((unused)),
+			    struct dstore_wcc *wcc __attribute__((unused)))
+{
+	struct dstore_mock *dm = mock_from_ds(ds);
+
+	atomic_fetch_add_explicit(&dm->dm_set_chunked_calls, 1,
+				  memory_order_relaxed);
+	return dm->dm_set_chunked_error;
 }
 
 /* Stubs -- not needed for current tests */
@@ -197,6 +210,7 @@ struct dstore_mock *dstore_mock_alloc(uint32_t id)
 	dm->dm_ops.chmod = mock_chmod;
 	dm->dm_ops.truncate = mock_truncate;
 	dm->dm_ops.fence = mock_fence;
+	dm->dm_ops.set_chunked = mock_set_chunked;
 	dm->dm_ops.getattr = mock_getattr;
 	dm->dm_ops.probe_tight_coupling = mock_probe_tight_coupling;
 	dm->dm_ops.trust_stateid = mock_trust_stateid;
@@ -270,11 +284,16 @@ void dstore_mock_reset(struct dstore_mock *dm)
 	atomic_store_explicit(&dm->dm_truncate_calls, 0, memory_order_relaxed);
 	atomic_store_explicit(&dm->dm_fence_calls, 0, memory_order_relaxed);
 	atomic_store_explicit(&dm->dm_chmod_calls, 0, memory_order_relaxed);
+	atomic_store_explicit(&dm->dm_set_chunked_calls, 0,
+			      memory_order_relaxed);
 	atomic_store_explicit(&dm->dm_revoke_calls, 0, memory_order_relaxed);
 	atomic_store_explicit(&dm->dm_trust_calls, 0, memory_order_relaxed);
 	dm->dm_reply_size = 0;
 	dm->dm_reply_mtime = (struct timespec){ 0, 0 };
 	dm->dm_getattr_fail = false;
+	dm->dm_fence_error = 0;
+	dm->dm_chmod_error = 0;
+	dm->dm_set_chunked_error = 0;
 	atomic_store_explicit(&dm->dm_last_revoke_seqid, 0,
 			      memory_order_relaxed);
 	pthread_mutex_lock(&dm->dm_last_revoke_lock);

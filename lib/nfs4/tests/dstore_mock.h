@@ -58,6 +58,7 @@ struct dstore_mock {
 	_Atomic uint32_t dm_truncate_calls;
 	_Atomic uint32_t dm_fence_calls;
 	_Atomic uint32_t dm_chmod_calls;
+	_Atomic uint32_t dm_set_chunked_calls;
 	_Atomic uint32_t dm_revoke_calls;
 	_Atomic uint32_t dm_trust_calls;
 
@@ -81,6 +82,9 @@ struct dstore_mock {
 	int64_t dm_reply_size;
 	struct timespec dm_reply_mtime;
 	bool dm_getattr_fail; /* return -EIO when true */
+	int dm_fence_error;
+	int dm_chmod_error;
+	int dm_set_chunked_error;
 };
 
 /* ------------------------------------------------------------------ */
@@ -139,6 +143,13 @@ static inline uint32_t dstore_mock_fence_calls(const struct dstore_mock *dm)
 static inline uint32_t dstore_mock_chmod_calls(const struct dstore_mock *dm)
 {
 	return atomic_load_explicit(&dm->dm_chmod_calls, memory_order_relaxed);
+}
+
+static inline uint32_t dstore_mock_set_chunked_calls(
+	const struct dstore_mock *dm)
+{
+	return atomic_load_explicit(&dm->dm_set_chunked_calls,
+				    memory_order_relaxed);
 }
 
 static inline uint32_t dstore_mock_revoke_calls(const struct dstore_mock *dm)
