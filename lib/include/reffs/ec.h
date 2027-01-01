@@ -88,7 +88,8 @@ struct ec_encoding {
 struct ec_encoding *ec_rs_create(int k, int m);
 
 /*
- * ec_mojette_sys_create -- create a systematic Mojette encoding.
+ * ec_mojette_sys_create -- create the retained legacy systematic Mojette
+ * encoding (last m directions of a k+m set).
  *
  * k: number of data rows (grid height Q).
  * m: number of extra projections (parity).
@@ -97,6 +98,12 @@ struct ec_encoding *ec_rs_create(int k, int m);
  * Returns NULL on failure.
  */
 struct ec_encoding *ec_mojette_sys_create(int k, int m);
+
+/* Offline split-draft systematic geometry: only the m parity directions
+ * are generated, in canonical order. The legacy constructor above retains
+ * its existing k+m direction selection and bytes. No production caller may
+ * choose between them until retained shards have a versioned format owner. */
+struct ec_encoding *ec_mojette_sys_create_split(int k, int m);
 
 /*
  * ec_mojette_nonsys_create -- create a non-systematic Mojette encoding.
