@@ -6887,6 +6887,104 @@ START_TEST(test_reloaded_rocksdb_chunk_file_rejects_ordinary_op)
 }
 END_TEST
 
+static void check_attr90_checkpoint_survives_cold_reopen(
+		enum reffs_storage_type type, uint64_t sb_id, char *path,
+		bool wire)
+{
+	struct cm_ctx *cm = cm_alloc(1);
+	const char *state_dir =
+		cm->compound->c_server_state->ss_state_dir;
+	struct super_block *sb = super_block_alloc(sb_id, path, type,
+						 state_dir);
+	struct inode *inode;
+	struct network_file_handle fh;
+	struct dstore ds = { 0 };
+	uint64_t ino;
+	uint32_t bits[3];
+	char val[4];
+
+	ck_assert_ptr_nonnull(sb);
+	ck_assert_int_eq(super_block_dirent_create(
+		sb, NULL, reffs_life_action_birth), 0);
+	inode = inode_alloc(sb, 0);
+	ck_assert_ptr_nonnull(inode);
+	inode->i_mode = S_IFREG | 0640;
+	ino = inode->i_ino;
+	fh = (struct network_file_handle){
+		.nfh_vers = FILEHANDLE_VERSION_CURR,
+		.nfh_sb = sb_id,
+		.nfh_ino = ino,
+	};
+	ck_assert_int_lt(snprintf(ds.ds_state_dir, sizeof(ds.ds_state_dir),
+				  "%s", state_dir),
+			 (int)sizeof(ds.ds_state_dir));
+	if (wire) {
+		cm_set_inode(cm, inode);
+		cm->compound->c_nfs4_client->nc_exchgid_flags =
+			EXCHGID4_FLAG_USE_PNFS_MDS;
+		set_chunked_attr_args(cm, true, bits, val);
+		ck_assert_int_eq(run_setattr(cm), NFS4_OK);
+		cm_set_inode(cm, g_inode);
+	} else {
+		ck_assert_int_eq(dstore_ops_local.set_chunked(
+			&ds, (const uint8_t *)&fh, sizeof(fh), true, NULL), 0);
+	}
+	ck_assert_int_eq(inode_chunked_state(inode), INODE_CHUNKED_YES);
+	ck_assert(inode_class_admission_acquire(inode));
+	inode_class_admission_release(inode);
+	inode_active_put(inode);
+	super_block_evict_inodes(sb, 1);
+	super_block_release_dirents(sb);
+	super_block_put(sb);
+	rcu_barrier();
+
+	sb = super_block_alloc(sb_id, path, type, state_dir);
+	ck_assert_ptr_nonnull(sb);
+	ck_assert_int_eq(super_block_dirent_create(
+		sb, NULL, reffs_life_action_birth), 0);
+	inode = inode_alloc(sb, ino);
+	ck_assert_ptr_nonnull(inode);
+	ck_assert_int_eq(inode_chunked_state(inode), INODE_CHUNKED_YES);
+	cm_set_inode(cm, inode);
+	cm->compound->c_nfs4_client->nc_exchgid_flags = 0;
+	ck_assert_int_eq(dispatch_one(cm, OP_ACCESS), NFS4ERR_NOTSUPP);
+	cm_free(cm);
+	inode_active_put(inode);
+	super_block_release_dirents(sb);
+	super_block_put(sb);
+	rcu_barrier();
+}
+
+START_TEST(test_attr90_local_posix_checkpoint_survives_cold_reopen)
+{
+	check_attr90_checkpoint_survives_cold_reopen(
+		REFFS_STORAGE_POSIX, 8911, "/attr90_local_cold_posix", false);
+}
+END_TEST
+
+START_TEST(test_attr90_local_rocksdb_checkpoint_survives_cold_reopen)
+{
+	check_attr90_checkpoint_survives_cold_reopen(
+		REFFS_STORAGE_ROCKSDB, 8912, "/attr90_local_cold_rocksdb",
+		false);
+}
+END_TEST
+
+START_TEST(test_attr90_wire_posix_checkpoint_survives_cold_reopen)
+{
+	check_attr90_checkpoint_survives_cold_reopen(
+		REFFS_STORAGE_POSIX, 8913, "/attr90_wire_cold_posix", true);
+}
+END_TEST
+
+START_TEST(test_attr90_wire_rocksdb_checkpoint_survives_cold_reopen)
+{
+	check_attr90_checkpoint_survives_cold_reopen(
+		REFFS_STORAGE_ROCKSDB, 8914, "/attr90_wire_cold_rocksdb",
+		true);
+}
+END_TEST
+
 /*
  * UNIDENTIFIED is not a YES.  A data server that cannot classify the
  * file must not start refusing ordinary NFSv4 traffic on it -- every
@@ -8256,6 +8354,14 @@ static Suite *chunk_suite(void)
 		       test_reloaded_posix_chunk_file_rejects_ordinary_op);
 	tcase_add_test(tc_h,
 		       test_reloaded_rocksdb_chunk_file_rejects_ordinary_op);
+	tcase_add_test(tc_h,
+		       test_attr90_local_posix_checkpoint_survives_cold_reopen);
+	tcase_add_test(tc_h,
+		       test_attr90_local_rocksdb_checkpoint_survives_cold_reopen);
+	tcase_add_test(tc_h,
+		       test_attr90_wire_posix_checkpoint_survives_cold_reopen);
+	tcase_add_test(tc_h,
+		       test_attr90_wire_rocksdb_checkpoint_survives_cold_reopen);
 	tcase_add_test(tc_h, test_non_chunk_op_allowed_when_unidentified);
 	tcase_add_test(tc_h, test_non_chunk_op_allowed_when_non_chunked);
 	tcase_add_test(tc_h, test_non_chunk_op_allowed_on_control_session);
