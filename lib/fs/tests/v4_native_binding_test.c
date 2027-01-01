@@ -1858,7 +1858,7 @@ static void make_enabled_empty_root(struct fixture *f,
 
 START_TEST(native_owner_matches_selected_local_superblock)
 {
-	struct reffs_v4_native_root_owner owner, before;
+	struct reffs_v4_native_root_owner owner, before, selected, untouched;
 	struct reffs_v4_native_binding changed;
 	struct reffs_storage_ops *ops;
 	struct super_block sb = {
@@ -1946,6 +1946,26 @@ START_TEST(native_owner_matches_selected_local_superblock)
 		&owner, &sb, f.state), 0);
 	ck_assert_mem_eq(&owner, &before, sizeof(owner));
 	ck_assert_int_eq(reffs_v4_native_root_owner_close(&owner), 0);
+	memset(&selected, 0xa5, sizeof(selected));
+	untouched = selected;
+	sb.sb_uuid[0] ^= 1;
+	ck_assert_int_eq(reffs_v4_native_root_owner_open_selected(
+		&sb, f.state, &selected), -EXDEV);
+	ck_assert_mem_eq(&selected, &untouched, sizeof(selected));
+	sb.sb_uuid[0] ^= 1;
+	ck_assert_int_ne(reffs_v4_native_root_owner_open_selected(
+		&sb, f.backend, &selected), 0);
+	ck_assert_mem_eq(&selected, &untouched, sizeof(selected));
+	sb.sb_data_type = REFFS_DATA_PROXY;
+	ck_assert_int_eq(reffs_v4_native_root_owner_open_selected(
+		&sb, f.state, &selected), -EOPNOTSUPP);
+	ck_assert_mem_eq(&selected, &untouched, sizeof(selected));
+	sb.sb_data_type = REFFS_DATA_POSIX;
+	ck_assert_int_eq(reffs_v4_native_root_owner_open_selected(
+		&sb, f.state, &selected), 0);
+	ck_assert_mem_eq(&selected.binding, &before.binding,
+			 sizeof(selected.binding));
+	ck_assert_int_eq(reffs_v4_native_root_owner_close(&selected), 0);
 	reffs_backend_free_ops(ops);
 	remove_empty_root(&f, manifest_name);
 	fixture_fini(&f);

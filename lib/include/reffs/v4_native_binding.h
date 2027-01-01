@@ -69,6 +69,14 @@ int reffs_v4_native_root_owner_match_superblock(
 	const struct reffs_v4_native_root_owner *owner,
 	const struct super_block *sb, const char *state_path);
 
+/* Open from the selected backend path, then publish the held owner only if
+ * its ENABLED binding matches the caller-pinned superblock and state path.
+ * Refusal closes temporary holds and leaves *owner unchanged. Offline only:
+ * the caller still owns lifetime and serialization; no grant is admitted. */
+int reffs_v4_native_root_owner_open_selected(
+	const struct super_block *sb, const char *state_path,
+	struct reffs_v4_native_root_owner *owner);
+
 /* Close every held descriptor, releasing the root lock last. */
 int reffs_v4_native_root_owner_close(
 	struct reffs_v4_native_root_owner *owner);
