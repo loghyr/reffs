@@ -755,6 +755,29 @@ static int check_references(int dirfd,
 	return 0;
 }
 
+int reffs_v4_retained_candidate_references_check_at(
+	int dirfd, const struct reffs_v4_inode_record *inode,
+	const uint8_t *candidate_current, size_t current_length,
+	const uint8_t *candidate_manifest, size_t manifest_length,
+	uint32_t max_rows)
+{
+	struct reffs_v4_retained_manifest *manifest = NULL;
+	int ret;
+
+	if (dirfd < 0 || !inode || inode->phase != REFFS_V4_INODE_ENABLED ||
+	    !candidate_current || !candidate_manifest ||
+	    max_rows > REFFS_V4_RETAINED_MAX_ROWS)
+		return -EINVAL;
+	ret = reffs_v4_retained_root_join(inode, candidate_current,
+					  current_length, candidate_manifest,
+					  manifest_length, max_rows, &manifest);
+	if (ret)
+		return ret;
+	ret = check_references(dirfd, manifest);
+	reffs_v4_retained_manifest_free(manifest);
+	return ret;
+}
+
 static int retained_complete_inspect(
 	const char *backend_path, int root_dirfd, int state_dirfd,
 	int inode_dirfd,

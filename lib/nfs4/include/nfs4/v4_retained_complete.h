@@ -157,6 +157,18 @@ int reffs_v4_retained_complete_inspect_held_at(
 	struct reffs_v4_inode_record *inode_result,
 	struct reffs_v4_retained_manifest **manifest_result);
 
+/* Read-only completeness check for an in-memory candidate selector and
+ * sealed manifest, independent of the on-disk CURRENT. The caller supplies
+ * a separately validated ENABLED inode and serializes the object directory
+ * throughout. Every nonzero visible, successor and predecessor reference
+ * must cold-join its immutable object. This neither selects the candidate
+ * nor establishes grant authority or production admission. */
+int reffs_v4_retained_candidate_references_check_at(
+	int dirfd, const struct reffs_v4_inode_record *inode,
+	const uint8_t *candidate_current, size_t current_length,
+	const uint8_t *candidate_manifest, size_t manifest_length,
+	uint32_t max_rows);
+
 /* The caller supplies a trusted inode basename and expected superblock
  * number. A V2 handle is only a lookup key; its unkeyed digest is not
  * admission authority. The complete root and the handle's identities,
