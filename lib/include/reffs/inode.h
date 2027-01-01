@@ -115,6 +115,7 @@ struct inode {
 	pthread_mutex_t i_class_admission_mutex;
 	pthread_cond_t i_class_admission_drained;
 	size_t i_class_admission_active;
+	size_t i_class_admission_waiters;
 	bool i_class_admission_closed;
 	bool i_class_admission_drain_done;
 	/* Live-only hold after an uncertain attribute-90 checkpoint.
