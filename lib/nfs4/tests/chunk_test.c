@@ -4184,11 +4184,14 @@ static int attr90_checkpoint_failure(struct inode *inode
 	return -EIO;
 }
 
+static nfsstat4 dispatch_one(struct cm_ctx *cm, nfs_opnum4 opnum);
+
 START_TEST(test_attr90_mds_checkpoint_failure)
 {
 	struct cm_ctx *cm = cm_alloc(1);
 	const struct reffs_storage_ops *saved_ops = g_sb->sb_ops;
 	struct reffs_storage_ops fail_ops = *saved_ops;
+	struct reffs_storage_ops checked_ops = *saved_ops;
 	SETATTR4res *res;
 	uint32_t bits[3];
 	char val[4];
@@ -4204,6 +4207,19 @@ START_TEST(test_attr90_mds_checkpoint_failure)
 	nfs4_op_setattr(cm->compound);
 	ck_assert_int_eq(res->status, NFS4ERR_IO);
 	ck_assert_uint_eq(res->attrsset.bitmap4_len, 0);
+	ck_assert_int_eq(inode_chunked_state(g_inode),
+			 INODE_CHUNKED_QUARANTINED);
+	checked_ops.inode_sync_checked = attr90_checkpoint_success;
+	g_sb->sb_ops = &checked_ops;
+	cm_reset_slot(cm, 0);
+	set_chunked_attr_args(cm, false, bits, val);
+	ck_assert_int_eq(run_setattr(cm), NFS4ERR_IO);
+	ck_assert_int_eq(inode_chunked_state(g_inode),
+			 INODE_CHUNKED_QUARANTINED);
+	cm_reset_slot(cm, 0);
+	ck_assert_int_eq(dispatch_one(cm, OP_ACCESS), NFS4ERR_IO);
+	cm_reset_slot(cm, 0);
+	ck_assert_int_eq(dispatch_one(cm, OP_CHUNK_READ), NFS4ERR_IO);
 	g_sb->sb_ops = saved_ops;
 	bitmap4_destroy(&res->attrsset);
 	cm_free(cm);
@@ -4320,10 +4336,12 @@ START_TEST(test_attr90_local_setter_checkpoint_failure)
 	ck_assert_int_eq(dstore_ops_local.set_chunked(&ds, (const uint8_t *)&fh,
 						      sizeof(fh), true, NULL),
 			 -EIO);
+	ck_assert_int_eq(inode_chunked_state(g_inode),
+			 INODE_CHUNKED_QUARANTINED);
 	g_sb->sb_ops = &checked_ops;
 	ck_assert_int_eq(dstore_ops_local.set_chunked(&ds, (const uint8_t *)&fh,
 						      sizeof(fh), true, NULL),
-			 0);
+			 -EIO);
 	g_sb->sb_ops = saved_ops;
 	cm_free(cm);
 }
@@ -4509,6 +4527,9 @@ static void mark_chunked(struct inode *inode, enum inode_chunked_state st)
 	case INODE_CHUNKED_YES:
 		inode->i_attr_flags |= INODE_CHUNKED_ATTR_PRESENT |
 				       INODE_IS_CHUNKED_DATA_FILE;
+		break;
+	case INODE_CHUNKED_QUARANTINED:
+		inode->i_chunk_class_quarantined = true;
 		break;
 	}
 	ck_assert_int_eq(inode_chunked_state(inode), st);

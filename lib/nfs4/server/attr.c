@@ -2839,6 +2839,11 @@ static nfsstat4 nattr_to_inode(struct nfsv42_attr *nattr, bitmap4 *attrmask,
 		goto record_set;
 
 	pthread_mutex_lock(&inode->i_attr_mutex);
+	if (set_chunked && inode->i_chunk_class_quarantined) {
+		pthread_mutex_unlock(&inode->i_attr_mutex);
+		status = NFS4ERR_IO;
+		goto out;
+	}
 
 	for (u_int i = 0; i < scan_bits; i++) {
 		if (!bitmap4_attribute_is_set(attrmask, i))
@@ -2960,6 +2965,9 @@ static nfsstat4 nattr_to_inode(struct nfsv42_attr *nattr, bitmap4 *attrmask,
 	if (set_chunked) {
 		ret = inode_sync_to_disk_checked(inode, NULL);
 		if (ret) {
+			/* A failed sync can follow durable publication. Keep the
+			 * resident inode out of both data operation classes. */
+			inode->i_chunk_class_quarantined = true;
 			status = ret == -ENOMEM ? NFS4ERR_DELAY : NFS4ERR_IO;
 			pthread_mutex_unlock(&inode->i_attr_mutex);
 			goto out;
