@@ -882,6 +882,19 @@ void mds_session_set_owner(struct mds_session *ms, const char *id)
 	}
 }
 
+void mds_session_reset_for_create(struct mds_session *ms)
+{
+	char owner[sizeof(ms->ms_owner)];
+	uint32_t flags = ms->ms_exchgid_flags;
+	const char *source_ip = ms->ms_source_ip;
+
+	memcpy(owner, ms->ms_owner, sizeof(owner));
+	memset(ms, 0, sizeof(*ms));
+	memcpy(ms->ms_owner, owner, sizeof(owner));
+	ms->ms_exchgid_flags = flags;
+	ms->ms_source_ip = source_ip;
+}
+
 /*
  * Open an NFSv4 client handle to `host`.  If `host` contains a colon
  * (e.g. "reffs-ps-a:2049"), the part after the colon is parsed as a
@@ -1083,15 +1096,7 @@ int mds_session_create(struct mds_session *ms, const char *host)
 	 * (PS-MDS path) or USE_PNFS_MDS (MDS-to-DS path); zero
 	 * defaults to USE_NON_PNFS in mds_exchange_id.
 	 */
-	char saved_owner[256];
-	uint32_t saved_exchgid = ms->ms_exchgid_flags;
-	const char *saved_source_ip = ms->ms_source_ip;
-
-	memcpy(saved_owner, ms->ms_owner, sizeof(saved_owner));
-	memset(ms, 0, sizeof(*ms));
-	memcpy(ms->ms_owner, saved_owner, sizeof(ms->ms_owner));
-	ms->ms_exchgid_flags = saved_exchgid;
-	ms->ms_source_ip = saved_source_ip;
+	mds_session_reset_for_create(ms);
 
 	if (ms->ms_owner[0] == '\0')
 		mds_session_set_owner(ms, NULL);
@@ -1271,13 +1276,7 @@ int mds_session_create_tls(struct mds_session *ms, const char *host,
 		return mds_session_create(ms, hostport);
 	}
 
-	char saved_owner[256];
-	const char *saved_source_ip = ms->ms_source_ip;
-
-	memcpy(saved_owner, ms->ms_owner, sizeof(saved_owner));
-	memset(ms, 0, sizeof(*ms));
-	memcpy(ms->ms_owner, saved_owner, sizeof(ms->ms_owner));
-	ms->ms_source_ip = saved_source_ip;
+	mds_session_reset_for_create(ms);
 
 	if (ms->ms_owner[0] == '\0')
 		mds_session_set_owner(ms, NULL);
@@ -1343,13 +1342,7 @@ int mds_session_create_sec_spn(struct mds_session *ms, const char *host,
 		return mds_session_create(ms, host);
 
 	int ret;
-	char saved_owner[256];
-	const char *saved_source_ip = ms->ms_source_ip;
-
-	memcpy(saved_owner, ms->ms_owner, sizeof(saved_owner));
-	memset(ms, 0, sizeof(*ms));
-	memcpy(ms->ms_owner, saved_owner, sizeof(ms->ms_owner));
-	ms->ms_source_ip = saved_source_ip;
+	mds_session_reset_for_create(ms);
 
 	if (ms->ms_owner[0] == '\0')
 		mds_session_set_owner(ms, NULL);
