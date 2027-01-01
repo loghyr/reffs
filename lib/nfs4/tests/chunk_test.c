@@ -4520,7 +4520,7 @@ END_TEST
 
 START_TEST(test_attr90_local_setter_checkpoint_failure)
 {
-	struct cm_ctx *cm = cm_alloc(0);
+	struct cm_ctx *cm = cm_alloc(1);
 	struct network_file_handle fh = attr90_local_fh();
 	struct dstore ds = { 0 };
 	const struct reffs_storage_ops *saved_ops = g_sb->sb_ops;
@@ -4545,6 +4545,10 @@ START_TEST(test_attr90_local_setter_checkpoint_failure)
 	ck_assert_int_eq(inode_chunked_state(g_inode),
 			 INODE_CHUNKED_QUARANTINED);
 	ck_assert(!inode_class_admission_acquire(g_inode));
+	cm_set_inode(cm, g_inode);
+	ck_assert_int_eq(dispatch_one(cm, OP_ACCESS), NFS4ERR_IO);
+	cm_reset_slot(cm, 0);
+	ck_assert_int_eq(dispatch_one(cm, OP_CHUNK_READ), NFS4ERR_IO);
 	g_sb->sb_ops = &checked_ops;
 	ck_assert_int_eq(dstore_ops_local.set_chunked(&ds, (const uint8_t *)&fh,
 						      sizeof(fh), true, NULL),
