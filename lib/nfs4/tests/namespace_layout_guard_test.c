@@ -456,6 +456,60 @@ START_TEST(test_rename_rejects_assigned_destination)
 }
 END_TEST
 
+START_TEST(test_quarantined_file_refuses_name_mutations)
+{
+	struct inode *source = create_file("q-source");
+	struct inode *destination = create_file("q-destination");
+	struct inode *found;
+	uint64_t source_nlink = atomic_load_explicit(&source->i_nlink,
+						      memory_order_acquire);
+
+	atomic_store_explicit(&source->i_chunk_class_quarantined,
+			      true, memory_order_release);
+	ck_assert_int_eq(vfs_remove(test_root, "q-source", &test_ap,
+				    NULL, NULL), -EIO);
+	ck_assert_int_eq(vfs_link(source, test_root, "q-link", &test_ap),
+			 -EIO);
+	ck_assert_int_eq(vfs_rename(test_root, "q-source", test_root,
+				    "q-moved", &test_ap, NULL, NULL, NULL,
+				    NULL), -EIO);
+	found = lookup_file("q-source");
+	ck_assert_ptr_eq(found, source);
+	inode_active_put(found);
+	ck_assert_ptr_null(inode_name_get_inode(test_root, "q-link"));
+	ck_assert_ptr_null(inode_name_get_inode(test_root, "q-moved"));
+	ck_assert_uint_eq(atomic_load_explicit(&source->i_nlink,
+						memory_order_acquire), source_nlink);
+
+	atomic_store_explicit(&source->i_chunk_class_quarantined,
+			      false, memory_order_release);
+	atomic_store_explicit(&destination->i_chunk_class_quarantined,
+			      true, memory_order_release);
+	ck_assert_int_eq(vfs_rename(test_root, "q-source", test_root,
+				    "q-destination", &test_ap, NULL, NULL,
+				    NULL, NULL), -EIO);
+	found = lookup_file("q-destination");
+	ck_assert_ptr_eq(found, destination);
+	inode_active_put(found);
+
+	/* Causal controls: normal link, rename and remove still operate. */
+	atomic_store_explicit(&destination->i_chunk_class_quarantined,
+			      false, memory_order_release);
+	ck_assert_int_eq(vfs_link(source, test_root, "q-link", &test_ap), 0);
+	ck_assert_int_eq(vfs_remove(test_root, "q-link", &test_ap,
+				    NULL, NULL), 0);
+	ck_assert_int_eq(vfs_rename(test_root, "q-source", test_root,
+				    "q-moved", &test_ap, NULL, NULL, NULL,
+				    NULL), 0);
+	ck_assert_int_eq(vfs_remove(test_root, "q-moved", &test_ap,
+				    NULL, NULL), 0);
+	ck_assert_int_eq(vfs_remove(test_root, "q-destination", &test_ap,
+				    NULL, NULL), 0);
+	inode_active_put(destination);
+	inode_active_put(source);
+}
+END_TEST
+
 static Suite *namespace_layout_guard_suite(void)
 {
 	Suite *suite = suite_create("namespace layout guard");
@@ -467,6 +521,7 @@ static Suite *namespace_layout_guard_suite(void)
 	tcase_add_test(test, test_remove_refuses_known_chunk_target);
 	tcase_add_test(test, test_rename_rejects_assigned_destination);
 	tcase_add_test(test, test_link_refuses_known_chunk_saved_source);
+	tcase_add_test(test, test_quarantined_file_refuses_name_mutations);
 	tcase_add_test(test,
 		       test_proxy_link_reaches_metadata_forwarding_with_chunk_source);
 	suite_add_tcase(suite, test);

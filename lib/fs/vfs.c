@@ -198,6 +198,10 @@ static int vfs_remove_common_locked(struct inode *dir, const char *name,
 		ret = -EISDIR;
 		goto out;
 	}
+	if (inode_chunk_class_quarantined(rd_inode)) {
+		ret = -EIO;
+		goto out;
+	}
 	if (reject_chunked &&
 	    inode_chunked_state(rd_inode) == INODE_CHUNKED_YES) {
 		ret = -ENOTSUP;
@@ -376,6 +380,12 @@ static int vfs_rename_locked(struct inode *old_dir, const char *old_name,
 	}
 	if (check_expected && inode_dst_file != expected_dst) {
 		ret = -EAGAIN;
+		goto out;
+	}
+	if (inode_chunk_class_quarantined(inode_src_file) ||
+	    (inode_dst_file &&
+	     inode_chunk_class_quarantined(inode_dst_file))) {
+		ret = -EIO;
 		goto out;
 	}
 
@@ -1090,6 +1100,10 @@ static int vfs_link_common(struct inode *inode, struct inode *dir,
 	}
 	pthread_rwlock_wrlock(&de_dir->rd_rwlock);
 	/* The CHUNK classification and namespace mutation share this lock. */
+	if (inode_chunk_class_quarantined(inode)) {
+		ret = -EIO;
+		goto out_unlock;
+	}
 	if (reject_chunked && inode_chunked_state(inode) == INODE_CHUNKED_YES) {
 		ret = -ENOTSUP;
 		goto out_unlock;
