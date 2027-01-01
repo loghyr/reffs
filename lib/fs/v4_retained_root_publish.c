@@ -113,6 +113,33 @@ static int verify_exact_at(int dirfd, const char *name, const uint8_t *expected,
 	return verify_exact_mode_at(dirfd, name, expected, length, true);
 }
 
+int reffs_v4_retained_basis_check_at(int dirfd,
+	const uint8_t *old_current, size_t old_current_length,
+	const uint8_t *old_manifest, size_t old_manifest_length)
+{
+	struct reffs_v4_retained_current current;
+	char name[REFFS_V4_RETAINED_MANIFEST_NAME_LEN];
+	int ret;
+
+	if (dirfd < 0 || !old_current || !old_manifest ||
+	    old_current_length != REFFS_V4_RETAINED_CURRENT_LEN ||
+	    !old_manifest_length)
+		return -EINVAL;
+	ret = reffs_v4_retained_current_decode(old_current,
+		old_current_length, &current);
+	if (ret)
+		return ret;
+	ret = reffs_v4_retained_manifest_name(current.manifest_id, name);
+	if (ret)
+		return ret;
+	ret = verify_exact_at(dirfd, "CURRENT", old_current,
+		old_current_length);
+	if (ret)
+		return ret;
+	return verify_exact_at(dirfd, name, old_manifest,
+		old_manifest_length);
+}
+
 static int publish_one_at(int dirfd, const char *temp_name,
 			  const char *final_name, const uint8_t *bytes,
 			  size_t length, bool *linked)

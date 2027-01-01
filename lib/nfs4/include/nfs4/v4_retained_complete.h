@@ -235,10 +235,12 @@ int reffs_v4_retained_write_select_request_checked_at(
 
 /* Preallocate a complete post-decision result before selecting a candidate.
  * NFS4_OK positions must be exactly the changed set; this PENDING-only path
- * cannot claim direct activation. The caller supplies durable decisions,
- * applied stability and a store verifier, then holds the directory serializer
- * through selection. The result is published only after exact selection;
- * a post-replacement failure leaves it unchanged and requires cold review. */
+ * cannot claim direct activation. With no accepted positions, a complete
+ * selected old root and exact old selector are checked, then the full failed
+ * result is returned without staging or replacing CURRENT. The caller supplies
+ * durable decisions, applied stability and a store verifier, then holds the
+ * directory serializer throughout. A post-replacement failure leaves the
+ * result unchanged and requires cold review. */
 int reffs_v4_retained_write_select_result_at(
 	const struct reffs_v4_retained_write_stage_inputs *inputs,
 	const CHUNK_WRITE4args *request,

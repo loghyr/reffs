@@ -60,7 +60,9 @@ static void put_file(int dirfd, const char *name, const uint8_t *bytes,
 static void assert_file_exact(int dirfd, const char *name,
 			      const uint8_t *expected, size_t length)
 {
-	uint8_t bytes[REFFS_V4_RETAINED_CURRENT_LEN];
+	uint8_t bytes[REFFS_V4_RETAINED_MANIFEST_HEADER +
+		      REFFS_V4_RETAINED_MANIFEST_ROW +
+		      REFFS_V4_RETAINED_MANIFEST_SEAL];
 	struct stat st;
 	size_t done = 0;
 	int fd;
@@ -1574,6 +1576,127 @@ START_TEST(test_write_result_selects_only_accepted_position)
 }
 END_TEST
 
+START_TEST(test_write_result_all_rejected_keeps_selected_root)
+{
+	struct fixture f;
+	uint8_t payload[4099] = { 0 };
+	uint8_t selected[REFFS_V4_RETAINED_CURRENT_LEN];
+	uint8_t current_before[sizeof(f.current)];
+	uint8_t malformed_manifest[sizeof(f.manifest)];
+	const uint8_t verifier[NFS4_VERIFIER_SIZE] = { 1, 2, 3, 4 };
+	uint32_t ids[] = { 11, 12 };
+	struct reffs_v4_write_result_entry entries[2] = {
+		{ .status = NFS4ERR_IO,
+		  .owner = { .co_cohort_id = 9, .co_client_id = 10, .co_id = 11 } },
+		{ .status = NFS4ERR_NOSPC,
+		  .owner = { .co_cohort_id = 9, .co_client_id = 10, .co_id = 12 } },
+	};
+	CHUNK_WRITE4args request = {
+		.cwa_cohort_id = 9,
+		.cwa_client_id = 10,
+		.cwa_co_ids = { .cwa_co_ids_len = 2, .cwa_co_ids_val = ids },
+		.cwa_guard = { .cwg_check = FALSE },
+		.cwa_chunk_size = 4096,
+		.cwa_chunks = { .cwa_chunks_len = sizeof(payload),
+				.cwa_chunks_val = (char *)payload },
+	};
+	struct reffs_v4_retained_write_stage_inputs inputs;
+	CHUNK_WRITE4res result, untouched;
+	bool linked = true, visible = true;
+
+	fixture_init(&f, REFFS_V4_INODE_ENABLED);
+	put_file(f.dirfd, selected_name, f.manifest, f.manifest_length);
+	inputs = (struct reffs_v4_retained_write_stage_inputs){
+		.dirfd = f.dirfd,
+		.inode_name = "inode",
+		.store_id = f.inode.store_id,
+		.super_id = f.inode.super_id,
+		.inode_no = f.inode.inode_no,
+		.old_current = f.current,
+		.old_current_length = sizeof(f.current),
+		.old_manifest = f.manifest,
+		.old_manifest_length = f.manifest_length,
+		.max_rows = 2,
+		.writer_client_id = 10,
+	};
+	memset(selected, 0xa5, sizeof(selected));
+	memset(&result, 0xa5, sizeof(result));
+	untouched = result;
+	ck_assert_int_eq(reffs_v4_retained_write_select_result_at(
+		&inputs, &request, entries, 2, FILE_SYNC4, verifier, 79,
+		"temp-current", &linked, &visible, selected, &result),
+		-EMSGSIZE);
+	ck_assert(!linked && !visible);
+	ck_assert_mem_eq(&result, &untouched, sizeof(result));
+	ck_assert_int_eq(selected[0], 0xa5);
+	request.cwa_co_ids.cwa_co_ids_len = 1;
+	ck_assert_int_eq(reffs_v4_retained_write_select_result_at(
+		&inputs, &request, entries, 2, FILE_SYNC4, verifier, 80,
+		"temp-current", &linked, &visible, selected, &result),
+		-EINVAL);
+	request.cwa_co_ids.cwa_co_ids_len = 2;
+	ck_assert_mem_eq(&result, &untouched, sizeof(result));
+	ck_assert_int_eq(selected[0], 0xa5);
+	/* The selected manifest names a generation that is not present. */
+	ck_assert_int_eq(reffs_v4_retained_write_select_result_at(
+		&inputs, &request, entries, 2, FILE_SYNC4, verifier, 80,
+		"temp-current", &linked, &visible, selected, &result),
+		-EBADMSG);
+	ck_assert_mem_eq(&result, &untouched, sizeof(result));
+	ck_assert_int_eq(selected[0], 0xa5);
+	fixture_empty(&f);
+	inputs.old_manifest_length = f.manifest_length;
+	memcpy(malformed_manifest, f.manifest, f.manifest_length);
+	malformed_manifest[0] ^= 1;
+	inputs.old_manifest = malformed_manifest;
+	ck_assert_int_eq(reffs_v4_retained_write_select_result_at(
+		&inputs, &request, entries, 2, FILE_SYNC4, verifier, 80,
+		"temp-current", &linked, &visible, selected, &result),
+		-EBADMSG);
+	inputs.old_manifest = f.manifest;
+	ck_assert_mem_eq(&result, &untouched, sizeof(result));
+	ck_assert_int_eq(selected[0], 0xa5);
+	memcpy(current_before, f.current, sizeof(current_before));
+	f.current[0] ^= 1;
+	put_file(f.dirfd, "CURRENT", f.current, sizeof(f.current));
+	ck_assert_int_eq(reffs_v4_retained_write_select_result_at(
+		&inputs, &request, entries, 2, FILE_SYNC4, verifier, 80,
+		"temp-current", &linked, &visible, selected, &result),
+		-EBADMSG);
+	memcpy(f.current, current_before, sizeof(f.current));
+	put_file(f.dirfd, "CURRENT", f.current, sizeof(f.current));
+	ck_assert_mem_eq(&result, &untouched, sizeof(result));
+	ck_assert_int_eq(selected[0], 0xa5);
+	ck_assert_int_eq(reffs_v4_retained_write_select_result_at(
+		&inputs, &request, entries, 2, FILE_SYNC4, verifier, 80,
+		"temp-current", &linked, &visible, selected, &result), 0);
+	ck_assert(!linked && !visible);
+	ck_assert_mem_eq(selected, f.current, sizeof(selected));
+	ck_assert_int_eq(result.cwr_status, NFS4_OK);
+	ck_assert_uint_eq(result.CHUNK_WRITE4res_u.cwr_resok4.cwr_count, 0);
+	ck_assert_uint_eq(result.CHUNK_WRITE4res_u.cwr_resok4.cwr_block_status
+				  .cwr_block_status_len, 2);
+	ck_assert_int_eq(result.CHUNK_WRITE4res_u.cwr_resok4.cwr_block_status
+				 .cwr_block_status_val[0], NFS4ERR_IO);
+	ck_assert_int_eq(result.CHUNK_WRITE4res_u.cwr_resok4.cwr_block_status
+				 .cwr_block_status_val[1], NFS4ERR_NOSPC);
+	ck_assert_int_eq(result.CHUNK_WRITE4res_u.cwr_resok4.cwr_block_activated
+				 .cwr_block_activated_val[0], FALSE);
+	ck_assert_int_eq(result.CHUNK_WRITE4res_u.cwr_resok4.cwr_block_activated
+				 .cwr_block_activated_val[1], FALSE);
+	ck_assert_uint_eq(result.CHUNK_WRITE4res_u.cwr_resok4.cwr_owners
+				  .cwr_owners_val[0].co_id, ids[0]);
+	ck_assert_uint_eq(result.CHUNK_WRITE4res_u.cwr_resok4.cwr_owners
+				  .cwr_owners_val[1].co_id, ids[1]);
+	reffs_v4_checksum_plan_write_wire_free(&result);
+	assert_file_exact(f.dirfd, "CURRENT", f.current, sizeof(f.current));
+	assert_file_exact(f.dirfd, selected_name, f.manifest,
+			  f.manifest_length);
+	ck_assert_int_eq(faccessat(f.dirfd, "temp-current", F_OK, 0), -1);
+	fixture_done(&f);
+}
+END_TEST
+
 START_TEST(test_write_checked_select_and_exact_retry)
 {
 	struct reffs_v4_retained_manifest *selected = NULL, *alternate = NULL;
@@ -2709,6 +2832,7 @@ int main(void)
 		cases,
 		test_write_request_checked_selects_only_matching_successor);
 	tcase_add_test(cases, test_write_result_selects_only_accepted_position);
+	tcase_add_test(cases, test_write_result_all_rejected_keeps_selected_root);
 	tcase_add_test(cases, test_write_checked_select_and_exact_retry);
 	tcase_add_test(cases, test_write_current_select_post_replace_sync_stop);
 	tcase_add_test(cases, test_write_checked_select_post_replace_sync_stop);
