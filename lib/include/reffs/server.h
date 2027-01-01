@@ -88,6 +88,8 @@ struct server_state {
 	atomic_uint ss_test_chunk_persist_fail_count;
 	/* Test-only CHUNK_READ stored-payload allocation failure countdown. */
 	atomic_uint ss_test_chunk_read_alloc_fail_after;
+	/* Test-only class transition between the early gate and inode lock. */
+	atomic_uint ss_test_chunk_class_set_no_after_snapshot;
 	_Atomic uint32_t
 		ss_unreclaimed; /* previous-boot clients not yet RECLAIM_COMPLETE'd */
 	pthread_t ss_grace_thread; /* timer thread; 0 if not running */

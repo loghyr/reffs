@@ -581,9 +581,31 @@ static nfsstat4 chunk_lifecycle_check_range(uint64_t offset, uint32_t count)
  */
 static bool chunk_op_on_non_chunked(const struct compound *compound)
 {
-	return compound->c_inode &&
-	       inode_chunked_state_snapshot(compound->c_inode) ==
-		       INODE_CHUNKED_NO;
+	if (!compound->c_inode)
+		return false;
+
+	enum inode_chunked_state state =
+		inode_chunked_state_snapshot(compound->c_inode);
+
+	/* Exercise a class change after the early snapshot in offline tests. */
+	if (compound->c_server_state &&
+	    atomic_exchange_explicit(
+		    &compound->c_server_state
+			     ->ss_test_chunk_class_set_no_after_snapshot,
+		    0, memory_order_relaxed)) {
+		pthread_mutex_lock(&compound->c_inode->i_attr_mutex);
+		compound->c_inode->i_attr_flags |= INODE_CHUNKED_ATTR_PRESENT;
+		compound->c_inode->i_attr_flags &=
+			~(uint64_t)INODE_IS_CHUNKED_DATA_FILE;
+		pthread_mutex_unlock(&compound->c_inode->i_attr_mutex);
+	}
+	return state == INODE_CHUNKED_NO;
+}
+
+/* Caller holds i_attr_mutex.  Attribute 90 changes under this lock too. */
+static bool chunk_op_on_non_chunked_locked(const struct compound *compound)
+{
+	return inode_chunked_state(compound->c_inode) == INODE_CHUNKED_NO;
 }
 
 /*
@@ -953,6 +975,11 @@ uint32_t nfs4_op_chunk_write(struct compound *compound)
 	}
 
 	pthread_mutex_lock(&compound->c_inode->i_attr_mutex);
+	if (chunk_op_on_non_chunked_locked(compound)) {
+		pthread_mutex_unlock(&compound->c_inode->i_attr_mutex);
+		*status = NFS4ERR_NOTSUPP;
+		return 0;
+	}
 
 	struct chunk_store *cs = chunk_store_get(
 		compound->c_inode, compound->c_server_state->ss_state_dir);
@@ -1524,6 +1551,11 @@ uint32_t nfs4_op_chunk_read(struct compound *compound)
 		return 0;
 
 	pthread_mutex_lock(&compound->c_inode->i_attr_mutex);
+	if (chunk_op_on_non_chunked_locked(compound)) {
+		pthread_mutex_unlock(&compound->c_inode->i_attr_mutex);
+		*status = NFS4ERR_NOTSUPP;
+		return 0;
+	}
 
 	struct chunk_store *cs = compound->c_inode->i_chunk_store;
 
@@ -1883,6 +1915,11 @@ uint32_t nfs4_op_chunk_finalize(struct compound *compound)
 	}
 
 	pthread_mutex_lock(&compound->c_inode->i_attr_mutex);
+	if (chunk_op_on_non_chunked_locked(compound)) {
+		pthread_mutex_unlock(&compound->c_inode->i_attr_mutex);
+		*status = NFS4ERR_NOTSUPP;
+		return 0;
+	}
 
 	struct chunk_store *cs;
 	*status = chunk_existing_store_locked(compound, &cs);
@@ -2044,6 +2081,11 @@ uint32_t nfs4_op_chunk_commit(struct compound *compound)
 	}
 
 	pthread_mutex_lock(&compound->c_inode->i_attr_mutex);
+	if (chunk_op_on_non_chunked_locked(compound)) {
+		pthread_mutex_unlock(&compound->c_inode->i_attr_mutex);
+		*status = NFS4ERR_NOTSUPP;
+		return 0;
+	}
 
 	struct chunk_store *cs;
 	*status = chunk_existing_store_locked(compound, &cs);
@@ -2194,6 +2236,11 @@ uint32_t nfs4_op_chunk_error(struct compound *compound)
 	}
 
 	pthread_mutex_lock(&compound->c_inode->i_attr_mutex);
+	if (chunk_op_on_non_chunked_locked(compound)) {
+		pthread_mutex_unlock(&compound->c_inode->i_attr_mutex);
+		*status = NFS4ERR_NOTSUPP;
+		return 0;
+	}
 	struct chunk_store *cs;
 	*status = chunk_existing_store_locked(compound, &cs);
 	if (*status != NFS4_OK) {
@@ -2454,6 +2501,13 @@ uint32_t nfs4_op_chunk_lock(struct compound *compound)
 
 	chunk_lock_pack_stateid(stateid, &args->cla_stateid);
 	pthread_mutex_lock(&compound->c_inode->i_attr_mutex);
+	if (chunk_op_on_non_chunked_locked(compound)) {
+		pthread_mutex_unlock(&compound->c_inode->i_attr_mutex);
+		free(saved);
+		free(created);
+		*status = NFS4ERR_NOTSUPP;
+		return 0;
+	}
 	cs = chunk_store_get(compound->c_inode,
 			     compound->c_server_state->ss_state_dir);
 	if (!cs) {
@@ -2675,6 +2729,11 @@ uint32_t nfs4_op_chunk_repaired(struct compound *compound)
 	}
 
 	pthread_mutex_lock(&compound->c_inode->i_attr_mutex);
+	if (chunk_op_on_non_chunked_locked(compound)) {
+		pthread_mutex_unlock(&compound->c_inode->i_attr_mutex);
+		*status = NFS4ERR_NOTSUPP;
+		return 0;
+	}
 
 	struct layout_segments *lss = compound->c_inode->i_layout_segments;
 
@@ -2865,6 +2924,11 @@ uint32_t nfs4_op_chunk_rollback(struct compound *compound)
 	}
 
 	pthread_mutex_lock(&compound->c_inode->i_attr_mutex);
+	if (chunk_op_on_non_chunked_locked(compound)) {
+		pthread_mutex_unlock(&compound->c_inode->i_attr_mutex);
+		*status = NFS4ERR_NOTSUPP;
+		return 0;
+	}
 
 	struct chunk_store *cs;
 	*status = chunk_existing_store_locked(compound, &cs);
@@ -3026,6 +3090,12 @@ uint32_t nfs4_op_chunk_unlock(struct compound *compound)
 	}
 
 	pthread_mutex_lock(&compound->c_inode->i_attr_mutex);
+	if (chunk_op_on_non_chunked_locked(compound)) {
+		pthread_mutex_unlock(&compound->c_inode->i_attr_mutex);
+		free(saved);
+		*status = NFS4ERR_NOTSUPP;
+		return 0;
+	}
 	for (uint32_t i = 0; i < args->cua_count; i++) {
 		struct chunk_block *blk =
 			chunk_store_lookup_any(cs, args->cua_offset + i);
@@ -3363,12 +3433,16 @@ uint32_t nfs4_op_chunk_write_repair(struct compound *compound)
 		return 0;
 	}
 
+	pthread_mutex_lock(&compound->c_inode->i_attr_mutex);
+	if (chunk_op_on_non_chunked_locked(compound)) {
+		pthread_mutex_unlock(&compound->c_inode->i_attr_mutex);
+		*status = NFS4ERR_NOTSUPP;
+		return 0;
+	}
 	if (compound->c_curr_sb)
 		atomic_fetch_add_explicit(
 			&compound->c_curr_sb->sb_chunk_stats.cs_repair_initiated,
 			1, memory_order_relaxed);
-
-	pthread_mutex_lock(&compound->c_inode->i_attr_mutex);
 
 	struct chunk_store *cs = chunk_store_get(
 		compound->c_inode, compound->c_server_state->ss_state_dir);
@@ -3625,6 +3699,13 @@ uint32_t nfs4_op_chunk_escrow_install(struct compound *compound)
 	}
 
 	pthread_mutex_lock(&compound->c_inode->i_attr_mutex);
+	if (chunk_op_on_non_chunked_locked(compound)) {
+		pthread_mutex_unlock(&compound->c_inode->i_attr_mutex);
+		free(saved);
+		free(created);
+		*status = NFS4ERR_NOTSUPP;
+		return 0;
+	}
 	cs = chunk_store_get(compound->c_inode,
 			     compound->c_server_state->ss_state_dir);
 	if (!cs) {
@@ -3780,6 +3861,12 @@ uint32_t nfs4_op_chunk_escrow_release(struct compound *compound)
 	}
 
 	pthread_mutex_lock(&compound->c_inode->i_attr_mutex);
+	if (chunk_op_on_non_chunked_locked(compound)) {
+		pthread_mutex_unlock(&compound->c_inode->i_attr_mutex);
+		free(saved);
+		*status = NFS4ERR_NOTSUPP;
+		return 0;
+	}
 	if (chunk_store_refresh_escrows(cs) != 0) {
 		pthread_mutex_unlock(&compound->c_inode->i_attr_mutex);
 		free(saved);
@@ -3922,6 +4009,11 @@ uint32_t nfs4_op_chunk_escrow_enumerate(struct compound *compound)
 	}
 
 	pthread_mutex_lock(&compound->c_inode->i_attr_mutex);
+	if (chunk_op_on_non_chunked_locked(compound)) {
+		pthread_mutex_unlock(&compound->c_inode->i_attr_mutex);
+		*status = NFS4ERR_NOTSUPP;
+		return 0;
+	}
 	struct chunk_store *cs = chunk_store_get(
 		compound->c_inode, compound->c_server_state->ss_state_dir);
 	if (!cs || chunk_store_refresh_escrows(cs) != 0) {
