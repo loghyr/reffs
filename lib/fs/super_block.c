@@ -97,8 +97,7 @@ void super_block_evict_inodes(struct super_block *sb, size_t count)
 	cds_list_for_each_entry_safe(inode, tmp, &evictees, i_lru) {
 		cds_list_del_init(&inode->i_lru);
 
-		if (sb->sb_ops && sb->sb_ops->inode_sync)
-			sb->sb_ops->inode_sync(inode);
+		inode_sync_to_disk(inode);
 
 		inode_unhash(inode);
 		inode_put(inode);

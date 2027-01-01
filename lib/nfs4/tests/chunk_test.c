@@ -4184,6 +4184,14 @@ static int attr90_checkpoint_failure(struct inode *inode
 	return -EIO;
 }
 
+static unsigned int attr90_unchecked_sync_calls;
+
+static void attr90_unchecked_sync_spy(struct inode *inode
+					__attribute__((unused)))
+{
+	attr90_unchecked_sync_calls++;
+}
+
 static nfsstat4 dispatch_one(struct cm_ctx *cm, nfs_opnum4 opnum);
 
 START_TEST(test_attr90_mds_checkpoint_failure)
@@ -4210,7 +4218,12 @@ START_TEST(test_attr90_mds_checkpoint_failure)
 	ck_assert_int_eq(inode_chunked_state(g_inode),
 			 INODE_CHUNKED_QUARANTINED);
 	checked_ops.inode_sync_checked = attr90_checkpoint_success;
+	checked_ops.inode_sync = attr90_unchecked_sync_spy;
 	g_sb->sb_ops = &checked_ops;
+	attr90_unchecked_sync_calls = 0;
+	inode_sync_to_disk(g_inode);
+	ck_assert_uint_eq(attr90_unchecked_sync_calls, 0);
+	ck_assert_int_eq(inode_sync_to_disk_checked(g_inode, NULL), -EIO);
 	cm_reset_slot(cm, 0);
 	set_chunked_attr_args(cm, false, bits, val);
 	ck_assert_int_eq(run_setattr(cm), NFS4ERR_IO);
@@ -4223,6 +4236,47 @@ START_TEST(test_attr90_mds_checkpoint_failure)
 	g_sb->sb_ops = saved_ops;
 	bitmap4_destroy(&res->attrsset);
 	cm_free(cm);
+}
+END_TEST
+
+START_TEST(test_attr90_quarantine_eviction_skips_unchecked_sync)
+{
+	struct super_block *sb = super_block_alloc(
+		8990, "/attr90_quarantine", REFFS_STORAGE_RAM, NULL);
+	const struct reffs_storage_ops *saved_ops;
+	struct reffs_storage_ops spy_ops;
+	struct inode *inode;
+
+	ck_assert_ptr_nonnull(sb);
+	ck_assert_int_eq(super_block_dirent_create(
+		sb, NULL, reffs_life_action_birth), 0);
+	inode = inode_alloc(sb, 0);
+	ck_assert_ptr_nonnull(inode);
+	inode->i_mode = S_IFREG | 0640;
+	atomic_store_explicit(&inode->i_chunk_class_quarantined,
+			      true, memory_order_release);
+	saved_ops = sb->sb_ops;
+	spy_ops = *saved_ops;
+	spy_ops.inode_sync = attr90_unchecked_sync_spy;
+	sb->sb_ops = &spy_ops;
+	attr90_unchecked_sync_calls = 0;
+	inode_active_put(inode);
+	ck_assert_uint_eq(sb->sb_inode_lru_count, 1);
+	super_block_evict_inodes(sb, 1);
+	ck_assert_uint_eq(sb->sb_inode_lru_count, 0);
+	ck_assert_uint_eq(attr90_unchecked_sync_calls, 0);
+	/* Control: the same eviction path must call the backend for an
+	 * ordinary inode, so a missing eviction call cannot pass above. */
+	inode = inode_alloc(sb, 0);
+	ck_assert_ptr_nonnull(inode);
+	inode->i_mode = S_IFREG | 0640;
+	inode_active_put(inode);
+	ck_assert_uint_eq(sb->sb_inode_lru_count, 1);
+	super_block_evict_inodes(sb, 1);
+	ck_assert_uint_eq(attr90_unchecked_sync_calls, 1);
+	sb->sb_ops = saved_ops;
+	super_block_release_dirents(sb);
+	super_block_put(sb);
 }
 END_TEST
 
@@ -4529,7 +4583,8 @@ static void mark_chunked(struct inode *inode, enum inode_chunked_state st)
 				       INODE_IS_CHUNKED_DATA_FILE;
 		break;
 	case INODE_CHUNKED_QUARANTINED:
-		inode->i_chunk_class_quarantined = true;
+		atomic_store_explicit(&inode->i_chunk_class_quarantined,
+				      true, memory_order_release);
 		break;
 	}
 	ck_assert_int_eq(inode_chunked_state(inode), st);
@@ -8022,6 +8077,8 @@ static Suite *chunk_suite(void)
 	tcase_add_test(tc_h, test_attr90_mds_setattr_on_empty_accepted);
 	tcase_add_test(tc_h, test_attr90_mds_setattr_reply_budget_before_checkpoint);
 	tcase_add_test(tc_h, test_attr90_mds_checkpoint_failure);
+	tcase_add_test(tc_h,
+		       test_attr90_quarantine_eviction_skips_unchecked_sync);
 	tcase_add_test(tc_h, test_attr90_mds_without_checked_sync_keeps_class);
 	tcase_add_test(tc_h, test_attr90_local_setter_empty_and_retained_store);
 	tcase_add_test(tc_h, test_attr90_local_setter_checkpoint_failure);

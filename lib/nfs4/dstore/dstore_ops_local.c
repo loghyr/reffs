@@ -217,7 +217,8 @@ static int local_set_chunked(struct dstore *ds, const uint8_t *fh,
 		return -ESTALE;
 
 	pthread_mutex_lock(&inode->i_attr_mutex);
-	if (inode->i_chunk_class_quarantined) {
+	if (atomic_load_explicit(&inode->i_chunk_class_quarantined,
+				 memory_order_acquire)) {
 		ret = -EIO;
 		goto out_unlock;
 	}
@@ -244,7 +245,8 @@ static int local_set_chunked(struct dstore *ds, const uint8_t *fh,
 		inode->i_attr_flags &= ~INODE_IS_CHUNKED_DATA_FILE;
 	ret = inode_sync_to_disk_checked(inode, NULL);
 	if (ret)
-		inode->i_chunk_class_quarantined = true;
+		atomic_store_explicit(&inode->i_chunk_class_quarantined,
+				      true, memory_order_release);
 out_unlock:
 	pthread_mutex_unlock(&inode->i_attr_mutex);
 
