@@ -2697,6 +2697,7 @@ static nfsstat4 nattr_to_inode(struct nfsv42_attr *nattr, bitmap4 *attrmask,
 	nfsstat4 status = NFS4_OK;
 	bool set_chunked =
 		bitmap4_attribute_is_set(attrmask, FATTR4_CHUNKED_DATA_FILE);
+	bool class_closed = false;
 	int ret;
 	bool have_posix = false;
 	bool have_nfs4 = false;
@@ -2709,6 +2710,15 @@ static nfsstat4 nattr_to_inode(struct nfsv42_attr *nattr, bitmap4 *attrmask,
 	if (set_chunked && bitmap4_copy(attrmask, attrsset) != 0) {
 		status = NFS4ERR_DELAY;
 		goto out;
+	}
+	if (set_chunked) {
+		if (!inode_class_admission_close(inode)) {
+			status = inode_chunk_class_quarantined(inode) ?
+				 NFS4ERR_IO : NFS4ERR_DELAY;
+			goto out;
+		}
+		class_closed = true;
+		inode_class_admission_drain(inode);
 	}
 
 	/* ---- POSIX attrs: hand off to vfs_setattr ---- */
@@ -2986,6 +2996,14 @@ record_set:
 		status = NFS4ERR_DELAY;
 
 out:
+	if (class_closed && !inode_chunk_class_quarantined(inode) &&
+	    !inode_class_admission_open(inode)) {
+		/* A checkpoint must not report success while its gate stays
+		 * closed for an unexplained reason. Keep the resident inode held. */
+		atomic_store_explicit(&inode->i_chunk_class_quarantined, true,
+				      memory_order_release);
+		status = NFS4ERR_IO;
+	}
 	if (set_chunked && status != NFS4_OK)
 		bitmap4_destroy(attrsset);
 	return status;

@@ -215,6 +215,11 @@ static int local_set_chunked(struct dstore *ds, const uint8_t *fh,
 
 	if (!inode)
 		return -ESTALE;
+	if (!inode_class_admission_close(inode)) {
+		ret = inode_chunk_class_quarantined(inode) ? -EIO : -EAGAIN;
+		goto out_put;
+	}
+	inode_class_admission_drain(inode);
 
 	pthread_mutex_lock(&inode->i_attr_mutex);
 	if (atomic_load_explicit(&inode->i_chunk_class_quarantined,
@@ -249,7 +254,14 @@ static int local_set_chunked(struct dstore *ds, const uint8_t *fh,
 				      true, memory_order_release);
 out_unlock:
 	pthread_mutex_unlock(&inode->i_attr_mutex);
+	if (!inode_chunk_class_quarantined(inode) &&
+	    !inode_class_admission_open(inode)) {
+		atomic_store_explicit(&inode->i_chunk_class_quarantined, true,
+				      memory_order_release);
+		ret = -EIO;
+	}
 
+out_put:
 	inode_active_put(inode);
 	return ret;
 }

@@ -37,6 +37,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <check.h>
@@ -4070,6 +4071,86 @@ static int attr90_checkpoint_success(struct inode *inode, bool *renamed)
 	return 0;
 }
 
+static atomic_uint attr90_observed_checkpoints;
+
+static int attr90_checkpoint_observe(struct inode *inode, bool *renamed)
+{
+	atomic_fetch_add_explicit(&attr90_observed_checkpoints, 1,
+				  memory_order_relaxed);
+	return attr90_checkpoint_success(inode, renamed);
+}
+
+static bool attr90_wait_for_drain_waiter(struct inode *inode)
+{
+	const struct timespec pause = { .tv_nsec = 1000000 };
+
+	for (unsigned i = 0; i < 1000; i++) {
+		bool waiting;
+
+		pthread_mutex_lock(&inode->i_class_admission_mutex);
+		waiting = inode->i_class_admission_waiters != 0;
+		pthread_mutex_unlock(&inode->i_class_admission_mutex);
+		if (waiting)
+			return true;
+		nanosleep(&pause, NULL);
+	}
+	return false;
+}
+
+struct attr90_wire_thread {
+	struct cm_ctx *cm;
+	nfsstat4 status;
+};
+
+static void *attr90_wire_setter_thread(void *arg)
+{
+	struct attr90_wire_thread *call = arg;
+
+	call->status = run_setattr(call->cm);
+	return NULL;
+}
+
+START_TEST(test_attr90_wire_checkpoint_drains_admitted_operation)
+{
+	struct cm_ctx *cm = cm_alloc(1);
+	const struct reffs_storage_ops *saved_ops = g_sb->sb_ops;
+	struct reffs_storage_ops checked_ops = *saved_ops;
+	struct attr90_wire_thread call = { .cm = cm };
+	pthread_t thread;
+	uint32_t bits[3];
+	char val[4];
+
+	checked_ops.inode_sync_checked = attr90_checkpoint_observe;
+	g_sb->sb_ops = &checked_ops;
+	atomic_store_explicit(&attr90_observed_checkpoints, 0,
+			      memory_order_relaxed);
+	cm_set_inode(cm, g_inode);
+	cm->compound->c_nfs4_client->nc_exchgid_flags =
+		EXCHGID4_FLAG_USE_PNFS_MDS;
+	set_chunked_attr_args(cm, true, bits, val);
+	ck_assert(inode_class_admission_acquire(g_inode));
+	ck_assert_int_eq(pthread_create(&thread, NULL,
+					attr90_wire_setter_thread, &call), 0);
+	ck_assert(attr90_wait_for_drain_waiter(g_inode));
+	ck_assert(!inode_class_admission_acquire(g_inode));
+	ck_assert_uint_eq(atomic_load_explicit(&attr90_observed_checkpoints,
+						memory_order_relaxed), 0);
+	ck_assert_int_eq(inode_chunked_state(g_inode),
+			 INODE_CHUNKED_UNIDENTIFIED);
+	inode_class_admission_release(g_inode);
+	ck_assert_int_eq(pthread_join(thread, NULL), 0);
+	ck_assert_int_eq(call.status, NFS4_OK);
+	ck_assert_uint_eq(atomic_load_explicit(&attr90_observed_checkpoints,
+						memory_order_relaxed), 1);
+	ck_assert_int_eq(inode_chunked_state(g_inode), INODE_CHUNKED_YES);
+	ck_assert(inode_class_admission_acquire(g_inode));
+	inode_class_admission_release(g_inode);
+
+	g_sb->sb_ops = saved_ops;
+	cm_free(cm);
+}
+END_TEST
+
 START_TEST(test_attr90_mds_setattr_on_empty_accepted)
 {
 	struct cm_ctx *cm = cm_alloc(1);
@@ -4217,6 +4298,7 @@ START_TEST(test_attr90_mds_checkpoint_failure)
 	ck_assert_uint_eq(res->attrsset.bitmap4_len, 0);
 	ck_assert_int_eq(inode_chunked_state(g_inode),
 			 INODE_CHUNKED_QUARANTINED);
+	ck_assert(!inode_class_admission_acquire(g_inode));
 	checked_ops.inode_sync_checked = attr90_checkpoint_success;
 	checked_ops.inode_sync = attr90_unchecked_sync_spy;
 	g_sb->sb_ops = &checked_ops;
@@ -4372,6 +4454,65 @@ START_TEST(test_attr90_local_setter_empty_and_retained_store)
 						      sizeof(fh), true, NULL),
 			 -EINVAL);
 	ck_assert_int_eq(inode_chunked_state(g_inode), INODE_CHUNKED_NO);
+	ck_assert(inode_class_admission_acquire(g_inode));
+	inode_class_admission_release(g_inode);
+	g_sb->sb_ops = saved_ops;
+	cm_free(cm);
+}
+END_TEST
+
+struct attr90_local_thread {
+	struct dstore *ds;
+	struct network_file_handle *fh;
+	int ret;
+};
+
+static void *attr90_local_setter_thread(void *arg)
+{
+	struct attr90_local_thread *call = arg;
+
+	call->ret = dstore_ops_local.set_chunked(
+		call->ds, (const uint8_t *)call->fh, sizeof(*call->fh), true,
+		NULL);
+	return NULL;
+}
+
+START_TEST(test_attr90_local_checkpoint_drains_admitted_operation)
+{
+	struct cm_ctx *cm = cm_alloc(0);
+	const struct reffs_storage_ops *saved_ops = g_sb->sb_ops;
+	struct reffs_storage_ops checked_ops = *saved_ops;
+	struct network_file_handle fh = attr90_local_fh();
+	struct dstore ds = { 0 };
+	struct attr90_local_thread call = { .ds = &ds, .fh = &fh };
+	pthread_t thread;
+
+	checked_ops.inode_sync_checked = attr90_checkpoint_observe;
+	g_sb->sb_ops = &checked_ops;
+	atomic_store_explicit(&attr90_observed_checkpoints, 0,
+			      memory_order_relaxed);
+	ck_assert_int_lt(snprintf(ds.ds_state_dir, sizeof(ds.ds_state_dir),
+				  "%s",
+				  cm->compound->c_server_state->ss_state_dir),
+			 (int)sizeof(ds.ds_state_dir));
+	ck_assert(inode_class_admission_acquire(g_inode));
+	ck_assert_int_eq(pthread_create(&thread, NULL,
+					attr90_local_setter_thread, &call), 0);
+	ck_assert(attr90_wait_for_drain_waiter(g_inode));
+	ck_assert(!inode_class_admission_acquire(g_inode));
+	ck_assert_uint_eq(atomic_load_explicit(&attr90_observed_checkpoints,
+						memory_order_relaxed), 0);
+	ck_assert_int_eq(inode_chunked_state(g_inode),
+			 INODE_CHUNKED_UNIDENTIFIED);
+	inode_class_admission_release(g_inode);
+	ck_assert_int_eq(pthread_join(thread, NULL), 0);
+	ck_assert_int_eq(call.ret, 0);
+	ck_assert_uint_eq(atomic_load_explicit(&attr90_observed_checkpoints,
+						memory_order_relaxed), 1);
+	ck_assert_int_eq(inode_chunked_state(g_inode), INODE_CHUNKED_YES);
+	ck_assert(inode_class_admission_acquire(g_inode));
+	inode_class_admission_release(g_inode);
+
 	g_sb->sb_ops = saved_ops;
 	cm_free(cm);
 }
@@ -4403,6 +4544,7 @@ START_TEST(test_attr90_local_setter_checkpoint_failure)
 			 -EIO);
 	ck_assert_int_eq(inode_chunked_state(g_inode),
 			 INODE_CHUNKED_QUARANTINED);
+	ck_assert(!inode_class_admission_acquire(g_inode));
 	g_sb->sb_ops = &checked_ops;
 	ck_assert_int_eq(dstore_ops_local.set_chunked(&ds, (const uint8_t *)&fh,
 						      sizeof(fh), true, NULL),
@@ -4431,6 +4573,8 @@ START_TEST(test_attr90_local_without_checked_sync_keeps_class)
 			 -EOPNOTSUPP);
 	ck_assert_int_eq(inode_chunked_state(g_inode),
 			 INODE_CHUNKED_UNIDENTIFIED);
+	ck_assert(inode_class_admission_acquire(g_inode));
+	inode_class_admission_release(g_inode);
 	g_sb->sb_ops = saved_ops;
 	cm_free(cm);
 }
@@ -8086,12 +8230,14 @@ static Suite *chunk_suite(void)
 	tcase_add_test(tc_h, test_chunk_write_stale_guard_rejected);
 	tcase_add_test(tc_h, test_attr90_client_setattr_rejected);
 	tcase_add_test(tc_h, test_attr90_mds_setattr_on_empty_accepted);
+	tcase_add_test(tc_h, test_attr90_wire_checkpoint_drains_admitted_operation);
 	tcase_add_test(tc_h, test_attr90_mds_setattr_reply_budget_before_checkpoint);
 	tcase_add_test(tc_h, test_attr90_mds_checkpoint_failure);
 	tcase_add_test(tc_h,
 		       test_attr90_quarantine_eviction_skips_unchecked_sync);
 	tcase_add_test(tc_h, test_attr90_mds_without_checked_sync_keeps_class);
 	tcase_add_test(tc_h, test_attr90_local_setter_empty_and_retained_store);
+	tcase_add_test(tc_h, test_attr90_local_checkpoint_drains_admitted_operation);
 	tcase_add_test(tc_h, test_attr90_local_setter_checkpoint_failure);
 	tcase_add_test(tc_h, test_attr90_local_without_checked_sync_keeps_class);
 	tcase_add_test(tc_h, test_attr90_mds_setattr_on_nonempty_rejected);
