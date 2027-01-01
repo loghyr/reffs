@@ -38,6 +38,8 @@
 #include "nfs4/ops.h"
 #include "nfs4_test_harness.h"
 
+extern uint32_t (*op_table[OP_MAX])(struct compound *);
+
 /* ------------------------------------------------------------------ */
 /* Helpers                                                             */
 /* ------------------------------------------------------------------ */
@@ -99,6 +101,8 @@ static void free_compound(struct compound *compound)
 {
 	if (!compound)
 		return;
+	compound_class_admission_release(compound);
+	inode_active_put(compound->c_inode);
 	if (compound->c_args) {
 		free(compound->c_args->argarray.argarray_val);
 		free(compound->c_args);
@@ -145,6 +149,89 @@ static uint32_t pause_action(struct rpc_trans *rt)
 	task_pause(rt->rt_task);
 	return NFS4_OP_FLAG_ASYNC;
 }
+
+static bool token_op_called;
+static bool token_op_error;
+
+static uint32_t token_async_op(struct compound *compound)
+{
+	token_op_called = true;
+	compound->c_rt->rt_next_action = token_op_error ? err_action : ok_action;
+	return NFS4_OP_FLAG_ASYNC;
+}
+
+START_TEST(test_current_file_token_survives_async_resume)
+{
+	struct task task = { 0 };
+	struct rpc_trans rt = { 0 };
+	struct rpc_trans closed_rt = { 0 };
+	struct inode *inode = inode_alloc(NULL, 77);
+	uint32_t (*original)(struct compound *) = op_table[OP_READ];
+	struct compound *compound;
+	struct compound *closed;
+
+	ck_assert_ptr_nonnull(inode);
+	atomic_store_explicit(&task.t_state, TASK_RUNNING,
+			      memory_order_relaxed);
+	op_table[OP_READ] = token_async_op;
+	compound = make_compound(&rt, &task, 1, OP_READ);
+	compound->c_inode = inode_active_get(inode);
+	ck_assert_ptr_nonnull(compound->c_inode);
+	token_op_error = false;
+	token_op_called = false;
+	ck_assert(dispatch_compound(compound));
+	ck_assert(token_op_called);
+	ck_assert_ptr_eq(compound->c_class_admission_inode, inode);
+	ck_assert(inode_class_admission_close(inode));
+
+	/* A second current-file operation cannot enter while the first is
+	 * paused and the class-change gate is closed. */
+	closed = make_compound(&closed_rt, &task, 1, OP_READ);
+	closed->c_inode = inode_active_get(inode);
+	ck_assert_ptr_nonnull(closed->c_inode);
+	token_op_called = false;
+	ck_assert(!dispatch_compound(closed));
+	ck_assert(!token_op_called);
+	ck_assert_int_eq(closed->c_res->status, NFS4ERR_DELAY);
+	free_compound(closed);
+
+	ck_assert(!dispatch_compound(compound));
+	ck_assert_ptr_null(compound->c_class_admission_inode);
+	ck_assert_int_eq(compound->c_res->status, NFS4_OK);
+	inode_class_admission_drain(inode);
+	ck_assert(inode_class_admission_open(inode));
+	free_compound(compound);
+
+	/* The error continuation also drops its token. */
+	memset(&rt, 0, sizeof(rt));
+	compound = make_compound(&rt, &task, 1, OP_READ);
+	compound->c_inode = inode_active_get(inode);
+	ck_assert_ptr_nonnull(compound->c_inode);
+	token_op_error = true;
+	ck_assert(dispatch_compound(compound));
+	ck_assert_ptr_eq(compound->c_class_admission_inode, inode);
+	ck_assert(!dispatch_compound(compound));
+	ck_assert_int_eq(compound->c_res->status, NFS4ERR_STALE);
+	ck_assert_ptr_null(compound->c_class_admission_inode);
+	free_compound(compound);
+
+	/* Synthetic abandonment exercises compound cleanup; real I/O
+	 * cancellation is a separate lifetime qualification. */
+	memset(&rt, 0, sizeof(rt));
+	compound = make_compound(&rt, &task, 1, OP_READ);
+	compound->c_inode = inode_active_get(inode);
+	ck_assert_ptr_nonnull(compound->c_inode);
+	ck_assert(dispatch_compound(compound));
+	ck_assert_ptr_eq(compound->c_class_admission_inode, inode);
+	free_compound(compound);
+	ck_assert(inode_class_admission_close(inode));
+	inode_class_admission_drain(inode);
+	ck_assert(inode_class_admission_open(inode));
+
+	op_table[OP_READ] = original;
+	inode_active_put(inode);
+}
+END_TEST
 
 /* ------------------------------------------------------------------ */
 /* Tests                                                               */
@@ -312,6 +399,7 @@ Suite *compound_async_suite(void)
 	tcase_add_test(tc, test_dispatch_resume_ok);
 	tcase_add_test(tc, test_dispatch_resume_error);
 	tcase_add_test(tc, test_dispatch_resume_pause);
+	tcase_add_test(tc, test_current_file_token_survives_async_resume);
 	suite_add_tcase(s, tc);
 
 	return s;
