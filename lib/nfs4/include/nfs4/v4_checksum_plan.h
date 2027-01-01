@@ -28,6 +28,12 @@ int reffs_v4_checksum_plan_request(const CHUNK_WRITE4args *args,
 	uint32_t algorithm, struct reffs_v4_request_checksum *entries,
 	size_t entry_capacity, size_t *entry_count);
 
+/* CHUNK_WRITE_REPAIR has no guard field. Its canonical request form uses
+ * cwg_check=FALSE, with the same geometry and publication rules. */
+int reffs_v4_checksum_plan_repair_request(const CHUNK_WRITE_REPAIR4args *args,
+	uint32_t algorithm, struct reffs_v4_request_checksum *entries,
+	size_t entry_capacity, size_t *entry_count);
+
 struct reffs_v4_checksum_entry {
 	nfsstat4 status;
 	chunk_owner4 owner;
