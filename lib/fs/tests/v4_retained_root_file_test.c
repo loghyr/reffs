@@ -1505,6 +1505,23 @@ START_TEST(test_write_result_selects_only_accepted_position)
 	ck_assert_mem_eq(selected, before, sizeof(selected));
 	ck_assert_int_eq(faccessat(f.dirfd, f.successor_name, F_OK, 0), -1);
 	assert_file_exact(f.dirfd, "CURRENT", f.current, sizeof(f.current));
+	ids[0] = ids[1];
+	ck_assert_int_eq(reffs_v4_retained_write_select_request_checked_at(
+				 &inputs, &request, "temp-write-current",
+				 &linked, &visible, selected),
+			 -EINVAL);
+	ck_assert(!linked && !visible);
+	ids[0] = 11;
+	checksums[0].cs_algorithm = CHECKSUM_ALG_SHA256;
+	ck_assert_int_eq(reffs_v4_retained_write_select_request_checked_at(
+				 &inputs, &request, "temp-write-current",
+				 &linked, &visible, selected),
+			 -EINVAL);
+	ck_assert(!linked && !visible);
+	checksums[0].cs_algorithm = CHECKSUM_ALG_CRC32;
+	ck_assert_mem_eq(selected, before, sizeof(selected));
+	ck_assert_int_eq(faccessat(f.dirfd, f.successor_name, F_OK, 0), -1);
+	assert_file_exact(f.dirfd, "CURRENT", f.current, sizeof(f.current));
 	retained_dir_sync_calls = 0;
 	retained_dir_sync_cut = 2;
 	ck_assert_int_eq(reffs_v4_retained_write_select_result_at(
