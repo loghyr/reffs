@@ -3333,6 +3333,130 @@ START_TEST(test_disposable_nested_file_cold_classifier)
 }
 END_TEST
 
+START_TEST(test_disposable_nested_store_enable_cuts)
+{
+	for (unsigned int mode = 0; mode < 5; mode++) {
+		struct nested_file_fixture n = { 0 };
+		struct reffs_v4_rocksdb_birth prepared, enabled;
+		struct reffs_v4_rocksdb_birth_index published;
+		struct reffs_v4_rocksdb_edge_member root_member, file_member;
+		struct reffs_v4_rocksdb_directory_inode cold_directory;
+		struct reffs_v4_inode_record cold_file;
+		struct reffs_v4_rocksdb_binding result, sentinel;
+		struct reffs_v4_rocksdb_birth_counter counter;
+		struct reffs_v4_rocksdb_birth_index records[3];
+		size_t count = 0;
+		int ret;
+
+		nested_file_fixture_init(&n);
+		ck_assert_int_eq(reffs_v4_rocksdb_nested_file_prepare_disposable(
+			n.f.owner, &n.f.sb, &n.f.parent,
+			&n.published_directory, &n.reserved_file,
+			&n.root_edge, &n.directory, n.root_bytes,
+			n.root_len, &n.file_inode, &n.file_edge,
+			REFFS_V4_ROCKSDB_NESTED_FILE_PREPARE_NO_FAULT,
+			&prepared), 0);
+		ck_assert_int_eq(reffs_v4_rocksdb_nested_file_enable_disposable(
+			n.f.owner, &n.f.sb, &n.f.parent,
+			&n.published_directory, &n.reserved_file,
+			&n.root_edge, &n.directory, n.root_bytes,
+			n.root_len, &n.file_inode, &n.file_edge,
+			REFFS_V4_ROCKSDB_NESTED_FILE_ENABLE_NO_FAULT,
+			&enabled), 0);
+		n.file_inode.phase = REFFS_V4_INODE_ENABLED;
+		n.file_edge.phase = REFFS_V4_ROCKSDB_EDGE_ENABLED;
+		ck_assert_int_eq(reffs_v4_rocksdb_nested_file_publish_disposable(
+			n.f.owner, &n.f.sb, &n.f.parent,
+			&n.published_directory, &n.reserved_file,
+			&n.root_edge, &n.directory, n.root_bytes,
+			n.root_len, &n.file_inode, &n.file_edge,
+			REFFS_V4_ROCKSDB_NESTED_FILE_PUBLISH_NO_FAULT,
+			&published), 0);
+		if (mode == 4) {
+			static const uint8_t extra[] = { 0x71 };
+
+			reffs_v4_rocksdb_reservation_owner_close_disposable(
+				n.f.owner);
+			n.f.owner = NULL;
+			fixture_put_key_at(n.f.sb_path, sb_family_names, 7,
+				1, "unexpected", 10, extra, sizeof(extra));
+			ck_assert_int_eq(
+				reffs_v4_rocksdb_reservation_owner_open_disposable(
+					n.f.temp, &n.f.ns, 3, &n.f.owner), 0);
+		}
+		memset(&result, 0xa5, sizeof(result));
+		sentinel = result;
+		ret = reffs_v4_rocksdb_store_enable_nested_disposable(
+				n.f.owner, &n.f.sb, &n.f.parent,
+				&n.published_directory, &published,
+				&n.root_edge, &n.file_edge, &n.directory,
+				&n.file_inode, n.root_bytes, n.root_len,
+				mode == 4 ?
+				REFFS_V4_ROCKSDB_STORE_ENABLE_NO_FAULT :
+				(enum reffs_v4_rocksdb_store_enable_fault)mode,
+				&result);
+		if (mode == 4)
+			ck_assert_int_ne(ret, 0);
+		else
+			ck_assert_int_eq(ret, mode ? -EIO : 0);
+		if (mode) {
+			ck_assert_mem_eq(&result, &sentinel, sizeof(result));
+			ck_assert_int_eq(
+				reffs_v4_rocksdb_store_enable_nested_disposable(
+					n.f.owner, &n.f.sb, &n.f.parent,
+					&n.published_directory, &published,
+					&n.root_edge, &n.file_edge,
+					&n.directory, &n.file_inode,
+					n.root_bytes, n.root_len,
+					REFFS_V4_ROCKSDB_STORE_ENABLE_NO_FAULT,
+					&result), -EIO);
+		} else {
+			ck_assert_uint_eq(result.phase,
+				REFFS_V4_ROCKSDB_ENABLED);
+			ck_assert_uint_eq(result.revision, n.f.sb.revision);
+		}
+		reffs_v4_rocksdb_reservation_owner_close_disposable(n.f.owner);
+		n.f.owner = NULL;
+		if (mode != 1 && mode != 4) {
+			n.f.ns.phase = REFFS_V4_ROCKSDB_ENABLED;
+		}
+		ck_assert_int_eq(reffs_v4_rocksdb_reservation_owner_open_disposable(
+			n.f.temp, &n.f.ns, 3, &n.f.owner), 0);
+		root_member = (struct reffs_v4_rocksdb_edge_member) {
+			.child = n.published_directory, .edge = n.root_edge,
+		};
+		file_member = (struct reffs_v4_rocksdb_edge_member) {
+			.child = published, .edge = n.file_edge,
+		};
+		ck_assert_int_eq(reffs_v4_rocksdb_edge_key_encode(
+			n.f.parent.birth_id, n.root_edge.cookie,
+			root_member.key), 0);
+		ck_assert_int_eq(reffs_v4_rocksdb_edge_key_encode(
+			n.published_directory.birth_id, n.file_edge.cookie,
+			file_member.key), 0);
+		if (mode != 4) {
+			ck_assert_int_eq(
+				reffs_v4_rocksdb_nested_inventory_disposable(
+					n.f.owner, &n.f.sb, &n.f.parent,
+					&root_member, &file_member, n.root_bytes,
+					n.root_len, &cold_directory, &cold_file), 0);
+			ck_assert_mem_eq(&cold_directory, &n.directory,
+				sizeof(cold_directory));
+			ck_assert_mem_eq(&cold_file, &n.file_inode,
+				sizeof(cold_file));
+		}
+		ck_assert_int_eq(
+			reffs_v4_rocksdb_birth_counter_inventory_probe_offline(
+				n.f.temp, &n.f.ns, 3, records,
+				&count, &counter), 0);
+		ck_assert_uint_eq(count, 3);
+		ck_assert_uint_eq(counter.high_water,
+			published.allocation_serial);
+		prepare_fixture_destroy(&n.f);
+	}
+}
+END_TEST
+
 START_TEST(test_disposable_directory_v2_prewrite_inventory)
 {
 	for (unsigned int mode = 0; mode < 3; mode++) {
@@ -4085,7 +4209,9 @@ static Suite *probe_suite(void)
 {
 	Suite *suite = suite_create("offline V4 RocksDB namespace probe");
 	TCase *core = tcase_create("read only existing family");
+	TCase *store_enable = tcase_create("nested store enable");
 	tcase_set_timeout(core, 30);
+	tcase_set_timeout(store_enable, 30);
 
 	tcase_add_test(core,
 		test_offline_probe_requires_existing_family_and_exact_value);
@@ -4137,6 +4263,7 @@ static Suite *probe_suite(void)
 	tcase_add_test(core, test_disposable_nested_file_enable_cuts);
 	tcase_add_test(core, test_disposable_nested_file_publish_cuts);
 	tcase_add_test(core, test_disposable_nested_file_cold_classifier);
+	tcase_add_test(store_enable, test_disposable_nested_store_enable_cuts);
 	tcase_add_test(core, test_disposable_publish_directory_success);
 	tcase_add_test(core, test_disposable_directory_v2_prewrite_inventory);
 	tcase_add_test(core, test_disposable_directory_v2_prepare_cuts);
@@ -4151,6 +4278,7 @@ static Suite *probe_suite(void)
 	tcase_add_test(core, test_disposable_publish_directory_iterator_error);
 	tcase_add_test(core, test_current_v1_six_family_open_refuses_v4_sidecar);
 	suite_add_tcase(suite, core);
+	suite_add_tcase(suite, store_enable);
 	return suite;
 }
 
