@@ -82,12 +82,17 @@ static unsigned int g_mirror_stages[PASSTHROUGH_K][2];
 static bool g_mirror_fail_read;
 static bool g_mirror_terminal_read;
 static bool g_refuse_pending_return;
+static bool g_ds_trust_ack;
 
 static void reset_fixture(bool terminal, enum layout_variant variant)
 {
 	memset(&g_mds, 0, sizeof(g_mds));
 	memset(g_mds.ms_sessionid, 0xA5, sizeof(g_mds.ms_sessionid));
 	g_mds.ms_slot_seqid = 1;
+	/* Offline fixture: these negotiated bits stand in for the MDS
+	 * EXCHANGE_ID request and response, not a live server handshake. */
+	g_mds.ms_exchgid_flags = EXCHGID4_FLAG_USE_TRUST_STATEID;
+	g_mds.ms_exchgid_ack_flags = EXCHGID4_FLAG_USE_TRUST_STATEID;
 	g_terminal = terminal;
 	g_variant = variant;
 	g_layouts = g_devices = g_created = g_destroyed = 0;
@@ -107,6 +112,7 @@ static void reset_fixture(bool terminal, enum layout_variant variant)
 	g_mirror_fail_read = false;
 	g_mirror_terminal_read = false;
 	g_refuse_pending_return = false;
+	g_ds_trust_ack = true;
 }
 
 /* mds_layout_get itself remains real; supply its successful wire body. */
@@ -296,6 +302,15 @@ int __wrap_mds_session_create(struct mds_session *ms,
 		return -ECONNREFUSED;
 	memset(ms->ms_sessionid, 0xB6, sizeof(ms->ms_sessionid));
 	ms->ms_slot_seqid = 1;
+	if (g_variant != LAYOUT_PASSTHROUGH &&
+	    g_variant != LAYOUT_PASSTHROUGH_ONE_COPY) {
+		const uint32_t required = EXCHGID4_FLAG_USE_PNFS_DS |
+			EXCHGID4_FLAG_USE_TRUST_STATEID;
+
+		ck_assert_uint_eq(ms->ms_exchgid_flags & required, required);
+		ms->ms_exchgid_ack_flags = g_ds_trust_ack ? required :
+			EXCHGID4_FLAG_USE_PNFS_DS;
+	}
 	return 0;
 }
 
@@ -1158,6 +1173,39 @@ START_TEST(test_tight_chunk_read_uses_paired_data_token)
 }
 END_TEST
 
+START_TEST(test_chunk_read_refuses_missing_mds_trust_ack)
+{
+	uint8_t output[4096] = { 0 };
+
+	reset_fixture(false, LAYOUT_VALID);
+	g_mds.ms_exchgid_ack_flags = 0;
+	ck_assert_int_eq(ec_read_encoding_range(
+		&g_mds, "synthetic-passthrough", output, sizeof(output), 0,
+		TEST_K, TEST_M, EC_ENCODING_RS, LAYOUT4_FLEX_FILES_V2,
+		4096), -EACCES);
+	ck_assert_uint_eq(g_devices, 0);
+	ck_assert_uint_eq(g_created, 0);
+	ck_assert_uint_eq(g_reads, 0);
+}
+END_TEST
+
+START_TEST(test_chunk_read_refuses_missing_ds_trust_ack)
+{
+	uint8_t output[4096] = { 0 };
+
+	reset_fixture(false, LAYOUT_VALID);
+	g_ds_trust_ack = false;
+	ck_assert_int_eq(ec_read_encoding_range(
+		&g_mds, "synthetic-passthrough", output, sizeof(output), 0,
+		TEST_K, TEST_M, EC_ENCODING_RS, LAYOUT4_FLEX_FILES_V2,
+		4096), -EACCES);
+	ck_assert_uint_eq(g_devices, 1);
+	ck_assert_uint_eq(g_created, 1);
+	ck_assert_uint_eq(g_destroyed, 1);
+	ck_assert_uint_eq(g_reads, 0);
+}
+END_TEST
+
 START_TEST(test_tight_chunk_write_lifecycle_uses_paired_data_token)
 {
 	uint8_t input[TEST_K * 4096];
@@ -1266,6 +1314,8 @@ int main(void)
 	tcase_add_test(tc, test_refresh_geometry_change_refuses_reused_sessions);
 	tcase_add_test(tc, test_refresh_device_change_refuses_reused_sessions);
 	tcase_add_test(tc, test_tight_chunk_read_uses_paired_data_token);
+	tcase_add_test(tc, test_chunk_read_refuses_missing_mds_trust_ack);
+	tcase_add_test(tc, test_chunk_read_refuses_missing_ds_trust_ack);
 	tcase_add_test(tc, test_tight_chunk_write_lifecycle_uses_paired_data_token);
 	tcase_add_test(tc, test_loose_chunk_write_preflights_all_mirror_credentials);
 	tcase_add_test(tc, test_nonanonymous_loose_token_refused_before_session);
