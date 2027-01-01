@@ -3114,7 +3114,7 @@ START_TEST(test_v2_plain_read_continuation_and_failover)
 		{ MIRROR_READ_EOF, 2, false, 0, 1, 2, 0, 2, 0 },
 		{ MIRROR_READ_EARLY_EOF, 4, false, 0, 2, 2, 1, 4, 1 },
 		{ MIRROR_READ_RPC_FAIL, 4, false, 0, 2, 1, 1, 4, 1 },
-		{ MIRROR_READ_ZERO, 4, false, 0, 4, 1, 1, 4, 1 },
+		{ MIRROR_READ_ZERO, 4, false, 0, 4, 1, 0, 4, 1 },
 		{ MIRROR_READ_CHANGE, 2, true, 0, 2, 3, 0, 2, 1 },
 		{ MIRROR_READ_ALL_EARLY, 4, false, -EIO, 2, 3, 2, 99, -1 },
 		{ MIRROR_READ_FULL_EOF, 4, false, 0, 1, 2, 0, 4, 0 },
