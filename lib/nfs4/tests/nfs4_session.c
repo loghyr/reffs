@@ -18,6 +18,7 @@
 #include <string.h>
 #include <stdint.h>
 #include <stdbool.h>
+#include <pthread.h>
 #include <netinet/in.h>
 
 #include <check.h>
@@ -253,6 +254,54 @@ START_TEST(test_exchange_control_without_trust_is_valid)
 	ck_assert_ptr_nonnull(nc);
 	ck_assert_uint_eq(nc->nc_exchgid_flags &
 			  EXCHGID4_FLAG_USE_TRUST_STATEID, 0);
+	nfs4_client_expire(g_ss, nc);
+}
+END_TEST
+
+struct exchange_parallel_case {
+	uint32_t flags;
+	nfsstat4 expected;
+	nfsstat4 observed;
+};
+
+static void *exchange_parallel_request(void *arg)
+{
+	struct exchange_parallel_case *c = arg;
+
+	c->observed = exchange_feature_request(c->flags, NULL, NULL);
+	return NULL;
+}
+
+START_TEST(test_exchange_confirmed_requests_parallel)
+{
+	const uint32_t base = EXCHGID4_FLAG_USE_NON_PNFS |
+		EXCHGID4_FLAG_USE_TRUST_STATEID;
+	struct exchange_parallel_case cases[] = {
+		{ base, NFS4_OK, 0 },
+		{ EXCHGID4_FLAG_USE_NON_PNFS, NFS4ERR_INVAL, 0 },
+		{ base, NFS4_OK, 0 },
+		{ EXCHGID4_FLAG_USE_NON_PNFS, NFS4ERR_INVAL, 0 },
+	};
+	pthread_t threads[sizeof(cases) / sizeof(cases[0])];
+	clientid4 clid;
+	struct nfs4_client *nc;
+
+	ck_assert_int_eq(exchange_feature_request(base, &clid, NULL), NFS4_OK);
+	nc = nfs4_client_find(clid);
+	ck_assert_ptr_nonnull(nc);
+	pthread_mutex_lock(&nc->nc_exchange_mutex);
+	nc->nc_confirmed = true;
+	pthread_mutex_unlock(&nc->nc_exchange_mutex);
+	for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++)
+		ck_assert_int_eq(pthread_create(&threads[i], NULL,
+					exchange_parallel_request, &cases[i]), 0);
+	for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+		ck_assert_int_eq(pthread_join(threads[i], NULL), 0);
+		ck_assert_int_eq(cases[i].observed, cases[i].expected);
+	}
+	ck_assert_uint_eq(nc->nc_exchgid_flags &
+			  EXCHGID4_FLAG_USE_TRUST_STATEID,
+			  EXCHGID4_FLAG_USE_TRUST_STATEID);
 	nfs4_client_expire(g_ss, nc);
 }
 END_TEST
@@ -728,6 +777,7 @@ Suite *nfs4_session_suite(void)
 	tcase_add_test(tc, test_exchange_trust_request_no_unsupported_ack);
 	tcase_add_test(tc, test_exchange_control_request_is_unacknowledged);
 	tcase_add_test(tc, test_exchange_control_without_trust_is_valid);
+	tcase_add_test(tc, test_exchange_confirmed_requests_parallel);
 	tcase_add_test(tc, test_session_alloc_basic);
 	tcase_add_test(tc, test_session_unhash_removes);
 	tcase_add_test(tc, test_session_unhash_idempotent);
