@@ -3077,6 +3077,86 @@ START_TEST(test_disposable_nested_file_prepare_cuts)
 }
 END_TEST
 
+START_TEST(test_disposable_nested_file_enable_cuts)
+{
+	for (unsigned int mode = 0; mode < 4; mode++) {
+		struct nested_file_fixture n = { 0 };
+		struct reffs_v4_rocksdb_birth prepared, enabled, sentinel;
+		struct reffs_v4_rocksdb_edge_member root_member, file_member;
+		struct reffs_v4_rocksdb_directory_inode cold_directory;
+		struct reffs_v4_inode_record cold_file, expected_file;
+		int expected = mode ? -EIO : 0;
+
+		nested_file_fixture_init(&n);
+		ck_assert_int_eq(reffs_v4_rocksdb_nested_file_prepare_disposable(
+			n.f.owner, &n.f.sb, &n.f.parent,
+			&n.published_directory, &n.reserved_file,
+			&n.root_edge, &n.directory, n.root_bytes,
+			n.root_len, &n.file_inode, &n.file_edge,
+			REFFS_V4_ROCKSDB_NESTED_FILE_PREPARE_NO_FAULT,
+			&prepared), 0);
+		memset(&enabled, 0xa5, sizeof(enabled));
+		sentinel = enabled;
+		ck_assert_int_eq(reffs_v4_rocksdb_nested_file_enable_disposable(
+			n.f.owner, &n.f.sb, &n.f.parent,
+			&n.published_directory, &n.reserved_file,
+			&n.root_edge, &n.directory, n.root_bytes,
+			n.root_len, &n.file_inode, &n.file_edge,
+			(enum reffs_v4_rocksdb_nested_file_enable_fault)mode,
+			&enabled), expected);
+		if (mode) {
+			ck_assert_mem_eq(&enabled, &sentinel, sizeof(enabled));
+			ck_assert_int_eq(
+				reffs_v4_rocksdb_nested_file_enable_disposable(
+					n.f.owner, &n.f.sb, &n.f.parent,
+					&n.published_directory, &n.reserved_file,
+					&n.root_edge, &n.directory, n.root_bytes,
+					n.root_len, &n.file_inode, &n.file_edge,
+					REFFS_V4_ROCKSDB_NESTED_FILE_ENABLE_NO_FAULT,
+					&enabled), -EIO);
+		} else {
+			ck_assert_uint_eq(enabled.phase,
+				REFFS_V4_ROCKSDB_BIRTH_ENABLED);
+			ck_assert_mem_eq(enabled.birth_id,
+				n.reserved_file.birth_id, 16);
+		}
+		reffs_v4_rocksdb_reservation_owner_close_disposable(n.f.owner);
+		n.f.owner = NULL;
+		ck_assert_int_eq(
+			reffs_v4_rocksdb_reservation_owner_open_disposable(
+				n.f.temp, &n.f.ns, 3, &n.f.owner), 0);
+		root_member = (struct reffs_v4_rocksdb_edge_member) {
+			.child = n.published_directory,
+			.edge = n.root_edge,
+		};
+		file_member = (struct reffs_v4_rocksdb_edge_member) {
+			.child = n.reserved_file,
+			.edge = n.file_edge,
+		};
+		ck_assert_int_eq(reffs_v4_rocksdb_edge_key_encode(
+			n.f.parent.birth_id, n.root_edge.cookie,
+			root_member.key), 0);
+		ck_assert_int_eq(reffs_v4_rocksdb_edge_key_encode(
+			n.published_directory.birth_id, n.file_edge.cookie,
+			file_member.key), 0);
+		expected_file = n.file_inode;
+		if (mode != 1) {
+			file_member.edge.phase = REFFS_V4_ROCKSDB_EDGE_ENABLED;
+			expected_file.phase = REFFS_V4_INODE_ENABLED;
+		}
+		ck_assert_int_eq(reffs_v4_rocksdb_nested_inventory_disposable(
+			n.f.owner, &n.f.sb, &n.f.parent,
+			&root_member, &file_member, n.root_bytes,
+			n.root_len, &cold_directory, &cold_file), 0);
+		ck_assert_mem_eq(&cold_directory, &n.directory,
+			sizeof(cold_directory));
+		ck_assert_mem_eq(&cold_file, &expected_file,
+			sizeof(cold_file));
+		prepare_fixture_destroy(&n.f);
+	}
+}
+END_TEST
+
 START_TEST(test_disposable_directory_v2_prewrite_inventory)
 {
 	for (unsigned int mode = 0; mode < 3; mode++) {
@@ -3878,6 +3958,7 @@ static Suite *probe_suite(void)
 	tcase_add_test(core, test_disposable_nested_inventory_root_v2);
 	tcase_add_test(core, test_disposable_nested_file_prewrite_inventory);
 	tcase_add_test(core, test_disposable_nested_file_prepare_cuts);
+	tcase_add_test(core, test_disposable_nested_file_enable_cuts);
 	tcase_add_test(core, test_disposable_publish_directory_success);
 	tcase_add_test(core, test_disposable_directory_v2_prewrite_inventory);
 	tcase_add_test(core, test_disposable_directory_v2_prepare_cuts);
