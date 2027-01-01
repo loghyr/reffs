@@ -36,6 +36,7 @@
 #include "reffs/time.h"
 #include "reffs/vfs.h"
 #include "nfs4/trust_stateid.h"
+#include "nfs4/chunk_store.h"
 
 /* ------------------------------------------------------------------ */
 /* Helpers                                                             */
@@ -205,16 +206,23 @@ static int local_truncate(struct dstore *ds __attribute__((unused)),
  * enforcement would have to special-case which vtable created a
  * file.
  */
-static int local_set_chunked(struct dstore *ds __attribute__((unused)),
-			     const uint8_t *fh, uint32_t fh_len, bool chunked,
+static int local_set_chunked(struct dstore *ds, const uint8_t *fh,
+			     uint32_t fh_len, bool chunked,
 			     struct dstore_wcc *wcc __attribute__((unused)))
 {
 	struct inode *inode = local_fh_to_inode(fh, fh_len);
+	int ret;
 
 	if (!inode)
 		return -ESTALE;
 
 	pthread_mutex_lock(&inode->i_attr_mutex);
+	ret = chunk_store_class_empty_locked(inode, ds->ds_state_dir);
+	if (ret) {
+		if (ret == -ENOTEMPTY)
+			ret = -EINVAL;
+		goto out_unlock;
+	}
 	/*
 	 * Mark the answer known as well as recording it -- the wire
 	 * path does the same in nattr_to_inode(), and enforcement must
@@ -225,11 +233,12 @@ static int local_set_chunked(struct dstore *ds __attribute__((unused)),
 		inode->i_attr_flags |= INODE_IS_CHUNKED_DATA_FILE;
 	else
 		inode->i_attr_flags &= ~INODE_IS_CHUNKED_DATA_FILE;
+	ret = inode_sync_to_disk_checked(inode, NULL);
+out_unlock:
 	pthread_mutex_unlock(&inode->i_attr_mutex);
 
-	inode_sync_to_disk(inode);
 	inode_active_put(inode);
-	return 0;
+	return ret;
 }
 
 static int local_fence(struct dstore *ds __attribute__((unused)),

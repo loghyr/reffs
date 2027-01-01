@@ -2661,20 +2661,12 @@ static nfsstat4 nattr_from_fattr4(fattr4 *fattr, struct nfsv42_attr *nattr)
 static nfsstat4 nfs4_chunk_class_empty_locked(struct inode *inode,
 					      const char *state_dir)
 {
-	struct chunk_store *stored = NULL;
-	int ret;
+	int ret = chunk_store_class_empty_locked(inode, state_dir);
 
-	if (inode->i_size || inode->i_chunk_store)
-		return NFS4ERR_INVAL;
-	if (!state_dir || !*state_dir)
-		return NFS4ERR_IO;
-	ret = chunk_store_load_checked(state_dir, inode->i_ino, &stored);
-	if (ret == 0) {
-		chunk_store_destroy(stored);
-		return NFS4ERR_INVAL;
-	}
-	if (ret == -ENOENT)
+	if (!ret)
 		return NFS4_OK;
+	if (ret == -ENOTEMPTY)
+		return NFS4ERR_INVAL;
 	return ret == -ENOMEM ? NFS4ERR_DELAY : NFS4ERR_IO;
 }
 
@@ -2703,6 +2695,8 @@ static nfsstat4 nattr_to_inode(struct nfsv42_attr *nattr, bitmap4 *attrmask,
 	u_int scan_bits = attrmask->bitmap4_len * 32U;
 	struct reffs_sattr rs;
 	nfsstat4 status = NFS4_OK;
+	bool set_chunked =
+		bitmap4_attribute_is_set(attrmask, FATTR4_CHUNKED_DATA_FILE);
 	int ret;
 	bool have_posix = false;
 	bool have_nfs4 = false;
@@ -2947,7 +2941,16 @@ static nfsstat4 nattr_to_inode(struct nfsv42_attr *nattr, bitmap4 *attrmask,
 	}
 
 	inode_update_times_now(inode, REFFS_INODE_UPDATE_CTIME);
-	inode_sync_to_disk(inode);
+	if (set_chunked) {
+		ret = inode_sync_to_disk_checked(inode, NULL);
+		if (ret) {
+			status = ret == -ENOMEM ? NFS4ERR_DELAY : NFS4ERR_IO;
+			pthread_mutex_unlock(&inode->i_attr_mutex);
+			goto out;
+		}
+	} else {
+		inode_sync_to_disk(inode);
+	}
 	pthread_mutex_unlock(&inode->i_attr_mutex);
 
 record_set:

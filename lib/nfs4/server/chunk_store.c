@@ -379,6 +379,23 @@ static void disk_to_block(const struct chunk_block_disk *dsk,
 /* In-memory operations                                                */
 /* ------------------------------------------------------------------ */
 
+int chunk_store_class_empty_locked(struct inode *inode, const char *state_dir)
+{
+	struct chunk_store *stored = NULL;
+	int ret;
+
+	if (inode->i_size || inode->i_chunk_store)
+		return -ENOTEMPTY;
+	if (!state_dir || !*state_dir)
+		return -EIO;
+	ret = chunk_store_load_checked(state_dir, inode->i_ino, &stored);
+	if (!ret) {
+		chunk_store_destroy(stored);
+		return -ENOTEMPTY;
+	}
+	return ret == -ENOENT ? 0 : ret;
+}
+
 struct chunk_store *chunk_store_get(struct inode *inode, const char *state_dir)
 {
 	if (inode->i_chunk_store)

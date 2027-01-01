@@ -47,6 +47,8 @@
 #include "reffs/backend.h"
 #include "reffs/data_block.h"
 #include "reffs/darwin_rpc_compat.h" /* xdr_sizeof shim on __APPLE__ */
+#include "reffs/dstore.h"
+#include "reffs/dstore_ops.h"
 #include "reffs/filehandle.h"
 #include "reffs/inode.h"
 #include "reffs/server.h"
@@ -4060,12 +4062,24 @@ START_TEST(test_attr90_client_setattr_rejected)
 }
 END_TEST
 
+static int attr90_checkpoint_success(struct inode *inode, bool *renamed)
+{
+	if (renamed)
+		*renamed = false;
+	inode_sync_to_disk(inode);
+	return 0;
+}
+
 START_TEST(test_attr90_mds_setattr_on_empty_accepted)
 {
 	struct cm_ctx *cm = cm_alloc(1);
+	const struct reffs_storage_ops *saved_ops = g_sb->sb_ops;
+	struct reffs_storage_ops checked_ops = *saved_ops;
 	uint32_t bits[3];
 	char val[4];
 
+	checked_ops.inode_sync_checked = attr90_checkpoint_success;
+	g_sb->sb_ops = &checked_ops;
 	cm_set_inode(cm, g_inode);
 	cm->compound->c_nfs4_client->nc_exchgid_flags =
 		EXCHGID4_FLAG_USE_PNFS_MDS;
@@ -4081,6 +4095,131 @@ START_TEST(test_attr90_mds_setattr_on_empty_accepted)
 	ck_assert_int_eq(run_setattr(cm), NFS4_OK);
 	ck_assert_int_eq(inode_chunked_state(g_inode), INODE_CHUNKED_NO);
 
+	g_sb->sb_ops = saved_ops;
+	cm_free(cm);
+}
+END_TEST
+
+static int attr90_checkpoint_failure(struct inode *inode
+				     __attribute__((unused)),
+				     bool *renamed __attribute__((unused)))
+{
+	return -EIO;
+}
+
+START_TEST(test_attr90_mds_checkpoint_failure)
+{
+	struct cm_ctx *cm = cm_alloc(1);
+	const struct reffs_storage_ops *saved_ops = g_sb->sb_ops;
+	struct reffs_storage_ops fail_ops = *saved_ops;
+	SETATTR4res *res;
+	uint32_t bits[3];
+	char val[4];
+
+	cm_set_inode(cm, g_inode);
+	cm->compound->c_nfs4_client->nc_exchgid_flags =
+		EXCHGID4_FLAG_USE_PNFS_MDS;
+	set_chunked_attr_args(cm, true, bits, val);
+	fail_ops.inode_sync_checked = attr90_checkpoint_failure;
+	g_sb->sb_ops = &fail_ops;
+	res = &cm->compound->c_res->resarray.resarray_val[0]
+		       .nfs_resop4_u.opsetattr;
+	nfs4_op_setattr(cm->compound);
+	ck_assert_int_eq(res->status, NFS4ERR_IO);
+	ck_assert_uint_eq(res->attrsset.bitmap4_len, 0);
+	g_sb->sb_ops = saved_ops;
+	bitmap4_destroy(&res->attrsset);
+	cm_free(cm);
+}
+END_TEST
+
+static struct network_file_handle attr90_local_fh(void)
+{
+	return (struct network_file_handle){
+		.nfh_vers = FILEHANDLE_VERSION_CURR,
+		.nfh_sb = g_sb->sb_id,
+		.nfh_ino = g_inode->i_ino,
+	};
+}
+
+START_TEST(test_attr90_local_setter_empty_and_retained_store)
+{
+	struct cm_ctx *cm = cm_alloc(0);
+	const struct reffs_storage_ops *saved_ops = g_sb->sb_ops;
+	struct reffs_storage_ops checked_ops = *saved_ops;
+	struct network_file_handle fh = attr90_local_fh();
+	struct dstore ds = { 0 };
+	struct chunk_store *cs;
+	const char *state_dir = cm->compound->c_server_state->ss_state_dir;
+
+	checked_ops.inode_sync_checked = attr90_checkpoint_success;
+	g_sb->sb_ops = &checked_ops;
+	ck_assert_int_lt(snprintf(ds.ds_state_dir, sizeof(ds.ds_state_dir),
+				  "%s", state_dir),
+			 (int)sizeof(ds.ds_state_dir));
+	ck_assert_int_eq(dstore_ops_local.set_chunked(&ds, (const uint8_t *)&fh,
+						      sizeof(fh), true, NULL),
+			 0);
+	ck_assert_int_eq(inode_chunked_state(g_inode), INODE_CHUNKED_YES);
+	ck_assert_int_eq(dstore_ops_local.set_chunked(&ds, (const uint8_t *)&fh,
+						      sizeof(fh), false, NULL),
+			 0);
+	ck_assert_int_eq(inode_chunked_state(g_inode), INODE_CHUNKED_NO);
+
+	g_inode->i_size = 1;
+	ck_assert_int_eq(dstore_ops_local.set_chunked(&ds, (const uint8_t *)&fh,
+						      sizeof(fh), true, NULL),
+			 -EINVAL);
+	ck_assert_int_eq(inode_chunked_state(g_inode), INODE_CHUNKED_NO);
+	g_inode->i_size = 0;
+
+	cs = chunk_store_get(g_inode, state_dir);
+	ck_assert_ptr_nonnull(cs);
+	ck_assert_int_eq(dstore_ops_local.set_chunked(&ds, (const uint8_t *)&fh,
+						      sizeof(fh), true, NULL),
+			 -EINVAL);
+	cs->cs_dirty = true;
+	ck_assert_int_eq(chunk_store_persist(cs, state_dir, g_inode->i_ino), 0);
+	chunk_store_destroy(cs);
+	g_inode->i_chunk_store = NULL;
+	ck_assert_int_eq(dstore_ops_local.set_chunked(&ds, (const uint8_t *)&fh,
+						      sizeof(fh), true, NULL),
+			 -EINVAL);
+	ck_assert_int_eq(inode_chunked_state(g_inode), INODE_CHUNKED_NO);
+	g_sb->sb_ops = saved_ops;
+	cm_free(cm);
+}
+END_TEST
+
+START_TEST(test_attr90_local_setter_checkpoint_failure)
+{
+	struct cm_ctx *cm = cm_alloc(0);
+	struct network_file_handle fh = attr90_local_fh();
+	struct dstore ds = { 0 };
+	const struct reffs_storage_ops *saved_ops = g_sb->sb_ops;
+	struct reffs_storage_ops checked_ops = *saved_ops;
+	struct reffs_storage_ops fail_ops = *saved_ops;
+
+	ck_assert_int_eq(dstore_ops_local.set_chunked(&ds, (const uint8_t *)&fh,
+						      sizeof(fh), true, NULL),
+			 -EIO);
+	ck_assert_int_eq(inode_chunked_state(g_inode),
+			 INODE_CHUNKED_UNIDENTIFIED);
+	ck_assert_int_lt(snprintf(ds.ds_state_dir, sizeof(ds.ds_state_dir),
+				  "%s",
+				  cm->compound->c_server_state->ss_state_dir),
+			 (int)sizeof(ds.ds_state_dir));
+	checked_ops.inode_sync_checked = attr90_checkpoint_success;
+	fail_ops.inode_sync_checked = attr90_checkpoint_failure;
+	g_sb->sb_ops = &fail_ops;
+	ck_assert_int_eq(dstore_ops_local.set_chunked(&ds, (const uint8_t *)&fh,
+						      sizeof(fh), true, NULL),
+			 -EIO);
+	g_sb->sb_ops = &checked_ops;
+	ck_assert_int_eq(dstore_ops_local.set_chunked(&ds, (const uint8_t *)&fh,
+						      sizeof(fh), true, NULL),
+			 0);
+	g_sb->sb_ops = saved_ops;
 	cm_free(cm);
 }
 END_TEST
@@ -7681,6 +7820,9 @@ static Suite *chunk_suite(void)
 	tcase_add_test(tc_h, test_chunk_write_stale_guard_rejected);
 	tcase_add_test(tc_h, test_attr90_client_setattr_rejected);
 	tcase_add_test(tc_h, test_attr90_mds_setattr_on_empty_accepted);
+	tcase_add_test(tc_h, test_attr90_mds_checkpoint_failure);
+	tcase_add_test(tc_h, test_attr90_local_setter_empty_and_retained_store);
+	tcase_add_test(tc_h, test_attr90_local_setter_checkpoint_failure);
 	tcase_add_test(tc_h, test_attr90_mds_setattr_on_nonempty_rejected);
 	tcase_add_test(tc_h, test_attr90_mds_setattr_refuses_cold_chunk_store);
 	tcase_add_test(tc_h, test_attr90_mds_mixed_setattr_refused_without_change);

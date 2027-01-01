@@ -386,6 +386,12 @@ int chunk_store_load_checked(const char *state_dir, uint64_t inode_ino,
 			     struct chunk_store **out);
 struct chunk_store *chunk_store_load(const char *state_dir, uint64_t inode_ino);
 
+/* Caller holds i_attr_mutex. A retained store is nonempty even if its
+ * current high-water mark is zero; a corrupt or unreadable store fails
+ * closed. Returns 0 only when the data file and chunk metadata are absent,
+ * -ENOTEMPTY when either is present, or the load error otherwise. */
+int chunk_store_class_empty_locked(struct inode *inode, const char *state_dir);
+
 /*
  * chunk_store_clear -- discard all per-chunk metadata for a fresh file
  * incarnation (for example, SETATTR size=0/O_TRUNC).  The caller owns
