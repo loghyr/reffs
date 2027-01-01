@@ -95,6 +95,66 @@ START_TEST(test_sys_init)
 }
 END_TEST
 
+/* The split draft uses N=m for systematic parity directions. Keep the old
+ * constructor's k+m map distinct so retained legacy parity is not silently
+ * reinterpreted. These literal 4+2, P=2 vectors use p=-1 and p=+1. */
+START_TEST(test_sys_split_direction_bytes_and_recovery)
+{
+	static const uint8_t expected[TEST_M][5] = {
+		{7, 13, 5, 5, 2},
+		{1, 1, 1, 1, 8},
+	};
+	struct ec_encoding *split = ec_mojette_sys_create_split(TEST_K, TEST_M);
+	struct ec_encoding *legacy = ec_mojette_sys_create(TEST_K, TEST_M);
+	uint8_t *data[TEST_K] = { 0 }, *parity[TEST_M] = { 0 };
+	uint8_t *shards[TEST_K + TEST_M];
+	bool present[TEST_K + TEST_M];
+
+	ck_assert_ptr_nonnull(split);
+	ck_assert_ptr_nonnull(legacy);
+	ck_assert_str_eq(split->ec_name, "mojette-systematic-split");
+	ck_assert_uint_eq(split->ec_shard_size(split, TEST_K, 16), 40);
+	ck_assert_uint_eq(split->ec_shard_size(split, TEST_K + 1, 16), 40);
+	ck_assert_uint_eq(legacy->ec_shard_size(legacy, TEST_K, 16), 64);
+	ck_assert_uint_eq(legacy->ec_shard_size(legacy, TEST_K + 1, 16), 88);
+	for (int i = 0; i < TEST_K; i++) {
+		data[i] = calloc(1, 16);
+		ck_assert_ptr_nonnull(data[i]);
+		data[i][7] = (uint8_t)(2 * i + 1);
+		data[i][15] = (uint8_t)(2 * i + 2);
+		shards[i] = data[i];
+		present[i] = true;
+	}
+	for (int i = 0; i < TEST_M; i++) {
+		parity[i] = calloc(1, 40);
+		ck_assert_ptr_nonnull(parity[i]);
+		shards[TEST_K + i] = parity[i];
+		present[TEST_K + i] = true;
+	}
+	ck_assert_int_eq(split->ec_encode(split, data, parity, 16), 0);
+	for (int i = 0; i < TEST_M; i++)
+		for (int bin = 0; bin < 5; bin++) {
+			for (int byte = 0; byte < 7; byte++)
+				ck_assert_uint_eq(parity[i][bin * 8 + byte], 0);
+			ck_assert_uint_eq(parity[i][bin * 8 + 7],
+					  expected[i][bin]);
+		}
+	memset(data[1], 0, 16);
+	memset(data[3], 0, 16);
+	present[1] = false;
+	present[3] = false;
+	ck_assert_int_eq(split->ec_decode(split, shards, present, 16), 0);
+	for (int i = 0; i < TEST_K; i++) {
+		ck_assert_uint_eq(data[i][7], 2 * i + 1);
+		ck_assert_uint_eq(data[i][15], 2 * i + 2);
+	}
+	free_bufs(data, TEST_K);
+	free_bufs(parity, TEST_M);
+	ec_encoding_destroy(legacy);
+	ec_encoding_destroy(split);
+}
+END_TEST
+
 START_TEST(test_constructor_geometry_bounds)
 {
 	struct ec_encoding *c;
@@ -749,6 +809,7 @@ static Suite *mojette_encoding_suite(void)
 	TCase *tc_sys = tcase_create("systematic");
 
 	tcase_add_test(tc_sys, test_sys_init);
+	tcase_add_test(tc_sys, test_sys_split_direction_bytes_and_recovery);
 	tcase_add_test(tc_sys, test_constructor_geometry_bounds);
 	tcase_add_test(tc_sys, test_sys_encode_decode_no_loss);
 	tcase_add_test(tc_sys, test_sys_one_data_loss);
