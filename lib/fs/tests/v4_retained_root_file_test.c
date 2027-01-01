@@ -408,6 +408,13 @@ static int stage_checked_guard_indices(
 	uint32_t expected_generation, uint32_t expected_writer, uint32_t writer,
 	bool *linked, uint8_t planned[REFFS_V4_RETAINED_CURRENT_LEN])
 {
+	chunk_owner4 owners[2];
+
+	ck_assert_uint_le(count, 2);
+	for (uint32_t i = 0; i < count; i++)
+		owners[i] = (chunk_owner4){ .co_cohort_id = 9,
+					    .co_client_id = writer,
+					    .co_id = 11 + indices[i] };
 	const struct reffs_v4_retained_write_stage_inputs inputs = {
 		.dirfd = f->dirfd,
 		.inode_name = "inode",
@@ -423,6 +430,7 @@ static int stage_checked_guard_indices(
 		.successor_manifest_length = next_length,
 		.max_rows = 2,
 		.changed_indices = indices,
+		.owners = owners,
 		.changed_count = count,
 		.guard_check = guard_check,
 		.expected_guard_generation = expected_generation,
@@ -449,6 +457,10 @@ static int select_checked(struct fixture *f, const uint8_t *next,
 			  uint8_t selected[REFFS_V4_RETAINED_CURRENT_LEN])
 {
 	static const uint64_t indices[] = { 0, 1 };
+	static const chunk_owner4 owners[] = {
+		{ .co_cohort_id = 9, .co_client_id = 10, .co_id = 11 },
+		{ .co_cohort_id = 9, .co_client_id = 10, .co_id = 12 },
+	};
 	const struct reffs_v4_retained_write_stage_inputs inputs = {
 		.dirfd = f->dirfd,
 		.inode_name = "inode",
@@ -464,6 +476,7 @@ static int select_checked(struct fixture *f, const uint8_t *next,
 		.successor_manifest_length = next_length,
 		.max_rows = 2,
 		.changed_indices = indices,
+		.owners = owners,
 		.changed_count = 2,
 		.writer_client_id = 10,
 	};
@@ -1151,6 +1164,91 @@ START_TEST(test_write_checked_stage_reports_postlink_failure)
 	ck_assert_int_eq(stage_checked(&f, successor, length, &linked,
 				       planned), 0);
 	ck_assert(!linked);
+	ck_assert_mem_ne(planned, before, sizeof(planned));
+	fixture_done(&f);
+}
+END_TEST
+
+START_TEST(test_write_checked_requires_requested_owner_before_selection)
+{
+	struct fixture f;
+	const uint64_t indices[] = { 0, 1 };
+	chunk_owner4 owners[] = {
+		{ .co_cohort_id = 9, .co_client_id = 10, .co_id = 11 },
+		{ .co_cohort_id = 9, .co_client_id = 10, .co_id = 12 },
+	};
+	struct reffs_v4_retained_write_stage_inputs inputs;
+	uint8_t successor[300], planned[REFFS_V4_RETAINED_CURRENT_LEN];
+	uint8_t before[sizeof(planned)];
+	bool manifest_linked = true, selection_visible = true;
+	size_t length;
+
+	fixture_init(&f, REFFS_V4_INODE_ENABLED);
+	fixture_empty(&f);
+	length = successor_manifest(&f, successor);
+	publish_generation(&f, 0);
+	publish_generation(&f, 1);
+	inputs = (struct reffs_v4_retained_write_stage_inputs){
+		.dirfd = f.dirfd,
+		.inode_name = "inode",
+		.manifest_temp_name = "temp-successor",
+		.store_id = f.inode.store_id,
+		.super_id = f.inode.super_id,
+		.inode_no = f.inode.inode_no,
+		.old_current = f.current,
+		.old_current_length = sizeof(f.current),
+		.old_manifest = f.manifest,
+		.old_manifest_length = f.manifest_length,
+		.successor_manifest = successor,
+		.successor_manifest_length = length,
+		.max_rows = 2,
+		.changed_indices = indices,
+		.changed_count = 2,
+		.writer_client_id = 10,
+	};
+	memset(planned, 0xa5, sizeof(planned));
+	memcpy(before, planned, sizeof(before));
+	ck_assert_int_eq(reffs_v4_retained_write_manifest_stage_checked_at(
+				 &inputs, &manifest_linked, planned),
+			 -EINVAL);
+	ck_assert(!manifest_linked);
+	ck_assert_mem_eq(planned, before, sizeof(planned));
+	inputs.owners = owners;
+	owners[1].co_client_id++;
+	ck_assert_int_eq(reffs_v4_retained_write_select_checked_at(
+				 &inputs, "temp-write-current",
+				 &manifest_linked, &selection_visible, planned),
+			 -EINVAL);
+	ck_assert(!manifest_linked);
+	ck_assert(!selection_visible);
+	ck_assert_mem_eq(planned, before, sizeof(planned));
+	owners[1].co_client_id--;
+	owners[1].co_id++;
+	ck_assert_int_eq(reffs_v4_retained_write_select_checked_at(
+				 &inputs, "temp-write-current",
+				 &manifest_linked, &selection_visible, planned),
+			 -EBADMSG);
+	ck_assert(!manifest_linked);
+	ck_assert(!selection_visible);
+	ck_assert_mem_eq(planned, before, sizeof(planned));
+	owners[1].co_id--;
+	owners[1].co_cohort_id++;
+	ck_assert_int_eq(reffs_v4_retained_write_select_checked_at(
+				 &inputs, "temp-write-current",
+				 &manifest_linked, &selection_visible, planned),
+			 -EBADMSG);
+	ck_assert(!manifest_linked);
+	ck_assert(!selection_visible);
+	ck_assert_mem_eq(planned, before, sizeof(planned));
+	ck_assert_int_eq(faccessat(f.dirfd, f.successor_name, F_OK, 0), -1);
+	assert_file_exact(f.dirfd, "CURRENT", f.current, sizeof(f.current));
+	owners[1].co_cohort_id--;
+	ck_assert_int_eq(reffs_v4_retained_write_select_checked_at(
+				 &inputs, "temp-write-current",
+				 &manifest_linked, &selection_visible, planned),
+			 0);
+	ck_assert(manifest_linked);
+	ck_assert(selection_visible);
 	ck_assert_mem_ne(planned, before, sizeof(planned));
 	fixture_done(&f);
 }
@@ -2284,6 +2382,9 @@ int main(void)
 	tcase_add_test(cases, test_write_successor_stage_and_exact_retry);
 	tcase_add_test(cases, test_write_checked_stage_requires_all_references);
 	tcase_add_test(cases, test_write_checked_stage_reports_postlink_failure);
+	tcase_add_test(
+		cases,
+		test_write_checked_requires_requested_owner_before_selection);
 	tcase_add_test(cases, test_write_checked_select_and_exact_retry);
 	tcase_add_test(cases, test_write_current_select_post_replace_sync_stop);
 	tcase_add_test(cases, test_write_checked_select_post_replace_sync_stop);
