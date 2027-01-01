@@ -2973,8 +2973,13 @@ static nfsstat4 nattr_to_inode(struct nfsv42_attr *nattr, bitmap4 *attrmask,
 		}
 	}
 
-	inode_update_times_now(inode, REFFS_INODE_UPDATE_CTIME);
 	if (set_chunked) {
+		/* inode_update_times_now() performs an unchecked sync. Keep the
+		 * new class and its ctime/changeid in memory until the one checked
+		 * checkpoint below decides whether publication succeeded. */
+		clock_gettime(CLOCK_REALTIME, &inode->i_ctime);
+		atomic_fetch_add_explicit(&inode->i_changeid, 1,
+					  memory_order_relaxed);
 		ret = inode_sync_to_disk_checked(inode, NULL);
 		if (ret) {
 			/* A failed sync can follow durable publication. Keep the
@@ -2986,7 +2991,7 @@ static nfsstat4 nattr_to_inode(struct nfsv42_attr *nattr, bitmap4 *attrmask,
 			goto out;
 		}
 	} else {
-		inode_sync_to_disk(inode);
+		inode_update_times_now(inode, REFFS_INODE_UPDATE_CTIME);
 	}
 	pthread_mutex_unlock(&inode->i_attr_mutex);
 

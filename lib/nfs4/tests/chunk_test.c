@@ -6989,6 +6989,161 @@ START_TEST(test_attr90_wire_rocksdb_checkpoint_survives_cold_reopen)
 }
 END_TEST
 
+static int (*attr90_underlying_checked)(struct inode *, bool *);
+static bool attr90_publish_before_error;
+
+static int attr90_ambiguous_checked_sync(struct inode *inode, bool *renamed)
+{
+	if (renamed)
+		*renamed = false;
+	if (attr90_publish_before_error) {
+		int ret = attr90_underlying_checked(inode, renamed);
+
+		if (ret)
+			return ret;
+	}
+	return -EIO;
+}
+
+static void check_attr90_ambiguous_backend_error(
+		enum reffs_storage_type type, uint64_t first_id, bool wire)
+{
+	struct cm_ctx *cm = cm_alloc(1);
+	const char *state_dir =
+		cm->compound->c_server_state->ss_state_dir;
+
+	for (unsigned published = 0; published < 2; published++) {
+		uint64_t sb_id = first_id + published;
+		char path[80];
+		struct super_block *sb;
+		const struct reffs_storage_ops *saved_ops;
+		struct reffs_storage_ops error_ops;
+		struct inode *inode;
+		struct network_file_handle fh;
+		struct dstore ds = { 0 };
+		uint32_t bits[3];
+		char val[4];
+		uint64_t ino;
+
+		ck_assert_int_lt(snprintf(path, sizeof(path),
+					  "/attr90_error_%lu",
+					  (unsigned long)sb_id),
+				 (int)sizeof(path));
+		sb = super_block_alloc(sb_id, path, type, state_dir);
+		ck_assert_ptr_nonnull(sb);
+		ck_assert_int_eq(super_block_dirent_create(
+			sb, NULL, reffs_life_action_birth), 0);
+		inode = inode_alloc(sb, 0);
+		ck_assert_ptr_nonnull(inode);
+		inode->i_mode = S_IFREG | 0640;
+		inode->i_attr_flags |= INODE_CHUNKED_ATTR_PRESENT;
+		inode->i_attr_flags &= ~INODE_IS_CHUNKED_DATA_FILE;
+		ino = inode->i_ino;
+		ck_assert_int_eq(inode_sync_to_disk_checked(inode, NULL), 0);
+		saved_ops = sb->sb_ops;
+		error_ops = *saved_ops;
+		attr90_underlying_checked = saved_ops->inode_sync_checked;
+		attr90_publish_before_error = published != 0;
+		error_ops.inode_sync_checked = attr90_ambiguous_checked_sync;
+		sb->sb_ops = &error_ops;
+		fh = (struct network_file_handle){
+			.nfh_vers = FILEHANDLE_VERSION_CURR,
+			.nfh_sb = sb_id,
+			.nfh_ino = ino,
+		};
+		ck_assert_int_lt(snprintf(ds.ds_state_dir,
+					  sizeof(ds.ds_state_dir), "%s",
+					  state_dir),
+				 (int)sizeof(ds.ds_state_dir));
+		cm_reset_slot(cm, 0);
+		cm_set_inode(cm, inode);
+		if (wire) {
+			cm->compound->c_nfs4_client->nc_exchgid_flags =
+				EXCHGID4_FLAG_USE_PNFS_MDS;
+			set_chunked_attr_args(cm, true, bits, val);
+			ck_assert_int_eq(run_setattr(cm), NFS4ERR_IO);
+		} else {
+			ck_assert_int_eq(dstore_ops_local.set_chunked(
+				&ds, (const uint8_t *)&fh, sizeof(fh),
+				true, NULL), -EIO);
+		}
+		ck_assert_int_eq(inode_chunked_state(inode),
+				 INODE_CHUNKED_QUARANTINED);
+		ck_assert(!inode_class_admission_acquire(inode));
+		cm->compound->c_nfs4_client->nc_exchgid_flags = 0;
+		cm_reset_slot(cm, 0);
+		cm->compound->c_res->status = NFS4_OK;
+		ck_assert_int_eq(dispatch_one(cm, OP_ACCESS), NFS4ERR_IO);
+		cm_reset_slot(cm, 0);
+		cm->compound->c_res->status = NFS4_OK;
+		ck_assert_int_eq(dispatch_one(cm, OP_CHUNK_READ), NFS4ERR_IO);
+
+		cm_set_inode(cm, g_inode);
+		inode_active_put(inode);
+		sb->sb_ops = saved_ops;
+		super_block_drain(sb);
+		super_block_release_dirents(sb);
+		super_block_put(sb);
+		rcu_barrier();
+
+		sb = super_block_alloc(sb_id, path, type, state_dir);
+		ck_assert_ptr_nonnull(sb);
+		ck_assert_int_eq(super_block_dirent_create(
+			sb, NULL, reffs_life_action_birth), 0);
+		inode = inode_alloc(sb, ino);
+		ck_assert_ptr_nonnull(inode);
+		ck_assert_int_eq(inode_chunked_state(inode),
+				 published ? INODE_CHUNKED_YES :
+					     INODE_CHUNKED_NO);
+		cm_set_inode(cm, inode);
+		cm_reset_slot(cm, 0);
+		cm->compound->c_res->status = NFS4_OK;
+		if (published)
+			ck_assert_int_eq(dispatch_one(cm, OP_ACCESS),
+					 NFS4ERR_NOTSUPP);
+		else {
+			ck_assert_int_ne(dispatch_one(cm, OP_ACCESS),
+					 NFS4ERR_NOTSUPP);
+			cm_reset_slot(cm, 0);
+			cm->compound->c_res->status = NFS4_OK;
+			ck_assert_int_eq(dispatch_one(cm, OP_CHUNK_READ),
+					 NFS4ERR_NOTSUPP);
+		}
+		cm_set_inode(cm, g_inode);
+		inode_active_put(inode);
+		super_block_release_dirents(sb);
+		super_block_put(sb);
+		rcu_barrier();
+	}
+	cm_free(cm);
+}
+
+START_TEST(test_attr90_ambiguous_local_posix)
+{
+	check_attr90_ambiguous_backend_error(REFFS_STORAGE_POSIX, 8920, false);
+}
+END_TEST
+
+START_TEST(test_attr90_ambiguous_local_rocksdb)
+{
+	check_attr90_ambiguous_backend_error(REFFS_STORAGE_ROCKSDB, 8922,
+					     false);
+}
+END_TEST
+
+START_TEST(test_attr90_ambiguous_wire_posix)
+{
+	check_attr90_ambiguous_backend_error(REFFS_STORAGE_POSIX, 8924, true);
+}
+END_TEST
+
+START_TEST(test_attr90_ambiguous_wire_rocksdb)
+{
+	check_attr90_ambiguous_backend_error(REFFS_STORAGE_ROCKSDB, 8926,
+					     true);
+}
+END_TEST
+
 /*
  * UNIDENTIFIED is not a YES.  A data server that cannot classify the
  * file must not start refusing ordinary NFSv4 traffic on it -- every
@@ -8366,6 +8521,10 @@ static Suite *chunk_suite(void)
 		       test_attr90_wire_posix_checkpoint_survives_cold_reopen);
 	tcase_add_test(tc_h,
 		       test_attr90_wire_rocksdb_checkpoint_survives_cold_reopen);
+	tcase_add_test(tc_h, test_attr90_ambiguous_local_posix);
+	tcase_add_test(tc_h, test_attr90_ambiguous_local_rocksdb);
+	tcase_add_test(tc_h, test_attr90_ambiguous_wire_posix);
+	tcase_add_test(tc_h, test_attr90_ambiguous_wire_rocksdb);
 	tcase_add_test(tc_h, test_non_chunk_op_allowed_when_unidentified);
 	tcase_add_test(tc_h, test_non_chunk_op_allowed_when_non_chunked);
 	tcase_add_test(tc_h, test_non_chunk_op_allowed_on_control_session);
