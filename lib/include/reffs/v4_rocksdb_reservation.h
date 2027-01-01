@@ -59,6 +59,24 @@ int reffs_v4_rocksdb_reservation_owner_open_phase_disposable(
 	struct reffs_v4_rocksdb_reservation_owner **owner_out,
 	uint16_t *observed_phase);
 
+/* Cold reopen of the fixed disposable root/directory/file graph. Publish
+ * the phase and owner only after the exact namespace and per-SB inventories
+ * agree. A PREPARING phase remains non-admissible; this is not a service
+ * opener or an external old-reader exclusion proof. */
+int reffs_v4_rocksdb_store_reopen_nested_disposable(
+	const char *state_dir,
+	const struct reffs_v4_rocksdb_binding *expected_preparing,
+	size_t max_records,
+	const struct reffs_v4_rocksdb_sb_binding *expected_sb,
+	const struct reffs_v4_rocksdb_birth_index *expected_root,
+	const struct reffs_v4_rocksdb_edge_member *root_to_directory,
+	const struct reffs_v4_rocksdb_edge_member *directory_to_file,
+	const uint8_t *expected_root_inode, size_t expected_root_inode_len,
+	struct reffs_v4_rocksdb_reservation_owner **owner_out,
+	uint16_t *observed_phase,
+	struct reffs_v4_rocksdb_directory_inode *directory_result,
+	struct reffs_v4_inode_record *file_result);
+
 /* One synchronous namespace batch, followed by close/reopen readback under
  * the held advisory owner. Reserve calls on one owner are serialized; the
  * caller must not close an owner concurrently with reserve. On uncertain

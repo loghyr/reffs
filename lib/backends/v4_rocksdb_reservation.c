@@ -2363,6 +2363,47 @@ int reffs_v4_rocksdb_nested_inventory_disposable(
 	return ret;
 }
 
+int reffs_v4_rocksdb_store_reopen_nested_disposable(
+	const char *state_dir,
+	const struct reffs_v4_rocksdb_binding *expected_preparing,
+	size_t max_records,
+	const struct reffs_v4_rocksdb_sb_binding *expected_sb,
+	const struct reffs_v4_rocksdb_birth_index *expected_root,
+	const struct reffs_v4_rocksdb_edge_member *root_to_directory,
+	const struct reffs_v4_rocksdb_edge_member *directory_to_file,
+	const uint8_t *expected_root_inode, size_t expected_root_inode_len,
+	struct reffs_v4_rocksdb_reservation_owner **owner_out,
+	uint16_t *observed_phase,
+	struct reffs_v4_rocksdb_directory_inode *directory_result,
+	struct reffs_v4_inode_record *file_result)
+{
+	struct reffs_v4_rocksdb_reservation_owner *owner = NULL;
+	struct reffs_v4_rocksdb_directory_inode directory;
+	struct reffs_v4_inode_record file;
+	uint16_t phase;
+	int ret;
+
+	if (!owner_out || !observed_phase || !directory_result || !file_result)
+		return -EINVAL;
+	ret = reffs_v4_rocksdb_reservation_owner_open_phase_disposable(
+		state_dir, expected_preparing, max_records, &owner, &phase);
+	if (ret)
+		return ret;
+	ret = reffs_v4_rocksdb_nested_inventory_disposable(owner,
+		expected_sb, expected_root, root_to_directory,
+		directory_to_file, expected_root_inode,
+		expected_root_inode_len, &directory, &file);
+	if (ret) {
+		reffs_v4_rocksdb_reservation_owner_close_disposable(owner);
+		return ret;
+	}
+	*owner_out = owner;
+	*observed_phase = phase;
+	*directory_result = directory;
+	*file_result = file;
+	return 0;
+}
+
 int reffs_v4_rocksdb_two_child_inventory_disposable(
 	struct reffs_v4_rocksdb_reservation_owner *owner,
 	const struct reffs_v4_rocksdb_sb_binding *expected_sb,

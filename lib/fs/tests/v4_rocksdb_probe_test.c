@@ -3454,6 +3454,42 @@ START_TEST(test_disposable_nested_store_enable_cuts)
 			ck_assert_mem_eq(&cold_file, &n.file_inode,
 				sizeof(cold_file));
 		}
+		{
+			struct reffs_v4_rocksdb_reservation_owner *reopened = NULL;
+			struct reffs_v4_rocksdb_directory_inode directory, old_directory;
+			struct reffs_v4_inode_record file, old_file;
+			uint16_t phase = UINT16_MAX;
+
+			memset(&directory, 0xa5, sizeof(directory));
+			memset(&file, 0xa5, sizeof(file));
+			old_directory = directory;
+			old_file = file;
+			reffs_v4_rocksdb_reservation_owner_close_disposable(
+				n.f.owner);
+			n.f.owner = NULL;
+			ret = reffs_v4_rocksdb_store_reopen_nested_disposable(
+				n.f.temp, &preparing_ns, 3, &n.f.sb,
+				&n.f.parent, &root_member, &file_member,
+				n.root_bytes, n.root_len, &reopened, &phase,
+				&directory, &file);
+			if (mode == 4) {
+				ck_assert_int_ne(ret, 0);
+				ck_assert_ptr_null(reopened);
+				ck_assert_uint_eq(phase, UINT16_MAX);
+				ck_assert_mem_eq(&directory, &old_directory,
+					sizeof(directory));
+				ck_assert_mem_eq(&file, &old_file, sizeof(file));
+			} else {
+				ck_assert_int_eq(ret, 0);
+				ck_assert_ptr_nonnull(reopened);
+				ck_assert_uint_eq(phase, n.f.ns.phase);
+				ck_assert_mem_eq(&directory, &n.directory,
+					sizeof(directory));
+				ck_assert_mem_eq(&file, &n.file_inode,
+					sizeof(file));
+				n.f.owner = reopened;
+			}
+		}
 		ck_assert_int_eq(
 			reffs_v4_rocksdb_birth_counter_inventory_probe_offline(
 				n.f.temp, &n.f.ns, 3, records,
