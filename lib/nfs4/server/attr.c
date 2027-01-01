@@ -2702,6 +2702,14 @@ static nfsstat4 nattr_to_inode(struct nfsv42_attr *nattr, bitmap4 *attrmask,
 	bool have_nfs4 = false;
 
 	memset(&rs, 0, sizeof(rs));
+	/*
+	 * A class checkpoint must not succeed before its SETATTR result can be
+	 * reported. Reserve attrsset before changing attribute 90 on the inode.
+	 */
+	if (set_chunked && bitmap4_copy(attrmask, attrsset) != 0) {
+		status = NFS4ERR_DELAY;
+		goto out;
+	}
 
 	/* ---- POSIX attrs: hand off to vfs_setattr ---- */
 	for (u_int i = 0; i < scan_bits; i++) {
@@ -2962,11 +2970,13 @@ static nfsstat4 nattr_to_inode(struct nfsv42_attr *nattr, bitmap4 *attrmask,
 	pthread_mutex_unlock(&inode->i_attr_mutex);
 
 record_set:
-	/* Record what was set: copy attrmask --> attrsset on success. */
-	if (bitmap4_copy(attrmask, attrsset) != 0)
+	/* Attribute 90 reserved this result before the persistent checkpoint. */
+	if (!set_chunked && bitmap4_copy(attrmask, attrsset) != 0)
 		status = NFS4ERR_DELAY;
 
 out:
+	if (set_chunked && status != NFS4_OK)
+		bitmap4_destroy(attrsset);
 	return status;
 }
 
