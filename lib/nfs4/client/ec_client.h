@@ -203,6 +203,16 @@ static inline bool mds_session_trusted_control_ready(const struct mds_session *m
 		(ms->ms_exchgid_ack_flags & required) == required;
 }
 
+/* Optional trust/control reply bits are ACKs, not unsolicited capabilities. */
+static inline bool mds_session_exchange_features_valid(uint32_t requested,
+					       uint32_t acknowledged)
+{
+	const uint32_t optional = EXCHGID4_FLAG_USE_TRUST_STATEID |
+		EXCHGID4_FLAG_USE_PNFS_CONTROL;
+
+	return !(acknowledged & optional & ~requested);
+}
+
 static inline bool mds_session_trusted_data_ready(const struct mds_session *ms,
 						   uint32_t required_role)
 {
