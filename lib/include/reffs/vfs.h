@@ -46,6 +46,11 @@ int vfs_remove_expected(struct inode *dir, const char *name,
 			struct inode *expected, struct authunix_parms *ap,
 			struct timespec *dir_before,
 			struct timespec *dir_after);
+int vfs_remove_expected_reject_chunked(struct inode *dir, const char *name,
+				       struct inode *expected,
+				       struct authunix_parms *ap,
+				       struct timespec *dir_before,
+				       struct timespec *dir_after);
 int vfs_rmdir_expected(struct inode *dir, const char *name,
 		       struct inode *expected, struct authunix_parms *ap,
 		       struct timespec *dir_before, struct timespec *dir_after);

@@ -81,8 +81,9 @@ START_TEST(test_remove_rejects_rebound_name)
 			 0);
 	replacement->i_layout_barrier.active = true;
 
-	ck_assert_int_eq(vfs_remove_expected(test_root, "remove-selected",
-					     selected, &test_ap, NULL, NULL),
+	ck_assert_int_eq(vfs_remove_expected_reject_chunked(
+				 test_root, "remove-selected", selected,
+				 &test_ap, NULL, NULL),
 			 -EAGAIN);
 	ck_assert_uint_eq(atomic_load_explicit(&replacement->i_nlink,
 					       memory_order_acquire),
@@ -278,6 +279,17 @@ START_TEST(test_remove_refuses_known_chunk_target)
 	nlink = atomic_load_explicit(&target->i_nlink, memory_order_acquire);
 	changeid = atomic_load_explicit(&test_root->i_changeid,
 					memory_order_acquire);
+	ck_assert_int_eq(vfs_remove_expected_reject_chunked(
+				 test_root, "remove-chunk-target", target,
+				 &test_ap, NULL, NULL),
+			 -ENOTSUP);
+	found = lookup_file("remove-chunk-target");
+	ck_assert_ptr_eq(found, target);
+	inode_active_put(found);
+	ck_assert_uint_eq(atomic_load_explicit(&target->i_nlink,
+						memory_order_acquire), nlink);
+	ck_assert_uint_eq(atomic_load_explicit(&test_root->i_changeid,
+						memory_order_acquire), changeid);
 	ck_assert_uint_eq(nfs4_op_remove(&compound), 0);
 	ck_assert_int_eq(result.nfs_resop4_u.opremove.status, NFS4ERR_NOTSUPP);
 	ck_assert(nfs4_error_valid_for_op(OP_REMOVE,

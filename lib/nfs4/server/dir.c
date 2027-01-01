@@ -897,8 +897,14 @@ uint32_t nfs4_op_remove(struct compound *compound)
 		goto out;
 	}
 	struct inode *target = inode_name_get_inode(compound->c_inode, name);
-	if (target && inode_chunked_state(target) == INODE_CHUNKED_YES &&
-	    !compound_on_control_session(compound)) {
+	bool target_is_chunked = false;
+	if (target) {
+		pthread_mutex_lock(&target->i_attr_mutex);
+		target_is_chunked =
+			inode_chunked_state(target) == INODE_CHUNKED_YES;
+		pthread_mutex_unlock(&target->i_attr_mutex);
+	}
+	if (target_is_chunked && !compound_on_control_session(compound)) {
 		inode_active_put(target);
 		*status = NFS4ERR_NOTSUPP;
 		goto out;
@@ -915,8 +921,14 @@ uint32_t nfs4_op_remove(struct compound *compound)
 	 * -EISDIR if the target is a directory; fall back to vfs_rmdir().
 	 */
 	cinfo_before = inode_changeid(compound->c_inode);
-	ret = vfs_remove_expected(compound->c_inode, name, target,
-				  &compound->c_ap, &dir_before, &dir_after);
+	if (compound_on_control_session(compound))
+		ret = vfs_remove_expected(compound->c_inode, name, target,
+					  &compound->c_ap, &dir_before,
+					  &dir_after);
+	else
+		ret = vfs_remove_expected_reject_chunked(
+			compound->c_inode, name, target, &compound->c_ap,
+			&dir_before, &dir_after);
 	if (ret == -EISDIR)
 		ret = vfs_rmdir_expected(compound->c_inode, name, target,
 					 &compound->c_ap, &dir_before,
