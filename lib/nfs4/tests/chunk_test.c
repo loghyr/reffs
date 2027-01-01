@@ -4419,6 +4419,9 @@ START_TEST(test_attr90_local_setter_empty_and_retained_store)
 	struct dstore ds = { 0 };
 	struct chunk_store *cs;
 	const char *state_dir = cm->compound->c_server_state->ss_state_dir;
+	struct timespec settled_ctime;
+	uint64_t changeid = atomic_load_explicit(&g_inode->i_changeid,
+						      memory_order_relaxed);
 
 	checked_ops.inode_sync_checked = attr90_checkpoint_success;
 	g_sb->sb_ops = &checked_ops;
@@ -4429,16 +4432,25 @@ START_TEST(test_attr90_local_setter_empty_and_retained_store)
 						      sizeof(fh), true, NULL),
 			 0);
 	ck_assert_int_eq(inode_chunked_state(g_inode), INODE_CHUNKED_YES);
+	ck_assert_uint_eq(atomic_load_explicit(&g_inode->i_changeid,
+						 memory_order_relaxed), changeid + 1);
 	ck_assert_int_eq(dstore_ops_local.set_chunked(&ds, (const uint8_t *)&fh,
 						      sizeof(fh), false, NULL),
 			 0);
 	ck_assert_int_eq(inode_chunked_state(g_inode), INODE_CHUNKED_NO);
+	ck_assert_uint_eq(atomic_load_explicit(&g_inode->i_changeid,
+						 memory_order_relaxed), changeid + 2);
+	settled_ctime = g_inode->i_ctime;
 
 	g_inode->i_size = 1;
 	ck_assert_int_eq(dstore_ops_local.set_chunked(&ds, (const uint8_t *)&fh,
 						      sizeof(fh), true, NULL),
 			 -EINVAL);
 	ck_assert_int_eq(inode_chunked_state(g_inode), INODE_CHUNKED_NO);
+	ck_assert_uint_eq(atomic_load_explicit(&g_inode->i_changeid,
+						 memory_order_relaxed), changeid + 2);
+	ck_assert_int_eq(g_inode->i_ctime.tv_sec, settled_ctime.tv_sec);
+	ck_assert_int_eq(g_inode->i_ctime.tv_nsec, settled_ctime.tv_nsec);
 	g_inode->i_size = 0;
 
 	cs = chunk_store_get(g_inode, state_dir);
@@ -4454,6 +4466,10 @@ START_TEST(test_attr90_local_setter_empty_and_retained_store)
 						      sizeof(fh), true, NULL),
 			 -EINVAL);
 	ck_assert_int_eq(inode_chunked_state(g_inode), INODE_CHUNKED_NO);
+	ck_assert_uint_eq(atomic_load_explicit(&g_inode->i_changeid,
+						 memory_order_relaxed), changeid + 2);
+	ck_assert_int_eq(g_inode->i_ctime.tv_sec, settled_ctime.tv_sec);
+	ck_assert_int_eq(g_inode->i_ctime.tv_nsec, settled_ctime.tv_nsec);
 	ck_assert(inode_class_admission_acquire(g_inode));
 	inode_class_admission_release(g_inode);
 	g_sb->sb_ops = saved_ops;
@@ -6903,6 +6919,7 @@ static void check_attr90_checkpoint_survives_cold_reopen(
 	struct inode *inode;
 	struct network_file_handle fh;
 	struct dstore ds = { 0 };
+	struct timespec committed_ctime;
 	uint64_t ino;
 	uint32_t bits[3];
 	char val[4];
@@ -6913,6 +6930,9 @@ static void check_attr90_checkpoint_survives_cold_reopen(
 	inode = inode_alloc(sb, 0);
 	ck_assert_ptr_nonnull(inode);
 	inode->i_mode = S_IFREG | 0640;
+	inode->i_ctime = (struct timespec){ .tv_sec = 1, .tv_nsec = 2 };
+	atomic_store_explicit(&inode->i_changeid, 1000,
+			      memory_order_relaxed);
 	ino = inode->i_ino;
 	fh = (struct network_file_handle){
 		.nfh_vers = FILEHANDLE_VERSION_CURR,
@@ -6934,6 +6954,10 @@ static void check_attr90_checkpoint_survives_cold_reopen(
 			&ds, (const uint8_t *)&fh, sizeof(fh), true, NULL), 0);
 	}
 	ck_assert_int_eq(inode_chunked_state(inode), INODE_CHUNKED_YES);
+	ck_assert_uint_eq(atomic_load_explicit(&inode->i_changeid,
+						 memory_order_relaxed), 1001);
+	ck_assert_int_gt(inode->i_ctime.tv_sec, 1);
+	committed_ctime = inode->i_ctime;
 	ck_assert(inode_class_admission_acquire(inode));
 	inode_class_admission_release(inode);
 	inode_active_put(inode);
@@ -6949,6 +6973,10 @@ static void check_attr90_checkpoint_survives_cold_reopen(
 	inode = inode_alloc(sb, ino);
 	ck_assert_ptr_nonnull(inode);
 	ck_assert_int_eq(inode_chunked_state(inode), INODE_CHUNKED_YES);
+	ck_assert_uint_eq(atomic_load_explicit(&inode->i_changeid,
+						 memory_order_relaxed), 1001);
+	ck_assert_int_eq(inode->i_ctime.tv_sec, committed_ctime.tv_sec);
+	ck_assert_int_eq(inode->i_ctime.tv_nsec, committed_ctime.tv_nsec);
 	cm_set_inode(cm, inode);
 	cm->compound->c_nfs4_client->nc_exchgid_flags = 0;
 	ck_assert_int_eq(dispatch_one(cm, OP_ACCESS), NFS4ERR_NOTSUPP);
