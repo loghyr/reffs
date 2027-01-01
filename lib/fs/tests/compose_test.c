@@ -163,6 +163,38 @@ START_TEST(test_compose_posix_inode_roundtrip)
 }
 END_TEST
 
+START_TEST(test_compose_posix_chunked_flag_reload)
+{
+	struct super_block *sb = super_block_alloc(
+		205, "/compose_chunked", REFFS_STORAGE_POSIX, state_dir);
+	struct inode *inode, *loaded;
+	uint64_t ino;
+	bool renamed = false;
+
+	ck_assert_ptr_nonnull(sb);
+	ck_assert_int_eq(super_block_dirent_create(
+		sb, NULL, reffs_life_action_birth), 0);
+	inode = inode_alloc(sb, 0);
+	ck_assert_ptr_nonnull(inode);
+	inode->i_mode = S_IFREG | 0644;
+	inode->i_attr_flags |= INODE_CHUNKED_ATTR_PRESENT |
+			       INODE_IS_CHUNKED_DATA_FILE;
+	ck_assert_int_eq(inode_chunked_state(inode), INODE_CHUNKED_YES);
+	ino = inode->i_ino;
+	ck_assert_int_eq(inode_sync_to_disk_checked(inode, &renamed), 0);
+	inode_active_put(inode);
+	ck_assert_uint_eq(sb->sb_inode_lru_count, 1);
+	super_block_evict_inodes(sb, 1);
+	ck_assert_uint_eq(sb->sb_inode_lru_count, 0);
+	loaded = inode_alloc(sb, ino);
+	ck_assert_ptr_nonnull(loaded);
+	ck_assert_int_eq(inode_chunked_state(loaded), INODE_CHUNKED_YES);
+	inode_active_put(loaded);
+	super_block_release_dirents(sb);
+	super_block_put(sb);
+}
+END_TEST
+
 START_TEST(test_compose_posix_checked_layout_sync)
 {
 	struct super_block *sb = super_block_alloc(
@@ -500,6 +532,7 @@ static Suite *compose_suite(void)
 	tc = tcase_create("functional");
 	tcase_add_checked_fixture(tc, compose_setup, compose_teardown);
 	tcase_add_test(tc, test_compose_posix_inode_roundtrip);
+	tcase_add_test(tc, test_compose_posix_chunked_flag_reload);
 	tcase_add_test(tc, test_compose_posix_checked_layout_sync);
 	tcase_add_test(tc, test_compose_posix_data_roundtrip);
 	tcase_add_test(tc, test_compose_inode_free_cleans_both);
