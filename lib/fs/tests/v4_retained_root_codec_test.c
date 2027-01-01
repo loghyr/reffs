@@ -618,14 +618,27 @@ START_TEST(test_write_delta_exact_overlay_and_insertion)
 	next->manifest_id[0] ^= 1;
 	next->rows[0].guard_generation++;
 	ck_assert_int_eq(reffs_v4_retained_write_delta_validate(old, next,
+		first, 1), -EBADMSG); /* A guard alone is not a WRITE. */
+	next->rows[0].successor_id[0] = 0x83;
+	next->rows[0].successor_phase = 1;
+	ck_assert_int_eq(reffs_v4_retained_write_delta_validate(old, next,
 		first, 1), 0);
+	memcpy(next->rows[0].successor_id, old->rows[0].visible_id, 16);
+	ck_assert_int_eq(reffs_v4_retained_write_delta_validate(old, next,
+		first, 1), -EBADMSG); /* Re-selecting an old ID is not fresh. */
+	memset(next->rows[0].successor_id, 0, 16);
+	next->rows[0].successor_id[0] = 0x83;
 	next->rows[1].guard_writer++;
+	next->rows[1].successor_id[0] = 0x84;
 	ck_assert_int_eq(reffs_v4_retained_write_delta_validate(old, next,
 		first, 1), -EBADMSG);
 	ck_assert_int_eq(reffs_v4_retained_write_delta_validate(old, next,
 		both, 2), 0);
 	next->rows[1].guard_writer--;
+	next->rows[1].successor_id[0] = 0x81;
 	next->rows[0].guard_generation--;
+	next->rows[0].successor_id[0] = 0;
+	next->rows[0].successor_phase = 0;
 	next->count = 3;
 	next->high_water = 4;
 	next->rows[2].index = 3;
@@ -658,6 +671,8 @@ START_TEST(test_write_delta_refuses_inexact_set_and_root_drift)
 	ck_assert_int_eq(reffs_v4_retained_write_delta_validate(old, next,
 		first, 1), -EBADMSG); /* Listed row did not change. */
 	next->rows[0].guard_generation++;
+	next->rows[0].successor_id[0] = 0x83;
+	next->rows[0].successor_phase = 1;
 	next->high_water = 4;
 	ck_assert_int_eq(reffs_v4_retained_write_delta_validate(old, next,
 		first, 1), -EBADMSG);
@@ -716,6 +731,8 @@ START_TEST(test_write_current_plan_requires_exact_delta)
 	next->sequence++;
 	next->manifest_id[0] ^= 1;
 	next->rows[0].guard_generation++;
+	next->rows[0].successor_id[0] = 0x83;
+	next->rows[0].successor_phase = 1;
 	next->rows[1].guard_writer++;
 	ck_assert_int_eq(reffs_v4_retained_manifest_encode(next, next_bytes,
 		sizeof(next_bytes), &next_len), 0);
@@ -729,6 +746,16 @@ START_TEST(test_write_current_plan_requires_exact_delta)
 		next_len, 2, changed, 1, out), -EBADMSG);
 	ck_assert_mem_eq(out, before, sizeof(out));
 	next->rows[1].guard_writer--;
+	next->rows[0].successor_id[0] = 0;
+	next->rows[0].successor_phase = 0;
+	ck_assert_int_eq(reffs_v4_retained_manifest_encode(next, next_bytes,
+		sizeof(next_bytes), &next_len), 0);
+	ck_assert_int_eq(reffs_v4_retained_write_current_plan(&inode,
+		current, sizeof(current), old_bytes, old_len, next_bytes,
+		next_len, 2, changed, 1, out), -EBADMSG);
+	ck_assert_mem_eq(out, before, sizeof(out));
+	next->rows[0].successor_id[0] = 0x83;
+	next->rows[0].successor_phase = 1;
 	ck_assert_int_eq(reffs_v4_retained_manifest_encode(next, next_bytes,
 		sizeof(next_bytes), &next_len), 0);
 	ck_assert_int_eq(reffs_v4_retained_successor_current_plan(&inode,

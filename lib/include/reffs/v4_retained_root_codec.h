@@ -99,7 +99,10 @@ int reffs_v4_retained_successor_current_plan(
 
 /* Offline WRITE-overlay check for two fully allocated manifests. The caller
  * supplies the exact, strictly increasing set of changed chunk indices.
- * Every other row must be identical; rows may be added but not removed.
+ * Every listed row must select a generation ID absent from its prior row;
+ * every other row must be identical. Rows may be added but not removed.
+ * The new high-water is exactly the larger of the old high-water and the
+ * final changed index plus one. These checks do not prove global ID freshness.
  * This checks no per-row lifecycle transition, referenced object, authority,
  * publication or durability property. It publishes no output. */
 int reffs_v4_retained_write_delta_validate(

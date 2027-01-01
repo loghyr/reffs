@@ -148,6 +148,23 @@ static bool row_equal(const struct reffs_v4_retained_row *a,
 	       a->visible_phase == b->visible_phase && a->flags == b->flags;
 }
 
+static bool row_selects_new_generation(
+	const struct reffs_v4_retained_row *old,
+	const struct reffs_v4_retained_row *next)
+{
+	const uint8_t *selected[] = { next->visible_id, next->successor_id };
+
+	for (size_t i = 0; i < 2; i++) {
+		if (!nonzero(selected[i], 16))
+			continue;
+		if (!old || (memcmp(selected[i], old->visible_id, 16) &&
+			     memcmp(selected[i], old->successor_id, 16) &&
+			     memcmp(selected[i], old->predecessor_id, 16)))
+			return true;
+	}
+	return false;
+}
+
 int reffs_v4_retained_write_delta_validate(
 	const struct reffs_v4_retained_manifest *prior,
 	const struct reffs_v4_retained_manifest *next,
@@ -196,7 +213,8 @@ int reffs_v4_retained_write_delta_validate(
 			  !row_equal(old_row, new_row);
 		if (changed_pos < changed_count &&
 		    changed_indices[changed_pos] == new_row->index) {
-			if (!differs)
+			if (!differs || !row_selects_new_generation(old_row,
+				new_row))
 				return -EBADMSG;
 			changed_pos++;
 		} else if (differs) {
