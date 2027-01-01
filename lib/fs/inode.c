@@ -139,6 +139,7 @@ bool inode_unhash(struct inode *inode)
 static void inode_lru_add(struct inode *inode)
 {
 	struct super_block *sb = inode->i_sb;
+
 	if (!sb)
 		return;
 
@@ -157,6 +158,13 @@ static void inode_lru_add(struct inode *inode)
 	 */
 	if (inode->i_db && sb->sb_ops && sb->sb_ops->db_release_resources)
 		sb->sb_ops->db_release_resources(inode->i_db);
+
+	/* A failed attribute-90 checkpoint cannot be resolved by recycling
+	 * this live inode through the ordinary LRU. Keep its hash-held ref
+	 * until super_block_drain() closes this namespace. */
+	if (atomic_load_explicit(&inode->i_chunk_class_quarantined,
+				 memory_order_acquire))
+		return;
 
 	pthread_mutex_lock(&sb->sb_inode_lru_lock);
 	if (!(__atomic_fetch_or(&inode->i_state, INODE_IS_ON_LRU,
