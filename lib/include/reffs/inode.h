@@ -7,6 +7,7 @@
 #define _REFFS_INODE_H
 
 #include <stdint.h>
+#include <stddef.h>
 #include <stdbool.h>
 #include <stdatomic.h>
 #include <time.h>
@@ -109,6 +110,13 @@ struct inode {
 	pthread_mutex_t i_layout_sync_mutex;
 	struct ffv2_layout_barrier i_layout_barrier;
 	pthread_mutex_t i_attr_mutex;
+	/* Memory-only class-change admission. Callers keep an active inode
+	 * reference for the entire token lifetime, including async work. */
+	pthread_mutex_t i_class_admission_mutex;
+	pthread_cond_t i_class_admission_drained;
+	size_t i_class_admission_active;
+	bool i_class_admission_closed;
+	bool i_class_admission_drain_done;
 	/* Live-only hold after an uncertain attribute-90 checkpoint.
 	 * Set under i_attr_mutex; readable by persistence/eviction paths.
 	 * Never copied into inode_disk. */
@@ -283,6 +291,16 @@ void inode_put(struct inode *inode);
  */
 struct inode *inode_active_get(struct inode *inode);
 void inode_active_put(struct inode *inode);
+
+/* Class-change admission primitive. The caller owns a live inode reference.
+ * close() stops new tokens; drain() waits for all existing tokens to release.
+ * open() refuses while the inode has an uncertain class checkpoint. This API
+ * is not wired to NFSv4 operations or the attr90 setter yet. */
+bool inode_class_admission_acquire(struct inode *inode);
+void inode_class_admission_release(struct inode *inode);
+bool inode_class_admission_close(struct inode *inode);
+void inode_class_admission_drain(struct inode *inode);
+bool inode_class_admission_open(struct inode *inode);
 
 /*
  * inode_active_get_rcu -- pin an inode for active use from within an
