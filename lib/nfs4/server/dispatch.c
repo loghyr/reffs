@@ -320,6 +320,28 @@ static bool chunk_class_quarantine_rejects(const struct compound *compound,
 	}
 }
 
+/* Current-file ordinary data paths. Saved-source handles and OPEN's named
+ * target require separate admission; the attr90 setter does not use this
+ * primitive until those paths have been joined as well. */
+static bool class_admission_current_file_op(uint32_t op)
+{
+	switch (op) {
+	case OP_READ:
+	case OP_READ_PLUS:
+	case OP_WRITE:
+	case OP_COMMIT:
+	case OP_SEEK:
+	case OP_ALLOCATE:
+	case OP_DEALLOCATE:
+	case OP_COPY:
+	case OP_CLONE:
+	case OP_EXCHANGE_RANGE:
+		return true;
+	default:
+		return false;
+	}
+}
+
 bool dispatch_compound(struct compound *compound)
 {
 	COMPOUND4args *args = compound->c_args;
@@ -394,6 +416,7 @@ bool dispatch_compound(struct compound *compound)
 			      (void *)compound);
 			return true;
 		}
+		compound_class_admission_release(compound);
 
 		trace_nfs4_compound_op(compound, __func__, __LINE__);
 		RECORD_OP_STATS(resop);
@@ -480,6 +503,26 @@ bool dispatch_compound(struct compound *compound)
 					compound->c_curr_op + 1;
 				return false;
 			}
+			if (compound->c_inode &&
+			    class_admission_current_file_op(argop->argop)) {
+				struct inode *inode =
+					inode_active_get(compound->c_inode);
+				if (!inode ||
+				    !inode_class_admission_acquire(inode)) {
+					resop->nfs_resop4_u.opillegal.status =
+						inode &&
+						inode_chunk_class_quarantined(inode) ?
+							NFS4ERR_IO : NFS4ERR_DELAY;
+					inode_active_put(inode);
+					RECORD_OP_STATS(resop);
+					res->status =
+						resop->nfs_resop4_u.opillegal.status;
+					res->resarray.resarray_len =
+						compound->c_curr_op + 1;
+					return false;
+				}
+				compound->c_class_admission_inode = inode;
+			}
 
 			TRACE("dispatch op=%s(%d) curr_op=%u ss=%p seq=%lu",
 			      nfs4_op_name(argop->argop), argop->argop,
@@ -498,6 +541,7 @@ bool dispatch_compound(struct compound *compound)
 				TRACE("async: compound=%p", (void *)compound);
 				return true;
 			}
+			compound_class_admission_release(compound);
 
 			/*
 			 * Slot replay: SEQUENCE decoded the cached

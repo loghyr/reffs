@@ -33,6 +33,9 @@ struct compound {
 	struct stateid *c_curr_stid;
 	struct stateid *c_saved_stid;
 	struct inode *c_inode;
+	/* Current-file data admission survives an async dispatch pause. Holds
+	 * its own active inode reference until the operation completes. */
+	struct inode *c_class_admission_inode;
 	/*
 	 * c_session is set by SEQUENCE; c_slot points into c_session->ns_slots.
 	 * c_nfs4_client is set directly by EXCHANGE_ID and also by SEQUENCE
@@ -139,6 +142,15 @@ struct compound {
 	 */
 	uint32_t c_listener_id;
 };
+
+static inline void compound_class_admission_release(struct compound *compound)
+{
+	if (!compound->c_class_admission_inode)
+		return;
+	inode_class_admission_release(compound->c_class_admission_inode);
+	inode_active_put(compound->c_class_admission_inode);
+	compound->c_class_admission_inode = NULL;
+}
 
 /* MDS control sessions may administer identified CHUNK data files. */
 static inline bool compound_on_control_session(const struct compound *compound)
