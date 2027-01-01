@@ -148,20 +148,26 @@ void reffs_v4_rocksdb_reservation_owner_close_disposable(
 	free(owner);
 }
 
-int reffs_v4_rocksdb_reservation_owner_open_disposable(
+static int reservation_owner_open_disposable(
 	const char *state_dir,
 	const struct reffs_v4_rocksdb_binding *expected_binding,
 	size_t max_records,
-	struct reffs_v4_rocksdb_reservation_owner **owner_out)
+	struct reffs_v4_rocksdb_reservation_owner **owner_out,
+	uint16_t *observed_phase)
 {
 	struct reffs_v4_rocksdb_reservation_owner *owner = NULL;
 	struct reffs_v4_rocksdb_birth_counter counter;
+	struct reffs_v4_rocksdb_binding observed, candidate;
 	uint8_t binding_bytes[REFFS_V4_ROCKSDB_BINDING_LEN];
+	uint8_t observed_bytes[REFFS_V4_ROCKSDB_BINDING_LEN];
 	size_t count;
 	int n, ret;
 
 	if (!state_dir || !*state_dir || !expected_binding || !owner_out ||
-	    !max_records || max_records > SIZE_MAX / sizeof(*owner->records))
+	    !max_records || max_records > SIZE_MAX / sizeof(*owner->records) ||
+	    (observed_phase &&
+	     (expected_binding->phase != REFFS_V4_ROCKSDB_PREPARING ||
+	      expected_binding->revision != 1)))
 		return -EINVAL;
 	ret = reffs_v4_rocksdb_binding_encode(expected_binding,
 		binding_bytes);
@@ -221,6 +227,34 @@ int reffs_v4_rocksdb_reservation_owner_open_disposable(
 		goto out;
 	}
 	owner->binding = *expected_binding;
+	if (observed_phase) {
+		ret = owner_path_check(owner);
+		if (ret)
+			goto out;
+		ret = reffs_v4_rocksdb_namespace_probe_offline(
+			owner->state_dir, observed_bytes);
+		if (ret)
+			goto out;
+		ret = owner_path_check(owner);
+		if (ret)
+			goto out;
+		ret = reffs_v4_rocksdb_binding_decode(observed_bytes,
+			sizeof(observed_bytes), &observed);
+		if (ret)
+			goto out;
+		candidate = *expected_binding;
+		candidate.phase = observed.phase;
+		ret = reffs_v4_rocksdb_binding_encode(&candidate,
+			binding_bytes);
+		if (ret)
+			goto out;
+		if (memcmp(binding_bytes, observed_bytes,
+		    sizeof(binding_bytes))) {
+			ret = -EXDEV;
+			goto out;
+		}
+		owner->binding = observed;
+	}
 	owner->max_records = max_records;
 	owner->records = calloc(max_records, sizeof(*owner->records));
 	if (!owner->records) {
@@ -230,11 +264,36 @@ int reffs_v4_rocksdb_reservation_owner_open_disposable(
 	ret = owner_scan(owner, &count, &counter);
 	if (ret)
 		goto out;
+	if (observed_phase)
+		*observed_phase = owner->binding.phase;
 	*owner_out = owner;
 	return 0;
 out:
 	reffs_v4_rocksdb_reservation_owner_close_disposable(owner);
 	return ret;
+}
+
+int reffs_v4_rocksdb_reservation_owner_open_disposable(
+	const char *state_dir,
+	const struct reffs_v4_rocksdb_binding *expected_binding,
+	size_t max_records,
+	struct reffs_v4_rocksdb_reservation_owner **owner_out)
+{
+	return reservation_owner_open_disposable(state_dir, expected_binding,
+		max_records, owner_out, NULL);
+}
+
+int reffs_v4_rocksdb_reservation_owner_open_phase_disposable(
+	const char *state_dir,
+	const struct reffs_v4_rocksdb_binding *expected_preparing,
+	size_t max_records,
+	struct reffs_v4_rocksdb_reservation_owner **owner_out,
+	uint16_t *observed_phase)
+{
+	if (!observed_phase)
+		return -EINVAL;
+	return reservation_owner_open_disposable(state_dir, expected_preparing,
+		max_records, owner_out, observed_phase);
 }
 
 static void reservation_db_close(struct reservation_db *rw)
@@ -417,7 +476,8 @@ static int reserve_birth_locked(
 	    !nonzero_id(request->sb_uuid) ||
 	    !nonzero_id(request->birth_id) ||
 	    !request->sb_id || !request->inode_no ||
-	    memcmp(request->store_id, owner->binding.store_id, 16))
+	    memcmp(request->store_id, owner->binding.store_id, 16) ||
+	    owner->binding.phase != REFFS_V4_ROCKSDB_PREPARING)
 		return -EINVAL;
 	if (owner->poisoned)
 		return -EIO;
@@ -965,6 +1025,7 @@ static int prepare_child_locked(
 	if (!owner || !sb || !parent || !child || !inode || !edge ||
 	    !result || fault < REFFS_V4_ROCKSDB_PREPARE_NO_FAULT ||
 	    fault > REFFS_V4_ROCKSDB_PREPARE_FAIL_READBACK ||
+	    owner->binding.phase != REFFS_V4_ROCKSDB_PREPARING ||
 	    parent->phase != REFFS_V4_ROCKSDB_BIRTH_PUBLISHED ||
 	    child->phase != REFFS_V4_ROCKSDB_BIRTH_RESERVED ||
 	    edge->phase != REFFS_V4_ROCKSDB_EDGE_PREPARING ||
