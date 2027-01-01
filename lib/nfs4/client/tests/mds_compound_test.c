@@ -306,6 +306,35 @@ START_TEST(test_trusted_data_requires_request_ack_and_ds_role)
 }
 END_TEST
 
+START_TEST(test_session_reset_keeps_proxy_exchange_identity)
+{
+	const char source_ip[] = "127.0.0.8";
+	struct mds_session ms = { 0 };
+	uint32_t flags = EXCHGID4_FLAG_USE_PROXY_SERVER |
+		EXCHGID4_FLAG_USE_TRUST_STATEID;
+
+	strcpy(ms.ms_owner, "proxy-trust-owner");
+	ms.ms_source_ip = source_ip;
+	ms.ms_exchgid_flags = flags;
+	ms.ms_exchgid_ack_flags = flags;
+	ms.ms_clientid = 42;
+	ms.ms_slot_seqid = 7;
+	mds_session_reset_for_create(&ms);
+	ck_assert_str_eq(ms.ms_owner, "proxy-trust-owner");
+	ck_assert_ptr_eq(ms.ms_source_ip, source_ip);
+	ck_assert_uint_eq(ms.ms_exchgid_flags, flags);
+	ck_assert_uint_eq(ms.ms_exchgid_ack_flags, 0);
+	ck_assert_uint_eq(ms.ms_clientid, 0);
+	ck_assert_uint_eq(ms.ms_slot_seqid, 0);
+
+	ms.ms_exchgid_flags = EXCHGID4_FLAG_USE_PROXY_SERVER;
+	mds_session_reset_for_create(&ms);
+	ck_assert_uint_eq(ms.ms_exchgid_flags,
+			 EXCHGID4_FLAG_USE_PROXY_SERVER);
+	ck_assert_uint_eq(ms.ms_exchgid_ack_flags, 0);
+}
+END_TEST
+
 /* ------------------------------------------------------------------ */
 /* Suite setup                                                         */
 /* ------------------------------------------------------------------ */
@@ -330,6 +359,7 @@ static Suite *mds_compound_suite(void)
 	tcase_add_test(tc, test_ps_migration_step_null_ms_returns_einval);
 	tcase_add_test(tc, test_trusted_control_requires_both_exchanged_features);
 	tcase_add_test(tc, test_trusted_data_requires_request_ack_and_ds_role);
+	tcase_add_test(tc, test_session_reset_keeps_proxy_exchange_identity);
 
 	suite_add_tcase(s, tc);
 	return s;

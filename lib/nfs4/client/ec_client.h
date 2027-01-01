@@ -182,8 +182,8 @@ struct mds_session {
 	 * them as independent clients.
 	 *
 	 * Caller sets this field BEFORE calling mds_session_create*; the
-	 * memset-zero pattern in mds_session_create preserves it via the
-	 * same save/restore block as ms_owner and ms_exchgid_flags.  NULL
+	 * constructor reset preserves it with ms_owner and
+	 * ms_exchgid_flags.  NULL
 	 * (default) reproduces the pre-source-IP behaviour byte-identical.
 	 *
 	 * Lifetime: pointer is borrowed; the caller owns the underlying
@@ -229,6 +229,8 @@ enum ec_sec_flavor {
 };
 
 int mds_session_create(struct mds_session *ms, const char *host);
+/* Preserve caller-selected identity inputs while clearing runtime state. */
+void mds_session_reset_for_create(struct mds_session *ms);
 int mds_session_create_sec(struct mds_session *ms, const char *host,
 			   enum ec_sec_flavor sec);
 
