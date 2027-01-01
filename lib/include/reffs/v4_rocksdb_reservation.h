@@ -192,6 +192,30 @@ int reffs_v4_rocksdb_nested_file_prepare_disposable(
 	enum reffs_v4_rocksdb_nested_file_prepare_fault fault,
 	struct reffs_v4_rocksdb_birth *result);
 
+enum reffs_v4_rocksdb_nested_file_enable_fault {
+	REFFS_V4_ROCKSDB_NESTED_FILE_ENABLE_NO_FAULT = 0,
+	REFFS_V4_ROCKSDB_NESTED_FILE_ENABLE_FAIL_BEFORE_WRITE,
+	REFFS_V4_ROCKSDB_NESTED_FILE_ENABLE_FAIL_AFTER_WRITE,
+	REFFS_V4_ROCKSDB_NESTED_FILE_ENABLE_FAIL_READBACK,
+};
+
+/* Disposable second file-under-directory cut only. From an exact prepared
+ * three-node graph, advance the file inode/birth/edge together in one sync
+ * per-SB batch. The namespace file birth remains RESERVED. */
+int reffs_v4_rocksdb_nested_file_enable_disposable(
+	struct reffs_v4_rocksdb_reservation_owner *owner,
+	const struct reffs_v4_rocksdb_sb_binding *sb,
+	const struct reffs_v4_rocksdb_birth_index *root,
+	const struct reffs_v4_rocksdb_birth_index *directory,
+	const struct reffs_v4_rocksdb_birth_index *reserved_file,
+	const struct reffs_v4_rocksdb_edge *root_edge,
+	const struct reffs_v4_rocksdb_directory_inode *expected_directory,
+	const uint8_t *root_bytes, size_t root_len,
+	const struct reffs_v4_inode_record *prepared_file,
+	const struct reffs_v4_rocksdb_edge *prepared_edge,
+	enum reffs_v4_rocksdb_nested_file_enable_fault fault,
+	struct reffs_v4_rocksdb_birth *result);
+
 /* Compatibility wrapper for the existing two-child fixture. */
 int reffs_v4_rocksdb_two_child_inventory_disposable(
 	struct reffs_v4_rocksdb_reservation_owner *owner,
