@@ -288,3 +288,43 @@ int reffs_v4_cold_preparing_validate_stream(
 					    release, result, selected_slot,
 					    REFFS_V4_INODE_PREPARING);
 }
+
+int reffs_v4_file_format_select_offline(
+	bool legacy_inode, const struct reffs_v4_inode_record *inode,
+	bool v3_sidecar, bool legacy_payload,
+	const struct reffs_v4_cold_slot slots[2],
+	const struct reffs_v4_cold_object *objects, size_t object_count,
+	struct reffs_v4_file_selection *result)
+{
+	struct reffs_v4_file_selection selected = { 0 };
+	int ret;
+
+	if (!slots || !result || (object_count && !objects))
+		return -EINVAL;
+	if (legacy_inode) {
+		/* A staged V4 root under a legacy inode is not a format choice. */
+		if (inode || slots[0].bytes || slots[0].length ||
+		    slots[1].bytes || slots[1].length || object_count)
+			return -EBADMSG;
+		selected.format = REFFS_V4_FILE_LEGACY;
+	} else {
+		if (!inode || v3_sidecar || legacy_payload)
+			return -EBADMSG;
+		if (inode->phase == REFFS_V4_INODE_PREPARING) {
+			/* An interrupted preparation has no selected data root. */
+			selected.format = REFFS_V4_FILE_PREPARING;
+		} else if (inode->phase == REFFS_V4_INODE_ENABLED) {
+			ret = reffs_v4_cold_inode_join(inode, slots, objects,
+						object_count,
+						&selected.manifest,
+						&selected.selected_slot);
+			if (ret)
+				return ret;
+			selected.format = REFFS_V4_FILE_ENABLED;
+		} else {
+			return -EBADMSG;
+		}
+	}
+	*result = selected;
+	return 0;
+}
