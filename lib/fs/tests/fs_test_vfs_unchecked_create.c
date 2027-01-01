@@ -167,12 +167,52 @@ START_TEST(test_vfs_write_gap_zero_fill)
 }
 END_TEST
 
+START_TEST(test_vfs_create_admitted_hands_off_new_inode_token)
+{
+	struct super_block *sb = super_block_find(SUPER_BLOCK_ROOT_ID);
+	struct inode *dir;
+	struct inode *file = NULL;
+	struct inode *duplicate = NULL;
+	struct reffs_context *ctx = reffs_get_context();
+	struct authunix_parms ap = {
+		.aup_uid = ctx->uid,
+		.aup_gid = ctx->gid,
+	};
+	size_t active;
+
+	ck_assert_ptr_nonnull(sb);
+	dir = inode_find(sb, INODE_ROOT_ID);
+	ck_assert_ptr_nonnull(dir);
+	ck_assert_int_eq(vfs_create_admitted(dir, "admitted-file", 0644,
+					      &ap, &file, NULL, NULL), 0);
+	ck_assert_ptr_nonnull(file);
+	pthread_mutex_lock(&file->i_class_admission_mutex);
+	active = file->i_class_admission_active;
+	pthread_mutex_unlock(&file->i_class_admission_mutex);
+	ck_assert_uint_eq(active, 1);
+	ck_assert(inode_class_admission_close(file));
+	ck_assert(!inode_class_admission_acquire(file));
+	inode_class_admission_release(file);
+	inode_class_admission_drain(file);
+	ck_assert(inode_class_admission_open(file));
+	ck_assert_int_eq(vfs_create_admitted(dir, "admitted-file", 0644,
+					      &ap, &duplicate, NULL, NULL),
+			 -EEXIST);
+	ck_assert_ptr_null(duplicate);
+
+	inode_active_put(file);
+	inode_active_put(dir);
+	super_block_put(sb);
+}
+END_TEST
+
 Suite *fs_vfs_unchecked_create_suite(void)
 {
 	Suite *s = suite_create("fs: vfs unchecked create");
 	TCase *tc = tcase_create("Core");
 	tcase_add_checked_fixture(tc, setup, teardown);
 	tcase_add_test(tc, test_vfs_create_unchecked_truncate);
+	tcase_add_test(tc, test_vfs_create_admitted_hands_off_new_inode_token);
 	tcase_add_test(tc, test_vfs_write_gap_zero_fill);
 	suite_add_tcase(s, tc);
 	return s;

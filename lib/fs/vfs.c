@@ -254,7 +254,8 @@ out:
 static int vfs_create_common_locked(struct inode *dir, const char *name,
 				    mode_t mode, struct authunix_parms *ap,
 				    dev_t rdev, uint32_t type,
-				    struct inode **new_inode)
+				    struct inode **new_inode,
+				    bool admit_class)
 {
 	struct reffs_dirent *rd = NULL;
 	struct inode *inode = NULL;
@@ -266,6 +267,8 @@ static int vfs_create_common_locked(struct inode *dir, const char *name,
 	if (type == S_IFREG && (mode & S_IFMT) == S_IFDIR) {
 		return -EISDIR;
 	}
+	if (admit_class && !new_inode)
+		return -EINVAL;
 
 	ret = inode_access_check(dir, ap, W_OK);
 	if (ret)
@@ -318,6 +321,15 @@ static int vfs_create_common_locked(struct inode *dir, const char *name,
 	if (type == S_IFCHR || type == S_IFBLK) {
 		inode->i_dev_major = major(rdev);
 		inode->i_dev_minor = minor(rdev);
+	}
+
+	/* The directory's name-publication lock is still held. No other
+	 * caller can resolve this fresh inode before its token is acquired. */
+	if (admit_class && !inode_class_admission_acquire(inode)) {
+		inode_active_put(inode);
+		dirent_parent_release(rd, reffs_life_action_death);
+		dirent_put(rd);
+		return -EAGAIN;
 	}
 
 	dirent_attach_inode(rd, inode);
@@ -1024,7 +1036,7 @@ int vfs_mkdir(struct inode *dir, const char *name, mode_t mode,
 	if (dir_before)
 		*dir_before = dir->i_ctime;
 	ret = vfs_create_common_locked(dir, name, mode, ap, 0, S_IFDIR,
-				       new_inode);
+				       new_inode, false);
 	if (dir_after)
 		vfs_capture_after(dir, dir_before, dir_after, ret);
 	vfs_unlock_dirs(dir, NULL);
@@ -1042,7 +1054,26 @@ int vfs_create(struct inode *dir, const char *name, mode_t mode,
 	if (dir_before)
 		*dir_before = dir->i_ctime;
 	ret = vfs_create_common_locked(dir, name, mode, ap, 0, S_IFREG,
-				       new_inode);
+				       new_inode, false);
+	if (dir_after)
+		vfs_capture_after(dir, dir_before, dir_after, ret);
+	vfs_unlock_dirs(dir, NULL);
+	return ret;
+}
+
+int vfs_create_admitted(struct inode *dir, const char *name, mode_t mode,
+			struct authunix_parms *ap, struct inode **new_inode,
+			struct timespec *dir_before, struct timespec *dir_after)
+{
+	int ret;
+
+	if (S_ISDIR(mode) || !new_inode)
+		return -EINVAL;
+	vfs_lock_dirs(dir, NULL);
+	if (dir_before)
+		*dir_before = dir->i_ctime;
+	ret = vfs_create_common_locked(dir, name, mode, ap, 0, S_IFREG,
+				       new_inode, true);
 	if (dir_after)
 		vfs_capture_after(dir, dir_before, dir_after, ret);
 	vfs_unlock_dirs(dir, NULL);
@@ -1063,7 +1094,8 @@ int vfs_symlink(struct inode *dir, const char *name, const char *target,
 	vfs_lock_dirs(dir, NULL);
 	if (dir_before)
 		*dir_before = dir->i_ctime;
-	ret = vfs_create_common_locked(dir, name, 0777, ap, 0, S_IFLNK, &inode);
+	ret = vfs_create_common_locked(dir, name, 0777, ap, 0, S_IFLNK, &inode,
+				       false);
 	if (ret == 0) {
 		inode->i_symlink = strdup(target);
 		if (!inode->i_symlink) {
@@ -1096,7 +1128,7 @@ int vfs_mknod(struct inode *dir, const char *name, mode_t mode, dev_t rdev,
 	if (dir_before)
 		*dir_before = dir->i_ctime;
 	ret = vfs_create_common_locked(dir, name, mode, ap, rdev, mode & S_IFMT,
-				       new_inode);
+				       new_inode, false);
 	if (dir_after)
 		vfs_capture_after(dir, dir_before, dir_after, ret);
 	vfs_unlock_dirs(dir, NULL);
