@@ -836,7 +836,8 @@ int ds_chunk_read(struct mds_session *ds, const uint8_t *fh, uint32_t fh_len,
 
 	uint32_t got = resok->crr_chunks.crr_chunks_len;
 
-	if (got > count || (got && !resok->crr_chunks.crr_chunks_val)) {
+	if ((resok->crr_eof != FALSE && resok->crr_eof != TRUE) ||
+	    got > count || (got && !resok->crr_chunks.crr_chunks_val)) {
 		ret = -EIO;
 		goto out;
 	}

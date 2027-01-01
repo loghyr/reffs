@@ -207,6 +207,7 @@ static bool g_mock_replica_diverge;
 static bool g_mock_replica_corrupt_second;
 static uint32_t g_mock_read_chunk_len = 16;
 static uint32_t g_mock_read_chunk_count = 1;
+static int g_mock_read_eof_override = -1;
 enum read_reply_case {
 	READ_REPLY_DEFAULT,
 	READ_REPLY_PREFIX,
@@ -1106,6 +1107,8 @@ int mds_compound_send_with_auth(struct mds_compound *mc,
 			      g_read_reply_case == READ_REPLY_ZERO_EOF ||
 			      (g_read_reply_case != READ_REPLY_DEFAULT &&
 			       reply_count && reply_last_len == 8);
+		if (g_mock_read_eof_override >= 0)
+			ok->crr_eof = g_mock_read_eof_override;
 		ok->crr_chunks.crr_chunks_len = reply_count;
 		if (reply_count) {
 			ok->crr_chunks.crr_chunks_val =
@@ -1365,6 +1368,7 @@ static void dispatch_setup(void)
 	g_mock_replica_corrupt_second = false;
 	g_mock_read_chunk_len = 16;
 	g_mock_read_chunk_count = 1;
+	g_mock_read_eof_override = -1;
 	g_read_reply_case = READ_REPLY_DEFAULT;
 	g_read_calls = 0;
 	g_rmw_test_mode = false;
@@ -2340,6 +2344,57 @@ START_TEST(test_rpc_read_publishes_only_validated_reply)
 		ck_assert_uint_eq(data[i], 0);
 	ck_assert_uint_eq(owners[0].co_id, 0);
 	ck_assert_uint_eq(guards[1].cg_gen_id, 0);
+}
+END_TEST
+
+START_TEST(test_rpc_read_refuses_non_boolean_eof_before_publication)
+{
+	struct mds_session ds = { 0 };
+	const uint8_t fh[] = { 0x57 };
+	uint8_t data[16];
+	chunk_owner4 owner, original_owner;
+	chunk_guard4 guard, original_guard;
+	uint32_t nread;
+
+	g_mock_read_status = NFS4_OK;
+	memset(data, 0xa5, sizeof(data));
+	memset(&owner, 0xa5, sizeof(owner));
+	memset(&guard, 0xa5, sizeof(guard));
+	original_owner = owner;
+	original_guard = guard;
+	g_mock_read_eof_override = 2;
+	ck_assert_int_eq(ds_chunk_read(&ds, fh, sizeof(fh), 0, 1, data,
+				    sizeof(data), CHECKSUM_ALG_CRC32,
+				    sizeof(data), &nread, NULL, &owner,
+				    &guard, NULL), -EIO);
+	ck_assert_uint_eq(nread, 0);
+	for (size_t i = 0; i < sizeof(data); i++)
+		ck_assert_uint_eq(data[i], 0xa5);
+	ck_assert_mem_eq(&owner, &original_owner, sizeof(owner));
+	ck_assert_mem_eq(&guard, &original_guard, sizeof(guard));
+
+	/* The same malformed Boolean is invalid for an empty prefix. */
+	g_mock_read_chunk_count = 0;
+	nread = 99;
+	ck_assert_int_eq(ds_chunk_read(&ds, fh, sizeof(fh), 0, 1, data,
+				    sizeof(data), CHECKSUM_ALG_CRC32,
+				    sizeof(data), &nread, NULL, &owner,
+				    &guard, NULL), -EIO);
+	ck_assert_uint_eq(nread, 0);
+	ck_assert_uint_eq(data[0], 0xa5);
+	ck_assert_mem_eq(&owner, &original_owner, sizeof(owner));
+	ck_assert_mem_eq(&guard, &original_guard, sizeof(guard));
+
+	g_mock_read_chunk_count = 1;
+	for (int eof = FALSE; eof <= TRUE; eof++) {
+		g_mock_read_eof_override = eof;
+		ck_assert_int_eq(ds_chunk_read(&ds, fh, sizeof(fh), 0, 1,
+						data, sizeof(data),
+						CHECKSUM_ALG_CRC32,
+						sizeof(data), &nread, NULL,
+						&owner, &guard, NULL), 0);
+		ck_assert_uint_eq(nread, 1);
+	}
 }
 END_TEST
 
@@ -4161,6 +4216,7 @@ static Suite *ec_pipeline_dispatch_suite(void)
 	tcase_add_test(tc, test_dispatch_read_path_mirrors_write);
 	tcase_add_test(tc, test_rpc_read_per_chunk_status);
 	tcase_add_test(tc, test_rpc_read_publishes_only_validated_reply);
+	tcase_add_test(tc, test_rpc_read_refuses_non_boolean_eof_before_publication);
 	tcase_add_test(tc, test_rpc_read_full_hole_short_projection);
 	tcase_add_test(tc, test_chunk_receipt_exact_three_op_shape);
 	tcase_add_test(tc, test_chunk_lifecycle_requires_every_result_slot);
