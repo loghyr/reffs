@@ -81,6 +81,23 @@ static struct reffs_v4_retained_manifest *one_row(void)
 	return manifest;
 }
 
+static struct reffs_v4_retained_manifest *two_rows(void)
+{
+	struct reffs_v4_retained_manifest *first = one_row();
+	struct reffs_v4_retained_manifest *pair =
+		calloc(1, sizeof(*pair) + 2 * sizeof(pair->rows[0]));
+
+	ck_assert_ptr_nonnull(pair);
+	memcpy(pair, first, sizeof(*first) + sizeof(first->rows[0]));
+	pair->count = 2;
+	pair->high_water = 3;
+	pair->rows[1].index = 2;
+	pair->rows[1].successor_id[0] = 0x81;
+	pair->rows[1].successor_phase = 1;
+	free(first);
+	return pair;
+}
+
 static void reseal(uint8_t *bytes, size_t length, const char *domain)
 {
 	EVP_MD_CTX *ctx = EVP_MD_CTX_new();
@@ -588,6 +605,83 @@ START_TEST(test_successor_current_plan_refusals_preserve_output)
 }
 END_TEST
 
+START_TEST(test_write_delta_exact_overlay_and_insertion)
+{
+	struct reffs_v4_retained_manifest *old = two_rows();
+	struct reffs_v4_retained_manifest *next =
+		calloc(1, sizeof(*next) + 3 * sizeof(next->rows[0]));
+	const uint64_t first[] = { 0 }, both[] = { 0, 2 }, added[] = { 3 };
+
+	ck_assert_ptr_nonnull(next);
+	memcpy(next, old, sizeof(*old) + 2 * sizeof(old->rows[0]));
+	next->sequence++;
+	next->manifest_id[0] ^= 1;
+	next->rows[0].guard_generation++;
+	ck_assert_int_eq(reffs_v4_retained_write_delta_validate(old, next,
+		first, 1), 0);
+	next->rows[1].guard_writer++;
+	ck_assert_int_eq(reffs_v4_retained_write_delta_validate(old, next,
+		first, 1), -EBADMSG);
+	ck_assert_int_eq(reffs_v4_retained_write_delta_validate(old, next,
+		both, 2), 0);
+	next->rows[1].guard_writer--;
+	next->rows[0].guard_generation--;
+	next->count = 3;
+	next->high_water = 4;
+	next->rows[2].index = 3;
+	next->rows[2].successor_id[0] = 0x82;
+	next->rows[2].successor_phase = 1;
+	ck_assert_int_eq(reffs_v4_retained_write_delta_validate(old, next,
+		added, 1), 0);
+	next->count = 1; /* Removing a retained row is not a WRITE overlay. */
+	ck_assert_int_eq(reffs_v4_retained_write_delta_validate(old, next,
+		added, 1), -EBADMSG);
+	free(next);
+	free(old);
+}
+END_TEST
+
+START_TEST(test_write_delta_refuses_inexact_set_and_root_drift)
+{
+	struct reffs_v4_retained_manifest *old = two_rows();
+	struct reffs_v4_retained_manifest *next = two_rows();
+	const uint64_t first[] = { 0 }, absent[] = { 1 };
+	const uint64_t duplicate[] = { 0, 0 }, reversed[] = { 2, 0 };
+	const uint64_t beyond[] = { 3 };
+
+	next->sequence++;
+	next->manifest_id[0] ^= 1;
+	ck_assert_int_eq(reffs_v4_retained_write_delta_validate(old, next,
+		first, 1), -EBADMSG); /* Listed row did not change. */
+	next->rows[0].guard_generation++;
+	ck_assert_int_eq(reffs_v4_retained_write_delta_validate(old, next,
+		absent, 1), -EBADMSG);
+	ck_assert_int_eq(reffs_v4_retained_write_delta_validate(old, next,
+		duplicate, 2), -EINVAL);
+	ck_assert_int_eq(reffs_v4_retained_write_delta_validate(old, next,
+		reversed, 2), -EINVAL);
+	ck_assert_int_eq(reffs_v4_retained_write_delta_validate(old, next,
+		beyond, 1), -EINVAL);
+	next->file_id[0] ^= 1;
+	ck_assert_int_eq(reffs_v4_retained_write_delta_validate(old, next,
+		first, 1), -EBADMSG);
+	next->file_id[0] ^= 1;
+	next->nominal_stride++;
+	ck_assert_int_eq(reffs_v4_retained_write_delta_validate(old, next,
+		first, 1), -EBADMSG);
+	next->nominal_stride--;
+	next->sequence++;
+	ck_assert_int_eq(reffs_v4_retained_write_delta_validate(old, next,
+		first, 1), -EBADMSG);
+	next->sequence--;
+	old->rows[1].index = 0; /* Invalid prior shape is not a basis. */
+	ck_assert_int_eq(reffs_v4_retained_write_delta_validate(old, next,
+		first, 1), -EINVAL);
+	free(next);
+	free(old);
+}
+END_TEST
+
 int main(void)
 {
 	Suite *suite = suite_create("v4-retained-root-codec");
@@ -607,6 +701,8 @@ int main(void)
 	tcase_add_test(cases, test_successor_current_plan_joins_next_root);
 	tcase_add_test(cases,
 		       test_successor_current_plan_refusals_preserve_output);
+	tcase_add_test(cases, test_write_delta_exact_overlay_and_insertion);
+	tcase_add_test(cases, test_write_delta_refuses_inexact_set_and_root_drift);
 	suite_add_tcase(suite, cases);
 	runner = srunner_create(suite);
 	srunner_run_all(runner, CK_NORMAL);

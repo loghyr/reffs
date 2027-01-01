@@ -132,6 +132,76 @@ static bool manifest_valid(const struct reffs_v4_retained_manifest *manifest)
 	return true;
 }
 
+static bool row_equal(const struct reffs_v4_retained_row *a,
+		      const struct reffs_v4_retained_row *b)
+{
+	return a->index == b->index &&
+	       !memcmp(a->visible_id, b->visible_id, sizeof(a->visible_id)) &&
+	       !memcmp(a->successor_id, b->successor_id,
+		       sizeof(a->successor_id)) &&
+	       !memcmp(a->predecessor_id, b->predecessor_id,
+		       sizeof(a->predecessor_id)) &&
+	       a->guard_generation == b->guard_generation &&
+	       a->guard_writer == b->guard_writer &&
+	       a->guard_never_written == b->guard_never_written &&
+	       a->successor_phase == b->successor_phase &&
+	       a->visible_phase == b->visible_phase && a->flags == b->flags;
+}
+
+int reffs_v4_retained_write_delta_validate(
+	const struct reffs_v4_retained_manifest *prior,
+	const struct reffs_v4_retained_manifest *next,
+	const uint64_t *changed_indices, uint32_t changed_count)
+{
+	uint32_t old_pos = 0, new_pos = 0, changed_pos = 0;
+
+	if (!prior || !next || !changed_indices || !changed_count ||
+	    !manifest_valid(prior) || !manifest_valid(next) ||
+	    changed_count > next->count)
+		return -EINVAL;
+	for (uint32_t i = 0; i < changed_count; i++) {
+		if (changed_indices[i] >= next->high_water ||
+		    (i && changed_indices[i] <= changed_indices[i - 1]))
+			return -EINVAL;
+	}
+	if (prior->sequence == UINT64_MAX ||
+	    next->sequence != prior->sequence + 1 ||
+	    !memcmp(prior->manifest_id, next->manifest_id, 16) ||
+	    memcmp(prior->store_id, next->store_id, 16) ||
+	    memcmp(prior->super_id, next->super_id, 16) ||
+	    memcmp(prior->file_id, next->file_id, 16) ||
+	    prior->inode_no != next->inode_no ||
+	    prior->nominal_stride != next->nominal_stride ||
+	    prior->checksum_algorithm != next->checksum_algorithm ||
+	    next->high_water < prior->high_water)
+		return -EBADMSG;
+	while (old_pos < prior->count || new_pos < next->count) {
+		const struct reffs_v4_retained_row *old_row =
+			old_pos < prior->count ? &prior->rows[old_pos] : NULL;
+		const struct reffs_v4_retained_row *new_row =
+			new_pos < next->count ? &next->rows[new_pos] : NULL;
+		bool differs;
+
+		/* A WRITE overlay cannot remove a previously retained row. */
+		if (old_row && (!new_row || old_row->index < new_row->index))
+			return -EBADMSG;
+		differs = !old_row || old_row->index != new_row->index ||
+			  !row_equal(old_row, new_row);
+		if (changed_pos < changed_count &&
+		    changed_indices[changed_pos] == new_row->index) {
+			if (!differs)
+				return -EBADMSG;
+			changed_pos++;
+		} else if (differs) {
+			return -EBADMSG;
+		}
+		if (old_row && old_row->index == new_row->index)
+			old_pos++;
+		new_pos++;
+	}
+	return changed_pos == changed_count ? 0 : -EBADMSG;
+}
+
 static void encode_row(uint8_t *p, const struct reffs_v4_retained_row *row)
 {
 	put_u64(p, row->index);
