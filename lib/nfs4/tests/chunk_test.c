@@ -4244,8 +4244,9 @@ START_TEST(test_attr90_quarantine_eviction_skips_unchecked_sync)
 	struct super_block *sb = super_block_alloc(
 		8990, "/attr90_quarantine", REFFS_STORAGE_RAM, NULL);
 	const struct reffs_storage_ops *saved_ops;
-	struct reffs_storage_ops spy_ops;
-	struct inode *inode;
+	struct reffs_storage_ops *spy_ops;
+	struct inode *inode, *reopened;
+	uint64_t held_ino;
 
 	ck_assert_ptr_nonnull(sb);
 	ck_assert_int_eq(super_block_dirent_create(
@@ -4253,21 +4254,30 @@ START_TEST(test_attr90_quarantine_eviction_skips_unchecked_sync)
 	inode = inode_alloc(sb, 0);
 	ck_assert_ptr_nonnull(inode);
 	inode->i_mode = S_IFREG | 0640;
+	held_ino = inode->i_ino;
 	atomic_store_explicit(&inode->i_chunk_class_quarantined,
 			      true, memory_order_release);
 	saved_ops = sb->sb_ops;
-	spy_ops = *saved_ops;
-	spy_ops.inode_sync = attr90_unchecked_sync_spy;
-	sb->sb_ops = &spy_ops;
+	spy_ops = malloc(sizeof(*spy_ops));
+	ck_assert_ptr_nonnull(spy_ops);
+	*spy_ops = *saved_ops;
+	spy_ops->inode_sync = attr90_unchecked_sync_spy;
+	sb->sb_ops = spy_ops;
 	attr90_unchecked_sync_calls = 0;
 	inode_active_put(inode);
-	ck_assert_uint_eq(sb->sb_inode_lru_count, 1);
+	ck_assert_uint_eq(sb->sb_inode_lru_count, 0);
 	super_block_evict_inodes(sb, 1);
 	ck_assert_uint_eq(sb->sb_inode_lru_count, 0);
 	ck_assert_uint_eq(attr90_unchecked_sync_calls, 0);
+	reopened = inode_alloc(sb, held_ino);
+	ck_assert_ptr_nonnull(reopened);
+	ck_assert_int_eq(inode_chunked_state(reopened),
+			 INODE_CHUNKED_QUARANTINED);
+	inode_active_put(reopened);
+	ck_assert_uint_eq(sb->sb_inode_lru_count, 0);
 	/* Control: the same eviction path must call the backend for an
 	 * ordinary inode, so a missing eviction call cannot pass above. */
-	inode = inode_alloc(sb, 0);
+	inode = inode_alloc(sb, 2);
 	ck_assert_ptr_nonnull(inode);
 	inode->i_mode = S_IFREG | 0640;
 	inode_active_put(inode);
@@ -4275,6 +4285,7 @@ START_TEST(test_attr90_quarantine_eviction_skips_unchecked_sync)
 	super_block_evict_inodes(sb, 1);
 	ck_assert_uint_eq(attr90_unchecked_sync_calls, 1);
 	sb->sb_ops = saved_ops;
+	free(spy_ops);
 	super_block_release_dirents(sb);
 	super_block_put(sb);
 }
