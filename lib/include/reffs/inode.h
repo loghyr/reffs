@@ -108,6 +108,9 @@ struct inode {
 	pthread_mutex_t i_layout_sync_mutex;
 	struct ffv2_layout_barrier i_layout_barrier;
 	pthread_mutex_t i_attr_mutex;
+	/* Live-only hold after an uncertain attribute-90 checkpoint.
+	 * Protected by i_attr_mutex; never copied into inode_disk. */
+	bool i_chunk_class_quarantined;
 
 	/* locking */
 	pthread_mutex_t i_lock_mutex;
@@ -186,21 +189,25 @@ struct inode {
 };
 
 /*
- * Three-state answer to "what is this data file?", for enforcement
+ * Answer to "what is this data file?", for enforcement
  * of the CHUNK / non-CHUNK operation restrictions in
  * draft-haynes-nfsv4-flexfiles-v2 sec-ops-client.  Callers MUST
  * treat UNIDENTIFIED as "do not enforce" -- that is the draft's
- * fallback, not a defaulted FALSE.
+ * fallback, not a defaulted FALSE. QUARANTINED is a live checkpoint
+ * failure hold, not a persistent data-file class.
  */
 enum inode_chunked_state {
 	INODE_CHUNKED_UNIDENTIFIED = 0,
 	INODE_CHUNKED_NO,
 	INODE_CHUNKED_YES,
+	INODE_CHUNKED_QUARANTINED,
 };
 
 static inline enum inode_chunked_state
 inode_chunked_state(const struct inode *inode)
 {
+	if (inode->i_chunk_class_quarantined)
+		return INODE_CHUNKED_QUARANTINED;
 	if (!(inode->i_attr_flags & INODE_CHUNKED_ATTR_PRESENT))
 		return INODE_CHUNKED_UNIDENTIFIED;
 	return (inode->i_attr_flags & INODE_IS_CHUNKED_DATA_FILE) ?

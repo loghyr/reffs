@@ -599,13 +599,17 @@ static bool chunk_op_on_non_chunked(const struct compound *compound)
 			~(uint64_t)INODE_IS_CHUNKED_DATA_FILE;
 		pthread_mutex_unlock(&compound->c_inode->i_attr_mutex);
 	}
-	return state == INODE_CHUNKED_NO;
+	return state == INODE_CHUNKED_NO ||
+	       state == INODE_CHUNKED_QUARANTINED;
 }
 
 /* Caller holds i_attr_mutex.  Attribute 90 changes under this lock too. */
 static bool chunk_op_on_non_chunked_locked(const struct compound *compound)
 {
-	return inode_chunked_state(compound->c_inode) == INODE_CHUNKED_NO;
+	enum inode_chunked_state state = inode_chunked_state(compound->c_inode);
+
+	return state == INODE_CHUNKED_NO ||
+	       state == INODE_CHUNKED_QUARANTINED;
 }
 
 /*

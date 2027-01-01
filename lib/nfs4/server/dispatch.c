@@ -282,6 +282,44 @@ static bool chunk_gate_rejects(const struct compound *compound, uint32_t op)
 		       INODE_CHUNKED_YES;
 }
 
+/* A checked class checkpoint can fail after publishing inode metadata.
+ * Keep new data operations off that resident inode while allowing filehandle
+ * plumbing and state release to proceed. This gate does not join operations
+ * that were admitted before the checkpoint; the full admission serializer is
+ * tracked separately from this resident-inode hold. */
+static bool chunk_class_quarantine_rejects(const struct compound *compound,
+					    uint32_t op)
+{
+	if (!compound->c_inode ||
+	    inode_chunked_state_snapshot(compound->c_inode) !=
+		INODE_CHUNKED_QUARANTINED)
+		return false;
+
+	switch (op) {
+	case OP_SEQUENCE:
+	case OP_EXCHANGE_ID:
+	case OP_CREATE_SESSION:
+	case OP_DESTROY_SESSION:
+	case OP_BIND_CONN_TO_SESSION:
+	case OP_DESTROY_CLIENTID:
+	case OP_RECLAIM_COMPLETE:
+	case OP_PUTFH:
+	case OP_PUTROOTFH:
+	case OP_PUTPUBFH:
+	case OP_GETFH:
+	case OP_SAVEFH:
+	case OP_RESTOREFH:
+	case OP_CLOSE:
+	case OP_DELEGRETURN:
+	case OP_FREE_STATEID:
+	case OP_LAYOUTRETURN:
+	case OP_LOCKU:
+		return false;
+	default:
+		return true;
+	}
+}
+
 bool dispatch_compound(struct compound *compound)
 {
 	COMPOUND4args *args = compound->c_args;
@@ -410,6 +448,15 @@ bool dispatch_compound(struct compound *compound)
 
 		if (argop->argop < OP_MAX && op_table[argop->argop]) {
 			compound->c_op_start_ns = reffs_now_ns();
+			if (chunk_class_quarantine_rejects(compound,
+						     argop->argop)) {
+				resop->nfs_resop4_u.opillegal.status = NFS4ERR_IO;
+				RECORD_OP_STATS(resop);
+				res->status = NFS4ERR_IO;
+				res->resarray.resarray_len =
+					compound->c_curr_op + 1;
+				return false;
+			}
 
 			/*
 			 * S1.5(A): reject this operation before the
