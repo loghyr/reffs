@@ -1127,6 +1127,10 @@ int reffs_v4_retained_write_select_request_checked_at(
 		inputs->max_rows, &next);
 	if (ret)
 		return ret;
+	if (next->nominal_stride != request->cwa_chunk_size) {
+		reffs_v4_retained_manifest_free(next);
+		return -EINVAL;
+	}
 	for (uint32_t i = 0; i < inputs->changed_count; i++) {
 		struct reffs_v4_retained_generation generation;
 		uint8_t *bytes = NULL;
@@ -1162,6 +1166,79 @@ int reffs_v4_retained_write_select_request_checked_at(
 	return reffs_v4_retained_write_select_checked_at(
 		inputs, current_temp_name, manifest_linked, selection_visible,
 		selected_current);
+}
+
+int reffs_v4_retained_write_select_result_at(
+	const struct reffs_v4_retained_write_stage_inputs *inputs,
+	const CHUNK_WRITE4args *request,
+	const struct reffs_v4_write_result_entry *entries, size_t entry_count,
+	stable_how4 committed, const uint8_t verifier[NFS4_VERIFIER_SIZE],
+	uint64_t response_budget, const char *current_temp_name,
+	bool *manifest_linked, bool *selection_visible,
+	uint8_t selected_current[REFFS_V4_RETAINED_CURRENT_LEN],
+	CHUNK_WRITE4res *result)
+{
+	CHUNK_WRITE4res staged;
+	uint32_t count, accepted = 0;
+	int ret;
+
+	if (manifest_linked)
+		*manifest_linked = false;
+	if (selection_visible)
+		*selection_visible = false;
+	if (!inputs || !request || !entries || !manifest_linked ||
+	    !selection_visible || !selected_current || !result || !verifier ||
+	    !current_temp_name || !inputs->changed_indices ||
+	    !inputs->changed_count ||
+	    inputs->changed_count > CHUNK_MAX_CHUNKS_PER_OP ||
+	    !request->cwa_chunk_size ||
+	    request->cwa_chunk_size > CHUNK_MAX_PAYLOAD_BYTES ||
+	    !request->cwa_chunks.cwa_chunks_len ||
+	    request->cwa_chunks.cwa_chunks_len > CHUNK_MAX_PAYLOAD_BYTES ||
+	    !request->cwa_co_ids.cwa_co_ids_val)
+		return -EINVAL;
+	count = request->cwa_chunks.cwa_chunks_len / request->cwa_chunk_size +
+		(request->cwa_chunks.cwa_chunks_len % request->cwa_chunk_size !=
+		 0);
+	if (count > CHUNK_MAX_CHUNKS_PER_OP || count != entry_count ||
+	    request->cwa_offset > UINT64_MAX - (uint64_t)(count - 1) ||
+	    request->cwa_co_ids.cwa_co_ids_len != count)
+		return -EINVAL;
+	for (uint32_t i = 0; i < count; i++) {
+		uint64_t index = request->cwa_offset + i;
+		bool changed = false;
+
+		if (entries[i].owner.co_cohort_id != request->cwa_cohort_id ||
+		    entries[i].owner.co_client_id != request->cwa_client_id ||
+		    entries[i].owner.co_id !=
+			    request->cwa_co_ids.cwa_co_ids_val[i] ||
+		    entries[i].activated)
+			return -EINVAL;
+		for (uint32_t j = 0; j < inputs->changed_count; j++)
+			if (inputs->changed_indices[j] == index)
+				changed = true;
+		if (changed != (entries[i].status == NFS4_OK))
+			return -EINVAL;
+		if (changed)
+			accepted++;
+	}
+	if (accepted != inputs->changed_count)
+		return -EINVAL;
+	ret = reffs_v4_checksum_plan_write_wire(entries, count,
+						request->cwa_stable, committed,
+						verifier, response_budget,
+						&staged);
+	if (ret)
+		return ret;
+	ret = reffs_v4_retained_write_select_request_checked_at(
+		inputs, request, current_temp_name, manifest_linked,
+		selection_visible, selected_current);
+	if (ret) {
+		reffs_v4_checksum_plan_write_wire_free(&staged);
+		return ret;
+	}
+	*result = staged;
+	return 0;
 }
 
 int reffs_v4_retained_lifecycle_candidate_check_at(

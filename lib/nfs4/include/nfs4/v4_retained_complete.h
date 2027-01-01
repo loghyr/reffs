@@ -233,6 +233,22 @@ int reffs_v4_retained_write_select_request_checked_at(
 	bool *manifest_linked, bool *selection_visible,
 	uint8_t selected_current[REFFS_V4_RETAINED_CURRENT_LEN]);
 
+/* Preallocate a complete post-decision result before selecting a candidate.
+ * NFS4_OK positions must be exactly the changed set; this PENDING-only path
+ * cannot claim direct activation. The caller supplies durable decisions,
+ * applied stability and a store verifier, then holds the directory serializer
+ * through selection. The result is published only after exact selection;
+ * a post-replacement failure leaves it unchanged and requires cold review. */
+int reffs_v4_retained_write_select_result_at(
+	const struct reffs_v4_retained_write_stage_inputs *inputs,
+	const CHUNK_WRITE4args *request,
+	const struct reffs_v4_write_result_entry *entries, size_t entry_count,
+	stable_how4 committed, const uint8_t verifier[NFS4_VERIFIER_SIZE],
+	uint64_t response_budget, const char *current_temp_name,
+	bool *manifest_linked, bool *selection_visible,
+	uint8_t selected_current[REFFS_V4_RETAINED_CURRENT_LEN],
+	CHUNK_WRITE4res *result);
+
 struct reffs_v4_retained_lifecycle_check_inputs {
 	int dirfd;
 	const struct reffs_v4_inode_record *inode;
