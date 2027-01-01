@@ -586,15 +586,9 @@ out:
 	return ret;
 }
 
-int reffs_v4_native_root_owner_match_superblock(
-	const struct reffs_v4_native_root_owner *owner,
-	const struct super_block *sb, const char *state_path)
+static int selected_local_superblock_check(const struct super_block *sb)
 {
-	struct reffs_v4_native_binding current;
-	int ret;
-
-	if (!owner || !sb || !state_path || !*state_path ||
-	    !sb->sb_backend_path || !*sb->sb_backend_path)
+	if (!sb || !sb->sb_backend_path || !*sb->sb_backend_path)
 		return -EINVAL;
 	if (sb->sb_listener_id || sb->sb_proxy_binding ||
 	    sb->sb_id != SUPER_BLOCK_ROOT_ID ||
@@ -603,6 +597,21 @@ int reffs_v4_native_root_owner_match_superblock(
 	    sb->sb_data_type != REFFS_DATA_POSIX || !sb->sb_ops ||
 	    sb->sb_ops->type != REFFS_STORAGE_POSIX)
 		return -EOPNOTSUPP;
+	return 0;
+}
+
+int reffs_v4_native_root_owner_match_superblock(
+	const struct reffs_v4_native_root_owner *owner,
+	const struct super_block *sb, const char *state_path)
+{
+	struct reffs_v4_native_binding current;
+	int ret;
+
+	if (!owner || !state_path || !*state_path)
+		return -EINVAL;
+	ret = selected_local_superblock_check(sb);
+	if (ret)
+		return ret;
 	if (owner->binding.phase != REFFS_V4_NATIVE_ENABLED)
 		return -EAGAIN;
 	ret = reffs_v4_native_root_owner_recheck(owner,
@@ -623,6 +632,32 @@ int reffs_v4_native_root_owner_match_superblock(
 		return -EXDEV;
 	return reffs_v4_native_root_owner_recheck(owner,
 						 sb->sb_backend_path, state_path);
+}
+
+int reffs_v4_native_root_owner_open_selected(
+	const struct super_block *sb, const char *state_path,
+	struct reffs_v4_native_root_owner *owner)
+{
+	struct reffs_v4_native_root_owner held;
+	int ret;
+
+	if (!owner || !state_path || !*state_path)
+		return -EINVAL;
+	ret = selected_local_superblock_check(sb);
+	if (ret)
+		return ret;
+	ret = reffs_v4_native_root_owner_open_store(sb->sb_backend_path,
+						 state_path, &held);
+	if (ret)
+		return ret;
+	ret = reffs_v4_native_root_owner_match_superblock(&held, sb,
+							 state_path);
+	if (ret) {
+		reffs_v4_native_root_owner_close(&held);
+		return ret;
+	}
+	*owner = held;
+	return 0;
 }
 
 int reffs_v4_native_root_owner_close(
