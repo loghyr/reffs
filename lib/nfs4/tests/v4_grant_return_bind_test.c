@@ -417,6 +417,112 @@ START_TEST(test_trusted_token_cursor_plan_is_monotonic_and_atomic)
 }
 END_TEST
 
+START_TEST(test_trusted_cursor_record_exact_codec)
+{
+	static const uint8_t seal[32] = {
+		0x4f, 0x6d, 0x3f, 0x56, 0x49, 0x77, 0x9b, 0xff,
+		0x35, 0xbe, 0xce, 0x73, 0xe3, 0x64, 0x6b, 0xac,
+		0xd0, 0x24, 0xac, 0x69, 0x58, 0x2a, 0xf3, 0x6d,
+		0x64, 0xdc, 0x26, 0x3c, 0xb4, 0x52, 0x95, 0xb3,
+	};
+	struct reffs_v4_trusted_cursor_record input = {
+		.cursor = { .issuer_id = { 1 }, .next_other = { [11] = 1 } },
+		.store_id = { 2 }, .super_id = { 3 },
+	};
+	struct reffs_v4_trusted_cursor_record actual, before;
+	uint8_t bytes[REFFS_V4_TRUSTED_CURSOR_RECORD_LEN], saved[sizeof(bytes)];
+	uint8_t valid[sizeof(bytes)];
+	size_t written = 99;
+
+	memset(bytes, 0xa5, sizeof(bytes));
+	memcpy(saved, bytes, sizeof(saved));
+	ck_assert_int_eq(reffs_v4_trusted_cursor_encode(
+		&input, bytes, sizeof(bytes) - 1, &written), -ENOSPC);
+	ck_assert_uint_eq(written, 99);
+	ck_assert_mem_eq(bytes, saved, sizeof(bytes));
+	ck_assert_int_eq(reffs_v4_trusted_cursor_encode(
+		&input, bytes, sizeof(bytes), &written), 0);
+	ck_assert_uint_eq(written, sizeof(bytes));
+	ck_assert_mem_eq(bytes, "FFV2TOK1", 8);
+	ck_assert_uint_eq(bytes[11], 1);
+	ck_assert_uint_eq(bytes[15], sizeof(bytes));
+	ck_assert_mem_eq(bytes + REFFS_V4_TRUSTED_CURSOR_BODY_LEN,
+			 seal, sizeof(seal));
+	memcpy(valid, bytes, sizeof(valid));
+	memset(&actual, 0xa5, sizeof(actual));
+	ck_assert_int_eq(reffs_v4_trusted_cursor_decode(
+		bytes, sizeof(bytes), &actual), 0);
+	ck_assert_mem_eq(&actual, &input, sizeof(input));
+	before = actual;
+	ck_assert_int_eq(reffs_v4_trusted_cursor_decode(
+		bytes, sizeof(bytes) - 1, &actual), -EINVAL);
+	ck_assert_mem_eq(&actual, &before, sizeof(actual));
+	bytes[11] = 2;
+	ck_assert_int_eq(reffs_v4_trusted_cursor_decode(
+		bytes, sizeof(bytes), &actual), -EBADMSG);
+	ck_assert_mem_eq(&actual, &before, sizeof(actual));
+	bytes[11] = 1;
+	bytes[15] = 0;
+	ck_assert_int_eq(reffs_v4_trusted_cursor_decode(
+		bytes, sizeof(bytes), &actual), -EBADMSG);
+	ck_assert_mem_eq(&actual, &before, sizeof(actual));
+	bytes[15] = sizeof(bytes);
+	bytes[64]++;
+	ck_assert_int_eq(reffs_v4_trusted_cursor_decode(
+		bytes, sizeof(bytes), &actual), -EBADMSG);
+	ck_assert_mem_eq(&actual, &before, sizeof(actual));
+	for (size_t i = 0; i < 3; i++) {
+		const size_t offset = i == 0 ? 32 : i == 1 ? 48 : 64;
+		const size_t length = i == 2 ? 12 : 16;
+
+		memcpy(bytes, valid, sizeof(bytes));
+		memset(bytes + offset, 0, length);
+		ck_assert_ptr_nonnull(SHA256(bytes,
+			REFFS_V4_TRUSTED_CURSOR_BODY_LEN,
+			bytes + REFFS_V4_TRUSTED_CURSOR_BODY_LEN));
+		ck_assert_int_eq(reffs_v4_trusted_cursor_decode(
+			bytes, sizeof(bytes), &actual), -EBADMSG);
+		ck_assert_mem_eq(&actual, &before, sizeof(actual));
+	}
+	memcpy(bytes, valid, sizeof(bytes));
+	memset(bytes + 16, 0, 16);
+	ck_assert_ptr_nonnull(SHA256(bytes,
+		REFFS_V4_TRUSTED_CURSOR_BODY_LEN,
+		bytes + REFFS_V4_TRUSTED_CURSOR_BODY_LEN));
+	ck_assert_int_eq(reffs_v4_trusted_cursor_decode(
+		bytes, sizeof(bytes), &actual), -EBADMSG);
+	ck_assert_mem_eq(&actual, &before, sizeof(actual));
+
+	memset(bytes, 0xa5, sizeof(bytes));
+	memcpy(saved, bytes, sizeof(saved));
+	memset(input.cursor.issuer_id, 0, 16);
+	ck_assert_int_eq(reffs_v4_trusted_cursor_encode(
+		&input, bytes, sizeof(bytes), &written), -EINVAL);
+	ck_assert_uint_eq(written, sizeof(bytes));
+	ck_assert_mem_eq(bytes, saved, sizeof(bytes));
+	input.cursor.issuer_id[0] = 1;
+	memset(input.store_id, 0, 16);
+	ck_assert_int_eq(reffs_v4_trusted_cursor_encode(
+		&input, bytes, sizeof(bytes), &written), -EINVAL);
+	input.store_id[0] = 2;
+	memset(input.super_id, 0, 16);
+	ck_assert_int_eq(reffs_v4_trusted_cursor_encode(
+		&input, bytes, sizeof(bytes), &written), -EINVAL);
+	input.super_id[0] = 3;
+	memset(input.cursor.next_other, 0, 12);
+	ck_assert_int_eq(reffs_v4_trusted_cursor_encode(
+		&input, bytes, sizeof(bytes), &written), -EINVAL);
+	ck_assert_uint_eq(written, sizeof(bytes));
+	ck_assert_mem_eq(bytes, saved, sizeof(bytes));
+	memset(input.cursor.next_other, 0xff, 12);
+	ck_assert_int_eq(reffs_v4_trusted_cursor_encode(
+		&input, bytes, sizeof(bytes), &written), 0);
+	ck_assert_int_eq(reffs_v4_trusted_cursor_decode(
+		bytes, sizeof(bytes), &actual), 0);
+	ck_assert_mem_eq(&actual, &input, sizeof(input));
+}
+END_TEST
+
 START_TEST(test_trusted_issued_members_have_distinct_non_special_tokens)
 {
 	struct fixture f;
@@ -2047,6 +2153,7 @@ int main(void)
 
 	tcase_add_test(cases, test_exact_one_and_two_member_returns);
 	tcase_add_test(cases, test_trusted_token_cursor_plan_is_monotonic_and_atomic);
+	tcase_add_test(cases, test_trusted_cursor_record_exact_codec);
 	tcase_add_test(cases,
 		       test_trusted_issued_members_have_distinct_non_special_tokens);
 	tcase_add_test(cases,

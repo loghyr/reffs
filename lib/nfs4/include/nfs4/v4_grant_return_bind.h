@@ -20,6 +20,28 @@ struct reffs_v4_trusted_token_cursor {
 	uint8_t next_other[REFFS_V4_TRUSTED_OTHER_LEN];
 };
 
+/* Experimental, fixed-size offline cursor format. The SHA-256 seal detects
+ * accidental corruption; it does not authenticate issuer authority. No
+ * production reader, writer or durable publisher selects this record. */
+#define REFFS_V4_TRUSTED_CURSOR_BODY_LEN 76U
+#define REFFS_V4_TRUSTED_CURSOR_RECORD_LEN 108U
+
+struct reffs_v4_trusted_cursor_record {
+	struct reffs_v4_trusted_token_cursor cursor;
+	uint8_t store_id[16];
+	uint8_t super_id[16];
+};
+
+/* Exact-version codec. On refusal, caller output and length are unchanged.
+ * The caller must separately bind issuer_id to authenticated policy and
+ * serialize/durably publish an advanced cursor before token exposure. */
+int reffs_v4_trusted_cursor_encode(
+	const struct reffs_v4_trusted_cursor_record *record,
+	uint8_t *bytes, size_t capacity, size_t *written);
+int reffs_v4_trusted_cursor_decode(
+	const uint8_t *bytes, size_t length,
+	struct reffs_v4_trusted_cursor_record *record);
+
 /* Pure offline reservation plan for one externally established issuer.
  * The caller must durably publish next_cursor under its serialized issuer
  * authority before exposing stateid_out. This function proves neither that
