@@ -4605,6 +4605,47 @@ static bool nfs4_attr90_only(const bitmap4 *mask)
 	return true;
 }
 
+/*
+ * A successful class checkpoint cannot be undone if the session later
+ * refuses its SETATTR success reply. Measure the complete reply prefix.
+ */
+static nfsstat4 nfs4_attr90_response_preflight(struct compound *compound,
+					       const bitmap4 *mask)
+{
+	COMPOUND4res trial;
+	nfs_resop4 *slots;
+	u_int count;
+	u_long size;
+	u_int limit;
+
+	if (!compound->c_session)
+		return NFS4_OK;
+	if (!compound->c_res || !compound->c_res->resarray.resarray_val ||
+	    compound->c_curr_op >= compound->c_res->resarray.resarray_len)
+		return NFS4ERR_SERVERFAULT;
+	count = compound->c_curr_op + 1;
+	slots = calloc(count, sizeof(*slots));
+	if (!slots)
+		return NFS4ERR_DELAY;
+	memcpy(slots, compound->c_res->resarray.resarray_val,
+	       count * sizeof(*slots));
+	trial = *compound->c_res;
+	trial.status = NFS4_OK;
+	trial.resarray.resarray_len = count;
+	trial.resarray.resarray_val = slots;
+	memset(&slots[count - 1], 0, sizeof(*slots));
+	slots[count - 1].resop = OP_SETATTR;
+	slots[count - 1].nfs_resop4_u.opsetattr.status = NFS4_OK;
+	/* xdr_sizeof reads this mask; it does not own or free its words. */
+	slots[count - 1].nfs_resop4_u.opsetattr.attrsset = *mask;
+	size = xdr_sizeof((xdrproc_t)xdr_COMPOUND4res, &trial);
+	free(slots);
+	if (!size)
+		return NFS4ERR_SERVERFAULT;
+	limit = nfs4_compound_response_body_limit(compound);
+	return !limit || size > limit ? NFS4ERR_REP_TOO_BIG : NFS4_OK;
+}
+
 uint32_t nfs4_op_setattr(struct compound *compound)
 {
 	SETATTR4args *args = NFS4_OP_ARG_SETUP(compound, opsetattr);
@@ -4806,6 +4847,13 @@ uint32_t nfs4_op_setattr(struct compound *compound)
 		compound, &nattr, &fattr->attrmask);
 	if (*status)
 		goto out;
+	if (bitmap4_attribute_is_set(&fattr->attrmask,
+				     FATTR4_CHUNKED_DATA_FILE)) {
+		*status = nfs4_attr90_response_preflight(
+			compound, &fattr->attrmask);
+		if (*status != NFS4_OK)
+			goto out;
+	}
 
 	*status = nattr_to_inode(&nattr, &fattr->attrmask, &res->attrsset,
 				 compound->c_inode, &compound->c_ap,
