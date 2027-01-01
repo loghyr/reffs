@@ -312,6 +312,63 @@ static void fixture_init(struct fixture *f, unsigned int count)
 	fixture_init_coding(f, count, FFV2_ENCODING_REPLICATED);
 }
 
+static uint8_t *fixture_trusted_other(struct fixture *f, uint8_t fill)
+{
+	uint8_t pattern[12];
+	uint8_t *found = NULL;
+
+	memset(pattern, fill, sizeof(pattern));
+	for (size_t i = 4; i + sizeof(pattern) <= f->grant.body_len; i++) {
+		if (memcmp(f->issued_body + i, pattern, sizeof(pattern)))
+			continue;
+		ck_assert_ptr_null(found);
+		found = f->issued_body + i;
+	}
+	ck_assert_ptr_nonnull(found);
+	return found;
+}
+
+START_TEST(test_trusted_issued_members_have_distinct_non_special_tokens)
+{
+	struct fixture f;
+	uint8_t *other;
+
+	fixture_init(&f, 2);
+	ck_assert_int_eq(reffs_v4_issued_layout_body_supported(&f.grant), 0);
+	other = fixture_trusted_other(&f, 0x30);
+	other[-1] = 1; /* Nonzero trusted seqid. */
+	ck_assert_int_eq(reffs_v4_issued_layout_body_supported(&f.grant),
+			 -EBADMSG);
+
+	fixture_init(&f, 2);
+	other = fixture_trusted_other(&f, 0x30);
+	memset(other, 0, 12);
+	ck_assert_int_eq(reffs_v4_issued_layout_body_supported(&f.grant),
+			 -EBADMSG);
+
+	fixture_init(&f, 2);
+	other = fixture_trusted_other(&f, 0x30);
+	memset(other, 0xff, 12);
+	ck_assert_int_eq(reffs_v4_issued_layout_body_supported(&f.grant),
+			 -EBADMSG);
+
+	fixture_init(&f, 2);
+	other = fixture_trusted_other(&f, 0x30);
+	memcpy(f.grant.stateid + 4, other, 12);
+	ck_assert_int_eq(reffs_v4_issued_layout_body_supported(&f.grant),
+			 -EBADMSG);
+
+	fixture_init(&f, 2);
+	other = fixture_trusted_other(&f, 0x31);
+	memset(other, 0x30, 12); /* Distinct devices cannot reuse a token. */
+	ck_assert_int_eq(reffs_v4_issued_layout_body_supported(&f.grant),
+			 -EBADMSG);
+
+	fixture_init_coding(&f, 2, FFV2_ENCODING_PASSTHROUGH);
+	ck_assert_int_eq(reffs_v4_issued_layout_body_supported(&f.grant), 0);
+}
+END_TEST
+
 static int bind_fixture(const struct fixture *f, unsigned int count)
 {
 	return reffs_v4_grant_return_bind(&f->grant, &f->batch, f->raw_body,
@@ -1796,6 +1853,8 @@ int main(void)
 	int failed;
 
 	tcase_add_test(cases, test_exact_one_and_two_member_returns);
+	tcase_add_test(cases,
+		       test_trusted_issued_members_have_distinct_non_special_tokens);
 	tcase_add_test(cases, test_select_unique_return_identity);
 	tcase_add_test(cases, test_collect_raw_return_receipts_bind);
 	tcase_add_test(cases, test_collect_refusals_preserve_outputs);
