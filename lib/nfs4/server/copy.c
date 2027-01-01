@@ -139,6 +139,11 @@ uint32_t nfs4_op_copy(struct compound *compound)
 		*status = NFS4ERR_STALE;
 		goto out;
 	}
+	/* The compound gate sees only the current (destination) handle. */
+	if (inode_chunk_class_quarantined(src_inode)) {
+		*status = NFS4ERR_IO;
+		goto out;
+	}
 
 	/* Both must be regular files. */
 	if (!S_ISREG(src_inode->i_mode) ||
@@ -443,6 +448,10 @@ uint32_t nfs4_op_clone(struct compound *compound)
 		*status = NFS4ERR_STALE;
 		goto out;
 	}
+	if (inode_chunk_class_quarantined(src_inode)) {
+		*status = NFS4ERR_IO;
+		goto out;
+	}
 
 	/* Both must be regular files. */
 	if (!S_ISREG(src_inode->i_mode) ||
@@ -716,6 +725,10 @@ uint32_t nfs4_op_exchange_range(struct compound *compound)
 		inode_find(compound->c_saved_sb, compound->c_saved_nfh.nfh_ino);
 	if (!src_inode) {
 		*status = NFS4ERR_STALE;
+		goto out;
+	}
+	if (inode_chunk_class_quarantined(src_inode)) {
+		*status = NFS4ERR_IO;
 		goto out;
 	}
 

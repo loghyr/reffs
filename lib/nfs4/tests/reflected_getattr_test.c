@@ -796,6 +796,69 @@ START_TEST(test_ffv2_refuses_copy_and_clone_in_both_roles)
 }
 END_TEST
 
+START_TEST(test_quarantined_saved_source_refuses_two_file_operations)
+{
+	struct rg_ctx *ctx = make_rg_ctx(1);
+	struct compound *c = ctx->compound;
+	nfs_argop4 *op = &c->c_args->argarray.argarray_val[0];
+	nfs_resop4 *res = &c->c_res->resarray.resarray_val[0];
+
+	inode_a->i_mode = S_IFREG | 0666;
+	inode_b->i_mode = S_IFREG | 0666;
+	set_compound_current_inode(ctx, inode_a);
+	c->c_saved_sb = super_block_get(test_sb);
+	c->c_saved_nfh.nfh_sb = test_sb->sb_id;
+	c->c_saved_nfh.nfh_ino = inode_b->i_ino;
+	atomic_store_explicit(&inode_b->i_chunk_class_quarantined, true,
+			      memory_order_release);
+
+	op->argop = OP_COPY;
+	op->nfs_argop4_u.opcopy.ca_synchronous = TRUE;
+	op->nfs_argop4_u.opcopy.ca_count = 4096;
+	res->nfs_resop4_u.opcopy.cr_status = NFS4_OK;
+	ck_assert_int_eq(nfs4_op_copy(c), 0);
+	ck_assert_int_eq(res->nfs_resop4_u.opcopy.cr_status, NFS4ERR_IO);
+
+	op->argop = OP_CLONE;
+	op->nfs_argop4_u.opclone.cl_count = 4096;
+	res->nfs_resop4_u.opclone.cl_status = NFS4_OK;
+	ck_assert_int_eq(nfs4_op_clone(c), 0);
+	ck_assert_int_eq(res->nfs_resop4_u.opclone.cl_status, NFS4ERR_IO);
+
+	op->argop = OP_EXCHANGE_RANGE;
+	op->nfs_argop4_u.opexchange_range.era_count = 4096;
+	res->nfs_resop4_u.opexchange_range.err_status = NFS4_OK;
+	ck_assert_int_eq(nfs4_op_exchange_range(c), 0);
+	ck_assert_int_eq(res->nfs_resop4_u.opexchange_range.err_status,
+			 NFS4ERR_IO);
+	ck_assert_ptr_null(inode_a->i_db);
+	ck_assert_ptr_null(inode_b->i_db);
+	ck_assert_int_eq(inode_a->i_size, 0);
+	ck_assert_int_eq(inode_b->i_size, 0);
+
+	/* Clear only the synthetic marker: the same requests now reach the
+	 * ordinary empty-source validation and return INVAL. */
+	atomic_store_explicit(&inode_b->i_chunk_class_quarantined, false,
+			      memory_order_release);
+	op->argop = OP_COPY;
+	res->nfs_resop4_u.opcopy.cr_status = NFS4_OK;
+	ck_assert_int_eq(nfs4_op_copy(c), 0);
+	ck_assert_int_eq(res->nfs_resop4_u.opcopy.cr_status, NFS4ERR_INVAL);
+	op->argop = OP_CLONE;
+	res->nfs_resop4_u.opclone.cl_status = NFS4_OK;
+	ck_assert_int_eq(nfs4_op_clone(c), 0);
+	ck_assert_int_eq(res->nfs_resop4_u.opclone.cl_status, NFS4ERR_INVAL);
+	op->argop = OP_EXCHANGE_RANGE;
+	res->nfs_resop4_u.opexchange_range.err_status = NFS4_OK;
+	ck_assert_int_eq(nfs4_op_exchange_range(c), 0);
+	ck_assert_int_eq(res->nfs_resop4_u.opexchange_range.err_status,
+			 NFS4ERR_INVAL);
+	ck_assert_ptr_null(inode_a->i_db);
+	ck_assert_ptr_null(inode_b->i_db);
+	free_rg_ctx(ctx);
+}
+END_TEST
+
 START_TEST(test_ffv2_refuses_exchange_range_in_both_roles)
 {
 	struct rg_ctx *ctx = make_rg_ctx(1);
@@ -4606,6 +4669,8 @@ Suite *reflected_getattr_suite(void)
 	tcase_add_test(tc_inband, test_inband_ffv2_single_file_refuses_mds_io);
 	tcase_add_test(tc_inband, test_ffv2_refuses_other_local_data_ops);
 	tcase_add_test(tc_inband, test_ffv2_refuses_copy_and_clone_in_both_roles);
+	tcase_add_test(tc_inband,
+		       test_quarantined_saved_source_refuses_two_file_operations);
 	tcase_add_test(tc_inband, test_ffv2_refuses_exchange_range_in_both_roles);
 	suite_add_tcase(s, tc_inband);
 	TCase *tc_j = tcase_create("K: FFv2 layout return error gate");
