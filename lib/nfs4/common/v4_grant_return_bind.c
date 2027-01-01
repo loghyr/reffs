@@ -103,6 +103,34 @@ int reffs_v4_trusted_cursor_decode(
 	return 0;
 }
 
+int reffs_v4_trusted_cursor_recovery_check(
+	const struct reffs_v4_trusted_cursor_record *record,
+	const struct reffs_v4_trusted_cursor_scope *scope)
+{
+	if (!record || !scope ||
+	    !nonzero(record->cursor.issuer_id,
+		     sizeof(record->cursor.issuer_id)) ||
+	    !nonzero(record->store_id, sizeof(record->store_id)) ||
+	    !nonzero(record->super_id, sizeof(record->super_id)) ||
+	    !nonzero(record->cursor.next_other,
+		     sizeof(record->cursor.next_other)) ||
+	    !nonzero(scope->issuer_id, sizeof(scope->issuer_id)) ||
+	    !nonzero(scope->store_id, sizeof(scope->store_id)) ||
+	    !nonzero(scope->super_id, sizeof(scope->super_id)))
+		return -EINVAL;
+	if (memcmp(record->cursor.issuer_id, scope->issuer_id,
+		   sizeof(scope->issuer_id)) ||
+	    memcmp(record->store_id, scope->store_id,
+		   sizeof(scope->store_id)) ||
+	    memcmp(record->super_id, scope->super_id,
+		   sizeof(scope->super_id)))
+		return -EXDEV;
+	if (memcmp(record->cursor.next_other, scope->minimum_next_other,
+		   sizeof(scope->minimum_next_other)) < 0)
+		return -ESTALE;
+	return 0;
+}
+
 static bool increment_other(uint8_t other[REFFS_V4_TRUSTED_OTHER_LEN])
 {
 	for (size_t i = REFFS_V4_TRUSTED_OTHER_LEN; i > 0; i--)

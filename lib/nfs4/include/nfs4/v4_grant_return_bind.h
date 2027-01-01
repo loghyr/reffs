@@ -32,6 +32,13 @@ struct reffs_v4_trusted_cursor_record {
 	uint8_t super_id[16];
 };
 
+struct reffs_v4_trusted_cursor_scope {
+	uint8_t issuer_id[16];
+	uint8_t store_id[16];
+	uint8_t super_id[16];
+	uint8_t minimum_next_other[REFFS_V4_TRUSTED_OTHER_LEN];
+};
+
 /* Exact-version codec. On refusal, caller output and length are unchanged.
  * The caller must separately bind issuer_id to authenticated policy and
  * serialize/durably publish an advanced cursor before token exposure. */
@@ -41,6 +48,12 @@ int reffs_v4_trusted_cursor_encode(
 int reffs_v4_trusted_cursor_decode(
 	const uint8_t *bytes, size_t length,
 	struct reffs_v4_trusted_cursor_record *record);
+
+/* Pure recovery check against a caller-supplied scope and retained floor.
+ * The caller must independently establish their authority and durability. */
+int reffs_v4_trusted_cursor_recovery_check(
+	const struct reffs_v4_trusted_cursor_record *record,
+	const struct reffs_v4_trusted_cursor_scope *scope);
 
 /* Pure offline reservation plan for one externally established issuer.
  * The caller must durably publish next_cursor under its serialized issuer
