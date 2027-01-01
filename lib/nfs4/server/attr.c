@@ -2877,6 +2877,14 @@ static nfsstat4 nattr_to_inode(struct nfsv42_attr *nattr, bitmap4 *attrmask,
 				pthread_mutex_unlock(&inode->i_attr_mutex);
 				goto out;
 			}
+			/* The empty-file check above retains its refusal status.
+			 * Still refuse unsupported persistence before changing class. */
+			if (!inode->i_sb || !inode->i_sb->sb_ops ||
+			    !inode->i_sb->sb_ops->inode_sync_checked) {
+				pthread_mutex_unlock(&inode->i_attr_mutex);
+				status = NFS4ERR_IO;
+				goto out;
+			}
 			/*
 			 * Reaching here means the metadata server has
 			 * told us what this file is, so record that the
