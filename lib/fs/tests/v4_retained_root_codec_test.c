@@ -633,6 +633,10 @@ START_TEST(test_write_delta_exact_overlay_and_insertion)
 	next->rows[2].successor_phase = 1;
 	ck_assert_int_eq(reffs_v4_retained_write_delta_validate(old, next,
 		added, 1), 0);
+	next->high_water = 5; /* A WRITE cannot invent a trailing hole. */
+	ck_assert_int_eq(reffs_v4_retained_write_delta_validate(old, next,
+		added, 1), -EBADMSG);
+	next->high_water = 4;
 	next->count = 1; /* Removing a retained row is not a WRITE overlay. */
 	ck_assert_int_eq(reffs_v4_retained_write_delta_validate(old, next,
 		added, 1), -EBADMSG);
@@ -654,6 +658,10 @@ START_TEST(test_write_delta_refuses_inexact_set_and_root_drift)
 	ck_assert_int_eq(reffs_v4_retained_write_delta_validate(old, next,
 		first, 1), -EBADMSG); /* Listed row did not change. */
 	next->rows[0].guard_generation++;
+	next->high_water = 4;
+	ck_assert_int_eq(reffs_v4_retained_write_delta_validate(old, next,
+		first, 1), -EBADMSG);
+	next->high_water = 3;
 	ck_assert_int_eq(reffs_v4_retained_write_delta_validate(old, next,
 		absent, 1), -EBADMSG);
 	ck_assert_int_eq(reffs_v4_retained_write_delta_validate(old, next,
@@ -730,7 +738,17 @@ START_TEST(test_write_current_plan_requires_exact_delta)
 		current, sizeof(current), old_bytes, old_len, next_bytes,
 		next_len, 2, changed, 1, out), 0);
 	ck_assert_mem_eq(out, expected, sizeof(out));
+	next->high_water++;
+	ck_assert_int_eq(reffs_v4_retained_manifest_encode(next, next_bytes,
+		sizeof(next_bytes), &next_len), 0);
 	memcpy(out, before, sizeof(out));
+	ck_assert_int_eq(reffs_v4_retained_write_current_plan(&inode,
+		current, sizeof(current), old_bytes, old_len, next_bytes,
+		next_len, 2, changed, 1, out), -EBADMSG);
+	ck_assert_mem_eq(out, before, sizeof(out));
+	next->high_water--;
+	ck_assert_int_eq(reffs_v4_retained_manifest_encode(next, next_bytes,
+		sizeof(next_bytes), &next_len), 0);
 	next_bytes[next_len - 1] ^= 1;
 	ck_assert_int_ne(reffs_v4_retained_write_current_plan(&inode,
 		current, sizeof(current), old_bytes, old_len, next_bytes,

@@ -175,6 +175,13 @@ int reffs_v4_retained_write_delta_validate(
 	    prior->checksum_algorithm != next->checksum_algorithm ||
 	    next->high_water < prior->high_water)
 		return -EBADMSG;
+	/* A WRITE extends coverage only through its last accepted index. */
+	uint64_t required_high_water = changed_indices[changed_count - 1] + 1;
+
+	if (required_high_water < prior->high_water)
+		required_high_water = prior->high_water;
+	if (next->high_water != required_high_water)
+		return -EBADMSG;
 	while (old_pos < prior->count || new_pos < next->count) {
 		const struct reffs_v4_retained_row *old_row =
 			old_pos < prior->count ? &prior->rows[old_pos] : NULL;
