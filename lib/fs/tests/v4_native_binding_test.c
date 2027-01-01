@@ -1961,6 +1961,32 @@ START_TEST(native_owner_matches_selected_local_superblock)
 		&sb, f.state, &selected), -EOPNOTSUPP);
 	ck_assert_mem_eq(&selected, &untouched, sizeof(selected));
 	sb.sb_data_type = REFFS_DATA_POSIX;
+	changed = owner.binding;
+	changed.phase = REFFS_V4_NATIVE_PREPARING;
+	ck_assert_int_eq(reffs_v4_native_binding_encode(&changed, bytes), 0);
+	put_file_at(f.state_dirfd, REFFS_V4_NATIVE_BINDING_NAME,
+		bytes, sizeof(bytes));
+	ck_assert_int_eq(reffs_v4_native_root_owner_open_selected(
+		&sb, f.state, &selected), -EAGAIN);
+	ck_assert_mem_eq(&selected, &untouched, sizeof(selected));
+	changed = owner.binding;
+	changed.super_id[0] ^= 1;
+	ck_assert_int_eq(reffs_v4_native_binding_encode(&changed, bytes), 0);
+	put_file_at(f.state_dirfd, REFFS_V4_NATIVE_BINDING_NAME,
+		bytes, sizeof(bytes));
+	ck_assert_int_ne(reffs_v4_native_root_owner_open_selected(
+		&sb, f.state, &selected), 0);
+	ck_assert_mem_eq(&selected, &untouched, sizeof(selected));
+	ck_assert_int_eq(reffs_v4_native_binding_encode(&owner.binding, bytes), 0);
+	bytes[0] ^= 1;
+	put_file_at(f.state_dirfd, REFFS_V4_NATIVE_BINDING_NAME,
+		bytes, sizeof(bytes));
+	ck_assert_int_ne(reffs_v4_native_root_owner_open_selected(
+		&sb, f.state, &selected), 0);
+	ck_assert_mem_eq(&selected, &untouched, sizeof(selected));
+	ck_assert_int_eq(reffs_v4_native_binding_encode(&owner.binding, bytes), 0);
+	put_file_at(f.state_dirfd, REFFS_V4_NATIVE_BINDING_NAME,
+		bytes, sizeof(bytes));
 	ck_assert_int_eq(reffs_v4_native_root_owner_open_selected(
 		&sb, f.state, &selected), 0);
 	ck_assert_mem_eq(&selected.binding, &before.binding,
