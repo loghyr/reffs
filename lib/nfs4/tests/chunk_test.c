@@ -4464,6 +4464,56 @@ START_TEST(test_chunk_ops_rejected_on_non_chunked)
 }
 END_TEST
 
+START_TEST(test_chunk_write_rechecks_class_before_store)
+{
+	static char buf[CHUNK_SZ];
+	struct cm_ctx *cm = cm_alloc(1);
+
+	cm_set_inode(cm, g_inode);
+	mark_chunked(g_inode, INODE_CHUNKED_YES);
+	atomic_store(&cm->compound->c_server_state
+			     ->ss_test_chunk_class_set_no_after_snapshot,
+		     1);
+	ck_assert_int_eq(run_chunk_write(cm, buf), NFS4ERR_NOTSUPP);
+	ck_assert_int_eq(inode_chunked_state(g_inode), INODE_CHUNKED_NO);
+	ck_assert_ptr_null(g_inode->i_chunk_store);
+	cm_free(cm);
+}
+END_TEST
+
+START_TEST(test_chunk_read_rechecks_class_before_store)
+{
+	struct cm_ctx *cm = cm_alloc(1);
+
+	cm_set_inode(cm, g_inode);
+	mark_chunked(g_inode, INODE_CHUNKED_YES);
+	atomic_store(&cm->compound->c_server_state
+			     ->ss_test_chunk_class_set_no_after_snapshot,
+		     1);
+	ck_assert_int_eq(run_chunk_read(cm), NFS4ERR_NOTSUPP);
+	ck_assert_int_eq(inode_chunked_state(g_inode), INODE_CHUNKED_NO);
+	ck_assert_ptr_null(g_inode->i_chunk_store);
+	cm_free(cm);
+}
+END_TEST
+
+START_TEST(test_chunk_finalize_rechecks_class_before_store)
+{
+	chunk_owner4 owner = { .co_client_id = 0xBEEF, .co_id = 99 };
+	struct cm_ctx *cm = cm_alloc(1);
+
+	cm_set_inode(cm, g_inode);
+	mark_chunked(g_inode, INODE_CHUNKED_YES);
+	atomic_store(&cm->compound->c_server_state
+			     ->ss_test_chunk_class_set_no_after_snapshot,
+		     1);
+	ck_assert_int_eq(run_chunk_finalize(cm, &owner), NFS4ERR_NOTSUPP);
+	ck_assert_int_eq(inode_chunked_state(g_inode), INODE_CHUNKED_NO);
+	ck_assert_ptr_null(g_inode->i_chunk_store);
+	cm_free(cm);
+}
+END_TEST
+
 START_TEST(test_chunk_ops_allowed_when_unidentified)
 {
 	static char buf[CHUNK_SZ];
@@ -7828,6 +7878,9 @@ static Suite *chunk_suite(void)
 	tcase_add_test(tc_h, test_attr90_mds_mixed_setattr_refused_without_change);
 	tcase_add_test(tc_h, test_attr90_createattrs_refused_before_other_attrs);
 	tcase_add_test(tc_h, test_chunk_ops_rejected_on_non_chunked);
+	tcase_add_test(tc_h, test_chunk_write_rechecks_class_before_store);
+	tcase_add_test(tc_h, test_chunk_read_rechecks_class_before_store);
+	tcase_add_test(tc_h, test_chunk_finalize_rechecks_class_before_store);
 	tcase_add_test(tc_h, test_chunk_ops_allowed_when_unidentified);
 	tcase_add_test(tc_h, test_chunk_ops_allowed_when_chunked);
 	tcase_add_test(tc_h, test_chunk_lifecycle_ops_rejected_on_non_chunked);
