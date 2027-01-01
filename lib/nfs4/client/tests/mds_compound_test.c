@@ -286,6 +286,26 @@ START_TEST(test_trusted_control_requires_both_exchanged_features)
 }
 END_TEST
 
+START_TEST(test_trusted_data_requires_request_ack_and_ds_role)
+{
+	struct mds_session ms = { 0 };
+	const uint32_t trust = EXCHGID4_FLAG_USE_TRUST_STATEID;
+	const uint32_t ds = EXCHGID4_FLAG_USE_PNFS_DS;
+
+	ck_assert(!mds_session_trusted_data_ready(NULL, 0));
+	ms.ms_exchgid_ack_flags = trust | ds;
+	ck_assert(!mds_session_trusted_data_ready(&ms, 0));
+	ms.ms_exchgid_flags = trust | ds;
+	ms.ms_exchgid_ack_flags = ds;
+	ck_assert(!mds_session_trusted_data_ready(&ms, 0));
+	ms.ms_exchgid_ack_flags = trust;
+	ck_assert(mds_session_trusted_data_ready(&ms, 0));
+	ck_assert(!mds_session_trusted_data_ready(&ms, ds));
+	ms.ms_exchgid_ack_flags = trust | ds;
+	ck_assert(mds_session_trusted_data_ready(&ms, ds));
+}
+END_TEST
+
 /* ------------------------------------------------------------------ */
 /* Suite setup                                                         */
 /* ------------------------------------------------------------------ */
@@ -309,6 +329,7 @@ static Suite *mds_compound_suite(void)
 	tcase_add_test(tc, test_send_proxy_cancel_null_inputs_return_einval);
 	tcase_add_test(tc, test_ps_migration_step_null_ms_returns_einval);
 	tcase_add_test(tc, test_trusted_control_requires_both_exchanged_features);
+	tcase_add_test(tc, test_trusted_data_requires_request_ack_and_ds_role);
 
 	suite_add_tcase(s, tc);
 	return s;

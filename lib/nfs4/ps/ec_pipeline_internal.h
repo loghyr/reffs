@@ -94,6 +94,9 @@ struct ec_context {
 	bool ctx_read_owners_valid;
 };
 
+/* The admission check precedes allocation and any DS connection. */
+int ec_resolve_mirrors(struct ec_context *ctx);
+
 /* Prepared-context transaction core for the PS guarded RMW wrapper and
  * focused synthetic controls. It does not own or close ctx or scratch. */
 int ec_rmw_stripe_with_context(struct ec_context *ctx,

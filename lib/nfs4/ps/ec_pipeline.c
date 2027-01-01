@@ -352,10 +352,12 @@ static int find_existing_conn(struct ec_context *ctx, uint32_t idx)
 	return -1;
 }
 
-static int ec_resolve_mirrors(struct ec_context *ctx)
+int ec_resolve_mirrors(struct ec_context *ctx)
 {
 	uint32_t n = ctx->ctx_layout.el_nmirrors;
 	bool use_v2 = (ctx->ctx_layout.el_layout_type == LAYOUT4_FLEX_FILES_V2);
+	bool chunk_io = use_v2 &&
+		ctx->ctx_layout.el_coding_type != FFV2_ENCODING_PASSTHROUGH;
 	bool plain_read = ctx->ctx_plain_read && use_v2 &&
 		ctx->ctx_layout.el_coding_type == FFV2_ENCODING_PASSTHROUGH;
 	bool replicated_read = ctx->ctx_replicated_read && use_v2 &&
@@ -364,6 +366,10 @@ static int ec_resolve_mirrors(struct ec_context *ctx)
 	uint32_t connected = 0;
 	bool saw_eligible = false;
 	int last_connection_error = -ENOTCONN;
+
+	/* A device tuple alone does not establish MDS trust negotiation. */
+	if (chunk_io && !mds_session_trusted_data_ready(ctx->ctx_ms, 0))
+		return -EACCES;
 
 	ctx->ctx_devs = calloc(n, sizeof(struct ec_device));
 	if (!ctx->ctx_devs)
@@ -483,6 +489,10 @@ static int ec_resolve_mirrors(struct ec_context *ctx)
 					 getpid());
 				mds_session_set_owner(ctx->ctx_ds_sess[i],
 						      ds_id);
+				if (chunk_io)
+					ctx->ctx_ds_sess[i]->ms_exchgid_flags =
+						EXCHGID4_FLAG_USE_PNFS_DS |
+						EXCHGID4_FLAG_USE_TRUST_STATEID;
 				/*
 				 * Pass "host:port" when the layout's uaddr
 				 * encoded a non-zero port -- mds_session_clnt_open
@@ -518,6 +528,13 @@ static int ec_resolve_mirrors(struct ec_context *ctx)
 							NFS4ERR_IO, OP_READ);
 					continue;
 				}
+			}
+			/* Reused sessions must satisfy the same pair. */
+			if (!ret && chunk_io && !mds_session_trusted_data_ready(
+					ctx->ctx_ds_sess[i],
+					EXCHGID4_FLAG_USE_PNFS_DS)) {
+				ret = -EACCES;
+				goto out_err;
 			}
 			if (!ret)
 				connected++;

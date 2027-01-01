@@ -203,6 +203,16 @@ static inline bool mds_session_trusted_control_ready(const struct mds_session *m
 		(ms->ms_exchgid_ack_flags & required) == required;
 }
 
+static inline bool mds_session_trusted_data_ready(const struct mds_session *ms,
+						   uint32_t required_role)
+{
+	const uint32_t required = required_role |
+		EXCHGID4_FLAG_USE_TRUST_STATEID;
+
+	return ms && (ms->ms_exchgid_flags & required) == required &&
+		(ms->ms_exchgid_ack_flags & required) == required;
+}
+
 /*
  * mds_session_set_owner -- set the client owner string before create.
  *

@@ -1421,6 +1421,25 @@ static struct ec_context build_ctx(bool with_pls, bool install_stubs)
 	return ctx;
 }
 
+START_TEST(test_chunk_resolution_refuses_unnegotiated_mds)
+{
+	struct ec_context ctx = build_ctx(false, false);
+	struct mds_session *ms = g_ds_sess[0];
+
+	ctx.ctx_ms = ms;
+	ctx.ctx_layout.el_coding_type = FFV2_ENCODING_REPLICATED;
+	ck_assert_int_eq(ec_resolve_mirrors(&ctx), -EACCES);
+	ck_assert_ptr_null(ctx.ctx_devs);
+	ck_assert_ptr_eq(ctx.ctx_ds_sess, g_ds_sess);
+	ck_assert_uint_eq(g_rpc_send_calls, 0);
+
+	ms->ms_exchgid_flags = EXCHGID4_FLAG_USE_TRUST_STATEID;
+	ck_assert_int_eq(ec_resolve_mirrors(&ctx), -EACCES);
+	ck_assert_ptr_null(ctx.ctx_devs);
+	ck_assert_uint_eq(g_rpc_send_calls, 0);
+}
+END_TEST
+
 static uint64_t pls_counter(void)
 {
 	struct ps_listener_state *pls =
@@ -4096,6 +4115,7 @@ static Suite *ec_pipeline_dispatch_suite(void)
 	tcase_add_test(tc, test_v2_loose_chunk_refuses_missing_synthetic_identity);
 	tcase_add_test(tc, test_local_write_requires_assigned_v2_client_id);
 	tcase_add_test(tc, test_local_read_refuses_unrepresentable_byte_offset);
+	tcase_add_test(tc, test_chunk_resolution_refuses_unnegotiated_mds);
 	tcase_add_test(tc, test_chunk_read_span_bounds_before_dispatch);
 	tcase_add_test(tc, test_chunk_read_static_maxima_before_rpc);
 	tcase_add_test(tc, test_chunk_write_plan_boundaries);
