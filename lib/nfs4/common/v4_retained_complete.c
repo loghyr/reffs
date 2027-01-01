@@ -1196,7 +1196,7 @@ int reffs_v4_retained_write_select_result_at(
 		*manifest_linked = false;
 	if (selection_visible)
 		*selection_visible = false;
-	if (!inputs || !request || !entries || !manifest_linked ||
+	if (!inputs || !request || !manifest_linked ||
 	    !selection_visible || !selected_current || !result || !verifier ||
 	    !current_temp_name ||
 	    (inputs->changed_count &&
@@ -1204,15 +1204,16 @@ int reffs_v4_retained_write_select_result_at(
 	    inputs->changed_count > CHUNK_MAX_CHUNKS_PER_OP ||
 	    !request->cwa_chunk_size ||
 	    request->cwa_chunk_size > CHUNK_MAX_PAYLOAD_BYTES ||
-	    !request->cwa_chunks.cwa_chunks_len ||
 	    request->cwa_chunks.cwa_chunks_len > CHUNK_MAX_PAYLOAD_BYTES ||
-	    !request->cwa_co_ids.cwa_co_ids_val)
+	    (request->cwa_chunks.cwa_chunks_len &&
+	     !request->cwa_chunks.cwa_chunks_val))
 		return -EINVAL;
 	count = request->cwa_chunks.cwa_chunks_len / request->cwa_chunk_size +
 		(request->cwa_chunks.cwa_chunks_len % request->cwa_chunk_size !=
 		 0);
 	if (count > CHUNK_MAX_CHUNKS_PER_OP || count != entry_count ||
-	    request->cwa_offset > UINT64_MAX - (uint64_t)(count - 1) ||
+	    (count && (!entries || !request->cwa_co_ids.cwa_co_ids_val ||
+		       request->cwa_offset > UINT64_MAX - (uint64_t)(count - 1))) ||
 	    request->cwa_co_ids.cwa_co_ids_len != count)
 		return -EINVAL;
 	for (uint32_t i = 0; i < count; i++) {

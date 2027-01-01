@@ -320,16 +320,16 @@ int reffs_v4_checksum_write_request_check(
 	    (args->cwa_flags & ~CHUNK_WRITE_FLAGS_ACTIVATE_IF_EMPTY) ||
 	    !args->cwa_chunk_size ||
 	    args->cwa_chunk_size > CHUNK_MAX_PAYLOAD_BYTES ||
-	    !args->cwa_chunks.cwa_chunks_len ||
 	    args->cwa_chunks.cwa_chunks_len > CHUNK_MAX_PAYLOAD_BYTES ||
-	    !args->cwa_chunks.cwa_chunks_val)
+	    (args->cwa_chunks.cwa_chunks_len &&
+	     !args->cwa_chunks.cwa_chunks_val))
 		return -EINVAL;
 	count = args->cwa_chunks.cwa_chunks_len / args->cwa_chunk_size +
 		(args->cwa_chunks.cwa_chunks_len % args->cwa_chunk_size != 0);
 	if (count > CHUNK_MAX_CHUNKS_PER_OP ||
-	    args->cwa_offset > UINT64_MAX - (uint64_t)(count - 1) ||
+	    (count && args->cwa_offset > UINT64_MAX - (uint64_t)(count - 1)) ||
 	    args->cwa_co_ids.cwa_co_ids_len != count ||
-	    !args->cwa_co_ids.cwa_co_ids_val ||
+	    (count && !args->cwa_co_ids.cwa_co_ids_val) ||
 	    (args->cwa_checksums.cwa_checksums_len != 0 &&
 	     args->cwa_checksums.cwa_checksums_len != count) ||
 	    (args->cwa_checksums.cwa_checksums_len &&
