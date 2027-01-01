@@ -1556,8 +1556,14 @@ START_TEST(test_v4_write_wire_materializes_all_outcomes)
 	XDR xdr;
 	u_int length;
 
+	memset(&wire, 0xa5, sizeof(wire));
+	unchanged = wire;
 	ck_assert_int_eq(reffs_v4_checksum_plan_write_wire(entries, 3,
-		UNSTABLE4, FILE_SYNC4, verifier, 104, &wire), 0);
+		UNSTABLE4, FILE_SYNC4, verifier, 104, &wire), -EINVAL);
+	ck_assert_mem_eq(&wire, &unchanged, sizeof(wire));
+	memset(&wire, 0, sizeof(wire));
+	ck_assert_int_eq(reffs_v4_checksum_plan_write_wire(entries, 3,
+		DATA_SYNC4, FILE_SYNC4, verifier, 104, &wire), 0);
 	ck_assert_int_eq(wire.cwr_status, NFS4_OK);
 	ok = &wire.CHUNK_WRITE4res_u.cwr_resok4;
 	ck_assert_uint_eq(ok->cwr_count, 2);
@@ -1585,6 +1591,11 @@ START_TEST(test_v4_write_wire_materializes_all_outcomes)
 	ck_assert_uint_eq(decoded.CHUNK_WRITE4res_u.cwr_resok4.cwr_owners
 		.cwr_owners_val[2].co_id, 43);
 	xdr_free((xdrproc_t)xdr_CHUNK_WRITE4res, (char *)&decoded);
+	reffs_v4_checksum_plan_write_wire_free(&wire);
+	ck_assert_int_eq(reffs_v4_checksum_plan_write_wire(entries, 3,
+		FILE_SYNC4, FILE_SYNC4, verifier, 104, &wire), 0);
+	ck_assert(wire.CHUNK_WRITE4res_u.cwr_resok4.cwr_block_activated
+		.cwr_block_activated_val[2]);
 	reffs_v4_checksum_plan_write_wire_free(&wire);
 	ck_assert_int_eq(reffs_v4_checksum_plan_write_wire(NULL, 0,
 		FILE_SYNC4, FILE_SYNC4, verifier, 32, &wire), 0);
