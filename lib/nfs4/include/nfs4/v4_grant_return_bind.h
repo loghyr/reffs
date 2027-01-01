@@ -13,6 +13,23 @@
 
 #define REFFS_V4_TRUSTED_GRANT_MAX_ENTRIES 32U
 #define REFFS_V4_TRUSTED_GRANT_MAX_FH 128U
+#define REFFS_V4_TRUSTED_OTHER_LEN 12U
+
+struct reffs_v4_trusted_token_cursor {
+	uint8_t issuer_id[16];
+	uint8_t next_other[REFFS_V4_TRUSTED_OTHER_LEN];
+};
+
+/* Pure offline reservation plan for one externally established issuer.
+ * The caller must durably publish next_cursor under its serialized issuer
+ * authority before exposing stateid_out. This function proves neither that
+ * authority nor persistence. next_cursor may equal current, but stateid_out
+ * must not overlap either cursor. All outputs stay unchanged on failure. */
+int reffs_v4_trusted_token_next_plan(
+	const struct reffs_v4_trusted_token_cursor *current,
+	const uint8_t common_stateid[16],
+	struct reffs_v4_trusted_token_cursor *next_cursor,
+	uint8_t stateid_out[16]);
 
 struct reffs_v4_trusted_grant_entry {
 	uint8_t deviceid[16];

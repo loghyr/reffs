@@ -36,6 +36,14 @@ struct member {
 
 static bool nonzero(const uint8_t *bytes, size_t length);
 
+static bool increment_other(uint8_t other[REFFS_V4_TRUSTED_OTHER_LEN])
+{
+	for (size_t i = REFFS_V4_TRUSTED_OTHER_LEN; i > 0; i--)
+		if (++other[i - 1])
+			return true;
+	return false;
+}
+
 static bool special_trusted_other(const uint8_t other[12])
 {
 	uint8_t any = 0, not_ones = 0;
@@ -45,6 +53,38 @@ static bool special_trusted_other(const uint8_t other[12])
 		not_ones |= other[i] ^ 0xff;
 	}
 	return !any || !not_ones;
+}
+
+int reffs_v4_trusted_token_next_plan(
+	const struct reffs_v4_trusted_token_cursor *current,
+	const uint8_t common_stateid[16],
+	struct reffs_v4_trusted_token_cursor *next_cursor,
+	uint8_t stateid_out[16])
+{
+	struct reffs_v4_trusted_token_cursor staged;
+	uint8_t stateid[16] = { 0 };
+
+	if (!current || !common_stateid || !next_cursor || !stateid_out ||
+	    !nonzero(current->issuer_id, sizeof(current->issuer_id)) ||
+	    special_trusted_other(common_stateid + 4) ||
+	    !nonzero(current->next_other, REFFS_V4_TRUSTED_OTHER_LEN))
+		return -EINVAL;
+	if (special_trusted_other(current->next_other))
+		return -ENOSPC;
+	staged = *current;
+	if (!memcmp(staged.next_other, common_stateid + 4,
+		    REFFS_V4_TRUSTED_OTHER_LEN)) {
+		if (!increment_other(staged.next_other) ||
+		    special_trusted_other(staged.next_other))
+			return -ENOSPC;
+	}
+	memcpy(stateid + 4, staged.next_other,
+	       REFFS_V4_TRUSTED_OTHER_LEN);
+	if (!increment_other(staged.next_other))
+		return -ENOSPC;
+	*next_cursor = staged;
+	memcpy(stateid_out, stateid, sizeof(stateid));
+	return 0;
 }
 
 static const uint8_t *take(struct cursor *cursor, size_t length)

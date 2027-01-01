@@ -328,6 +328,95 @@ static uint8_t *fixture_trusted_other(struct fixture *f, uint8_t fill)
 	return found;
 }
 
+START_TEST(test_trusted_token_cursor_plan_is_monotonic_and_atomic)
+{
+	struct reffs_v4_trusted_token_cursor current = {
+		.issuer_id = { 7 }, .next_other = { [11] = 1 },
+	};
+	struct reffs_v4_trusted_token_cursor next, prior;
+	uint8_t common[16] = { [4] = 0x10 };
+	uint8_t token[16], token_before[16];
+
+	memset(&next, 0xa5, sizeof(next));
+	memset(token, 0xa5, sizeof(token));
+	ck_assert_int_eq(reffs_v4_trusted_token_next_plan(
+		&current, common, &next, token), 0);
+	ck_assert_uint_eq(current.next_other[11], 1);
+	ck_assert_uint_eq(next.issuer_id[0], 7);
+	ck_assert_uint_eq(next.next_other[11], 2);
+	for (size_t i = 0; i < 4; i++)
+		ck_assert_uint_eq(token[i], 0);
+	ck_assert_uint_eq(token[15], 1);
+	ck_assert_int_eq(reffs_v4_trusted_token_next_plan(
+		&next, common, &next, token), 0);
+	ck_assert_uint_eq(token[15], 2);
+	ck_assert_uint_eq(next.next_other[11], 3);
+
+	/* Skipping an associated common token carries in big-endian order. */
+	memset(current.next_other, 0, sizeof(current.next_other));
+	current.next_other[11] = 0xff;
+	memset(common + 4, 0, 12);
+	common[15] = 0xff;
+	ck_assert_int_eq(reffs_v4_trusted_token_next_plan(
+		&current, common, &next, token), 0);
+	ck_assert_uint_eq(token[14], 1);
+	ck_assert_uint_eq(token[15], 0);
+	ck_assert_uint_eq(next.next_other[10], 1);
+	ck_assert_uint_eq(next.next_other[11], 1);
+
+	memset(&next, 0xa5, sizeof(next));
+	memset(token, 0xa5, sizeof(token));
+	prior = next;
+	memcpy(token_before, token, sizeof(token));
+#define REFUSE_CURSOR(error) do { \
+	ck_assert_int_eq(reffs_v4_trusted_token_next_plan( \
+		&current, common, &next, token), (error)); \
+	ck_assert_mem_eq(&next, &prior, sizeof(next)); \
+	ck_assert_mem_eq(token, token_before, sizeof(token)); \
+} while (0)
+	memset(current.issuer_id, 0, sizeof(current.issuer_id));
+	REFUSE_CURSOR(-EINVAL);
+	current.issuer_id[0] = 7;
+	memset(current.next_other, 0, sizeof(current.next_other));
+	REFUSE_CURSOR(-EINVAL);
+	memset(current.next_other, 0xff, sizeof(current.next_other));
+	REFUSE_CURSOR(-ENOSPC);
+	current.next_other[11] = 0xfe;
+	memset(common + 4, 0, 12);
+	common[4] = 0x10;
+	ck_assert_int_eq(reffs_v4_trusted_token_next_plan(
+		&current, common, &next, token), 0);
+	ck_assert_uint_eq(token[15], 0xfe);
+	ck_assert_uint_eq(next.next_other[11], 0xff);
+	current = next;
+	memset(&next, 0xa5, sizeof(next));
+	memset(token, 0xa5, sizeof(token));
+	prior = next;
+	memcpy(token_before, token, sizeof(token));
+	REFUSE_CURSOR(-ENOSPC);
+	current.next_other[11] = 0xfe;
+	memset(common + 4, 0xff, 12);
+	common[15] = 0xfe;
+	REFUSE_CURSOR(-ENOSPC);
+	memset(common + 4, 0, 12);
+	REFUSE_CURSOR(-EINVAL);
+	memset(common + 4, 0xff, 12);
+	REFUSE_CURSOR(-EINVAL);
+#undef REFUSE_CURSOR
+	current.next_other[11] = 1;
+	memset(common + 4, 0, 12);
+	common[4] = 0x10;
+	ck_assert_int_eq(reffs_v4_trusted_token_next_plan(
+		NULL, common, &next, token), -EINVAL);
+	ck_assert_int_eq(reffs_v4_trusted_token_next_plan(
+		&current, NULL, &next, token), -EINVAL);
+	ck_assert_int_eq(reffs_v4_trusted_token_next_plan(
+		&current, common, NULL, token), -EINVAL);
+	ck_assert_int_eq(reffs_v4_trusted_token_next_plan(
+		&current, common, &next, NULL), -EINVAL);
+}
+END_TEST
+
 START_TEST(test_trusted_issued_members_have_distinct_non_special_tokens)
 {
 	struct fixture f;
@@ -1957,6 +2046,7 @@ int main(void)
 	int failed;
 
 	tcase_add_test(cases, test_exact_one_and_two_member_returns);
+	tcase_add_test(cases, test_trusted_token_cursor_plan_is_monotonic_and_atomic);
 	tcase_add_test(cases,
 		       test_trusted_issued_members_have_distinct_non_special_tokens);
 	tcase_add_test(cases,
