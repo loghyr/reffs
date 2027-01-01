@@ -1637,6 +1637,8 @@ static void rg_fixed_layout_setup(void)
 	ck_assert_int_eq(dstore_init(), 0);
 	fixed_dm = dstore_mock_alloc(77);
 	ck_assert_ptr_nonnull(fixed_dm);
+	/* The fixed prototype fixture supplies registered v4.2 data grants. */
+	fixed_dm->dm_ds->ds_tight_coupled = true;
 	config = &fixed_dm->dm_ds->ds_prototype_config;
 	memset(config, 0, sizeof(*config));
 	config->enabled = true;
@@ -2459,6 +2461,33 @@ static void fixed_layoutget_response_free(LAYOUTGET4res *res)
 	ok->logr_layout.logr_layout_val = NULL;
 	ok->logr_layout.logr_layout_len = 0;
 }
+
+START_TEST(test_fixed_layoutget_refuses_loose_selected_ds_before_grant)
+{
+	struct rg_ctx *ctx = fixed_layoutget_context(65536);
+	LAYOUTGET4res *res =
+		&ctx->compound->c_res->resarray.resarray_val[0]
+			 .nfs_resop4_u.oplayoutget;
+
+	fixed_dm->dm_ds->ds_tight_coupled = false;
+	ck_assert_uint_eq(nfs4_op_layoutget(ctx->compound), 0);
+	ck_assert_int_eq(res->logr_status, NFS4ERR_LAYOUTUNAVAILABLE);
+	ck_assert(!inode_has_write_layout(inode_a));
+	ck_assert_uint_eq(res->LAYOUTGET4res_u.logr_resok4.logr_layout
+			     .logr_layout_len, 0);
+	ck_assert_uint_eq(dstore_mock_trust_calls(fixed_dm), 0);
+
+	fixed_dm->dm_ds->ds_tight_coupled = true;
+	ck_assert_uint_eq(nfs4_op_layoutget(ctx->compound), 0);
+	ck_assert_int_eq(res->logr_status, NFS4_OK);
+	ck_assert(inode_has_write_layout(inode_a));
+	/* The fixed snapshot's data grants are independent of this layout
+	 * stateid; the old trust fanout must not register it as another. */
+	ck_assert_uint_eq(dstore_mock_trust_calls(fixed_dm), 0);
+	fixed_layoutget_response_free(res);
+	free_rg_ctx(ctx);
+}
+END_TEST
 
 START_TEST(test_fixed_layoutget_checkpoint_failure_retries_before_grant)
 {
@@ -4254,6 +4283,8 @@ Suite *reflected_getattr_suite(void)
 				  rg_fixed_layout_teardown);
 	tcase_add_test(tc_g_fixed,
 		       test_fixed_layoutget_separates_clientid_namespaces);
+	tcase_add_test(tc_g_fixed,
+		       test_fixed_layoutget_refuses_loose_selected_ds_before_grant);
 	tcase_add_test(tc_g_fixed,
 		       test_fixed_layoutget_checkpoint_failure_retries_before_grant);
 	tcase_add_test(tc_g_fixed,
