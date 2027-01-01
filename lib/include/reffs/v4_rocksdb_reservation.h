@@ -262,6 +262,32 @@ int reffs_v4_rocksdb_nested_file_classify_disposable(
 	const struct reffs_v4_rocksdb_edge *preparing_edge,
 	enum reffs_v4_rocksdb_nested_file_cold_state *state);
 
+enum reffs_v4_rocksdb_store_enable_fault {
+	REFFS_V4_ROCKSDB_STORE_ENABLE_NO_FAULT = 0,
+	REFFS_V4_ROCKSDB_STORE_ENABLE_FAIL_BEFORE_WRITE,
+	REFFS_V4_ROCKSDB_STORE_ENABLE_FAIL_AFTER_WRITE,
+	REFFS_V4_ROCKSDB_STORE_ENABLE_FAIL_READBACK,
+};
+
+/* Disposable-only transition from PREPARING to ENABLED after an exact
+ * published three-node inventory. The shared namespace/SB graph revision
+ * remains 1; phase is the only binding field changed. The namespace binding is
+ * the only record written. A failed result poisons the owner and requires
+ * cold adjudication. ENABLED here is not production I/O admission. */
+int reffs_v4_rocksdb_store_enable_nested_disposable(
+	struct reffs_v4_rocksdb_reservation_owner *owner,
+	const struct reffs_v4_rocksdb_sb_binding *sb,
+	const struct reffs_v4_rocksdb_birth_index *root,
+	const struct reffs_v4_rocksdb_birth_index *directory,
+	const struct reffs_v4_rocksdb_birth_index *published_file,
+	const struct reffs_v4_rocksdb_edge *root_edge,
+	const struct reffs_v4_rocksdb_edge *file_edge,
+	const struct reffs_v4_rocksdb_directory_inode *expected_directory,
+	const struct reffs_v4_inode_record *expected_file,
+	const uint8_t *root_bytes, size_t root_len,
+	enum reffs_v4_rocksdb_store_enable_fault fault,
+	struct reffs_v4_rocksdb_binding *result);
+
 /* Compatibility wrapper for the existing two-child fixture. */
 int reffs_v4_rocksdb_two_child_inventory_disposable(
 	struct reffs_v4_rocksdb_reservation_owner *owner,

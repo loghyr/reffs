@@ -23,7 +23,7 @@ struct reffs_v4_rocksdb_binding {
 	uint8_t store_id[16];
 	uint8_t state_id[16];
 	uint8_t root_sb_id[16];
-	uint64_t revision;
+	uint64_t revision; /* identity-graph revision shared with each SB */
 	uint64_t boot_incarnation;
 	uint16_t phase;
 };
