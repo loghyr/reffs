@@ -8,6 +8,7 @@
 
 #include <stdint.h>
 #include <stdbool.h>
+#include <stdatomic.h>
 #include <time.h>
 #include <pthread.h>
 #include <urcu.h>
@@ -109,8 +110,9 @@ struct inode {
 	struct ffv2_layout_barrier i_layout_barrier;
 	pthread_mutex_t i_attr_mutex;
 	/* Live-only hold after an uncertain attribute-90 checkpoint.
-	 * Protected by i_attr_mutex; never copied into inode_disk. */
-	bool i_chunk_class_quarantined;
+	 * Set under i_attr_mutex; readable by persistence/eviction paths.
+	 * Never copied into inode_disk. */
+	_Atomic bool i_chunk_class_quarantined;
 
 	/* locking */
 	pthread_mutex_t i_lock_mutex;
@@ -206,7 +208,8 @@ enum inode_chunked_state {
 static inline enum inode_chunked_state
 inode_chunked_state(const struct inode *inode)
 {
-	if (inode->i_chunk_class_quarantined)
+	if (atomic_load_explicit(&inode->i_chunk_class_quarantined,
+				 memory_order_acquire))
 		return INODE_CHUNKED_QUARANTINED;
 	if (!(inode->i_attr_flags & INODE_CHUNKED_ATTR_PRESENT))
 		return INODE_CHUNKED_UNIDENTIFIED;

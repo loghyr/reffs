@@ -602,6 +602,11 @@ void inode_set_default_sec_label(struct inode *inode)
 void inode_sync_to_disk(struct inode *inode)
 {
 	trace_fs_inode(inode, __func__, __LINE__);
+	/* Do not turn an uncertain checked attribute-90 write into an
+	 * unchecked publication from eviction or an unrelated metadata path. */
+	if (atomic_load_explicit(&inode->i_chunk_class_quarantined,
+				 memory_order_acquire))
+		return;
 	if (inode->i_sb && inode->i_sb->sb_ops &&
 	    inode->i_sb->sb_ops->inode_sync) {
 		inode->i_sb->sb_ops->inode_sync(inode);
@@ -614,6 +619,9 @@ int inode_sync_to_disk_checked(struct inode *inode, bool *renamed)
 		*renamed = false;
 	if (!inode || !inode->i_sb || !inode->i_sb->sb_ops)
 		return -EINVAL;
+	if (atomic_load_explicit(&inode->i_chunk_class_quarantined,
+				 memory_order_acquire))
+		return -EIO;
 	if (!inode->i_sb->sb_ops->inode_sync_checked)
 		return -EOPNOTSUPP;
 	return inode->i_sb->sb_ops->inode_sync_checked(inode, renamed);
