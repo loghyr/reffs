@@ -2831,6 +2831,101 @@ START_TEST(test_disposable_nested_inventory_root_v2)
 }
 END_TEST
 
+START_TEST(test_disposable_nested_file_prewrite_inventory)
+{
+	for (unsigned int mode = 0; mode < 5; mode++) {
+		struct prepare_fixture f = { 0 };
+		struct reffs_v4_rocksdb_directory_inode directory, observed;
+		struct reffs_v4_rocksdb_directory_inode sentinel;
+		struct reffs_v4_rocksdb_root_inode_v2 after;
+		struct reffs_v4_rocksdb_birth_index published, file_index;
+		struct reffs_v4_rocksdb_reservation_request request = { 0 };
+		struct reffs_v4_rocksdb_edge enabled_edge;
+		uint8_t before_bytes[REFFS_V4_ROCKSDB_ROOT_V2_MAX_LEN];
+		uint8_t after_bytes[REFFS_V4_ROCKSDB_ROOT_V2_MAX_LEN];
+		size_t before_len, after_len;
+
+		prepare_fixture_init(&f);
+		before_len = prepare_fixture_set_root_v2(&f, before_bytes,
+			false);
+		ck_assert_int_eq(reffs_v4_rocksdb_root_inode_v2_decode(
+			before_bytes, before_len, &after), 0);
+		after.inode.revision++;
+		after.inode.metadata.nlink++;
+		after.inode.metadata.changeid++;
+		after.inode.metadata.times[2].seconds++;
+		after.inode.metadata.times[3].seconds++;
+		ck_assert_int_eq(reffs_v4_rocksdb_root_inode_v2_encode(&after,
+			after_bytes, sizeof(after_bytes), &after_len), 0);
+		ck_assert_int_eq(
+			reffs_v4_rocksdb_reservation_owner_open_disposable(
+				f.temp, &f.ns, 3, &f.owner), 0);
+		directory = prepared_directory(&f);
+		ck_assert_int_eq(reffs_v4_rocksdb_directory_v2_prepare_disposable(
+			f.owner, &f.sb, &f.parent, &f.child, &directory,
+			&f.edge, before_bytes, before_len,
+			REFFS_V4_ROCKSDB_DIR_V2_PREPARE_NO_FAULT), 0);
+		ck_assert_int_eq(reffs_v4_rocksdb_directory_v2_enable_disposable(
+			f.owner, &f.sb, &f.parent, &f.child, &directory,
+			&f.edge, before_bytes, before_len, after_bytes,
+			after_len, REFFS_V4_ROCKSDB_DIR_V2_ENABLE_NO_FAULT), 0);
+		directory.phase = REFFS_V4_ROCKSDB_DIR_ENABLED;
+		enabled_edge = f.edge;
+		enabled_edge.phase = REFFS_V4_ROCKSDB_EDGE_ENABLED;
+		ck_assert_int_eq(reffs_v4_rocksdb_directory_v2_publish_disposable(
+			f.owner, &f.sb, &f.parent, &f.child, &directory,
+			&enabled_edge, after_bytes, after_len,
+			REFFS_V4_ROCKSDB_DIR_V2_PUBLISH_NO_FAULT,
+			&published), 0);
+		memcpy(request.store_id, f.ns.store_id, 16);
+		memcpy(request.sb_uuid, f.sb.sb_uuid, 16);
+		for (unsigned int i = 0; i < 16; i++)
+			request.birth_id[i] = i + 0xc1;
+		request.sb_id = f.child.sb_id;
+		request.inode_no = 11;
+		ck_assert_int_eq(reffs_v4_rocksdb_reserve_birth_disposable(
+			f.owner, &request, REFFS_V4_ROCKSDB_RESERVE_NO_FAULT,
+			&file_index), 0);
+		reffs_v4_rocksdb_reservation_owner_close_disposable(f.owner);
+		f.owner = NULL;
+		if (mode == 2) {
+			static const uint8_t extra[] = { 1 };
+
+			fixture_put_key_at(f.sb_path, sb_family_names, 7, 0,
+				"unexpected", 10, extra, sizeof(extra));
+		}
+		ck_assert_int_eq(
+			reffs_v4_rocksdb_reservation_owner_open_disposable(
+				f.temp, &f.ns, 3, &f.owner), 0);
+		if (mode == 1)
+			file_index.allocation_serial++;
+		if (mode == 3)
+			directory.metadata.changeid++;
+		if (mode == 4) {
+			after.inode.metadata.changeid++;
+			ck_assert_int_eq(reffs_v4_rocksdb_root_inode_v2_encode(
+				&after, after_bytes, sizeof(after_bytes),
+				&after_len), 0);
+		}
+		memset(&observed, 0xa5, sizeof(observed));
+		sentinel = observed;
+		ck_assert_int_eq(
+			reffs_v4_rocksdb_nested_file_prewrite_inventory_disposable(
+				f.owner, &f.sb, &f.parent, &published,
+				&file_index, &enabled_edge, &directory,
+				after_bytes, after_len, &observed),
+			mode ? -EBADMSG : 0);
+		if (mode)
+			ck_assert_mem_eq(&observed, &sentinel,
+				sizeof(observed));
+		else
+			ck_assert_mem_eq(&observed, &directory,
+				sizeof(observed));
+		prepare_fixture_destroy(&f);
+	}
+}
+END_TEST
+
 START_TEST(test_disposable_directory_v2_prewrite_inventory)
 {
 	for (unsigned int mode = 0; mode < 3; mode++) {
@@ -3630,6 +3725,7 @@ static Suite *probe_suite(void)
 	tcase_add_test(core, test_disposable_nested_exact_inventory);
 	tcase_add_test(core, test_disposable_nested_refusal_controls);
 	tcase_add_test(core, test_disposable_nested_inventory_root_v2);
+	tcase_add_test(core, test_disposable_nested_file_prewrite_inventory);
 	tcase_add_test(core, test_disposable_publish_directory_success);
 	tcase_add_test(core, test_disposable_directory_v2_prewrite_inventory);
 	tcase_add_test(core, test_disposable_directory_v2_prepare_cuts);

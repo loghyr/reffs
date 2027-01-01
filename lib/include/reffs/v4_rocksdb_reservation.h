@@ -152,6 +152,21 @@ int reffs_v4_rocksdb_nested_inventory_disposable(
 	struct reffs_v4_rocksdb_directory_inode *directory_result,
 	struct reffs_v4_inode_record *file_result);
 
+/* Read-only exact prewrite gate for a third RESERVED regular-file birth.
+ * The per-SB snapshot must contain only the V2 root and its PUBLISHED
+ * directory; the expected directory record comes from outside the scan.
+ * A refusal leaves result unchanged. This does not write or admit a file. */
+int reffs_v4_rocksdb_nested_file_prewrite_inventory_disposable(
+	struct reffs_v4_rocksdb_reservation_owner *owner,
+	const struct reffs_v4_rocksdb_sb_binding *sb,
+	const struct reffs_v4_rocksdb_birth_index *root,
+	const struct reffs_v4_rocksdb_birth_index *directory,
+	const struct reffs_v4_rocksdb_birth_index *reserved_file,
+	const struct reffs_v4_rocksdb_edge *root_edge,
+	const struct reffs_v4_rocksdb_directory_inode *expected_directory,
+	const uint8_t *root_bytes, size_t root_len,
+	struct reffs_v4_rocksdb_directory_inode *result);
+
 /* Compatibility wrapper for the existing two-child fixture. */
 int reffs_v4_rocksdb_two_child_inventory_disposable(
 	struct reffs_v4_rocksdb_reservation_owner *owner,
