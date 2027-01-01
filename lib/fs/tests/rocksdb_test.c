@@ -379,6 +379,38 @@ START_TEST(test_rocksdb_inode_roundtrip)
 }
 END_TEST
 
+START_TEST(test_rocksdb_chunked_flag_reload)
+{
+	struct super_block *sb = super_block_alloc(
+		312, "/rdb_chunked", REFFS_STORAGE_ROCKSDB, state_dir);
+	struct inode *inode, *loaded;
+	uint64_t ino;
+	bool renamed = false;
+
+	ck_assert_ptr_nonnull(sb);
+	ck_assert_int_eq(super_block_dirent_create(
+		sb, NULL, reffs_life_action_birth), 0);
+	inode = inode_alloc(sb, 0);
+	ck_assert_ptr_nonnull(inode);
+	inode->i_mode = S_IFREG | 0644;
+	inode->i_attr_flags |= INODE_CHUNKED_ATTR_PRESENT |
+			       INODE_IS_CHUNKED_DATA_FILE;
+	ck_assert_int_eq(inode_chunked_state(inode), INODE_CHUNKED_YES);
+	ino = inode->i_ino;
+	ck_assert_int_eq(inode_sync_to_disk_checked(inode, &renamed), 0);
+	inode_active_put(inode);
+	ck_assert_uint_eq(sb->sb_inode_lru_count, 1);
+	super_block_evict_inodes(sb, 1);
+	ck_assert_uint_eq(sb->sb_inode_lru_count, 0);
+	loaded = inode_alloc(sb, ino);
+	ck_assert_ptr_nonnull(loaded);
+	ck_assert_int_eq(inode_chunked_state(loaded), INODE_CHUNKED_YES);
+	inode_active_put(loaded);
+	super_block_release_dirents(sb);
+	super_block_put(sb);
+}
+END_TEST
+
 START_TEST(test_rocksdb_data_posix_roundtrip)
 {
 	struct super_block *sb = super_block_alloc(
@@ -1625,6 +1657,7 @@ static Suite *rocksdb_suite(void)
 	tcase_add_test(tc, test_rocksdb_sb_alloc_free);
 	tcase_add_test(tc, test_rocksdb_unknown_family_refuses_incumbent_open);
 	tcase_add_test(tc, test_rocksdb_inode_roundtrip);
+	tcase_add_test(tc, test_rocksdb_chunked_flag_reload);
 	tcase_add_test(tc, test_rocksdb_data_posix_roundtrip);
 	tcase_add_test(tc, test_rocksdb_dir_roundtrip);
 	tcase_add_test(tc, test_rocksdb_inode_delete_cleanup);
