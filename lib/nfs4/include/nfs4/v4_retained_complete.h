@@ -185,6 +185,10 @@ struct reffs_v4_retained_write_stage_inputs {
 	uint32_t max_rows;
 	const uint64_t *changed_indices;
 	uint32_t changed_count;
+	bool guard_check;
+	uint32_t expected_guard_generation;
+	uint32_t expected_guard_writer;
+	uint32_t writer_client_id;
 };
 
 /* Offline composition of the exact old-basis WRITE stager and full candidate
@@ -195,8 +199,10 @@ struct reffs_v4_retained_write_stage_inputs {
  * damaged references refuse before any manifest creation. A post-stage
  * failure preserves *manifest_linked to report final-name visibility, but
  * never publishes planned_current. The caller serializes the directory
- * through the whole call. CURRENT remains unchanged; CAS, grant, response,
- * and production admission are separate. */
+ * through the whole call. The checked guard must match the selected row;
+ * the candidate must carry the assigned next guard and writer identity.
+ * -EAGAIN is a private CAS refusal, not a wire status. CURRENT remains
+ * unchanged; grant, response, and production admission are separate. */
 int reffs_v4_retained_write_manifest_stage_checked_at(
 	const struct reffs_v4_retained_write_stage_inputs *inputs,
 	bool *manifest_linked,

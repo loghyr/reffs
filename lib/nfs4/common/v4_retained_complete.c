@@ -791,17 +791,22 @@ int reffs_v4_retained_candidate_references_check_at(
 static int check_pending_write_transitions(
 	int dirfd, const struct reffs_v4_retained_manifest *prior,
 	const struct reffs_v4_retained_manifest *next,
-	const uint64_t *changed_indices, uint32_t changed_count)
+	const struct reffs_v4_retained_write_stage_inputs *inputs)
 {
 	const uint8_t empty_id[16] = { 0 };
 
-	for (uint32_t i = 0; i < changed_count; i++) {
+	if (!inputs->writer_client_id ||
+	    (!inputs->guard_check && (inputs->expected_guard_generation ||
+				      inputs->expected_guard_writer)))
+		return -EINVAL;
+	for (uint32_t i = 0; i < inputs->changed_count; i++) {
 		const struct reffs_v4_retained_row *old =
-			find_row(prior, changed_indices[i]);
+			find_row(prior, inputs->changed_indices[i]);
 		const struct reffs_v4_retained_row *row =
-			find_row(next, changed_indices[i]);
+			find_row(next, inputs->changed_indices[i]);
 		const uint8_t *prior_visible = old ? old->visible_id : empty_id;
 		struct reffs_v4_retained_generation generation;
+		uint32_t old_gen = 0, old_writer = 0, assigned = 0;
 		uint8_t *bytes = NULL;
 		size_t length = 0;
 		int ret;
@@ -810,12 +815,28 @@ static int check_pending_write_transitions(
 			return -EBADMSG;
 		if (old && old->successor_phase)
 			return -EOPNOTSUPP;
+		if (old && old->guard_never_written &&
+		    (old->guard_generation || old->guard_writer))
+			return -EBADMSG;
+		if (old && !old->guard_never_written) {
+			old_gen = old->guard_generation;
+			old_writer = old->guard_writer;
+			if (old_gen == UINT32_MAX)
+				return -EOVERFLOW;
+			assigned = old_gen + 1;
+		}
+		if (inputs->guard_check &&
+		    (inputs->expected_guard_generation != old_gen ||
+		     inputs->expected_guard_writer != old_writer))
+			return -EAGAIN;
 		if (row->visible_phase != (old ? old->visible_phase : 0) ||
 		    memcmp(row->visible_id, prior_visible, 16) ||
 		    (old &&
 		     memcmp(row->predecessor_id, old->predecessor_id, 16)) ||
 		    (!old && nonzero_id(row->predecessor_id)) ||
-		    row->successor_phase != 1 || row->guard_never_written)
+		    row->successor_phase != 1 || row->guard_never_written ||
+		    row->guard_generation != assigned ||
+		    row->guard_writer != inputs->writer_client_id)
 			return -EBADMSG;
 		ret = reffs_v4_retained_generation_read_join_at(
 			dirfd, next, row->index, REFFS_V4_RETAINED_SUCCESSOR,
@@ -879,8 +900,7 @@ int reffs_v4_retained_write_manifest_stage_checked_at(
 	if (ret)
 		goto out;
 	ret = check_pending_write_transitions(inputs->dirfd, prior, next,
-					      inputs->changed_indices,
-					      inputs->changed_count);
+					      inputs);
 	if (ret)
 		goto out;
 	ret = reffs_v4_retained_candidate_references_check_at(
