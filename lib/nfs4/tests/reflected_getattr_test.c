@@ -2494,6 +2494,46 @@ START_TEST(test_ordinary_chunk_layoutget_waits_for_registered_grants)
 }
 END_TEST
 
+START_TEST(test_new_ordinary_chunk_layoutget_does_not_create_segment)
+{
+	struct rg_ctx *ctx = fixed_layoutget_context(65536);
+	LAYOUTGET4res *res =
+		&ctx->compound->c_res->resarray.resarray_val[0]
+			 .nfs_resop4_u.oplayoutget;
+	uint32_t rotor = test_sb->sb_dstore_rotor;
+
+	fixed_dm->dm_ds->ds_prototype_config.fixed_inventory = false;
+	ck_assert_ptr_null(inode_a->i_layout_segments);
+	ck_assert_uint_eq(nfs4_op_layoutget(ctx->compound), 0);
+	ck_assert_int_eq(res->logr_status, NFS4ERR_LAYOUTTRYLATER);
+	ck_assert_ptr_null(inode_a->i_layout_segments);
+	ck_assert_uint_eq(test_sb->sb_dstore_rotor, rotor);
+	ck_assert(!inode_has_write_layout(inode_a));
+	ck_assert_uint_eq(dstore_mock_trust_calls(fixed_dm), 0);
+	free_rg_ctx(ctx);
+}
+END_TEST
+
+START_TEST(test_new_passthrough_layoutget_keeps_runway_result)
+{
+	struct rg_ctx *ctx = fixed_layoutget_context(65536);
+	LAYOUTGET4res *res =
+		&ctx->compound->c_res->resarray.resarray_val[0]
+			 .nfs_resop4_u.oplayoutget;
+
+	fixed_dm->dm_ds->ds_prototype_config.fixed_inventory = false;
+	test_sb->sb_default_coding.cs_encoding_type =
+		REFFS_ENCODING_PASSTHROUGH;
+	test_sb->sb_default_coding.cs_k = 1;
+	test_sb->sb_default_coding.cs_m = 0;
+	/* The mock has no runway: this path reaches the existing refusal. */
+	ck_assert_uint_eq(nfs4_op_layoutget(ctx->compound), 0);
+	ck_assert_int_eq(res->logr_status, NFS4ERR_LAYOUTUNAVAILABLE);
+	ck_assert_ptr_null(inode_a->i_layout_segments);
+	free_rg_ctx(ctx);
+}
+END_TEST
+
 START_TEST(test_fixed_layoutget_refuses_loose_selected_ds_before_grant)
 {
 	struct rg_ctx *ctx = fixed_layoutget_context(65536);
@@ -4319,6 +4359,10 @@ Suite *reflected_getattr_suite(void)
 		       test_fixed_layoutget_refuses_loose_selected_ds_before_grant);
 	tcase_add_test(tc_g_fixed,
 		       test_ordinary_chunk_layoutget_waits_for_registered_grants);
+	tcase_add_test(tc_g_fixed,
+		       test_new_ordinary_chunk_layoutget_does_not_create_segment);
+	tcase_add_test(tc_g_fixed,
+		       test_new_passthrough_layoutget_keeps_runway_result);
 	tcase_add_test(tc_g_fixed,
 		       test_fixed_layoutget_checkpoint_failure_retries_before_grant);
 	tcase_add_test(tc_g_fixed,
