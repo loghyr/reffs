@@ -248,6 +248,11 @@ static int local_set_chunked(struct dstore *ds, const uint8_t *fh,
 		inode->i_attr_flags |= INODE_IS_CHUNKED_DATA_FILE;
 	else
 		inode->i_attr_flags &= ~INODE_IS_CHUNKED_DATA_FILE;
+	/* Match the wire setter: update metadata in memory, then let the one
+	 * checked sync decide whether the class and change are durable. */
+	clock_gettime(CLOCK_REALTIME, &inode->i_ctime);
+	atomic_fetch_add_explicit(&inode->i_changeid, 1,
+				  memory_order_relaxed);
 	ret = inode_sync_to_disk_checked(inode, NULL);
 	if (ret)
 		atomic_store_explicit(&inode->i_chunk_class_quarantined,
