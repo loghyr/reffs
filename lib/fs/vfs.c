@@ -695,6 +695,10 @@ int vfs_setattr(struct inode *inode, struct reffs_sattr *sattr,
 		ap ? ap->aup_uid : 0, reffs_id_to_uid(inode->i_gid), ap);
 
 	pthread_mutex_lock(&inode->i_attr_mutex);
+	if (inode_chunk_class_quarantined(inode)) {
+		ret = -EIO;
+		goto out_unlock;
+	}
 
 	/* If no auth params or root user, allow all changes */
 	if (ap && ap->aup_uid != 0) {

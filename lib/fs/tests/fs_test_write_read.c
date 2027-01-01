@@ -25,7 +25,11 @@
  * fuse_test.c but call reffs_fs_{write,read}() without the fuse shim.
  */
 
+#include <rpc/rpc.h>
+
 #include "fs_test_harness.h"
+#include "reffs/dirent.h"
+#include "reffs/vfs.h"
 
 #define BUF 1024
 
@@ -190,6 +194,48 @@ START_TEST(test_write_sets_i_used)
 }
 END_TEST
 
+START_TEST(test_quarantined_file_refuses_direct_io_and_setattr)
+{
+	struct name_match *nm;
+	struct inode *inode;
+	struct reffs_sattr attr = { .size = 1, .size_set = true,
+				    .mode = 0600, .mode_set = true };
+	char buf[5] = { 'x', 'x', 'x', 'x', 'x' };
+
+	ck_assert_int_eq(reffs_fs_create("/f", S_IFREG | 0644), 0);
+	ck_assert_int_eq(reffs_fs_write("/f", "hello", 5, 0), 5);
+	ck_assert_int_eq(find_matching_directory_entry(&nm, 0, "/f",
+					       LAST_COMPONENT_IS_MATCH), 0);
+	inode = dirent_ensure_inode(nm->nm_dirent);
+	ck_assert_ptr_nonnull(inode);
+
+	/* A request admitted before the checkpoint must recheck under the
+	 * inode attribute lock before touching data or metadata. */
+	atomic_store_explicit(&inode->i_chunk_class_quarantined, true,
+			      memory_order_release);
+	ck_assert_int_eq(reffs_fs_read("/f", buf, 5, 0), -EIO);
+	ck_assert_mem_eq(buf, "xxxxx", 5);
+	ck_assert_int_eq(reffs_fs_write("/f", "world", 5, 0), -EIO);
+	ck_assert_int_eq(vfs_setattr(inode, &attr, NULL), -EIO);
+	ck_assert_int_eq(inode->i_size, 5);
+	ck_assert_uint_eq(inode->i_mode & 0777, 0644);
+
+	/* A causal control: the same requests work without quarantine. */
+	atomic_store_explicit(&inode->i_chunk_class_quarantined, false,
+			      memory_order_release);
+	ck_assert_int_eq(reffs_fs_read("/f", buf, 5, 0), 5);
+	ck_assert_mem_eq(buf, "hello", 5);
+	ck_assert_int_eq(reffs_fs_write("/f", "world", 5, 0), 5);
+	ck_assert_int_eq(vfs_setattr(inode, &attr, NULL), 0);
+	ck_assert_int_eq(inode->i_size, 1);
+	ck_assert_uint_eq(inode->i_mode & 0777, 0600);
+
+	inode_active_put(inode);
+	name_match_free(nm);
+	ck_assert_int_eq(reffs_fs_unlink("/f"), 0);
+}
+END_TEST
+
 /* ------------------------------------------------------------------ */
 
 Suite *fs_write_read_suite(void)
@@ -207,6 +253,7 @@ Suite *fs_write_read_suite(void)
 	tcase_add_test(tc, test_read_past_eof_eoverflow);
 	tcase_add_test(tc, test_append_extends_size);
 	tcase_add_test(tc, test_write_sets_i_used);
+	tcase_add_test(tc, test_quarantined_file_refuses_direct_io_and_setattr);
 	suite_add_tcase(s, tc);
 	return s;
 }
