@@ -36,6 +36,73 @@ struct member {
 
 static bool nonzero(const uint8_t *bytes, size_t length);
 
+static const uint8_t trusted_cursor_magic[8] = {
+	'F', 'F', 'V', '2', 'T', 'O', 'K', '1',
+};
+
+int reffs_v4_trusted_cursor_encode(
+	const struct reffs_v4_trusted_cursor_record *record,
+	uint8_t *bytes, size_t capacity, size_t *written)
+{
+	uint8_t staged[REFFS_V4_TRUSTED_CURSOR_RECORD_LEN] = { 0 };
+
+	if (!record || !bytes || !written ||
+	    !nonzero(record->cursor.issuer_id,
+		     sizeof(record->cursor.issuer_id)) ||
+	    !nonzero(record->store_id, sizeof(record->store_id)) ||
+	    !nonzero(record->super_id, sizeof(record->super_id)) ||
+	    !nonzero(record->cursor.next_other,
+		     sizeof(record->cursor.next_other)))
+		return -EINVAL;
+	if (capacity < sizeof(staged))
+		return -ENOSPC;
+	memcpy(staged, trusted_cursor_magic, sizeof(trusted_cursor_magic));
+	staged[11] = 1; /* format version */
+	staged[15] = REFFS_V4_TRUSTED_CURSOR_RECORD_LEN;
+	memcpy(staged + 16, record->cursor.issuer_id, 16);
+	memcpy(staged + 32, record->store_id, 16);
+	memcpy(staged + 48, record->super_id, 16);
+	memcpy(staged + 64, record->cursor.next_other,
+	       REFFS_V4_TRUSTED_OTHER_LEN);
+	if (!SHA256(staged, REFFS_V4_TRUSTED_CURSOR_BODY_LEN,
+		    staged + REFFS_V4_TRUSTED_CURSOR_BODY_LEN))
+		return -EIO;
+	memcpy(bytes, staged, sizeof(staged));
+	*written = sizeof(staged);
+	return 0;
+}
+
+int reffs_v4_trusted_cursor_decode(
+	const uint8_t *bytes, size_t length,
+	struct reffs_v4_trusted_cursor_record *record)
+{
+	struct reffs_v4_trusted_cursor_record staged = { 0 };
+	uint8_t digest[SHA256_DIGEST_LENGTH];
+	static const uint8_t version[4] = { 0, 0, 0, 1 };
+	static const uint8_t encoded_length[4] = {
+		0, 0, 0, REFFS_V4_TRUSTED_CURSOR_RECORD_LEN,
+	};
+
+	if (!bytes || !record || length != REFFS_V4_TRUSTED_CURSOR_RECORD_LEN)
+		return -EINVAL;
+	if (memcmp(bytes, trusted_cursor_magic, sizeof(trusted_cursor_magic)) ||
+	    memcmp(bytes + 8, version, sizeof(version)) ||
+	    memcmp(bytes + 12, encoded_length, sizeof(encoded_length)) ||
+	    !nonzero(bytes + 16, 16) || !nonzero(bytes + 32, 16) ||
+	    !nonzero(bytes + 48, 16) || !nonzero(bytes + 64, 12) ||
+	    !SHA256(bytes, REFFS_V4_TRUSTED_CURSOR_BODY_LEN, digest) ||
+	    CRYPTO_memcmp(digest,
+			  bytes + REFFS_V4_TRUSTED_CURSOR_BODY_LEN,
+			  sizeof(digest)))
+		return -EBADMSG;
+	memcpy(staged.cursor.issuer_id, bytes + 16, 16);
+	memcpy(staged.store_id, bytes + 32, 16);
+	memcpy(staged.super_id, bytes + 48, 16);
+	memcpy(staged.cursor.next_other, bytes + 64, 12);
+	*record = staged;
+	return 0;
+}
+
 static bool increment_other(uint8_t other[REFFS_V4_TRUSTED_OTHER_LEN])
 {
 	for (size_t i = REFFS_V4_TRUSTED_OTHER_LEN; i > 0; i--)
