@@ -1254,6 +1254,122 @@ START_TEST(test_write_checked_requires_requested_owner_before_selection)
 }
 END_TEST
 
+START_TEST(test_write_request_checked_selects_only_matching_successor)
+{
+	struct fixture f;
+	uint8_t payload[] = { 0x41, 0x42, 0x43 };
+	const uint64_t index = 0;
+	uint32_t owner_id = 11;
+	chunk_owner4 owner = { .co_cohort_id = 9,
+			       .co_client_id = 10,
+			       .co_id = 11 };
+	uint8_t checksum_bytes[64], successor[300];
+	uint8_t selected[REFFS_V4_RETAINED_CURRENT_LEN];
+	uint8_t before[sizeof(selected)];
+	uint32_t checksum_len = 0;
+	checksum4 checksum = {
+		.cs_algorithm = CHECKSUM_ALG_CRC32,
+		.cs_value = { .cs_value_val = (char *)checksum_bytes },
+	};
+	CHUNK_WRITE4args request = {
+		.cwa_cohort_id = 9,
+		.cwa_client_id = 10,
+		.cwa_co_ids = { .cwa_co_ids_len = 1,
+				.cwa_co_ids_val = &owner_id },
+		.cwa_payload_id = 12,
+		.cwa_guard = { .cwg_check = FALSE },
+		.cwa_chunk_size = 4096,
+		.cwa_checksums = { .cwa_checksums_len = 1,
+				   .cwa_checksums_val = &checksum },
+		.cwa_chunks = { .cwa_chunks_len = sizeof(payload),
+				.cwa_chunks_val = (char *)payload },
+	};
+	struct reffs_v4_retained_write_stage_inputs inputs;
+	bool linked = true, visible = true;
+	size_t length;
+
+	fixture_init(&f, REFFS_V4_INODE_ENABLED);
+	fixture_empty(&f);
+	length = successor_manifest_count(&f, 1, successor, sizeof(successor));
+	publish_generation(&f, 0);
+	inputs = (struct reffs_v4_retained_write_stage_inputs){
+		.dirfd = f.dirfd,
+		.inode_name = "inode",
+		.manifest_temp_name = "temp-successor",
+		.store_id = f.inode.store_id,
+		.super_id = f.inode.super_id,
+		.inode_no = f.inode.inode_no,
+		.old_current = f.current,
+		.old_current_length = sizeof(f.current),
+		.old_manifest = f.manifest,
+		.old_manifest_length = f.manifest_length,
+		.successor_manifest = successor,
+		.successor_manifest_length = length,
+		.max_rows = 2,
+		.changed_indices = &index,
+		.owners = &owner,
+		.changed_count = 1,
+		.writer_client_id = 10,
+	};
+	ck_assert_int_eq(chunk_checksum_request_digest(
+				 CHECKSUM_ALG_CRC32, &request.cwa_guard, &owner,
+				 request.cwa_payload_id, payload,
+				 sizeof(payload), checksum_bytes,
+				 &checksum_len),
+			 0);
+	checksum.cs_value.cs_value_len = checksum_len;
+	memset(selected, 0xa5, sizeof(selected));
+	memcpy(before, selected, sizeof(before));
+	request.cwa_payload_id++;
+	ck_assert_int_eq(reffs_v4_retained_write_select_request_checked_at(
+				 &inputs, &request, "temp-write-current",
+				 &linked, &visible, selected),
+			 -EBADMSG);
+	ck_assert(!linked && !visible);
+	request.cwa_payload_id--;
+	checksum_bytes[0] ^= 1;
+	ck_assert_int_eq(reffs_v4_retained_write_select_request_checked_at(
+				 &inputs, &request, "temp-write-current",
+				 &linked, &visible, selected),
+			 -EBADMSG);
+	ck_assert(!linked && !visible);
+	checksum_bytes[0] ^= 1;
+	inputs.guard_check = true;
+	ck_assert_int_eq(reffs_v4_retained_write_select_request_checked_at(
+				 &inputs, &request, "temp-write-current",
+				 &linked, &visible, selected),
+			 -EINVAL);
+	ck_assert(!linked && !visible);
+	inputs.guard_check = false;
+	owner_id++;
+	request.cwa_checksums.cwa_checksums_len = 0;
+	ck_assert_int_eq(reffs_v4_retained_write_select_request_checked_at(
+				 &inputs, &request, "temp-write-current",
+				 &linked, &visible, selected),
+			 -EBADMSG);
+	ck_assert(!linked && !visible);
+	owner_id--;
+	payload[1] ^= 1;
+	ck_assert_int_eq(reffs_v4_retained_write_select_request_checked_at(
+				 &inputs, &request, "temp-write-current",
+				 &linked, &visible, selected),
+			 -EBADMSG);
+	ck_assert(!linked && !visible);
+	payload[1] ^= 1;
+	request.cwa_checksums.cwa_checksums_len = 1;
+	ck_assert_mem_eq(selected, before, sizeof(selected));
+	ck_assert_int_eq(faccessat(f.dirfd, f.successor_name, F_OK, 0), -1);
+	assert_file_exact(f.dirfd, "CURRENT", f.current, sizeof(f.current));
+	ck_assert_int_eq(reffs_v4_retained_write_select_request_checked_at(
+				 &inputs, &request, "temp-write-current",
+				 &linked, &visible, selected),
+			 0);
+	ck_assert(linked && visible);
+	ck_assert_mem_ne(selected, before, sizeof(selected));
+	fixture_done(&f);
+}
+END_TEST
+
 START_TEST(test_write_checked_select_and_exact_retry)
 {
 	struct reffs_v4_retained_manifest *selected = NULL, *alternate = NULL;
@@ -2385,6 +2501,9 @@ int main(void)
 	tcase_add_test(
 		cases,
 		test_write_checked_requires_requested_owner_before_selection);
+	tcase_add_test(
+		cases,
+		test_write_request_checked_selects_only_matching_successor);
 	tcase_add_test(cases, test_write_checked_select_and_exact_retry);
 	tcase_add_test(cases, test_write_current_select_post_replace_sync_stop);
 	tcase_add_test(cases, test_write_checked_select_post_replace_sync_stop);

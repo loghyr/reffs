@@ -223,6 +223,16 @@ int reffs_v4_retained_write_select_checked_at(
 	bool *selection_visible,
 	uint8_t selected_current[REFFS_V4_RETAINED_CURRENT_LEN]);
 
+/* Offline WRITE selection with an exact request-to-successor preflight.
+ * Every changed index must be covered by the supplied CHUNK_WRITE request.
+ * The caller holds the directory serializer across this entire call and
+ * independently establishes the writer grant. No wire I/O is admitted. */
+int reffs_v4_retained_write_select_request_checked_at(
+	const struct reffs_v4_retained_write_stage_inputs *inputs,
+	const CHUNK_WRITE4args *request, const char *current_temp_name,
+	bool *manifest_linked, bool *selection_visible,
+	uint8_t selected_current[REFFS_V4_RETAINED_CURRENT_LEN]);
+
 struct reffs_v4_retained_lifecycle_check_inputs {
 	int dirfd;
 	const struct reffs_v4_inode_record *inode;

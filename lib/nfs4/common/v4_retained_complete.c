@@ -1093,6 +1093,77 @@ out:
 	return ret;
 }
 
+int reffs_v4_retained_write_select_request_checked_at(
+	const struct reffs_v4_retained_write_stage_inputs *inputs,
+	const CHUNK_WRITE4args *request, const char *current_temp_name,
+	bool *manifest_linked, bool *selection_visible,
+	uint8_t selected_current[REFFS_V4_RETAINED_CURRENT_LEN])
+{
+	struct reffs_v4_retained_manifest *next = NULL;
+	int ret;
+
+	if (manifest_linked)
+		*manifest_linked = false;
+	if (selection_visible)
+		*selection_visible = false;
+	if (!inputs || !request || !manifest_linked || !selection_visible ||
+	    manifest_linked == selection_visible || !selected_current ||
+	    !current_temp_name || inputs->dirfd < 0 ||
+	    !inputs->successor_manifest || !inputs->changed_indices ||
+	    !inputs->owners || !inputs->changed_count ||
+	    inputs->changed_count > CHUNK_MAX_CHUNKS_PER_OP ||
+	    inputs->writer_client_id != request->cwa_client_id ||
+	    inputs->guard_check != (request->cwa_guard.cwg_check == TRUE) ||
+	    (inputs->guard_check &&
+	     (inputs->expected_guard_generation !=
+		      request->cwa_guard.write_chunk_guard4_u.cwg_guard
+			      .cg_gen_id ||
+	      inputs->expected_guard_writer !=
+		      request->cwa_guard.write_chunk_guard4_u.cwg_guard
+			      .cg_client_id)))
+		return -EINVAL;
+	ret = reffs_v4_retained_manifest_decode(
+		inputs->successor_manifest, inputs->successor_manifest_length,
+		inputs->max_rows, &next);
+	if (ret)
+		return ret;
+	for (uint32_t i = 0; i < inputs->changed_count; i++) {
+		struct reffs_v4_retained_generation generation;
+		uint8_t *bytes = NULL;
+		size_t length = 0;
+		uint64_t index = inputs->changed_indices[i];
+		uint64_t position;
+		chunk_guard4 assigned;
+
+		if (index < request->cwa_offset ||
+		    index - request->cwa_offset > UINT32_MAX) {
+			ret = -EINVAL;
+			break;
+		}
+		position = index - request->cwa_offset;
+		ret = reffs_v4_retained_generation_read_join_at(
+			inputs->dirfd, next, index, REFFS_V4_RETAINED_SUCCESSOR,
+			&bytes, &length, &generation);
+		if (ret)
+			break;
+		assigned = (chunk_guard4){
+			.cg_gen_id = generation.guard_gen,
+			.cg_client_id = generation.guard_client,
+		};
+		ret = reffs_v4_checksum_write_generation_match(
+			request, (uint32_t)position, &assigned, &generation);
+		free(bytes);
+		if (ret)
+			break;
+	}
+	reffs_v4_retained_manifest_free(next);
+	if (ret)
+		return ret;
+	return reffs_v4_retained_write_select_checked_at(
+		inputs, current_temp_name, manifest_linked, selection_visible,
+		selected_current);
+}
+
 int reffs_v4_retained_lifecycle_candidate_check_at(
 	const struct reffs_v4_retained_lifecycle_check_inputs *inputs,
 	uint8_t planned_current[REFFS_V4_RETAINED_CURRENT_LEN])
