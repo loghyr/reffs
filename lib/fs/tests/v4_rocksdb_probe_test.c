@@ -3343,12 +3343,14 @@ START_TEST(test_disposable_nested_store_enable_cuts)
 		struct reffs_v4_rocksdb_directory_inode cold_directory;
 		struct reffs_v4_inode_record cold_file;
 		struct reffs_v4_rocksdb_binding result, sentinel;
+		struct reffs_v4_rocksdb_binding preparing_ns;
 		struct reffs_v4_rocksdb_birth_counter counter;
 		struct reffs_v4_rocksdb_birth_index records[3];
 		size_t count = 0;
 		int ret;
 
 		nested_file_fixture_init(&n);
+		preparing_ns = n.f.ns;
 		ck_assert_int_eq(reffs_v4_rocksdb_nested_file_prepare_disposable(
 			n.f.owner, &n.f.sb, &n.f.parent,
 			&n.published_directory, &n.reserved_file,
@@ -3420,8 +3422,15 @@ START_TEST(test_disposable_nested_store_enable_cuts)
 		if (mode != 1 && mode != 4) {
 			n.f.ns.phase = REFFS_V4_ROCKSDB_ENABLED;
 		}
-		ck_assert_int_eq(reffs_v4_rocksdb_reservation_owner_open_disposable(
-			n.f.temp, &n.f.ns, 3, &n.f.owner), 0);
+		{
+			uint16_t observed_phase = UINT16_MAX;
+
+			ck_assert_int_eq(
+				reffs_v4_rocksdb_reservation_owner_open_phase_disposable(
+					n.f.temp, &preparing_ns, 3,
+					&n.f.owner, &observed_phase), 0);
+			ck_assert_uint_eq(observed_phase, n.f.ns.phase);
+		}
 		root_member = (struct reffs_v4_rocksdb_edge_member) {
 			.child = n.published_directory, .edge = n.root_edge,
 		};
@@ -3452,6 +3461,48 @@ START_TEST(test_disposable_nested_store_enable_cuts)
 		ck_assert_uint_eq(count, 3);
 		ck_assert_uint_eq(counter.high_water,
 			published.allocation_serial);
+		if (mode == 0) {
+			struct reffs_v4_rocksdb_reservation_request request = { 0 };
+			struct reffs_v4_rocksdb_birth_index refused_birth, birth_before;
+			struct reffs_v4_rocksdb_binding wrong = preparing_ns;
+			struct reffs_v4_rocksdb_reservation_owner *refused = NULL;
+			static const uint8_t malformed[] = { 0x31 };
+			uint16_t observed_phase = UINT16_MAX;
+
+			memcpy(request.store_id, n.f.ns.store_id, 16);
+			memcpy(request.sb_uuid, n.f.sb.sb_uuid, 16);
+			memset(request.birth_id, 0x61, 16);
+			request.sb_id = n.f.sb.sb_id;
+			request.inode_no = 12;
+			memset(&refused_birth, 0xa5, sizeof(refused_birth));
+			birth_before = refused_birth;
+			ck_assert_int_eq(reffs_v4_rocksdb_reserve_birth_disposable(
+				n.f.owner, &request,
+				REFFS_V4_ROCKSDB_RESERVE_NO_FAULT,
+				&refused_birth), -EINVAL);
+			ck_assert_mem_eq(&refused_birth, &birth_before,
+				sizeof(refused_birth));
+			reffs_v4_rocksdb_reservation_owner_close_disposable(
+				n.f.owner);
+			n.f.owner = NULL;
+			wrong.state_id[0] ^= 1;
+			ck_assert_int_eq(
+				reffs_v4_rocksdb_reservation_owner_open_phase_disposable(
+					n.f.temp, &wrong, 3,
+					&refused, &observed_phase), -EXDEV);
+			ck_assert_ptr_null(refused);
+			ck_assert_uint_eq(observed_phase, UINT16_MAX);
+			fixture_put_key_at(n.f.ns_path, family_names, 5, 4,
+				REFFS_V4_ROCKSDB_NS_KEY,
+				sizeof(REFFS_V4_ROCKSDB_NS_KEY) - 1,
+				malformed, sizeof(malformed));
+			ck_assert_int_ne(
+				reffs_v4_rocksdb_reservation_owner_open_phase_disposable(
+					n.f.temp, &preparing_ns, 3,
+					&refused, &observed_phase), 0);
+			ck_assert_ptr_null(refused);
+			ck_assert_uint_eq(observed_phase, UINT16_MAX);
+		}
 		prepare_fixture_destroy(&n.f);
 	}
 }

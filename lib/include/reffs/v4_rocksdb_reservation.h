@@ -47,6 +47,18 @@ int reffs_v4_rocksdb_reservation_owner_open_disposable(
 	size_t max_records,
 	struct reffs_v4_rocksdb_reservation_owner **owner_out);
 
+/* Cold-open one exact disposable identity when the last phase write was
+ * uncertain. The caller supplies its independent PREPARING binding, including
+ * graph revision and boot incarnation. Only phase may differ on disk. The
+ * private owner lock is held before reading that phase; the exact namespace
+ * inventory must pass before either output changes. No transition follows. */
+int reffs_v4_rocksdb_reservation_owner_open_phase_disposable(
+	const char *state_dir,
+	const struct reffs_v4_rocksdb_binding *expected_preparing,
+	size_t max_records,
+	struct reffs_v4_rocksdb_reservation_owner **owner_out,
+	uint16_t *observed_phase);
+
 /* One synchronous namespace batch, followed by close/reopen readback under
  * the held advisory owner. Reserve calls on one owner are serialized; the
  * caller must not close an owner concurrently with reserve. On uncertain
