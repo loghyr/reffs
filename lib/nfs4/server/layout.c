@@ -3311,7 +3311,11 @@ uint32_t nfs4_op_layoutget(struct compound *compound)
 	 */
 	uint32_t ntight = 0;
 
-	for (uint32_t f = 0; f < seg->ls_nfiles; f++) {
+	/* Fixed prototype members already carry externally registered data
+	 * stateids in their snapshot. Do not register the common layout
+	 * stateid as a second, unrelated data grant for those members. */
+	for (uint32_t f = 0; fixed_assignment != 1 && f < seg->ls_nfiles;
+	     f++) {
 		struct dstore *tds =
 			dstore_find(seg->ls_files[f].ldf_dstore_id);
 		if (tds) {
