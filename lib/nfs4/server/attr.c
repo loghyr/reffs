@@ -2658,6 +2658,26 @@ static nfsstat4 nattr_from_fattr4(fattr4 *fattr, struct nfsv42_attr *nattr)
 	return status;
 }
 
+static nfsstat4 nfs4_chunk_class_empty_locked(struct inode *inode,
+					      const char *state_dir)
+{
+	struct chunk_store *stored = NULL;
+	int ret;
+
+	if (inode->i_size || inode->i_chunk_store)
+		return NFS4ERR_INVAL;
+	if (!state_dir || !*state_dir)
+		return NFS4ERR_IO;
+	ret = chunk_store_load_checked(state_dir, inode->i_ino, &stored);
+	if (ret == 0) {
+		chunk_store_destroy(stored);
+		return NFS4ERR_INVAL;
+	}
+	if (ret == -ENOENT)
+		return NFS4_OK;
+	return ret == -ENOMEM ? NFS4ERR_DELAY : NFS4ERR_IO;
+}
+
 /*
  * Apply @nattr (decoded from a SETATTR request) to @inode.
  *
@@ -2677,7 +2697,8 @@ static nfsstat4 nattr_from_fattr4(fattr4 *fattr, struct nfsv42_attr *nattr)
  */
 static nfsstat4 nattr_to_inode(struct nfsv42_attr *nattr, bitmap4 *attrmask,
 			       bitmap4 *attrsset, struct inode *inode,
-			       struct authunix_parms *ap, bool size_access_ok)
+			       struct authunix_parms *ap, bool size_access_ok,
+			       const char *state_dir)
 {
 	u_int scan_bits = attrmask->bitmap4_len * 32U;
 	struct reffs_sattr rs;
@@ -2856,6 +2877,12 @@ static nfsstat4 nattr_to_inode(struct nfsv42_attr *nattr, bitmap4 *attrmask,
 					~INODE_IS_UNCACHEABLE_DIRENT_METADATA;
 			break;
 		case FATTR4_CHUNKED_DATA_FILE:
+			status =
+				nfs4_chunk_class_empty_locked(inode, state_dir);
+			if (status != NFS4_OK) {
+				pthread_mutex_unlock(&inode->i_attr_mutex);
+				goto out;
+			}
 			/*
 			 * Reaching here means the metadata server has
 			 * told us what this file is, so record that the
@@ -4531,15 +4558,30 @@ static uint32_t nfs4_op_setattr_resume(struct rpc_trans *rt)
 		*status = nfs4_check_chunk_store_before_truncate(
 			compound, &nattr, &fattr->attrmask);
 	if (*status == NFS4_OK)
-		*status = nattr_to_inode(&nattr, &fattr->attrmask,
-					 &res->attrsset, compound->c_inode,
-					 &compound->c_ap, false);
+		*status = nattr_to_inode(
+			&nattr, &fattr->attrmask, &res->attrsset,
+			compound->c_inode, &compound->c_ap, false,
+			compound->c_server_state->ss_state_dir);
 	if (*status == NFS4_OK)
 		*status = nfs4_clear_chunk_store_on_truncate(compound, &nattr,
 							     &fattr->attrmask);
 
 	nattr_release(&nattr);
 	return 0;
+}
+
+static bool nfs4_attr90_only(const bitmap4 *mask)
+{
+	for (u_int i = 0; i < mask->bitmap4_len; i++) {
+		uint32_t allowed =
+			i == FATTR4_CHUNKED_DATA_FILE / 32 ?
+				1U << (FATTR4_CHUNKED_DATA_FILE % 32) :
+				0;
+
+		if (mask->bitmap4_val[i] != allowed)
+			return false;
+	}
+	return true;
 }
 
 uint32_t nfs4_op_setattr(struct compound *compound)
@@ -4559,11 +4601,6 @@ uint32_t nfs4_op_setattr(struct compound *compound)
 
 	if (nfs4_check_grace()) {
 		*status = NFS4ERR_GRACE;
-		goto out;
-	}
-	if (bitmap4_attribute_is_set(&fattr->attrmask, FATTR4_SIZE) &&
-	    nfs4_layout_barrier_active(compound->c_inode)) {
-		*status = NFS4ERR_NOTSUPP;
 		goto out;
 	}
 
@@ -4607,23 +4644,16 @@ uint32_t nfs4_op_setattr(struct compound *compound)
 			*status = NFS4ERR_INVAL;
 			goto out;
 		}
-
-		/*
-		 * Emptiness predicate.  The draft states the invariant
-		 * and leaves the test to the implementation, so reffs
-		 * takes the conservative union: a file counts as
-		 * holding data if it has a non-zero size OR a chunk
-		 * store.  A false "empty" is the dangerous direction --
-		 * it would admit a format change to a file that already
-		 * holds content -- so either signal is enough to refuse.
-		 */
-		bool has_data = compound->c_inode->i_size > 0 ||
-				compound->c_inode->i_chunk_store != NULL;
-
-		if (has_data) {
+		/* Reject mixed attrs before any POSIX SETATTR or DS fanout. */
+		if (!nfs4_attr90_only(&fattr->attrmask)) {
 			*status = NFS4ERR_INVAL;
 			goto out;
 		}
+	}
+	if (bitmap4_attribute_is_set(&fattr->attrmask, FATTR4_SIZE) &&
+	    nfs4_layout_barrier_active(compound->c_inode)) {
+		*status = NFS4ERR_NOTSUPP;
+		goto out;
 	}
 
 	/*
@@ -4758,7 +4788,8 @@ uint32_t nfs4_op_setattr(struct compound *compound)
 
 	*status = nattr_to_inode(&nattr, &fattr->attrmask, &res->attrsset,
 				 compound->c_inode, &compound->c_ap,
-				 has_write_stateid);
+				 has_write_stateid,
+				 compound->c_server_state->ss_state_dir);
 	if (*status == NFS4_OK)
 		*status = nfs4_clear_chunk_store_on_truncate(compound, &nattr,
 							     &fattr->attrmask);
@@ -4846,12 +4877,17 @@ nfsstat4 nfs4_apply_createattrs(fattr4 *fattr, struct inode *inode,
 	struct nfsv42_attr nattr = { 0 };
 	nfsstat4 status;
 
+	/* CREATE attrs are client supplied; only the MDS control SETATTR sets 90. */
+	if (bitmap4_attribute_is_set(&fattr->attrmask,
+				     FATTR4_CHUNKED_DATA_FILE))
+		return NFS4ERR_INVAL;
+
 	status = nattr_from_fattr4(fattr, &nattr);
 	if (status)
 		return status;
 
 	status = nattr_to_inode(&nattr, &fattr->attrmask, attrsset, inode, ap,
-				true);
+				true, NULL);
 	nattr_release(&nattr);
 	return status;
 }

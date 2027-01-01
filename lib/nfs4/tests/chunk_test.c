@@ -4116,6 +4116,104 @@ START_TEST(test_attr90_mds_setattr_on_nonempty_rejected)
 }
 END_TEST
 
+START_TEST(test_attr90_mds_setattr_refuses_cold_chunk_store)
+{
+	struct cm_ctx *cm = cm_alloc(1);
+	const char *state_dir = cm->compound->c_server_state->ss_state_dir;
+	struct chunk_store *cs;
+	uint32_t bits[3];
+	char val[4];
+
+	cm_set_inode(cm, g_inode);
+	cm->compound->c_nfs4_client->nc_exchgid_flags =
+		EXCHGID4_FLAG_USE_PNFS_MDS;
+	cs = chunk_store_get(g_inode, state_dir);
+	ck_assert_ptr_nonnull(cs);
+	cs->cs_dirty = true;
+	ck_assert_int_eq(chunk_store_persist(cs, state_dir, g_inode->i_ino), 0);
+	chunk_store_destroy(cs);
+	g_inode->i_chunk_store = NULL;
+	ck_assert_int_eq(g_inode->i_size, 0);
+
+	set_chunked_attr_args(cm, true, bits, val);
+	ck_assert_int_eq(run_setattr(cm), NFS4ERR_INVAL);
+	ck_assert_int_eq(inode_chunked_state(g_inode),
+			 INODE_CHUNKED_UNIDENTIFIED);
+	ck_assert_ptr_null(g_inode->i_chunk_store);
+
+	cm_free(cm);
+}
+END_TEST
+
+START_TEST(test_attr90_mds_mixed_setattr_refused_without_change)
+{
+	struct cm_ctx *cm = cm_alloc(1);
+	uint32_t bits[3];
+	char val[8];
+	mode_t before;
+	uint32_t mode;
+	SETATTR4res *res;
+
+	cm_set_inode(cm, g_inode);
+	cm->compound->c_nfs4_client->nc_exchgid_flags =
+		EXCHGID4_FLAG_USE_PNFS_MDS;
+	before = g_inode->i_mode;
+	set_chunked_attr_args(cm, true, bits, val);
+	bits[1] |= 1U << (FATTR4_MODE - 32);
+	memmove(val + 4, val, 4);
+	mode = htonl(0600);
+	memcpy(val, &mode, sizeof(mode));
+	SETATTR4args *args = &cm->compound->c_args->argarray.argarray_val[0]
+				      .nfs_argop4_u.opsetattr;
+	args->obj_attributes.attr_vals.attrlist4_len = sizeof(val);
+	res = &cm->compound->c_res->resarray.resarray_val[0]
+		       .nfs_resop4_u.opsetattr;
+
+	nfs4_op_setattr(cm->compound);
+	ck_assert_int_eq(res->status, NFS4ERR_INVAL);
+	ck_assert_uint_eq(res->attrsset.bitmap4_len, 0);
+	ck_assert_int_eq(g_inode->i_mode, before);
+	ck_assert_int_eq(inode_chunked_state(g_inode),
+			 INODE_CHUNKED_UNIDENTIFIED);
+
+	bitmap4_destroy(&res->attrsset);
+	cm_free(cm);
+}
+END_TEST
+
+START_TEST(test_attr90_createattrs_refused_before_other_attrs)
+{
+	struct cm_ctx *cm = cm_alloc(1);
+	uint32_t bits[3];
+	char val[8];
+	uint32_t mode = htonl(0600);
+	mode_t before;
+	bitmap4 attrsset = { 0 };
+	SETATTR4args *args;
+
+	cm_set_inode(cm, g_inode);
+	before = g_inode->i_mode;
+	set_chunked_attr_args(cm, true, bits, val);
+	bits[1] |= 1U << (FATTR4_MODE - 32);
+	memmove(val + 4, val, 4);
+	memcpy(val, &mode, sizeof(mode));
+	args = &cm->compound->c_args->argarray.argarray_val[0]
+			.nfs_argop4_u.opsetattr;
+	args->obj_attributes.attr_vals.attrlist4_len = sizeof(val);
+
+	ck_assert_int_eq(nfs4_apply_createattrs(&args->obj_attributes, g_inode,
+						&attrsset, &cm->compound->c_ap),
+			 NFS4ERR_INVAL);
+	ck_assert_uint_eq(attrsset.bitmap4_len, 0);
+	ck_assert_int_eq(g_inode->i_mode, before);
+	ck_assert_int_eq(inode_chunked_state(g_inode),
+			 INODE_CHUNKED_UNIDENTIFIED);
+
+	bitmap4_destroy(&attrsset);
+	cm_free(cm);
+}
+END_TEST
+
 /*
  * S1.5(B): CHUNK operations against an identified non-chunked file.
  *
@@ -7584,6 +7682,9 @@ static Suite *chunk_suite(void)
 	tcase_add_test(tc_h, test_attr90_client_setattr_rejected);
 	tcase_add_test(tc_h, test_attr90_mds_setattr_on_empty_accepted);
 	tcase_add_test(tc_h, test_attr90_mds_setattr_on_nonempty_rejected);
+	tcase_add_test(tc_h, test_attr90_mds_setattr_refuses_cold_chunk_store);
+	tcase_add_test(tc_h, test_attr90_mds_mixed_setattr_refused_without_change);
+	tcase_add_test(tc_h, test_attr90_createattrs_refused_before_other_attrs);
 	tcase_add_test(tc_h, test_chunk_ops_rejected_on_non_chunked);
 	tcase_add_test(tc_h, test_chunk_ops_allowed_when_unidentified);
 	tcase_add_test(tc_h, test_chunk_ops_allowed_when_chunked);
