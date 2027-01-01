@@ -313,6 +313,20 @@ START_TEST(test_candidate_references_multirow_identity_and_selector)
 		f.bytes, sizeof(f.bytes), &second), 0);
 	second.index = 4;
 	second.generation_id[0] ^= 1;
+	second.owner_id++;
+	chunk_guard4 guard = {
+		.cg_gen_id = second.guard_gen,
+		.cg_client_id = second.guard_client,
+	};
+	chunk_owner4 owner = {
+		.co_cohort_id = second.owner_cohort,
+		.co_client_id = second.owner_client,
+		.co_id = second.owner_id,
+	};
+	ck_assert_int_eq(chunk_checksum_generation_digest(
+		second.algorithm, &guard, &owner, second.payload_id,
+		second.payload, second.payload_len, second.checksum,
+		&second.checksum_len), 0);
 	ck_assert_int_eq(reffs_v4_retained_generation_encode(
 		&second, object, sizeof(object), &object_length), 0);
 	ck_assert_int_eq(reffs_v4_retained_generation_name(
@@ -346,15 +360,7 @@ START_TEST(test_candidate_references_multirow_identity_and_selector)
 		length, 2), -EBADMSG);
 	inode.file_id[0] ^= 1;
 	second.owner_client ^= 1;
-	chunk_guard4 guard = {
-		.cg_gen_id = second.guard_gen,
-		.cg_client_id = second.guard_client,
-	};
-	chunk_owner4 owner = {
-		.co_cohort_id = second.owner_cohort,
-		.co_client_id = second.owner_client,
-		.co_id = second.owner_id,
-	};
+	owner.co_client_id = second.owner_client;
 	ck_assert_int_eq(chunk_checksum_generation_digest(
 		second.algorithm, &guard, &owner, second.payload_id,
 		second.payload, second.payload_len, second.checksum,

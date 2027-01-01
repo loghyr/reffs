@@ -1354,6 +1354,12 @@ START_TEST(native_binding_complete_retained_root_inspection)
 		ck_assert_uint_eq(((const uint8_t *)&competing_owner)[i], 0xa5);
 	generation.generation_id[0] = 2;
 	generation.predecessor_id[0] = 1;
+	owner.co_id = 12;
+	generation.owner_id = owner.co_id;
+	ck_assert_int_eq(chunk_checksum_generation_digest(
+		generation.algorithm, &guard, &owner,
+		generation.payload_id, payload, sizeof(payload),
+		generation.checksum, &generation.checksum_len), 0);
 	ck_assert_int_eq(reffs_v4_retained_generation_encode(
 				 &generation, object_bytes,
 				 sizeof(object_bytes), &object_length),
@@ -1375,6 +1381,12 @@ START_TEST(native_binding_complete_retained_root_inspection)
 	ck_assert_ptr_eq(manifest, (void *)1);
 	generation.generation_id[0] = 3;
 	generation.predecessor_id[0] = 0;
+	owner.co_id = 13;
+	generation.owner_id = owner.co_id;
+	ck_assert_int_eq(chunk_checksum_generation_digest(
+		generation.algorithm, &guard, &owner,
+		generation.payload_id, payload, sizeof(payload),
+		generation.checksum, &generation.checksum_len), 0);
 	ck_assert_int_eq(reffs_v4_retained_generation_encode(
 				 &generation, object_bytes,
 				 sizeof(object_bytes), &object_length),
@@ -2490,6 +2502,7 @@ START_TEST(native_retained_read_batch_visible_hole_and_budget)
 	char manifest_name[REFFS_V4_RETAINED_MANIFEST_NAME_LEN];
 	char object_names[2][REFFS_V4_RETAINED_GENERATION_NAME_LEN];
 	size_t manifest_length = 0, object_length = 0;
+	uint32_t pending_guard;
 	struct fixture f;
 	int fd;
 	uint8_t damaged;
@@ -2514,6 +2527,7 @@ START_TEST(native_retained_read_batch_visible_hole_and_budget)
 	manifest->rows[0].successor_phase = 1;
 	manifest->rows[0].guard_generation = 9;
 	manifest->rows[0].guard_writer = 10;
+	pending_guard = manifest->rows[0].guard_generation;
 	ck_assert_int_eq(reffs_v4_retained_manifest_encode(manifest,
 		manifest_bytes, sizeof(manifest_bytes), &manifest_length), 0);
 	memcpy(current.store_id, manifest->store_id, 16);
@@ -2542,8 +2556,9 @@ START_TEST(native_retained_read_batch_visible_hole_and_budget)
 	generation.algorithm = CHECKSUM_ALG_CRC32;
 	for (unsigned int i = 0; i < 2; i++) {
 		generation.generation_id[0] = i + 1;
-		generation.guard_gen = i ? manifest->rows[0].guard_generation :
-					    accepted.cg_gen_id;
+		generation.guard_gen = i ? pending_guard : accepted.cg_gen_id;
+		writer.co_id = 11 + i;
+		generation.owner_id = writer.co_id;
 		chunk_guard4 stored_guard = {
 			.cg_gen_id = generation.guard_gen,
 			.cg_client_id = accepted.cg_client_id,
