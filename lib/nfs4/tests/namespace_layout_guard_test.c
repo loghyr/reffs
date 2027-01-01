@@ -232,6 +232,65 @@ START_TEST(test_remove_delays_assigned_target)
 }
 END_TEST
 
+START_TEST(test_remove_refuses_known_chunk_target)
+{
+	struct inode *target = create_file("remove-chunk-target");
+	struct nfs4_client *control = calloc(1, sizeof(*control));
+	nfs_argop4 arg = { .argop = OP_REMOVE };
+	nfs_resop4 result = { .resop = OP_REMOVE };
+	COMPOUND4args args = {
+		.argarray = { .argarray_len = 1, .argarray_val = &arg },
+	};
+	COMPOUND4res response = {
+		.resarray = { .resarray_len = 1, .resarray_val = &result },
+	};
+	struct compound compound = {
+		.c_curr_op = 0,
+		.c_inode = test_root,
+		.c_curr_sb = test_sb,
+		.c_args = &args,
+		.c_res = &response,
+		.c_ap = test_ap,
+	};
+	struct inode *found;
+	uint64_t nlink, changeid;
+
+	ck_assert_ptr_nonnull(control);
+	compound.c_curr_nfh.nfh_sb = test_sb->sb_id;
+	compound.c_curr_nfh.nfh_ino = test_root->i_ino;
+	arg.nfs_argop4_u.opremove.target.utf8string_val =
+		"remove-chunk-target";
+	arg.nfs_argop4_u.opremove.target.utf8string_len =
+		strlen("remove-chunk-target");
+	target->i_attr_flags |= INODE_CHUNKED_ATTR_PRESENT |
+				INODE_IS_CHUNKED_DATA_FILE;
+	ck_assert_int_eq(inode_chunked_state(target), INODE_CHUNKED_YES);
+	nlink = atomic_load_explicit(&target->i_nlink, memory_order_acquire);
+	changeid = atomic_load_explicit(&test_root->i_changeid,
+					memory_order_acquire);
+	ck_assert_uint_eq(nfs4_op_remove(&compound), 0);
+	ck_assert_int_eq(result.nfs_resop4_u.opremove.status, NFS4ERR_NOTSUPP);
+	ck_assert(nfs4_error_valid_for_op(OP_REMOVE,
+					result.nfs_resop4_u.opremove.status));
+	found = lookup_file("remove-chunk-target");
+	ck_assert_ptr_eq(found, target);
+	inode_active_put(found);
+	ck_assert_uint_eq(atomic_load_explicit(&target->i_nlink,
+						memory_order_acquire), nlink);
+	ck_assert_uint_eq(atomic_load_explicit(&test_root->i_changeid,
+						memory_order_acquire), changeid);
+
+	control->nc_exchgid_flags = EXCHGID4_FLAG_USE_PNFS_MDS;
+	compound.c_nfs4_client = control;
+	ck_assert_uint_eq(nfs4_op_remove(&compound), 0);
+	ck_assert_int_eq(result.nfs_resop4_u.opremove.status, NFS4_OK);
+	ck_assert_ptr_null(inode_name_get_inode(test_root,
+						"remove-chunk-target"));
+	inode_active_put(target);
+	free(control);
+}
+END_TEST
+
 START_TEST(test_rename_rejects_assigned_destination)
 {
 	struct inode *source = create_file("rename-source");
@@ -315,6 +374,7 @@ static Suite *namespace_layout_guard_suite(void)
 	tcase_add_checked_fixture(test, setup, teardown);
 	tcase_add_test(test, test_remove_rejects_rebound_name);
 	tcase_add_test(test, test_remove_delays_assigned_target);
+	tcase_add_test(test, test_remove_refuses_known_chunk_target);
 	tcase_add_test(test, test_rename_rejects_assigned_destination);
 	tcase_add_test(test, test_link_refuses_known_chunk_saved_source);
 	suite_add_tcase(suite, test);
