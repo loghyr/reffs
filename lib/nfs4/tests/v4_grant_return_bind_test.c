@@ -523,6 +523,64 @@ START_TEST(test_trusted_cursor_record_exact_codec)
 }
 END_TEST
 
+START_TEST(test_trusted_cursor_recovery_scope_and_floor)
+{
+	struct reffs_v4_trusted_cursor_record record = {
+		.cursor = { .issuer_id = { 1 }, .next_other = { [11] = 1 } },
+		.store_id = { 2 }, .super_id = { 3 },
+	};
+	struct reffs_v4_trusted_cursor_scope scope = {
+		.issuer_id = { 1 }, .store_id = { 2 }, .super_id = { 3 },
+	};
+	struct reffs_v4_trusted_cursor_record saved_record = record;
+	struct reffs_v4_trusted_cursor_scope saved_scope;
+
+	ck_assert_int_eq(reffs_v4_trusted_cursor_recovery_check(
+		&record, &scope), 0);
+	scope.minimum_next_other[11] = 1;
+	ck_assert_int_eq(reffs_v4_trusted_cursor_recovery_check(
+		&record, &scope), 0);
+	scope.minimum_next_other[11] = 2;
+	saved_scope = scope;
+	ck_assert_int_eq(reffs_v4_trusted_cursor_recovery_check(
+		&record, &scope), -ESTALE);
+	ck_assert_mem_eq(&record, &saved_record, sizeof(record));
+	ck_assert_mem_eq(&scope, &saved_scope, sizeof(scope));
+	record.cursor.next_other[11] = 2;
+	ck_assert_int_eq(reffs_v4_trusted_cursor_recovery_check(
+		&record, &scope), 0);
+	record.cursor.next_other[11] = 1;
+	scope.minimum_next_other[11] = 0;
+
+	scope.issuer_id[0] = 4;
+	ck_assert_int_eq(reffs_v4_trusted_cursor_recovery_check(
+		&record, &scope), -EXDEV);
+	scope.issuer_id[0] = 1;
+	scope.store_id[0] = 4;
+	ck_assert_int_eq(reffs_v4_trusted_cursor_recovery_check(
+		&record, &scope), -EXDEV);
+	scope.store_id[0] = 2;
+	scope.super_id[0] = 4;
+	ck_assert_int_eq(reffs_v4_trusted_cursor_recovery_check(
+		&record, &scope), -EXDEV);
+	scope.super_id[0] = 3;
+	ck_assert_mem_eq(&record, &saved_record, sizeof(record));
+
+	memset(scope.issuer_id, 0, sizeof(scope.issuer_id));
+	ck_assert_int_eq(reffs_v4_trusted_cursor_recovery_check(
+		&record, &scope), -EINVAL);
+	scope.issuer_id[0] = 1;
+	memset(record.cursor.next_other, 0,
+	       sizeof(record.cursor.next_other));
+	ck_assert_int_eq(reffs_v4_trusted_cursor_recovery_check(
+		&record, &scope), -EINVAL);
+	ck_assert_int_eq(reffs_v4_trusted_cursor_recovery_check(
+		NULL, &scope), -EINVAL);
+	ck_assert_int_eq(reffs_v4_trusted_cursor_recovery_check(
+		&record, NULL), -EINVAL);
+}
+END_TEST
+
 START_TEST(test_trusted_issued_members_have_distinct_non_special_tokens)
 {
 	struct fixture f;
@@ -2154,6 +2212,7 @@ int main(void)
 	tcase_add_test(cases, test_exact_one_and_two_member_returns);
 	tcase_add_test(cases, test_trusted_token_cursor_plan_is_monotonic_and_atomic);
 	tcase_add_test(cases, test_trusted_cursor_record_exact_codec);
+	tcase_add_test(cases, test_trusted_cursor_recovery_scope_and_floor);
 	tcase_add_test(cases,
 		       test_trusted_issued_members_have_distinct_non_special_tokens);
 	tcase_add_test(cases,
