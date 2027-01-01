@@ -897,6 +897,12 @@ uint32_t nfs4_op_remove(struct compound *compound)
 		goto out;
 	}
 	struct inode *target = inode_name_get_inode(compound->c_inode, name);
+	if (target && inode_chunked_state(target) == INODE_CHUNKED_YES &&
+	    !compound_on_control_session(compound)) {
+		inode_active_put(target);
+		*status = NFS4ERR_NOTSUPP;
+		goto out;
+	}
 
 	if (!nfs4_layout_remove_lock(target)) {
 		inode_active_put(target);

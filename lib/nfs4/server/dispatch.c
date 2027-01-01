@@ -269,8 +269,9 @@ static bool nfs4_is_chunk_op(uint32_t op)
  * Only the current filehandle is consulted.  Operations whose current
  * filehandle is the parent directory rather than the file -- REMOVE,
  * RENAME, CREATE -- are therefore not caught here. LINK's saved source
- * filehandle is checked in its handler. The remaining name-targeted
- * operations need a name-resolution check; see S1.5(A) in the sync plan.
+ * and local REMOVE's resolved target are checked in their handlers. Proxy
+ * REMOVE and the remaining name-targeted operations need separate checks;
+ * see S1.5(A) in the sync plan.
  */
 static bool chunk_gate_rejects(const struct compound *compound, uint32_t op)
 {
