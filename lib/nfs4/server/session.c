@@ -473,21 +473,6 @@ uint32_t nfs4_op_exchange_id(struct compound *compound)
 		*status = eid_status ? eid_status : NFS4ERR_SERVERFAULT;
 		goto out;
 	}
-	if (nc->nc_confirmed &&
-	    ((nc->nc_exchgid_flags ^ args->eia_flags) & EID_TRUST_FLAGS)) {
-		*status = NFS4ERR_INVAL;
-		goto out;
-	}
-
-	resok->eir_clientid = (clientid4)nfs4_client_to_client(nc)->c_id;
-	resok->eir_sequenceid = 1;
-
-	/* Feature ACKs stay disabled until control and data grants are wired. */
-	resok->eir_flags = ss->ss_exchgid_flags & ~EID_TRUST_FLAGS;
-	if (nc->nc_confirmed)
-		resok->eir_flags |= EXCHGID4_FLAG_CONFIRMED_R;
-
-	resok->eir_state_protect.spr_how = SP4_NONE;
 
 	char *major_id = calloc(1, ss->ss_owner_id_len + 1);
 	char *scope = calloc(1, ss->ss_owner_id_len + 1);
@@ -500,6 +485,24 @@ uint32_t nfs4_op_exchange_id(struct compound *compound)
 	}
 	memcpy(major_id, ss->ss_owner_id, ss->ss_owner_id_len);
 	memcpy(scope, ss->ss_owner_id, ss->ss_owner_id_len);
+
+	pthread_mutex_lock(&nc->nc_exchange_mutex);
+	if (nc->nc_confirmed &&
+	    ((nc->nc_exchgid_flags ^ args->eia_flags) & EID_TRUST_FLAGS)) {
+		pthread_mutex_unlock(&nc->nc_exchange_mutex);
+		free(major_id);
+		free(scope);
+		*status = NFS4ERR_INVAL;
+		goto out;
+	}
+
+	resok->eir_clientid = (clientid4)nfs4_client_to_client(nc)->c_id;
+	resok->eir_sequenceid = 1;
+	/* Feature ACKs stay disabled until control and data grants are wired. */
+	resok->eir_flags = ss->ss_exchgid_flags & ~EID_TRUST_FLAGS;
+	if (nc->nc_confirmed)
+		resok->eir_flags |= EXCHGID4_FLAG_CONFIRMED_R;
+	resok->eir_state_protect.spr_how = SP4_NONE;
 
 	resok->eir_server_owner.so_minor_id = 0;
 	resok->eir_server_owner.so_major_id.so_major_id_val = major_id;
@@ -515,6 +518,7 @@ uint32_t nfs4_op_exchange_id(struct compound *compound)
 	nc->nc_create_seq = resok->eir_sequenceid;
 	if (!nc->nc_confirmed)
 		nc->nc_exchgid_flags = args->eia_flags;
+	pthread_mutex_unlock(&nc->nc_exchange_mutex);
 	compound->c_nfs4_client = nc;
 	nc = NULL;
 
@@ -662,7 +666,9 @@ uint32_t nfs4_op_create_session(struct compound *compound)
 		goto out;
 	}
 
+	pthread_mutex_lock(&nc->nc_exchange_mutex);
 	nc->nc_confirmed = true;
+	pthread_mutex_unlock(&nc->nc_exchange_mutex);
 
 	/*
 	 * RFC 8881 S18.36.3: confirming the client destroys zombie

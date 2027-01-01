@@ -43,6 +43,7 @@ static void nfs4_client_free_rcu(struct rcu_head *rcu)
 		lock_owner_put(&lo->lo_base); /* drop list ref */
 	}
 
+	pthread_mutex_destroy(&nc->nc_exchange_mutex);
 	pthread_mutex_destroy(&nc->nc_lock_owners_mutex);
 
 	cds_list_for_each_entry_safe(dn, dn_tmp, &nc->nc_dev_notify, dn_list) {
@@ -179,6 +180,7 @@ struct nfs4_client *nfs4_client_alloc(const verifier4 *verifier,
 	__atomic_store_n(&nc->nc_last_renew_ns, reffs_now_ns(),
 			 __ATOMIC_RELAXED);
 
+	pthread_mutex_init(&nc->nc_exchange_mutex, NULL);
 	CDS_INIT_LIST_HEAD(&nc->nc_lock_owners);
 	pthread_mutex_init(&nc->nc_lock_owners_mutex, NULL);
 	CDS_INIT_LIST_HEAD(&nc->nc_dev_notify);
@@ -187,6 +189,7 @@ struct nfs4_client *nfs4_client_alloc(const verifier4 *verifier,
 	ret = client_assign(&nc->nc_client, (uint64_t)assigned_id,
 			    nfs4_client_free_rcu, nfs4_client_release);
 	if (ret) {
+		pthread_mutex_destroy(&nc->nc_exchange_mutex);
 		pthread_mutex_destroy(&nc->nc_lock_owners_mutex);
 		pthread_mutex_destroy(&nc->nc_dev_notify_mutex);
 		free(nc);
