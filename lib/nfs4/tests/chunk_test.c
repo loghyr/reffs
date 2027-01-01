@@ -6190,12 +6190,12 @@ START_TEST(test_non_chunk_op_rejected_on_chunked_file)
 }
 END_TEST
 
-START_TEST(test_reloaded_posix_chunk_file_rejects_ordinary_op)
+static void check_reloaded_chunk_file_rejects_ordinary_op(
+	enum reffs_storage_type type, uint64_t sb_id, char *path)
 {
 	struct cm_ctx *cm = cm_alloc(1);
 	struct super_block *sb = super_block_alloc(
-		8901, "/chunk_cold_dispatch", REFFS_STORAGE_POSIX,
-		cm->compound->c_server_state->ss_state_dir);
+		sb_id, path, type, cm->compound->c_server_state->ss_state_dir);
 	struct inode *inode, *loaded;
 	uint64_t ino;
 	bool renamed = false;
@@ -6224,6 +6224,19 @@ START_TEST(test_reloaded_posix_chunk_file_rejects_ordinary_op)
 	inode_active_put(loaded);
 	super_block_release_dirents(sb);
 	super_block_put(sb);
+}
+
+START_TEST(test_reloaded_posix_chunk_file_rejects_ordinary_op)
+{
+	check_reloaded_chunk_file_rejects_ordinary_op(
+		REFFS_STORAGE_POSIX, 8901, "/chunk_cold_posix");
+}
+END_TEST
+
+START_TEST(test_reloaded_rocksdb_chunk_file_rejects_ordinary_op)
+{
+	check_reloaded_chunk_file_rejects_ordinary_op(
+		REFFS_STORAGE_ROCKSDB, 8902, "/chunk_cold_rocksdb");
 }
 END_TEST
 
@@ -7578,6 +7591,8 @@ static Suite *chunk_suite(void)
 	tcase_add_test(tc_h, test_non_chunk_op_rejected_on_chunked_file);
 	tcase_add_test(tc_h,
 		       test_reloaded_posix_chunk_file_rejects_ordinary_op);
+	tcase_add_test(tc_h,
+		       test_reloaded_rocksdb_chunk_file_rejects_ordinary_op);
 	tcase_add_test(tc_h, test_non_chunk_op_allowed_when_unidentified);
 	tcase_add_test(tc_h, test_non_chunk_op_allowed_when_non_chunked);
 	tcase_add_test(tc_h, test_non_chunk_op_allowed_on_control_session);
