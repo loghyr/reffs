@@ -50,6 +50,26 @@ int reffs_v4_retained_root_publish_initial_at(
 	const uint8_t *manifest_bytes, size_t manifest_length,
 	bool *manifest_linked, bool *current_linked);
 
+/* Offline WRITE successor staging under a caller-owned serialized directory.
+ * Validate the ENABLED inode, exact old on-disk CURRENT and manifest, and
+ * the sealed WRITE successor/delta before publishing only the immutable new
+ * manifest. CURRENT is never changed. The caller must independently verify
+ * referenced objects and grant context before any later selector replacement.
+ * *manifest_linked reports a newly visible final name after post-link failure;
+ * a retained temporary name needs explicit disposition. planned_current is
+ * unchanged on refusal and is published only after durable stage success.
+ * This does not admit production I/O. */
+int reffs_v4_retained_write_manifest_stage_at(
+	int dirfd, const char *inode_name, const char *manifest_temp_name,
+	const uint8_t store_id[16], const uint8_t super_id[16],
+	uint64_t inode_no, const uint8_t *old_current_bytes,
+	size_t old_current_length, const uint8_t *old_manifest_bytes,
+	size_t old_manifest_length, const uint8_t *successor_manifest_bytes,
+	size_t successor_manifest_length, uint32_t max_rows,
+	const uint64_t *changed_indices, uint32_t changed_count,
+	bool *manifest_linked,
+	uint8_t planned_current[REFFS_V4_RETAINED_CURRENT_LEN]);
+
 /* Offline fault seams; normal definitions call fsync(2). */
 int reffs_v4_retained_sync_file(int fd);
 int reffs_v4_retained_sync_directory(int dirfd);
