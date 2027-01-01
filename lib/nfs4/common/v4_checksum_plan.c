@@ -490,9 +490,12 @@ int reffs_v4_checksum_plan_write_wire(
 	if (ret)
 		return ret;
 	for (size_t i = 0; i < count; i++) {
+		/* Requested UNSTABLE4 never permits the activation shortcut,
+		 * even if the store later reports a stronger committed level. */
 		if (!entries[i].owner.co_client_id ||
 		    entries[i].owner.co_client_id == UINT32_MAX ||
-		    (entries[i].status != NFS4_OK && entries[i].activated))
+		    (entries[i].activated &&
+		     (entries[i].status != NFS4_OK || requested == UNSTABLE4)))
 			return -EINVAL;
 		if (entries[i].status == NFS4_OK)
 			successes++;
