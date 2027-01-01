@@ -335,6 +335,27 @@ START_TEST(test_session_reset_keeps_proxy_exchange_identity)
 }
 END_TEST
 
+START_TEST(test_exchange_optional_ack_requires_request)
+{
+	const uint32_t proxy = EXCHGID4_FLAG_USE_PROXY_SERVER;
+	const uint32_t mds = EXCHGID4_FLAG_USE_PNFS_MDS;
+	const uint32_t trust = EXCHGID4_FLAG_USE_TRUST_STATEID;
+	const uint32_t control = EXCHGID4_FLAG_USE_PNFS_CONTROL;
+
+	/* The returned role describes the server, not the proxy client. */
+	ck_assert(mds_session_exchange_features_valid(proxy, mds));
+	ck_assert(!mds_session_exchange_features_valid(proxy, mds | trust));
+	ck_assert(!mds_session_exchange_features_valid(proxy, mds | control));
+	ck_assert(mds_session_exchange_features_valid(proxy | trust, mds));
+	ck_assert(mds_session_exchange_features_valid(proxy | trust,
+						     mds | trust));
+	ck_assert(!mds_session_exchange_features_valid(proxy | trust,
+						      mds | control));
+	ck_assert(mds_session_exchange_features_valid(proxy | trust | control,
+						     mds | trust | control));
+}
+END_TEST
+
 /* ------------------------------------------------------------------ */
 /* Suite setup                                                         */
 /* ------------------------------------------------------------------ */
@@ -360,6 +381,7 @@ static Suite *mds_compound_suite(void)
 	tcase_add_test(tc, test_trusted_control_requires_both_exchanged_features);
 	tcase_add_test(tc, test_trusted_data_requires_request_ack_and_ds_role);
 	tcase_add_test(tc, test_session_reset_keeps_proxy_exchange_identity);
+	tcase_add_test(tc, test_exchange_optional_ack_requires_request);
 
 	suite_add_tcase(s, tc);
 	return s;

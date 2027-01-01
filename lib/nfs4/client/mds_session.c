@@ -160,6 +160,12 @@ static int mds_exchange_id(struct mds_session *ms)
 
 	EXCHANGE_ID4resok *resok = &eid_res->EXCHANGE_ID4res_u.eir_resok4;
 
+	if (!mds_session_exchange_features_valid(args->eia_flags,
+						  resok->eir_flags)) {
+		mds_compound_fini(&mc);
+		return -EPROTO;
+	}
+
 	ms->ms_clientid = resok->eir_clientid;
 	ms->ms_create_seq = resok->eir_sequenceid;
 	ms->ms_exchgid_ack_flags = resok->eir_flags;
