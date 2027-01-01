@@ -1245,6 +1245,12 @@ uint32_t nfs4_op_link(struct compound *compound)
 		*status = NFS4ERR_ISDIR;
 		goto out;
 	}
+	/* LINK names the saved source file, not the current directory. */
+	if (inode_chunked_state(src_inode) == INODE_CHUNKED_YES &&
+	    !compound_on_control_session(compound)) {
+		*status = NFS4ERR_NOTSUPP;
+		goto out;
+	}
 
 	/*
 	 * Proxy-SB fast path: forward LINK to upstream MDS so the new

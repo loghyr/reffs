@@ -258,24 +258,6 @@ static bool nfs4_is_chunk_op(uint32_t op)
 }
 
 /*
- * compound_on_control_session -- true when this compound arrived on the
- * metadata server's control session.
- *
- * The restrictions above are on what a *client* may send.  The metadata
- * server reaches the same files over its own session to do the things
- * the draft assigns to it -- SETATTR for truncate and for attribute 90,
- * REMOVE for data-file lifecycle -- so the gate must not apply to it.
- * Identified the same way the attribute-90 gate identifies it; see
- * sec-tight-coupling-control-session.
- */
-static bool compound_on_control_session(const struct compound *compound)
-{
-	return compound->c_nfs4_client &&
-	       (compound->c_nfs4_client->nc_exchgid_flags &
-		EXCHGID4_FLAG_USE_PNFS_MDS);
-}
-
-/*
  * chunk_gate_rejects -- S1.5(A) predicate for one dispatched operation.
  *
  * Keyed on inode_chunked_state() == YES, so a file the data server has
@@ -286,11 +268,9 @@ static bool compound_on_control_session(const struct compound *compound)
  *
  * Only the current filehandle is consulted.  Operations whose current
  * filehandle is the parent directory rather than the file -- REMOVE,
- * RENAME, LINK, CREATE -- are therefore not caught, and neither is a
- * chunked file that is only the saved filehandle (LINK's source).  The
- * draft does forbid those on a data file.  Catching them needs a
- * name-resolution or saved-filehandle check that this gate deliberately
- * does not do; see the S1.5(A) entry in the sync plan.
+ * RENAME, CREATE -- are therefore not caught here. LINK's saved source
+ * filehandle is checked in its handler. The remaining name-targeted
+ * operations need a name-resolution check; see S1.5(A) in the sync plan.
  */
 static bool chunk_gate_rejects(const struct compound *compound, uint32_t op)
 {

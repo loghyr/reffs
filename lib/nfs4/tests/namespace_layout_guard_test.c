@@ -7,6 +7,7 @@
 
 #include <errno.h>
 #include <stdatomic.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include <check.h>
@@ -100,6 +101,84 @@ START_TEST(test_remove_rejects_rebound_name)
 			 0);
 	inode_active_put(replacement);
 	inode_active_put(selected);
+}
+END_TEST
+
+START_TEST(test_link_refuses_known_chunk_saved_source)
+{
+	struct inode *source = create_file("link-chunk-source");
+	struct nfs4_client *control = calloc(1, sizeof(*control));
+	nfs_argop4 arg = { .argop = OP_LINK };
+	nfs_resop4 result = { .resop = OP_LINK };
+	COMPOUND4args args = {
+		.argarray = { .argarray_len = 1, .argarray_val = &arg },
+	};
+	COMPOUND4res response = {
+		.resarray = { .resarray_len = 1, .resarray_val = &result },
+	};
+	struct compound compound = {
+		.c_curr_op = 0,
+		.c_inode = test_root,
+		.c_curr_sb = test_sb,
+		.c_saved_sb = test_sb,
+		.c_args = &args,
+		.c_res = &response,
+		.c_ap = test_ap,
+	};
+	struct inode *found;
+	uint64_t nlink, changeid;
+
+	ck_assert_ptr_nonnull(control);
+	compound.c_curr_nfh.nfh_sb = test_sb->sb_id;
+	compound.c_curr_nfh.nfh_ino = test_root->i_ino;
+	compound.c_saved_nfh.nfh_sb = test_sb->sb_id;
+	compound.c_saved_nfh.nfh_ino = source->i_ino;
+	arg.nfs_argop4_u.oplink.newname.utf8string_val = "link-chunk-blocked";
+	arg.nfs_argop4_u.oplink.newname.utf8string_len =
+		strlen("link-chunk-blocked");
+	source->i_attr_flags |= INODE_CHUNKED_ATTR_PRESENT |
+				INODE_IS_CHUNKED_DATA_FILE;
+	ck_assert_int_eq(inode_chunked_state(source), INODE_CHUNKED_YES);
+	nlink = atomic_load_explicit(&source->i_nlink, memory_order_acquire);
+	changeid = atomic_load_explicit(&test_root->i_changeid,
+					memory_order_acquire);
+	ck_assert_uint_eq(nfs4_op_link(&compound), 0);
+	ck_assert_int_eq(result.nfs_resop4_u.oplink.status, NFS4ERR_NOTSUPP);
+	ck_assert(nfs4_error_valid_for_op(OP_LINK,
+					result.nfs_resop4_u.oplink.status));
+	ck_assert_ptr_null(inode_name_get_inode(test_root,
+						"link-chunk-blocked"));
+	ck_assert_uint_eq(atomic_load_explicit(&source->i_nlink,
+						memory_order_acquire), nlink);
+	ck_assert_uint_eq(atomic_load_explicit(&test_root->i_changeid,
+						memory_order_acquire), changeid);
+
+	control->nc_exchgid_flags = EXCHGID4_FLAG_USE_PNFS_MDS;
+	compound.c_nfs4_client = control;
+	ck_assert_uint_eq(nfs4_op_link(&compound), 0);
+	ck_assert_int_eq(result.nfs_resop4_u.oplink.status, NFS4_OK);
+	found = lookup_file("link-chunk-blocked");
+	ck_assert_ptr_eq(found, source);
+	inode_active_put(found);
+	ck_assert_int_eq(vfs_remove(test_root, "link-chunk-blocked", &test_ap,
+				    NULL, NULL), 0);
+
+	compound.c_nfs4_client = NULL;
+	source->i_attr_flags &= ~INODE_IS_CHUNKED_DATA_FILE;
+	arg.nfs_argop4_u.oplink.newname.utf8string_val = "link-ordinary";
+	arg.nfs_argop4_u.oplink.newname.utf8string_len =
+		strlen("link-ordinary");
+	ck_assert_uint_eq(nfs4_op_link(&compound), 0);
+	ck_assert_int_eq(result.nfs_resop4_u.oplink.status, NFS4_OK);
+	found = lookup_file("link-ordinary");
+	ck_assert_ptr_eq(found, source);
+	inode_active_put(found);
+	ck_assert_int_eq(vfs_remove(test_root, "link-ordinary", &test_ap,
+				    NULL, NULL), 0);
+	ck_assert_int_eq(vfs_remove(test_root, "link-chunk-source", &test_ap,
+				    NULL, NULL), 0);
+	inode_active_put(source);
+	free(control);
 }
 END_TEST
 
@@ -237,6 +316,7 @@ static Suite *namespace_layout_guard_suite(void)
 	tcase_add_test(test, test_remove_rejects_rebound_name);
 	tcase_add_test(test, test_remove_delays_assigned_target);
 	tcase_add_test(test, test_rename_rejects_assigned_destination);
+	tcase_add_test(test, test_link_refuses_known_chunk_saved_source);
 	suite_add_tcase(suite, test);
 	return suite;
 }
