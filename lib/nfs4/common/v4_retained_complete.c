@@ -1186,6 +1186,9 @@ int reffs_v4_retained_write_select_result_at(
 	CHUNK_WRITE4res *result)
 {
 	CHUNK_WRITE4res staged;
+	struct reffs_v4_retained_manifest *selected = NULL;
+	struct reffs_v4_inode_record selected_inode;
+	struct reffs_v4_write_request_check checked;
 	uint32_t count, accepted = 0;
 	int ret;
 
@@ -1195,8 +1198,9 @@ int reffs_v4_retained_write_select_result_at(
 		*selection_visible = false;
 	if (!inputs || !request || !entries || !manifest_linked ||
 	    !selection_visible || !selected_current || !result || !verifier ||
-	    !current_temp_name || !inputs->changed_indices ||
-	    !inputs->changed_count ||
+	    !current_temp_name ||
+	    (inputs->changed_count &&
+	     (!inputs->changed_indices || !inputs->owners)) ||
 	    inputs->changed_count > CHUNK_MAX_CHUNKS_PER_OP ||
 	    !request->cwa_chunk_size ||
 	    request->cwa_chunk_size > CHUNK_MAX_PAYLOAD_BYTES ||
@@ -1237,15 +1241,53 @@ int reffs_v4_retained_write_select_result_at(
 						&staged);
 	if (ret)
 		return ret;
+	if (!inputs->changed_count) {
+		if (inputs->writer_client_id != request->cwa_client_id ||
+		    !inputs->inode_name || !inputs->store_id ||
+		    !inputs->super_id || !inputs->inode_no ||
+		    !inputs->old_current || !inputs->old_manifest ||
+		    inputs->max_rows > REFFS_V4_RETAINED_MAX_ROWS) {
+			ret = -EINVAL;
+			goto out_staged;
+		}
+		ret = reffs_v4_retained_root_select_at(inputs->dirfd,
+			inputs->inode_name, inputs->store_id, inputs->super_id,
+			inputs->inode_no, inputs->max_rows, &selected_inode,
+			&selected);
+		if (ret)
+			goto out_staged;
+		ret = reffs_v4_retained_basis_check_at(inputs->dirfd,
+			inputs->old_current, inputs->old_current_length,
+			inputs->old_manifest, inputs->old_manifest_length);
+		if (!ret)
+			ret = reffs_v4_retained_candidate_references_check_at(
+				inputs->dirfd, &selected_inode,
+				inputs->old_current, inputs->old_current_length,
+				inputs->old_manifest, inputs->old_manifest_length,
+				inputs->max_rows);
+		if (!ret && selected->nominal_stride != request->cwa_chunk_size)
+			ret = -EINVAL;
+		if (!ret)
+			ret = reffs_v4_checksum_write_request_check(request,
+				selected->checksum_algorithm, &checked);
+		reffs_v4_retained_manifest_free(selected);
+		if (ret)
+			goto out_staged;
+		memcpy(selected_current, inputs->old_current,
+		       REFFS_V4_RETAINED_CURRENT_LEN);
+		*result = staged;
+		return 0;
+	}
 	ret = reffs_v4_retained_write_select_request_checked_at(
 		inputs, request, current_temp_name, manifest_linked,
 		selection_visible, selected_current);
-	if (ret) {
-		reffs_v4_checksum_plan_write_wire_free(&staged);
-		return ret;
-	}
+	if (ret)
+		goto out_staged;
 	*result = staged;
 	return 0;
+out_staged:
+	reffs_v4_checksum_plan_write_wire_free(&staged);
+	return ret;
 }
 
 int reffs_v4_retained_lifecycle_candidate_check_at(
