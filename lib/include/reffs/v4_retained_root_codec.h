@@ -97,4 +97,14 @@ int reffs_v4_retained_successor_current_plan(
 	const uint8_t *successor_manifest, size_t successor_manifest_len,
 	uint32_t max_rows, uint8_t out[REFFS_V4_RETAINED_CURRENT_LEN]);
 
+/* Offline WRITE-overlay check for two fully allocated manifests. The caller
+ * supplies the exact, strictly increasing set of changed chunk indices.
+ * Every other row must be identical; rows may be added but not removed.
+ * This checks no per-row lifecycle transition, referenced object, authority,
+ * publication or durability property. It publishes no output. */
+int reffs_v4_retained_write_delta_validate(
+	const struct reffs_v4_retained_manifest *prior,
+	const struct reffs_v4_retained_manifest *next,
+	const uint64_t *changed_indices, uint32_t changed_count);
+
 #endif
