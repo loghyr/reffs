@@ -1980,6 +1980,41 @@ bool ffv2_new_layout_stripe_unit_valid(
 		unit <= CHUNK_MAX_PAYLOAD_BYTES;
 }
 
+/* A popped file must be fully settled before its layout can be published.
+ * Only a deliberately chunked file receives TRUE; plain files remain unset.
+ * The caller retains the popped file list on failure, but the runway has no
+ * return API for the already consumed handles. */
+int layoutget_settle_files(struct layout_data_file *files, uint32_t nfiles,
+			   bool chunked, uint32_t fence_min,
+			   uint32_t fence_max)
+{
+	if (!files || !nfiles)
+		return -EINVAL;
+	for (uint32_t i = 0; i < nfiles; i++) {
+		struct dstore *ds = dstore_find(files[i].ldf_dstore_id);
+		int ret;
+
+		if (!ds)
+			return -ENODEV;
+		ret = dstore_data_file_fence(ds, files[i].ldf_fh,
+					      files[i].ldf_fh_len, &files[i],
+					      fence_min, fence_max, NULL);
+		if (!ret)
+			ret = dstore_data_file_chmod(ds, files[i].ldf_fh,
+						   files[i].ldf_fh_len, NULL);
+		/* Attribute 90 is optional on the DS. A supported setter must
+		 * acknowledge the class before this CHUNK file is granted. */
+		if (!ret && chunked && ds->ds_ops->set_chunked)
+			ret = dstore_data_file_set_chunked(ds, files[i].ldf_fh,
+						     files[i].ldf_fh_len,
+						     true, NULL);
+		dstore_put(ds);
+		if (ret)
+			return ret;
+	}
+	return 0;
+}
+
 nfsstat4 layoutget_build_v2(struct layout_segment *seg,
 			    uint32_t ffv2m_coding_type, uint32_t writer_id,
 			    const stateid4 *layout_stateid, char **out_body,
@@ -2923,63 +2958,17 @@ uint32_t nfs4_op_layoutget(struct compound *compound)
 		 * file's content format; fold them if LAYOUTGET
 		 * round-trips become a measured problem.
 		 */
-		{
-			bool seg_chunked =
-				(seg_encoding !=
-				 (uint32_t)REFFS_ENCODING_PASSTHROUGH);
-
-			for (uint32_t i = 0; i < nfiles; i++) {
-				struct dstore *sds =
-					dstore_find(files[i].ldf_dstore_id);
-
-				if (!sds)
-					continue;
-
-				dstore_data_file_fence(sds, files[i].ldf_fh,
-						       files[i].ldf_fh_len,
-						       &files[i], fence_min,
-						       fence_max, NULL);
-				dstore_data_file_chmod(sds, files[i].ldf_fh,
-						       files[i].ldf_fh_len,
-						       NULL);
-				/*
-				 * Declare the file chunked, or say nothing.
-				 *
-				 * The attribute is only ever set TRUE here.
-				 * A metadata server is required to set it
-				 * when it allocates a chunked-encoding data
-				 * file; it is never required to assert
-				 * FALSE, and asserting FALSE is a claim this
-				 * server is not in a position to make.  The
-				 * encoding it would rest on is itself
-				 * derived -- from the export's
-				 * default_coding when there is one, from
-				 * geometry when there is not -- and a
-				 * mistake there becomes a data server that
-				 * refuses every CHUNK operation on a file
-				 * the client is correctly writing chunks to.
-				 *
-				 * Leaving it absent is the honest answer for
-				 * a file this server did not deliberately
-				 * make chunked.  The draft treats absent as
-				 * "cannot classify" and falls back to the
-				 * client-side MUST NOT and stateid
-				 * validation, which degrades instead of
-				 * breaking.
-				 *
-				 * Best effort either way: a data server that
-				 * does not support attribute 90 falls back
-				 * to the other identification methods in
-				 * sec-data-file-identification, so a failure
-				 * here is not fatal to LAYOUTGET.
-				 */
-				if (seg_chunked)
-					dstore_data_file_set_chunked(
-						sds, files[i].ldf_fh,
-						files[i].ldf_fh_len, true,
-						NULL);
-				dstore_put(sds);
-			}
+		int settle_rc = layoutget_settle_files(
+			files, nfiles,
+			seg_encoding != (uint32_t)REFFS_ENCODING_PASSTHROUGH,
+			fence_min, fence_max);
+		if (settle_rc) {
+			TRACE("LAYOUTGET: data-file settlement failed: %d",
+			      settle_rc);
+			free(files);
+			pthread_mutex_unlock(&compound->c_inode->i_attr_mutex);
+			*status = NFS4ERR_LAYOUTUNAVAILABLE;
+			return 0;
 		}
 
 		struct layout_segment seg = {
