@@ -1252,8 +1252,11 @@ uint32_t nfs4_op_link(struct compound *compound)
 		goto out;
 	}
 	/* LINK names the saved source file, not the current directory. */
-	if (inode_chunked_state(src_inode) == INODE_CHUNKED_YES &&
-	    !compound_on_control_session(compound)) {
+	pthread_mutex_lock(&src_inode->i_attr_mutex);
+	bool source_is_chunked =
+		inode_chunked_state(src_inode) == INODE_CHUNKED_YES;
+	pthread_mutex_unlock(&src_inode->i_attr_mutex);
+	if (source_is_chunked && !compound_on_control_session(compound)) {
 		*status = NFS4ERR_NOTSUPP;
 		goto out;
 	}
@@ -1352,7 +1355,12 @@ uint32_t nfs4_op_link(struct compound *compound)
 	}
 
 	cinfo_before = inode_changeid(compound->c_inode);
-	ret = vfs_link(src_inode, compound->c_inode, name, &compound->c_ap);
+	if (compound_on_control_session(compound))
+		ret = vfs_link(src_inode, compound->c_inode, name,
+			       &compound->c_ap);
+	else
+		ret = vfs_link_reject_chunked(src_inode, compound->c_inode,
+					      name, &compound->c_ap);
 	if (ret) {
 		*status = errno_to_nfs4(ret, OP_LINK);
 		goto out;
