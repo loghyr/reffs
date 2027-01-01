@@ -43,13 +43,11 @@ static int verify_exact_at(int dirfd, const char *name, const uint8_t *expected,
 			   size_t length)
 {
 	struct stat before, after;
-	uint8_t bytes[INITIAL_MANIFEST_LEN], extra;
+	uint8_t bytes[4096], extra;
 	size_t done = 0;
 	ssize_t n;
 	int fd, ret = 0;
 
-	if (length > sizeof(bytes))
-		return -EINVAL;
 	fd = openat(dirfd, name,
 		    O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
 	if (fd < 0)
@@ -63,8 +61,16 @@ static int verify_exact_at(int dirfd, const char *name, const uint8_t *expected,
 		goto out;
 	}
 	while (done < length) {
-		n = read(fd, bytes + done, length - done);
+		size_t count = length - done;
+
+		if (count > sizeof(bytes))
+			count = sizeof(bytes);
+		n = read(fd, bytes, count);
 		if (n > 0) {
+			if (memcmp(bytes, expected + done, (size_t)n)) {
+				ret = -EBADMSG;
+				goto out;
+			}
 			done += (size_t)n;
 			continue;
 		}
@@ -89,8 +95,7 @@ static int verify_exact_at(int dirfd, const char *name, const uint8_t *expected,
 	    before.st_mtim.tv_sec != after.st_mtim.tv_sec ||
 	    before.st_mtim.tv_nsec != after.st_mtim.tv_nsec ||
 	    before.st_ctim.tv_sec != after.st_ctim.tv_sec ||
-	    before.st_ctim.tv_nsec != after.st_ctim.tv_nsec ||
-	    memcmp(bytes, expected, length))
+	    before.st_ctim.tv_nsec != after.st_ctim.tv_nsec)
 		ret = -EBADMSG;
 	if (!ret && reffs_v4_retained_sync_file(fd) < 0)
 		ret = -errno;
@@ -224,5 +229,86 @@ int reffs_v4_retained_root_publish_initial_at(
 			     sizeof(current_bytes), current_linked);
 out:
 	reffs_v4_retained_manifest_free(manifest);
+	return ret;
+}
+
+int reffs_v4_retained_write_manifest_stage_at(
+	int dirfd, const char *inode_name, const char *manifest_temp_name,
+	const uint8_t store_id[16], const uint8_t super_id[16],
+	uint64_t inode_no, const uint8_t *old_current_bytes,
+	size_t old_current_length, const uint8_t *old_manifest_bytes,
+	size_t old_manifest_length, const uint8_t *successor_manifest_bytes,
+	size_t successor_manifest_length, uint32_t max_rows,
+	const uint64_t *changed_indices, uint32_t changed_count,
+	bool *manifest_linked,
+	uint8_t planned_current[REFFS_V4_RETAINED_CURRENT_LEN])
+{
+	struct reffs_v4_inode_record inode;
+	struct reffs_v4_retained_current old_current, next_current;
+	uint8_t staged[REFFS_V4_RETAINED_CURRENT_LEN];
+	char old_name[REFFS_V4_RETAINED_MANIFEST_NAME_LEN];
+	char next_name[REFFS_V4_RETAINED_MANIFEST_NAME_LEN];
+	int ret;
+
+	if (manifest_linked)
+		*manifest_linked = false;
+	if (dirfd < 0 || !basename_valid(inode_name) ||
+	    !basename_valid(manifest_temp_name) ||
+	    !strcmp(inode_name, "CURRENT") ||
+	    !strcmp(manifest_temp_name, "CURRENT") ||
+	    !strcmp(inode_name, manifest_temp_name) || !store_id || !super_id ||
+	    !inode_no || !old_current_bytes || !old_manifest_bytes ||
+	    !successor_manifest_bytes || !changed_indices || !changed_count ||
+	    !manifest_linked || !planned_current ||
+	    old_current_length != REFFS_V4_RETAINED_CURRENT_LEN ||
+	    max_rows > REFFS_V4_RETAINED_MAX_ROWS)
+		return -EINVAL;
+	ret = reffs_v4_inode_read_at(dirfd, inode_name, store_id, super_id,
+				     inode_no, &inode);
+	if (ret)
+		return ret;
+	if (inode.phase != REFFS_V4_INODE_ENABLED)
+		return -EALREADY;
+	ret = reffs_v4_retained_write_current_plan(
+		&inode, old_current_bytes, old_current_length,
+		old_manifest_bytes, old_manifest_length,
+		successor_manifest_bytes, successor_manifest_length, max_rows,
+		changed_indices, changed_count, staged);
+	if (ret)
+		return ret;
+	ret = reffs_v4_retained_current_decode(old_current_bytes,
+		old_current_length, &old_current);
+	if (ret)
+		return ret;
+	ret = reffs_v4_retained_current_decode(staged, sizeof(staged),
+		&next_current);
+	if (ret)
+		return ret;
+	ret = reffs_v4_retained_manifest_name(old_current.manifest_id,
+						   old_name);
+	if (ret)
+		return ret;
+	ret = reffs_v4_retained_manifest_name(next_current.manifest_id,
+						   next_name);
+	if (ret)
+		return ret;
+	if (!strcmp(inode_name, old_name) ||
+	    !strcmp(inode_name, next_name) ||
+	    !strcmp(manifest_temp_name, old_name) ||
+	    !strcmp(manifest_temp_name, next_name))
+		return -EINVAL;
+	ret = verify_exact_at(dirfd, "CURRENT", old_current_bytes,
+			      old_current_length);
+	if (ret)
+		return ret == -ENOENT ? -EBADMSG : ret;
+	ret = verify_exact_at(dirfd, old_name, old_manifest_bytes,
+			      old_manifest_length);
+	if (ret)
+		return ret == -ENOENT ? -EBADMSG : ret;
+	ret = publish_one_at(dirfd, manifest_temp_name, next_name,
+			     successor_manifest_bytes, successor_manifest_length,
+			     manifest_linked);
+	if (!ret)
+		memcpy(planned_current, staged, sizeof(staged));
 	return ret;
 }

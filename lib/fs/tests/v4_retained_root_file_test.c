@@ -22,6 +22,7 @@
 
 struct fixture {
 	char path[64];
+	char successor_name[REFFS_V4_RETAINED_MANIFEST_NAME_LEN];
 	int dirfd;
 	struct reffs_v4_inode_record inode;
 	uint8_t manifest[228];
@@ -49,6 +50,29 @@ static void put_file(int dirfd, const char *name, const uint8_t *bytes,
 		ck_assert_int_gt(n, 0);
 		done += (size_t)n;
 	}
+	ck_assert_int_eq(close(fd), 0);
+}
+
+static void assert_file_exact(int dirfd, const char *name,
+			      const uint8_t *expected, size_t length)
+{
+	uint8_t bytes[REFFS_V4_RETAINED_CURRENT_LEN];
+	struct stat st;
+	size_t done = 0;
+	int fd;
+
+	ck_assert_uint_le(length, sizeof(bytes));
+	fd = openat(dirfd, name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+	ck_assert_int_ge(fd, 0);
+	ck_assert_int_eq(fstat(fd, &st), 0);
+	ck_assert_int_eq(st.st_size, (off_t)length);
+	while (done < length) {
+		ssize_t n = read(fd, bytes + done, length - done);
+
+		ck_assert_int_gt(n, 0);
+		done += (size_t)n;
+	}
+	ck_assert_mem_eq(bytes, expected, length);
 	ck_assert_int_eq(close(fd), 0);
 }
 
@@ -210,6 +234,9 @@ static void fixture_unpublished(struct fixture *f)
 
 static void fixture_done(struct fixture *f)
 {
+	if (f->successor_name[0])
+		(void)unlinkat(f->dirfd, f->successor_name, 0);
+	(void)unlinkat(f->dirfd, "temp-successor", 0);
 	(void)unlinkat(f->dirfd, "inode", 0);
 	(void)unlinkat(f->dirfd, "CURRENT", 0);
 	(void)unlinkat(f->dirfd, "manifest-1", 0);
@@ -236,6 +263,61 @@ static int publish_initial(struct fixture *f, bool *manifest_linked,
 		f->inode.store_id, f->inode.super_id, f->inode.inode_no,
 		f->manifest, f->manifest_length, manifest_linked,
 		current_linked);
+}
+
+static size_t successor_manifest_count(struct fixture *f, uint32_t count,
+				       uint8_t *out, size_t capacity)
+{
+	struct reffs_v4_retained_manifest *next =
+		calloc(1, sizeof(*next) + count * sizeof(next->rows[0]));
+	struct reffs_v4_retained_current prior;
+	size_t length = 0;
+
+	ck_assert_ptr_nonnull(next);
+	ck_assert_int_eq(reffs_v4_retained_current_decode(
+		f->current, sizeof(f->current), &prior), 0);
+	memcpy(next->store_id, f->inode.store_id, 16);
+	memcpy(next->super_id, f->inode.super_id, 16);
+	memcpy(next->file_id, f->inode.file_id, 16);
+	memcpy(next->manifest_id, prior.manifest_id, 16);
+	next->manifest_id[0] ^= 0x40;
+	next->inode_no = f->inode.inode_no;
+	next->sequence = prior.sequence + 1;
+	next->nominal_stride = 4096;
+	next->checksum_algorithm = 1;
+	next->high_water = count;
+	next->count = count;
+	for (uint32_t i = 0; i < count; i++) {
+		next->rows[i].index = i;
+		next->rows[i].successor_id[0] = 0x91 + i;
+		next->rows[i].successor_phase = 1;
+	}
+	ck_assert_int_eq(reffs_v4_retained_manifest_name(next->manifest_id,
+		f->successor_name), 0);
+	ck_assert_int_eq(reffs_v4_retained_manifest_encode(next, out, capacity,
+		&length), 0);
+	ck_assert_uint_eq(length, REFFS_V4_RETAINED_MANIFEST_HEADER +
+		count * REFFS_V4_RETAINED_MANIFEST_ROW +
+		REFFS_V4_RETAINED_MANIFEST_SEAL);
+	free(next);
+	return length;
+}
+
+static size_t successor_manifest(struct fixture *f, uint8_t out[300])
+{
+	return successor_manifest_count(f, 2, out, 300);
+}
+
+static int stage_successor(struct fixture *f, const uint8_t *next,
+			   size_t next_length, const uint64_t *indices,
+			   uint32_t count, bool *linked,
+			   uint8_t planned[REFFS_V4_RETAINED_CURRENT_LEN])
+{
+	return reffs_v4_retained_write_manifest_stage_at(
+		f->dirfd, "inode", "temp-successor", f->inode.store_id,
+		f->inode.super_id, f->inode.inode_no, f->current,
+		sizeof(f->current), f->manifest, f->manifest_length, next,
+		next_length, 2, indices, count, linked, planned);
 }
 
 START_TEST(test_preparing_and_enabled_readback)
@@ -757,6 +839,176 @@ START_TEST(test_initial_current_directory_sync_stop_and_retry)
 }
 END_TEST
 
+START_TEST(test_write_successor_stage_and_exact_retry)
+{
+	struct reffs_v4_retained_manifest *selected = NULL;
+	struct reffs_v4_inode_record inode = { 0 };
+	struct reffs_v4_retained_current planned_record;
+	struct fixture f;
+	const uint64_t indices[] = { 0, 1 };
+	uint8_t successor[300], planned[128], before[128];
+	bool linked = false;
+	size_t length;
+
+	fixture_init(&f, REFFS_V4_INODE_ENABLED);
+	fixture_empty(&f);
+	length = successor_manifest(&f, successor);
+	memset(planned, 0xa5, sizeof(planned));
+	memcpy(before, planned, sizeof(before));
+	ck_assert_int_eq(stage_successor(&f, successor, length, indices, 2,
+		&linked, planned), 0);
+	ck_assert(linked);
+	ck_assert_mem_ne(planned, before, sizeof(planned));
+	ck_assert_int_eq(reffs_v4_retained_current_decode(planned,
+		sizeof(planned), &planned_record), 0);
+	ck_assert_uint_eq(planned_record.sequence, 3);
+	ck_assert_int_eq(faccessat(f.dirfd, f.successor_name, F_OK, 0), 0);
+	ck_assert_int_eq(faccessat(f.dirfd, "temp-successor", F_OK, 0), -1);
+	assert_file_exact(f.dirfd, "CURRENT", f.current, sizeof(f.current));
+	ck_assert_int_eq(reffs_v4_retained_root_select_at(f.dirfd, "inode",
+		f.inode.store_id, f.inode.super_id, f.inode.inode_no, 2,
+		&inode, &selected), 0);
+	ck_assert_uint_eq(selected->count, 0); /* CURRENT is still old. */
+	reffs_v4_retained_manifest_free(selected);
+	linked = true;
+	memcpy(before, planned, sizeof(before));
+	memset(planned, 0xa5, sizeof(planned));
+	ck_assert_int_eq(stage_successor(&f, successor, length, indices, 2,
+		&linked, planned), 0);
+	ck_assert(!linked);
+	ck_assert_mem_eq(planned, before, sizeof(planned));
+	fixture_done(&f);
+}
+END_TEST
+
+START_TEST(test_write_successor_stage_refuses_bad_basis_and_conflict)
+{
+	struct fixture f;
+	const uint64_t indices[] = { 0, 1 }, invalid[] = { 0, 2 };
+	uint8_t successor[300], bad_successor[300], planned[128], before[128];
+	uint8_t bad_current[128];
+	bool linked = true;
+	size_t length;
+
+	fixture_init(&f, REFFS_V4_INODE_ENABLED);
+	fixture_empty(&f);
+	length = successor_manifest(&f, successor);
+	memset(planned, 0xa5, sizeof(planned));
+	memcpy(before, planned, sizeof(before));
+	successor[length - 1] ^= 1;
+	ck_assert_int_ne(stage_successor(&f, successor, length, indices, 2,
+		&linked, planned), 0);
+	ck_assert(!linked);
+	successor[length - 1] ^= 1;
+	ck_assert_int_eq(stage_successor(&f, successor, length, invalid, 2,
+		&linked, planned), -EINVAL);
+	ck_assert(!linked);
+	memcpy(bad_current, f.current, sizeof(bad_current));
+	bad_current[sizeof(bad_current) - 1] ^= 1;
+	put_file(f.dirfd, "CURRENT", bad_current, sizeof(bad_current));
+	ck_assert_int_eq(stage_successor(&f, successor, length, indices, 2,
+		&linked, planned), -EBADMSG);
+	ck_assert(!linked);
+	put_file(f.dirfd, "CURRENT", f.current, sizeof(f.current));
+	put_file(f.dirfd, selected_name, bad_current, sizeof(bad_current));
+	ck_assert_int_eq(stage_successor(&f, successor, length, indices, 2,
+		&linked, planned), -EBADMSG);
+	ck_assert(!linked);
+	put_file(f.dirfd, selected_name, f.manifest, f.manifest_length);
+	f.inode.phase = REFFS_V4_INODE_PREPARING;
+	put_inode(&f);
+	ck_assert_int_eq(stage_successor(&f, successor, length, indices, 2,
+		&linked, planned), -EALREADY);
+	ck_assert(!linked);
+	f.inode.phase = REFFS_V4_INODE_ENABLED;
+	put_inode(&f);
+	memcpy(bad_successor, successor, length);
+	bad_successor[length - 1] ^= 1;
+	put_file(f.dirfd, f.successor_name, bad_successor, length);
+	ck_assert_int_eq(stage_successor(&f, successor, length, indices, 2,
+		&linked, planned), -EBADMSG);
+	ck_assert(!linked);
+	ck_assert_mem_eq(planned, before, sizeof(planned));
+	assert_file_exact(f.dirfd, "CURRENT", f.current, sizeof(f.current));
+	fixture_done(&f);
+}
+END_TEST
+
+START_TEST(test_write_successor_stage_streams_large_manifest)
+{
+	struct fixture f;
+	uint8_t successor[REFFS_V4_RETAINED_MANIFEST_HEADER +
+		60 * REFFS_V4_RETAINED_MANIFEST_ROW +
+		REFFS_V4_RETAINED_MANIFEST_SEAL];
+	uint8_t planned[REFFS_V4_RETAINED_CURRENT_LEN];
+	uint64_t indices[60];
+	bool linked = false;
+	size_t length;
+
+	fixture_init(&f, REFFS_V4_INODE_ENABLED);
+	fixture_empty(&f);
+	for (uint32_t i = 0; i < 60; i++)
+		indices[i] = i;
+	length = successor_manifest_count(&f, 60, successor,
+		sizeof(successor));
+	ck_assert_uint_gt(length, 4096);
+	ck_assert_int_eq(reffs_v4_retained_write_manifest_stage_at(
+		f.dirfd, "inode", "temp-successor", f.inode.store_id,
+		f.inode.super_id, f.inode.inode_no, f.current,
+		sizeof(f.current), f.manifest, f.manifest_length, successor,
+		length, 60, indices, 60, &linked, planned), 0);
+	ck_assert(linked);
+	linked = true;
+	ck_assert_int_eq(reffs_v4_retained_write_manifest_stage_at(
+		f.dirfd, "inode", "temp-successor", f.inode.store_id,
+		f.inode.super_id, f.inode.inode_no, f.current,
+		sizeof(f.current), f.manifest, f.manifest_length, successor,
+		length, 60, indices, 60, &linked, planned), 0);
+	ck_assert(!linked);
+	fixture_done(&f);
+}
+END_TEST
+
+START_TEST(test_write_successor_stage_sync_stops_preserve_state)
+{
+	struct fixture f;
+	const uint64_t indices[] = { 0, 1 };
+	uint8_t successor[300], planned[128], before[128];
+	bool linked = true;
+	size_t length;
+
+	fixture_init(&f, REFFS_V4_INODE_ENABLED);
+	fixture_empty(&f);
+	length = successor_manifest(&f, successor);
+	memset(planned, 0xa5, sizeof(planned));
+	memcpy(before, planned, sizeof(before));
+	retained_file_sync_cut = 3;
+	ck_assert_int_eq(stage_successor(&f, successor, length, indices, 2,
+		&linked, planned), -EIO);
+	ck_assert(!linked);
+	ck_assert_int_eq(faccessat(f.dirfd, "temp-successor", F_OK, 0), 0);
+	ck_assert_int_eq(faccessat(f.dirfd, f.successor_name, F_OK, 0), -1);
+	ck_assert_mem_eq(planned, before, sizeof(planned));
+	ck_assert_int_eq(unlinkat(f.dirfd, "temp-successor", 0), 0);
+	retained_file_sync_cut = 0;
+	retained_file_sync_calls = 0;
+	retained_dir_sync_cut = 1;
+	ck_assert_int_eq(stage_successor(&f, successor, length, indices, 2,
+		&linked, planned), -EIO);
+	ck_assert(linked);
+	ck_assert_int_eq(faccessat(f.dirfd, f.successor_name, F_OK, 0), 0);
+	ck_assert_mem_eq(planned, before, sizeof(planned));
+	assert_file_exact(f.dirfd, "CURRENT", f.current, sizeof(f.current));
+	retained_dir_sync_cut = 0;
+	linked = true;
+	ck_assert_int_eq(stage_successor(&f, successor, length, indices, 2,
+		&linked, planned), 0);
+	ck_assert(!linked);
+	ck_assert_mem_ne(planned, before, sizeof(planned));
+	fixture_done(&f);
+}
+END_TEST
+
 int main(void)
 {
 	Suite *suite = suite_create("v4-retained-root-file");
@@ -788,6 +1040,13 @@ int main(void)
 	tcase_add_test(cases, test_initial_current_file_sync_stop_and_retry);
 	tcase_add_test(cases,
 		       test_initial_current_directory_sync_stop_and_retry);
+	tcase_add_test(cases, test_write_successor_stage_and_exact_retry);
+	tcase_add_test(cases,
+		       test_write_successor_stage_refuses_bad_basis_and_conflict);
+	tcase_add_test(cases,
+		       test_write_successor_stage_sync_stops_preserve_state);
+	tcase_add_test(cases,
+		       test_write_successor_stage_streams_large_manifest);
 	suite_add_tcase(suite, cases);
 	runner = srunner_create(suite);
 	srunner_run_all(runner, CK_NORMAL);
