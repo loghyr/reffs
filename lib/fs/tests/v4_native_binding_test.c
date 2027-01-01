@@ -28,8 +28,10 @@
 #include "nfs4/v4_retained_generation_file.h"
 #include "nfs4/v4_return_directory.h"
 #include "nfs4/v4_return_outcome.h"
+#include "reffs/backend.h"
 #include "reffs/filehandle_v2.h"
 #include "reffs/root_identity.h"
+#include "reffs/super_block.h"
 #include "reffs/v4_filehandle_codec.h"
 #include "reffs/v4_inode_io.h"
 #include "reffs/v4_native_binding.h"
@@ -1853,6 +1855,102 @@ static void make_enabled_empty_root(struct fixture *f,
 	ck_assert(visible);
 	ck_assert_int_eq(close(held), 0);
 }
+
+START_TEST(native_owner_matches_selected_local_superblock)
+{
+	struct reffs_v4_native_root_owner owner, before;
+	struct reffs_v4_native_binding changed;
+	struct reffs_storage_ops *ops;
+	struct super_block sb = {
+		.sb_id = SUPER_BLOCK_ROOT_ID,
+		.sb_storage_type = REFFS_STORAGE_POSIX,
+		.sb_md_type = REFFS_MD_POSIX,
+		.sb_data_type = REFFS_DATA_POSIX,
+	};
+	struct fixture f;
+	char manifest_name[REFFS_V4_RETAINED_MANIFEST_NAME_LEN];
+	char moved[sizeof(f.state) + 8];
+	uint8_t bytes[REFFS_V4_NATIVE_BINDING_LEN];
+
+	fixture_init(&f, true);
+	make_enabled_empty_root(&f, manifest_name);
+	ck_assert_int_eq(reffs_v4_native_root_owner_open_store(
+		f.backend, f.state, &owner), 0);
+	ops = reffs_backend_compose(REFFS_MD_POSIX, REFFS_DATA_POSIX);
+	ck_assert_ptr_nonnull(ops);
+	sb.sb_ops = ops;
+	sb.sb_backend_path = f.backend;
+	memcpy(sb.sb_uuid, owner.binding.super_id, 16);
+	before = owner;
+	ck_assert_int_eq(reffs_v4_native_root_owner_match_superblock(
+		&owner, &sb, f.state), 0);
+	ck_assert_int_eq(reffs_v4_native_root_owner_match_superblock(
+		NULL, &sb, f.state), -EINVAL);
+	ck_assert_int_eq(reffs_v4_native_root_owner_match_superblock(
+		&owner, &sb, NULL), -EINVAL);
+	sb.sb_storage_type = REFFS_STORAGE_RAM;
+	ck_assert_int_eq(reffs_v4_native_root_owner_match_superblock(
+		&owner, &sb, f.state), -EOPNOTSUPP);
+	sb.sb_storage_type = REFFS_STORAGE_POSIX;
+	sb.sb_data_type = REFFS_DATA_PROXY;
+	ck_assert_int_eq(reffs_v4_native_root_owner_match_superblock(
+		&owner, &sb, f.state), -EOPNOTSUPP);
+	sb.sb_data_type = REFFS_DATA_POSIX;
+	sb.sb_proxy_binding = &sb;
+	ck_assert_int_eq(reffs_v4_native_root_owner_match_superblock(
+		&owner, &sb, f.state), -EOPNOTSUPP);
+	sb.sb_proxy_binding = NULL;
+	sb.sb_storage_type = REFFS_STORAGE_ROCKSDB;
+	ck_assert_int_eq(reffs_v4_native_root_owner_match_superblock(
+		&owner, &sb, f.state), -EOPNOTSUPP);
+	sb.sb_storage_type = REFFS_STORAGE_POSIX;
+	sb.sb_listener_id = 1;
+	ck_assert_int_eq(reffs_v4_native_root_owner_match_superblock(
+		&owner, &sb, f.state), -EOPNOTSUPP);
+	sb.sb_listener_id = 0;
+	sb.sb_id = 2;
+	ck_assert_int_eq(reffs_v4_native_root_owner_match_superblock(
+		&owner, &sb, f.state), -EOPNOTSUPP);
+	sb.sb_id = SUPER_BLOCK_ROOT_ID;
+	sb.sb_uuid[0] ^= 1;
+	ck_assert_int_eq(reffs_v4_native_root_owner_match_superblock(
+		&owner, &sb, f.state), -EXDEV);
+	sb.sb_uuid[0] ^= 1;
+	sb.sb_backend_path = f.state;
+	ck_assert_int_ne(reffs_v4_native_root_owner_match_superblock(
+		&owner, &sb, f.state), 0);
+	sb.sb_backend_path = f.backend;
+	owner.binding.phase = REFFS_V4_NATIVE_PREPARING;
+	ck_assert_int_eq(reffs_v4_native_root_owner_match_superblock(
+		&owner, &sb, f.state), -EAGAIN);
+	owner.binding.phase = REFFS_V4_NATIVE_ENABLED;
+	changed = owner.binding;
+	changed.revision++;
+	ck_assert_int_eq(reffs_v4_native_binding_encode(&changed, bytes), 0);
+	put_file_at(f.state_dirfd, REFFS_V4_NATIVE_BINDING_NAME,
+		bytes, sizeof(bytes));
+	ck_assert_int_eq(reffs_v4_native_root_owner_match_superblock(
+		&owner, &sb, f.state), -EXDEV);
+	ck_assert_int_eq(reffs_v4_native_binding_encode(&owner.binding, bytes), 0);
+	put_file_at(f.state_dirfd, REFFS_V4_NATIVE_BINDING_NAME,
+		bytes, sizeof(bytes));
+	ck_assert_int_lt(snprintf(moved, sizeof(moved), "%s-moved", f.state),
+			 (int)sizeof(moved));
+	ck_assert_int_eq(rename(f.state, moved), 0);
+	ck_assert_int_eq(mkdir(f.state, 0700), 0);
+	ck_assert_int_eq(reffs_v4_native_root_owner_match_superblock(
+		&owner, &sb, f.state), -EXDEV);
+	ck_assert_int_eq(rmdir(f.state), 0);
+	ck_assert_int_eq(rename(moved, f.state), 0);
+	ck_assert_int_eq(reffs_v4_native_root_owner_match_superblock(
+		&owner, &sb, f.state), 0);
+	ck_assert_mem_eq(&owner, &before, sizeof(owner));
+	ck_assert_int_eq(reffs_v4_native_root_owner_close(&owner), 0);
+	reffs_backend_free_ops(ops);
+	remove_empty_root(&f, manifest_name);
+	fixture_fini(&f);
+}
+END_TEST
 
 START_TEST(native_store_inventory_keeps_per_file_profile)
 {
@@ -4012,6 +4110,7 @@ static Suite *suite(void)
 {
 	Suite *s = suite_create("V4 native root state binding");
 	TCase *core = tcase_create("offline");
+	TCase *join = tcase_create("selected_owner");
 
 	tcase_add_test(core, native_binding_literal_codec_and_refusals);
 	tcase_add_test(core, native_binding_preparing_publication_and_retry);
@@ -4047,6 +4146,8 @@ static Suite *suite(void)
 	tcase_add_test(core, native_return_directory_discovers_scoped_children);
 	tcase_add_test(core, native_retained_file_child_exact_join);
 	suite_add_tcase(s, core);
+	tcase_add_test(join, native_owner_matches_selected_local_superblock);
+	suite_add_tcase(s, join);
 	return s;
 }
 

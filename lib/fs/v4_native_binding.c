@@ -18,6 +18,7 @@
 #include <openssl/sha.h>
 
 #include "reffs/root_identity.h"
+#include "reffs/super_block.h"
 #include "reffs/v4_native_binding.h"
 #include "reffs/v4_retained_root_file.h"
 
@@ -583,6 +584,45 @@ out:
 	if (held.root_dirfd >= 0)
 		close(held.root_dirfd);
 	return ret;
+}
+
+int reffs_v4_native_root_owner_match_superblock(
+	const struct reffs_v4_native_root_owner *owner,
+	const struct super_block *sb, const char *state_path)
+{
+	struct reffs_v4_native_binding current;
+	int ret;
+
+	if (!owner || !sb || !state_path || !*state_path ||
+	    !sb->sb_backend_path || !*sb->sb_backend_path)
+		return -EINVAL;
+	if (sb->sb_listener_id || sb->sb_proxy_binding ||
+	    sb->sb_id != SUPER_BLOCK_ROOT_ID ||
+	    sb->sb_storage_type != REFFS_STORAGE_POSIX ||
+	    sb->sb_md_type != REFFS_MD_POSIX ||
+	    sb->sb_data_type != REFFS_DATA_POSIX || !sb->sb_ops ||
+	    sb->sb_ops->type != REFFS_STORAGE_POSIX)
+		return -EOPNOTSUPP;
+	if (owner->binding.phase != REFFS_V4_NATIVE_ENABLED)
+		return -EAGAIN;
+	ret = reffs_v4_native_root_owner_recheck(owner,
+						 sb->sb_backend_path, state_path);
+	if (ret)
+		return ret;
+	ret = reffs_v4_native_binding_read_held_at(sb->sb_backend_path,
+		owner->root_dirfd, owner->state_dirfd, &current);
+	if (ret)
+		return ret;
+	if (current.phase != REFFS_V4_NATIVE_ENABLED)
+		return -EAGAIN;
+	if (memcmp(current.store_id, owner->binding.store_id, 16) ||
+	    memcmp(current.super_id, owner->binding.super_id, 16) ||
+	    memcmp(current.state_id, owner->binding.state_id, 16) ||
+	    current.revision != owner->binding.revision ||
+	    memcmp(current.super_id, sb->sb_uuid, 16))
+		return -EXDEV;
+	return reffs_v4_native_root_owner_recheck(owner,
+						 sb->sb_backend_path, state_path);
 }
 
 int reffs_v4_native_root_owner_close(
