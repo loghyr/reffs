@@ -91,6 +91,8 @@ struct super_block {
 	 * new data axis without re-deriving from sb_storage_type.
 	 */
 	enum reffs_md_type sb_md_type;
+	/* Selected data axis of sb_ops; may differ from sb_storage_type. */
+	enum reffs_data_type sb_data_type;
 	char *sb_backend_path;
 
 	const struct reffs_storage_ops *sb_ops;

@@ -524,6 +524,7 @@ struct super_block *super_block_alloc(uint64_t id, char *path,
 	 * it with a new data axis without re-deriving from sb_storage_type.
 	 */
 	sb->sb_md_type = md;
+	sb->sb_data_type = data;
 
 	CDS_INIT_LIST_HEAD(&sb->sb_link);
 
@@ -596,6 +597,7 @@ int super_block_set_data_axis(struct super_block *sb, enum reffs_data_type data)
 	const struct reffs_storage_ops *old_ops = sb->sb_ops;
 
 	sb->sb_ops = new_ops;
+	sb->sb_data_type = data;
 	if (old_ops)
 		reffs_backend_free_ops(old_ops);
 

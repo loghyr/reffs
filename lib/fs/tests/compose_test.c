@@ -130,6 +130,53 @@ START_TEST(test_compose_posix_ram_rejected)
 }
 END_TEST
 
+START_TEST(test_super_block_selected_data_axis)
+{
+	struct super_block *sb;
+	const struct reffs_storage_ops *selected_ops;
+
+	sb = super_block_alloc(240, "/compose_axis_ram",
+			       REFFS_STORAGE_RAM, NULL);
+	ck_assert_ptr_nonnull(sb);
+	ck_assert_int_eq(sb->sb_md_type, REFFS_MD_RAM);
+	ck_assert_int_eq(sb->sb_data_type, REFFS_DATA_RAM);
+	ck_assert_int_eq(super_block_set_data_axis(sb, REFFS_DATA_PROXY), 0);
+	ck_assert_int_eq(sb->sb_data_type, REFFS_DATA_PROXY);
+	selected_ops = sb->sb_ops;
+	ck_assert_int_eq(super_block_set_data_axis(sb, REFFS_DATA_POSIX),
+			 -EINVAL);
+	ck_assert_int_eq(sb->sb_data_type, REFFS_DATA_PROXY);
+	ck_assert_ptr_eq(sb->sb_ops, selected_ops);
+	super_block_put(sb);
+
+	sb = super_block_alloc(241, "/compose_axis_posix",
+			       REFFS_STORAGE_POSIX, state_dir);
+	ck_assert_ptr_nonnull(sb);
+	ck_assert_int_eq(sb->sb_md_type, REFFS_MD_POSIX);
+	ck_assert_int_eq(sb->sb_data_type, REFFS_DATA_POSIX);
+	selected_ops = sb->sb_ops;
+	ck_assert_int_eq(super_block_set_data_axis(sb, REFFS_DATA_PROXY),
+			 -EINVAL);
+	ck_assert_int_eq(sb->sb_data_type, REFFS_DATA_POSIX);
+	ck_assert_ptr_eq(sb->sb_ops, selected_ops);
+	super_block_put(sb);
+
+#ifdef HAVE_ROCKSDB
+	sb = super_block_alloc(242, "/compose_axis_rocksdb",
+			       REFFS_STORAGE_ROCKSDB, state_dir);
+	ck_assert_ptr_nonnull(sb);
+	ck_assert_int_eq(sb->sb_md_type, REFFS_MD_ROCKSDB);
+	ck_assert_int_eq(sb->sb_data_type, REFFS_DATA_POSIX);
+	selected_ops = sb->sb_ops;
+	ck_assert_int_eq(super_block_set_data_axis(sb, REFFS_DATA_RAM),
+			 -EINVAL);
+	ck_assert_int_eq(sb->sb_data_type, REFFS_DATA_POSIX);
+	ck_assert_ptr_eq(sb->sb_ops, selected_ops);
+	super_block_put(sb);
+#endif
+}
+END_TEST
+
 /* ------------------------------------------------------------------ */
 /* Functional round-trip tests                                         */
 /* ------------------------------------------------------------------ */
@@ -580,6 +627,7 @@ static Suite *compose_suite(void)
 	tcase_add_test(tc, test_compose_posix_posix);
 	tcase_add_test(tc, test_compose_ram_posix_rejected);
 	tcase_add_test(tc, test_compose_posix_ram_rejected);
+	tcase_add_test(tc, test_super_block_selected_data_axis);
 	suite_add_tcase(s, tc);
 
 	tc = tcase_create("functional");
