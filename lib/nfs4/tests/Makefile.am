@@ -92,6 +92,7 @@ v4_retained_generation_test_LDADD = \
 	$(top_builddir)/lib/nfs4/common/libreffs_nfs4_common.la $(LDADD)
 
 v4_retained_generation_file_test_LDADD = \
+	$(top_builddir)/lib/nfs4/common/libreffs_nfs4_cold.la \
 	$(top_builddir)/lib/nfs4/common/libreffs_nfs4_common.la $(LDADD)
 
 v4_ioerr_receipt_test_LDADD = \

@@ -16,8 +16,10 @@
 
 #include <check.h>
 #include <openssl/evp.h>
+#include <openssl/sha.h>
 
 #include "nfs4/chunk_checksum.h"
+#include "nfs4/v4_retained_complete.h"
 #include "nfs4/v4_retained_generation_file.h"
 
 static bool fail_file_sync, fail_directory_sync;
@@ -52,6 +54,7 @@ static const char literal_hex[] =
 struct file_fixture {
 	char path[64];
 	char name[REFFS_V4_RETAINED_GENERATION_NAME_LEN];
+	char second_name[REFFS_V4_RETAINED_GENERATION_NAME_LEN];
 	int dirfd;
 	uint8_t bytes[191];
 	struct reffs_v4_retained_manifest *manifest;
@@ -99,6 +102,8 @@ static void fixture_init(struct file_fixture *f)
 static void fixture_done(struct file_fixture *f)
 {
 	(void)unlinkat(f->dirfd, f->name, 0);
+	if (f->second_name[0])
+		(void)unlinkat(f->dirfd, f->second_name, 0);
 	(void)unlinkat(f->dirfd, "temp", 0);
 	(void)unlinkat(f->dirfd, "temp2", 0);
 	ck_assert_int_eq(close(f->dirfd), 0);
@@ -155,6 +160,161 @@ START_TEST(test_publish_reopen_and_exact_retry)
 			 0);
 	ck_assert(!linked);
 	ck_assert_int_eq(faccessat(f.dirfd, "temp2", F_OK, 0), -1);
+	fixture_done(&f);
+}
+END_TEST
+
+static void candidate_encode(struct file_fixture *f,
+	struct reffs_v4_inode_record *inode,
+	uint8_t current_bytes[REFFS_V4_RETAINED_CURRENT_LEN],
+	uint8_t manifest_bytes[REFFS_V4_RETAINED_MANIFEST_HEADER +
+		2 * REFFS_V4_RETAINED_MANIFEST_ROW +
+		REFFS_V4_RETAINED_MANIFEST_SEAL], size_t *manifest_length)
+{
+	struct reffs_v4_retained_current current = { 0 };
+
+	f->manifest->manifest_id[0] = 0x71;
+	f->manifest->sequence = 2;
+	f->manifest->rows[0].visible_phase = 3;
+	memset(inode, 0, sizeof(*inode));
+	memcpy(inode->store_id, f->manifest->store_id, 16);
+	memcpy(inode->super_id, f->manifest->super_id, 16);
+	memcpy(inode->file_id, f->manifest->file_id, 16);
+	inode->inode_no = f->manifest->inode_no;
+	inode->phase = REFFS_V4_INODE_ENABLED;
+	ck_assert_int_eq(reffs_v4_retained_manifest_encode(
+		f->manifest, manifest_bytes,
+		REFFS_V4_RETAINED_MANIFEST_HEADER +
+			2 * REFFS_V4_RETAINED_MANIFEST_ROW +
+			REFFS_V4_RETAINED_MANIFEST_SEAL,
+		manifest_length), 0);
+	memcpy(current.store_id, inode->store_id, 16);
+	memcpy(current.file_id, inode->file_id, 16);
+	memcpy(current.manifest_id, f->manifest->manifest_id, 16);
+	current.sequence = f->manifest->sequence;
+	ck_assert_ptr_nonnull(SHA256(manifest_bytes, *manifest_length,
+				     current.manifest_digest));
+	ck_assert_int_eq(reffs_v4_retained_current_encode(&current,
+						current_bytes), 0);
+}
+
+START_TEST(test_candidate_references_require_all_joined_objects)
+{
+	struct file_fixture f;
+	struct reffs_v4_inode_record inode;
+	uint8_t current[REFFS_V4_RETAINED_CURRENT_LEN];
+	uint8_t manifest[REFFS_V4_RETAINED_MANIFEST_HEADER +
+		2 * REFFS_V4_RETAINED_MANIFEST_ROW +
+		REFFS_V4_RETAINED_MANIFEST_SEAL];
+	size_t length = 0;
+	bool linked = false;
+	int fd;
+
+	fixture_init(&f);
+	candidate_encode(&f, &inode, current, manifest, &length);
+	ck_assert_int_eq(reffs_v4_retained_candidate_references_check_at(
+		f.dirfd, &inode, current, sizeof(current), manifest,
+		length, 1), -EBADMSG);
+	ck_assert_int_eq(faccessat(f.dirfd, "CURRENT", F_OK, 0), -1);
+	ck_assert_int_eq(reffs_v4_retained_generation_publish_at(
+		f.dirfd, "temp", f.bytes, sizeof(f.bytes), &linked), 0);
+	ck_assert(linked);
+	ck_assert_int_eq(reffs_v4_retained_candidate_references_check_at(
+		f.dirfd, &inode, current, sizeof(current), manifest,
+		length, 1), 0);
+	ck_assert_int_eq(faccessat(f.dirfd, "CURRENT", F_OK, 0), -1);
+	f.manifest->rows[0].successor_id[0] = 0x41;
+	f.manifest->rows[0].successor_phase = 1;
+	candidate_encode(&f, &inode, current, manifest, &length);
+	ck_assert_int_eq(reffs_v4_retained_candidate_references_check_at(
+		f.dirfd, &inode, current, sizeof(current), manifest,
+		length, 1), -EBADMSG);
+	memset(f.manifest->rows[0].successor_id, 0, 16);
+	f.manifest->rows[0].successor_phase = 0;
+	f.manifest->rows[0].predecessor_id[0] = 0x42;
+	candidate_encode(&f, &inode, current, manifest, &length);
+	ck_assert_int_eq(reffs_v4_retained_candidate_references_check_at(
+		f.dirfd, &inode, current, sizeof(current), manifest,
+		length, 1), -EBADMSG);
+	memset(f.manifest->rows[0].predecessor_id, 0, 16);
+	candidate_encode(&f, &inode, current, manifest, &length);
+	fd = openat(f.dirfd, f.name, O_RDWR | O_CLOEXEC);
+	ck_assert_int_ge(fd, 0);
+	ck_assert_int_eq(pwrite(fd, "x", 1, 0), 1);
+	ck_assert_int_eq(close(fd), 0);
+	ck_assert_int_eq(reffs_v4_retained_candidate_references_check_at(
+		f.dirfd, &inode, current, sizeof(current), manifest,
+		length, 1), -EBADMSG);
+	fixture_done(&f);
+}
+END_TEST
+
+START_TEST(test_candidate_references_multirow_identity_and_selector)
+{
+	struct file_fixture f;
+	struct reffs_v4_retained_generation second;
+	struct reffs_v4_inode_record inode;
+	uint8_t current[REFFS_V4_RETAINED_CURRENT_LEN];
+	uint8_t manifest[REFFS_V4_RETAINED_MANIFEST_HEADER +
+		2 * REFFS_V4_RETAINED_MANIFEST_ROW +
+		REFFS_V4_RETAINED_MANIFEST_SEAL];
+	uint8_t object[256], wrong[REFFS_V4_RETAINED_CURRENT_LEN];
+	size_t length = 0, object_length = 0;
+	bool linked = false;
+	int fd;
+
+	fixture_init(&f);
+	ck_assert_int_eq(reffs_v4_retained_generation_publish_at(
+		f.dirfd, "temp", f.bytes, sizeof(f.bytes), &linked), 0);
+	ck_assert_int_eq(reffs_v4_retained_generation_decode(
+		f.bytes, sizeof(f.bytes), &second), 0);
+	second.index = 4;
+	second.generation_id[0] ^= 1;
+	ck_assert_int_eq(reffs_v4_retained_generation_encode(
+		&second, object, sizeof(object), &object_length), 0);
+	ck_assert_int_eq(reffs_v4_retained_generation_name(
+		second.generation_id, f.second_name), 0);
+	ck_assert_int_eq(reffs_v4_retained_generation_publish_at(
+		f.dirfd, "temp2", object, object_length, &linked), 0);
+	f.manifest = realloc(f.manifest,
+			     sizeof(*f.manifest) + 2 * sizeof(f.manifest->rows[0]));
+	ck_assert_ptr_nonnull(f.manifest);
+	memset(&f.manifest->rows[1], 0, sizeof(f.manifest->rows[1]));
+	f.manifest->rows[1].index = 4;
+	f.manifest->rows[1].visible_phase = 3;
+	memcpy(f.manifest->rows[1].visible_id, second.generation_id, 16);
+	f.manifest->high_water = 5;
+	f.manifest->count = 2;
+	candidate_encode(&f, &inode, current, manifest, &length);
+	ck_assert_int_eq(reffs_v4_retained_candidate_references_check_at(
+		f.dirfd, &inode, current, sizeof(current), manifest,
+		length, 2), 0);
+	ck_assert_int_eq(faccessat(f.dirfd, "CURRENT", F_OK, 0), -1);
+	memcpy(wrong, current, sizeof(wrong));
+	wrong[40] ^= 1;
+	ck_assert_int_eq(reffs_v4_retained_candidate_references_check_at(
+		f.dirfd, &inode, wrong, sizeof(wrong), manifest,
+		length, 2), -EBADMSG);
+	inode.file_id[0] ^= 1;
+	ck_assert_int_eq(reffs_v4_retained_candidate_references_check_at(
+		f.dirfd, &inode, current, sizeof(current), manifest,
+		length, 2), -EBADMSG);
+	inode.file_id[0] ^= 1;
+	second.file_id[0] ^= 1;
+	ck_assert_int_eq(reffs_v4_retained_generation_encode(
+		&second, object, sizeof(object), &object_length), 0);
+	fd = openat(f.dirfd, f.second_name, O_WRONLY | O_TRUNC | O_CLOEXEC);
+	ck_assert_int_ge(fd, 0);
+	ck_assert_int_eq(write(fd, object, object_length), object_length);
+	ck_assert_int_eq(close(fd), 0);
+	ck_assert_int_eq(reffs_v4_retained_candidate_references_check_at(
+		f.dirfd, &inode, current, sizeof(current), manifest,
+		length, 2), -EBADMSG);
+	ck_assert_int_eq(unlinkat(f.dirfd, f.second_name, 0), 0);
+	ck_assert_int_eq(symlinkat("/dev/null", f.dirfd, f.second_name), 0);
+	ck_assert_int_ne(reffs_v4_retained_candidate_references_check_at(
+		f.dirfd, &inode, current, sizeof(current), manifest,
+		length, 2), 0);
 	fixture_done(&f);
 }
 END_TEST
@@ -331,6 +491,8 @@ int main(void)
 	tcase_add_test(cases, test_sync_failures_preserve_visibility_status);
 	tcase_add_test(cases, test_publish_refuses_symlink_final);
 	tcase_add_test(cases, test_name_refusal_keeps_output);
+	tcase_add_test(cases, test_candidate_references_require_all_joined_objects);
+	tcase_add_test(cases, test_candidate_references_multirow_identity_and_selector);
 	suite_add_tcase(suite, cases);
 	runner = srunner_create(suite);
 	srunner_run_all(runner, CK_NORMAL);
