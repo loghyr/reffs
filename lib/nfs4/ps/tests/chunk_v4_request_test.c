@@ -170,6 +170,7 @@ START_TEST(test_empty_request)
 {
 	CHUNK_WRITE4args args = write_args(NULL, 0, NULL, 0);
 	struct ps_v4_request_checksum entry, before;
+	struct reffs_v4_write_request_check checked, unchanged;
 	size_t count = 77;
 
 	memset(&entry, 0xa5, sizeof(entry));
@@ -178,6 +179,17 @@ START_TEST(test_empty_request)
 		CHECKSUM_ALG_NONE, &entry, 1, &count), 0);
 	ck_assert_uint_eq(count, 0);
 	ck_assert_mem_eq(&entry, &before, sizeof(entry));
+	args.cwa_offset = UINT64_MAX;
+	memset(&checked, 0xa5, sizeof(checked));
+	ck_assert_int_eq(reffs_v4_checksum_write_request_check(
+		&args, CHECKSUM_ALG_NONE, &checked), 0);
+	ck_assert_uint_eq(checked.count, 0);
+	ck_assert_ptr_eq(checked.args, &args);
+	unchanged = checked;
+	args.cwa_co_ids.cwa_co_ids_len = 1;
+	ck_assert_int_eq(reffs_v4_checksum_write_request_check(
+		&args, CHECKSUM_ALG_NONE, &checked), -EINVAL);
+	ck_assert_mem_eq(&checked, &unchanged, sizeof(checked));
 }
 END_TEST
 
