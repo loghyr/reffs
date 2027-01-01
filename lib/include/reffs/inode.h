@@ -205,11 +205,16 @@ enum inode_chunked_state {
 	INODE_CHUNKED_QUARANTINED,
 };
 
+static inline bool inode_chunk_class_quarantined(const struct inode *inode)
+{
+	return atomic_load_explicit(&inode->i_chunk_class_quarantined,
+				    memory_order_acquire);
+}
+
 static inline enum inode_chunked_state
 inode_chunked_state(const struct inode *inode)
 {
-	if (atomic_load_explicit(&inode->i_chunk_class_quarantined,
-				 memory_order_acquire))
+	if (inode_chunk_class_quarantined(inode))
 		return INODE_CHUNKED_QUARANTINED;
 	if (!(inode->i_attr_flags & INODE_CHUNKED_ATTR_PRESENT))
 		return INODE_CHUNKED_UNIDENTIFIED;
