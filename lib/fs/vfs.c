@@ -162,7 +162,8 @@ int vfs_is_subdir(struct inode *child, struct inode *maybe_parent)
 
 static int vfs_remove_common_locked(struct inode *dir, const char *name,
 				    struct inode *expected, bool check_expected,
-				    struct authunix_parms *ap, bool is_dir)
+				    struct authunix_parms *ap, bool is_dir,
+				    bool reject_chunked)
 {
 	struct reffs_dirent *rd = NULL;
 	struct inode *rd_inode = NULL;
@@ -195,6 +196,11 @@ static int vfs_remove_common_locked(struct inode *dir, const char *name,
 	}
 	if (!is_dir && S_ISDIR(rd_inode->i_mode)) {
 		ret = -EISDIR;
+		goto out;
+	}
+	if (reject_chunked &&
+	    inode_chunked_state(rd_inode) == INODE_CHUNKED_YES) {
+		ret = -ENOTSUP;
 		goto out;
 	}
 
@@ -594,7 +600,7 @@ static int vfs_remove_common(struct inode *dir, const char *name,
 	if (dir_before)
 		*dir_before = dir->i_ctime;
 	ret = vfs_remove_common_locked(dir, name, expected, check_expected, ap,
-				       is_dir);
+				       is_dir, false);
 	if (dir_after)
 		vfs_capture_after(dir, dir_before, dir_after, ret);
 	vfs_unlock_dirs(dir, NULL);
@@ -621,6 +627,45 @@ int vfs_remove_expected(struct inode *dir, const char *name,
 {
 	return vfs_remove_common(dir, name, expected, true, ap, dir_before,
 				 dir_after, false);
+}
+
+int vfs_remove_expected_reject_chunked(struct inode *dir, const char *name,
+				       struct inode *expected,
+				       struct authunix_parms *ap,
+				       struct timespec *dir_before,
+				       struct timespec *dir_after)
+{
+	int ret;
+
+	/* Layout removal holds the target's layout mutex before this call. */
+	if (!expected || expected == dir) {
+		vfs_lock_dirs(dir, NULL);
+	} else {
+		/* Match the attr-then-dirent order used by vfs_link(). */
+		if (expected->i_ino < dir->i_ino) {
+			pthread_mutex_lock(&expected->i_attr_mutex);
+			pthread_mutex_lock(&dir->i_attr_mutex);
+		} else {
+			pthread_mutex_lock(&dir->i_attr_mutex);
+			pthread_mutex_lock(&expected->i_attr_mutex);
+		}
+		pthread_rwlock_wrlock(&vfs_dir_dirent(dir)->rd_rwlock);
+	}
+	if (dir_before)
+		*dir_before = dir->i_ctime;
+
+	ret = vfs_remove_common_locked(dir, name, expected, true, ap, false,
+				       true);
+	if (dir_after)
+		vfs_capture_after(dir, dir_before, dir_after, ret);
+	if (!expected || expected == dir) {
+		vfs_unlock_dirs(dir, NULL);
+	} else {
+		pthread_rwlock_unlock(&vfs_dir_dirent(dir)->rd_rwlock);
+		pthread_mutex_unlock(&expected->i_attr_mutex);
+		pthread_mutex_unlock(&dir->i_attr_mutex);
+	}
+	return ret;
 }
 
 int vfs_rmdir_expected(struct inode *dir, const char *name,
@@ -978,7 +1023,7 @@ int vfs_symlink(struct inode *dir, const char *name, const char *target,
 		inode->i_symlink = strdup(target);
 		if (!inode->i_symlink) {
 			vfs_remove_common_locked(dir, name, NULL, false, ap,
-						 false);
+						 false, false);
 			inode_active_put(inode);
 			ret = -ENOMEM;
 		} else {
