@@ -233,6 +233,51 @@ START_TEST(test_current_file_token_survives_async_resume)
 }
 END_TEST
 
+START_TEST(test_chunk_token_survives_async_resume)
+{
+	struct task task = { 0 };
+	struct rpc_trans rt = { 0 };
+	struct rpc_trans closed_rt = { 0 };
+	struct inode *inode = inode_alloc(NULL, 78);
+	uint32_t (*original)(struct compound *) = op_table[OP_CHUNK_READ];
+	struct compound *compound;
+	struct compound *closed;
+
+	ck_assert_ptr_nonnull(inode);
+	atomic_store_explicit(&task.t_state, TASK_RUNNING,
+			      memory_order_relaxed);
+	op_table[OP_CHUNK_READ] = token_async_op;
+	compound = make_compound(&rt, &task, 1, OP_CHUNK_READ);
+	compound->c_inode = inode_active_get(inode);
+	ck_assert_ptr_nonnull(compound->c_inode);
+	token_op_error = false;
+	token_op_called = false;
+	ck_assert(dispatch_compound(compound));
+	ck_assert(token_op_called);
+	ck_assert_ptr_eq(compound->c_class_admission_inode, inode);
+	ck_assert(inode_class_admission_close(inode));
+
+	closed = make_compound(&closed_rt, &task, 1, OP_CHUNK_READ);
+	closed->c_inode = inode_active_get(inode);
+	ck_assert_ptr_nonnull(closed->c_inode);
+	token_op_called = false;
+	ck_assert(!dispatch_compound(closed));
+	ck_assert(!token_op_called);
+	ck_assert_int_eq(closed->c_res->status, NFS4ERR_DELAY);
+	free_compound(closed);
+
+	ck_assert(!dispatch_compound(compound));
+	ck_assert_ptr_null(compound->c_class_admission_inode);
+	ck_assert_int_eq(compound->c_res->status, NFS4_OK);
+	inode_class_admission_drain(inode);
+	ck_assert(inode_class_admission_open(inode));
+	free_compound(compound);
+
+	op_table[OP_CHUNK_READ] = original;
+	inode_active_put(inode);
+}
+END_TEST
+
 /* ------------------------------------------------------------------ */
 /* Tests                                                               */
 /* ------------------------------------------------------------------ */
@@ -400,6 +445,7 @@ Suite *compound_async_suite(void)
 	tcase_add_test(tc, test_dispatch_resume_error);
 	tcase_add_test(tc, test_dispatch_resume_pause);
 	tcase_add_test(tc, test_current_file_token_survives_async_resume);
+	tcase_add_test(tc, test_chunk_token_survives_async_resume);
 	suite_add_tcase(s, tc);
 
 	return s;

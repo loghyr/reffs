@@ -320,11 +320,14 @@ static bool chunk_class_quarantine_rejects(const struct compound *compound,
 	}
 }
 
-/* Current-file ordinary data paths. Saved-source handles and OPEN's named
+/* Current-file data paths, including CHUNK. Saved-source handles and OPEN's named
  * target require separate admission; the attr90 setter does not use this
  * primitive until those paths have been joined as well. */
 static bool class_admission_current_file_op(uint32_t op)
 {
+	if (nfs4_is_chunk_op(op))
+		return true;
+
 	switch (op) {
 	case OP_READ:
 	case OP_READ_PLUS:
