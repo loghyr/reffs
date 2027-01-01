@@ -98,6 +98,25 @@ static struct reffs_v4_retained_manifest *two_rows(void)
 	return pair;
 }
 
+static size_t encoded_root(const struct reffs_v4_retained_manifest *manifest,
+			   uint8_t bytes[300], uint8_t current_bytes[128])
+{
+	struct reffs_v4_retained_current current = { 0 };
+	size_t length = 0;
+
+	ck_assert_int_eq(reffs_v4_retained_manifest_encode(manifest, bytes, 300,
+							   &length),
+			 0);
+	memcpy(current.store_id, manifest->store_id, 16);
+	memcpy(current.file_id, manifest->file_id, 16);
+	memcpy(current.manifest_id, manifest->manifest_id, 16);
+	current.sequence = manifest->sequence;
+	ck_assert_ptr_nonnull(SHA256(bytes, length, current.manifest_digest));
+	ck_assert_int_eq(
+		reffs_v4_retained_current_encode(&current, current_bytes), 0);
+	return length;
+}
+
 static void reseal(uint8_t *bytes, size_t length, const char *domain)
 {
 	EVP_MD_CTX *ctx = EVP_MD_CTX_new();
@@ -786,6 +805,153 @@ START_TEST(test_write_current_plan_requires_exact_delta)
 }
 END_TEST
 
+START_TEST(test_lifecycle_finalize_exact_row_and_selector)
+{
+	struct reffs_v4_inode_record inode = matching_inode();
+	struct reffs_v4_retained_manifest *old = two_rows();
+	struct reffs_v4_retained_manifest *next = two_rows();
+	const uint64_t changed[] = { 2 }, missing[] = { 1 };
+	uint8_t old_bytes[300], next_bytes[300], old_current[128];
+	uint8_t out[128], before[128];
+	size_t old_len, next_len = 0;
+
+	inode.phase = REFFS_V4_INODE_ENABLED;
+	old_len = encoded_root(old, old_bytes, old_current);
+	next->sequence++;
+	next->manifest_id[0] ^= 1;
+	next->rows[1].successor_phase = 2;
+	ck_assert_int_eq(reffs_v4_retained_lifecycle_delta_validate(
+				 old, next, REFFS_V4_RETAINED_FINALIZE, changed,
+				 1),
+			 0);
+	ck_assert_int_eq(reffs_v4_retained_manifest_encode(next, next_bytes,
+							   sizeof(next_bytes),
+							   &next_len),
+			 0);
+	ck_assert_int_eq(reffs_v4_retained_lifecycle_current_plan(
+				 &inode, old_current, sizeof(old_current),
+				 old_bytes, old_len, next_bytes, next_len, 2,
+				 REFFS_V4_RETAINED_FINALIZE, changed, 1, out),
+			 0);
+	ck_assert_mem_ne(out, old_current, sizeof(out));
+	memset(out, 0xa5, sizeof(out));
+	memcpy(before, out, sizeof(before));
+	ck_assert_int_eq(reffs_v4_retained_lifecycle_current_plan(
+				 &inode, old_current, sizeof(old_current),
+				 old_bytes, old_len, next_bytes, next_len, 2,
+				 REFFS_V4_RETAINED_FINALIZE, missing, 1, out),
+			 -EBADMSG);
+	ck_assert_mem_eq(out, before, sizeof(out));
+	next->rows[0].guard_writer++;
+	ck_assert_int_eq(reffs_v4_retained_lifecycle_delta_validate(
+				 old, next, REFFS_V4_RETAINED_FINALIZE, changed,
+				 1),
+			 -EBADMSG);
+	next->rows[0].guard_writer--;
+	next->rows[1].successor_phase = 1;
+	ck_assert_int_eq(reffs_v4_retained_lifecycle_delta_validate(
+				 old, next, REFFS_V4_RETAINED_FINALIZE, changed,
+				 1),
+			 -EBADMSG);
+	free(next);
+	free(old);
+}
+END_TEST
+
+START_TEST(test_lifecycle_commit_retains_visible_and_empty_prior)
+{
+	struct reffs_v4_retained_manifest *old = two_rows();
+	struct reffs_v4_retained_manifest *next = two_rows();
+	const uint64_t first[] = { 0 }, second[] = { 2 };
+	uint8_t saved_visible[16];
+
+	old->rows[0].successor_id[0] = 0x81;
+	old->rows[0].successor_phase = 2;
+	old->rows[0].guard_generation = 2;
+	memcpy(next, old, sizeof(*old) + 2 * sizeof(old->rows[0]));
+	next->sequence++;
+	next->manifest_id[0] ^= 1;
+	memcpy(saved_visible, old->rows[0].visible_id, 16);
+	memcpy(next->rows[0].predecessor_id, saved_visible, 16);
+	memcpy(next->rows[0].visible_id, old->rows[0].successor_id, 16);
+	memset(next->rows[0].successor_id, 0, 16);
+	next->rows[0].successor_phase = 0;
+	ck_assert_int_eq(reffs_v4_retained_lifecycle_delta_validate(
+				 old, next, REFFS_V4_RETAINED_COMMIT, first, 1),
+			 0);
+	ck_assert_mem_eq(next->rows[0].predecessor_id, saved_visible, 16);
+	ck_assert_mem_eq(next->rows[0].visible_id, old->rows[0].successor_id,
+			 16);
+	next->rows[0].predecessor_id[0] ^= 1;
+	ck_assert_int_eq(reffs_v4_retained_lifecycle_delta_validate(
+				 old, next, REFFS_V4_RETAINED_COMMIT, first, 1),
+			 -EBADMSG);
+	next->rows[0].predecessor_id[0] ^= 1;
+	old->rows[0].predecessor_id[0] = 0x70;
+	ck_assert_int_eq(reffs_v4_retained_lifecycle_delta_validate(
+				 old, next, REFFS_V4_RETAINED_COMMIT, first, 1),
+			 -EBADMSG);
+	old->rows[0].predecessor_id[0] = 0;
+	old->rows[1].successor_phase = 2;
+	next->rows[0] = old->rows[0];
+	next->rows[1] = old->rows[1];
+	memcpy(next->rows[1].visible_id, old->rows[1].successor_id, 16);
+	memset(next->rows[1].successor_id, 0, 16);
+	next->rows[1].visible_phase = 3;
+	next->rows[1].successor_phase = 0;
+	ck_assert_int_eq(reffs_v4_retained_lifecycle_delta_validate(
+				 old, next, REFFS_V4_RETAINED_COMMIT, second,
+				 1),
+			 0);
+	ck_assert_mem_eq(next->rows[1].predecessor_id, old->rows[1].visible_id,
+			 16);
+	free(next);
+	free(old);
+}
+END_TEST
+
+START_TEST(test_lifecycle_refuses_invalid_phase_and_index_set)
+{
+	struct reffs_v4_retained_manifest *old = two_rows();
+	struct reffs_v4_retained_manifest *next = two_rows();
+	const uint64_t changed[] = { 2 }, duplicate[] = { 2, 2 };
+	const uint64_t reversed[] = { 2, 0 }, beyond[] = { 3 };
+
+	next->sequence++;
+	next->manifest_id[0] ^= 1;
+	next->rows[1].successor_phase = 2;
+	ck_assert_int_eq(reffs_v4_retained_lifecycle_delta_validate(
+				 old, next, REFFS_V4_RETAINED_FINALIZE,
+				 duplicate, 2),
+			 -EINVAL);
+	ck_assert_int_eq(reffs_v4_retained_lifecycle_delta_validate(
+				 old, next, REFFS_V4_RETAINED_FINALIZE,
+				 reversed, 2),
+			 -EINVAL);
+	ck_assert_int_eq(reffs_v4_retained_lifecycle_delta_validate(
+				 old, next, REFFS_V4_RETAINED_FINALIZE, beyond,
+				 1),
+			 -EINVAL);
+	ck_assert_int_eq(reffs_v4_retained_lifecycle_delta_validate(
+				 old, next, REFFS_V4_RETAINED_COMMIT, changed,
+				 1),
+			 -EBADMSG);
+	next->high_water++;
+	ck_assert_int_eq(reffs_v4_retained_lifecycle_delta_validate(
+				 old, next, REFFS_V4_RETAINED_FINALIZE, changed,
+				 1),
+			 -EBADMSG);
+	next->high_water--;
+	next->rows[1].guard_writer++;
+	ck_assert_int_eq(reffs_v4_retained_lifecycle_delta_validate(
+				 old, next, REFFS_V4_RETAINED_FINALIZE, changed,
+				 1),
+			 -EBADMSG);
+	free(next);
+	free(old);
+}
+END_TEST
+
 int main(void)
 {
 	Suite *suite = suite_create("v4-retained-root-codec");
@@ -808,6 +974,11 @@ int main(void)
 	tcase_add_test(cases, test_write_delta_exact_overlay_and_insertion);
 	tcase_add_test(cases, test_write_delta_refuses_inexact_set_and_root_drift);
 	tcase_add_test(cases, test_write_current_plan_requires_exact_delta);
+	tcase_add_test(cases, test_lifecycle_finalize_exact_row_and_selector);
+	tcase_add_test(cases,
+		       test_lifecycle_commit_retains_visible_and_empty_prior);
+	tcase_add_test(cases,
+		       test_lifecycle_refuses_invalid_phase_and_index_set);
 	suite_add_tcase(suite, cases);
 	runner = srunner_create(suite);
 	srunner_run_all(runner, CK_NORMAL);

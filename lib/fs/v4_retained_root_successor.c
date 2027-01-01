@@ -103,3 +103,42 @@ int reffs_v4_retained_write_current_plan(
 		successor_manifest_len, max_rows, changed_indices,
 		changed_count, out);
 }
+
+int reffs_v4_retained_lifecycle_current_plan(
+	const struct reffs_v4_inode_record *inode, const uint8_t *old_current,
+	size_t old_current_len, const uint8_t *old_manifest,
+	size_t old_manifest_len, const uint8_t *successor_manifest,
+	size_t successor_manifest_len, uint32_t max_rows,
+	enum reffs_v4_retained_lifecycle_step step,
+	const uint64_t *changed_indices, uint32_t changed_count,
+	uint8_t out[REFFS_V4_RETAINED_CURRENT_LEN])
+{
+	struct reffs_v4_retained_manifest *prior = NULL, *next = NULL;
+	uint8_t staged[REFFS_V4_RETAINED_CURRENT_LEN];
+	int ret;
+
+	if (!out || !changed_indices || !changed_count)
+		return -EINVAL;
+	ret = retained_current_plan(inode, old_current, old_current_len,
+				    old_manifest, old_manifest_len,
+				    successor_manifest, successor_manifest_len,
+				    max_rows, NULL, 0, staged);
+	if (ret)
+		return ret;
+	ret = reffs_v4_retained_manifest_decode(old_manifest, old_manifest_len,
+						max_rows, &prior);
+	if (ret)
+		return ret;
+	ret = reffs_v4_retained_manifest_decode(
+		successor_manifest, successor_manifest_len, max_rows, &next);
+	if (ret)
+		goto out;
+	ret = reffs_v4_retained_lifecycle_delta_validate(
+		prior, next, step, changed_indices, changed_count);
+	if (!ret)
+		memcpy(out, staged, sizeof(staged));
+out:
+	reffs_v4_retained_manifest_free(next);
+	reffs_v4_retained_manifest_free(prior);
+	return ret;
+}
