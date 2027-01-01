@@ -713,7 +713,6 @@ int main(int argc, char *argv[])
 	for (unsigned int i = 0; i < cfg.nproxy_mds; i++) {
 		const struct reffs_proxy_mds_config *pmc = &cfg.proxy_mds[i];
 		struct mds_session *ms;
-		char owner[256];
 		int r;
 
 		if (pmc->id == 0 || pmc->address[0] == '\0')
@@ -726,9 +725,14 @@ int main(int argc, char *argv[])
 			goto out;
 		}
 
-		snprintf(owner, sizeof(owner), "reffs-ps-%u", pmc->id);
-		mds_session_set_owner(ms, owner);
-		ms->ms_exchgid_flags = EXCHGID4_FLAG_USE_PROXY_SERVER;
+		r = ps_session_prepare_upstream_identity(ms, pmc->id,
+						pmc->ffv2_trust_stateid);
+		if (r < 0) {
+			LOG("proxy_mds[%u]: upstream client identity refused: %s",
+			    i, strerror(-r));
+			free(ms);
+			continue;
+		}
 
 		/*
 		 * The TLS path: mds_session_create_tls

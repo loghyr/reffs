@@ -1408,6 +1408,37 @@ START_TEST(test_load_proxy_mds_tls_omitted_stays_off)
 }
 END_TEST
 
+START_TEST(test_load_proxy_mds_trust_opt_in)
+{
+	struct reffs_config cfg;
+	char *path;
+
+	reffs_config_defaults(&cfg);
+	path = write_toml("[[proxy_mds]]\n"
+			  "id = 3\n"
+			  "port = 4098\n"
+			  "address = \"10.1.1.5\"\n"
+			  "ffv2_trust_stateid = true\n");
+	ck_assert_ptr_nonnull(path);
+	ck_assert_int_eq(reffs_config_load(&cfg, path), 0);
+	ck_assert_uint_eq(cfg.nproxy_mds, 1);
+	ck_assert(cfg.proxy_mds[0].ffv2_trust_stateid);
+	unlink(path);
+	free(path);
+
+	reffs_config_defaults(&cfg);
+	path = write_toml("[[proxy_mds]]\n"
+			  "id = 3\n"
+			  "port = 4098\n"
+			  "address = \"10.1.1.5\"\n");
+	ck_assert_ptr_nonnull(path);
+	ck_assert_int_eq(reffs_config_load(&cfg, path), 0);
+	ck_assert(!cfg.proxy_mds[0].ffv2_trust_stateid);
+	unlink(path);
+	free(path);
+}
+END_TEST
+
 START_TEST(test_load_proxy_mds_tls_cert_implies_starttls)
 {
 	/*
@@ -1765,6 +1796,7 @@ Suite *config_suite(void)
 	tcase_add_test(tc_load, test_load_proxy_mds_upstream_explicit);
 	tcase_add_test(tc_load, test_load_proxy_mds_upstream_absent);
 	tcase_add_test(tc_load, test_load_proxy_mds_tls_omitted_stays_off);
+	tcase_add_test(tc_load, test_load_proxy_mds_trust_opt_in);
 	tcase_add_test(tc_load, test_load_proxy_mds_tls_cert_implies_starttls);
 	tcase_add_test(tc_load, test_load_proxy_mds_tls_mode_direct);
 	tcase_add_test(tc_load, test_load_proxy_mds_tls_half_config_rejected);
