@@ -110,6 +110,21 @@ int reffs_v4_retained_write_delta_validate(
 	const struct reffs_v4_retained_manifest *next,
 	const uint64_t *changed_indices, uint32_t changed_count);
 
+enum reffs_v4_retained_lifecycle_step {
+	REFFS_V4_RETAINED_FINALIZE,
+	REFFS_V4_RETAINED_COMMIT,
+};
+
+/* Pure exact-row PENDING -> FINALIZED or FINALIZED -> COMMITTED plan.
+ * COMMIT retains the old visible ID as predecessor and refuses an older
+ * predecessor that this one-slot format cannot safely keep. No owner,
+ * referenced-object, authorization or wire validation is implied. */
+int reffs_v4_retained_lifecycle_delta_validate(
+	const struct reffs_v4_retained_manifest *prior,
+	const struct reffs_v4_retained_manifest *next,
+	enum reffs_v4_retained_lifecycle_step step,
+	const uint64_t *changed_indices, uint32_t changed_count);
+
 /* Compose the sealed successor-CURRENT plan with the exact WRITE row delta.
  * Both checks use the same decoded manifests before publishing out; this is
  * an offline planner, not a file publisher or a
@@ -121,6 +136,18 @@ int reffs_v4_retained_write_current_plan(
 	const uint8_t *successor_manifest, size_t successor_manifest_len,
 	uint32_t max_rows, const uint64_t *changed_indices,
 	uint32_t changed_count,
+	uint8_t out[REFFS_V4_RETAINED_CURRENT_LEN]);
+
+/* Compose the sealed successor-CURRENT plan and exact lifecycle row delta;
+ * refusal leaves out unchanged. Caller separately verifies referenced
+ * generation objects and authorization before any selector publication. */
+int reffs_v4_retained_lifecycle_current_plan(
+	const struct reffs_v4_inode_record *inode, const uint8_t *old_current,
+	size_t old_current_len, const uint8_t *old_manifest,
+	size_t old_manifest_len, const uint8_t *successor_manifest,
+	size_t successor_manifest_len, uint32_t max_rows,
+	enum reffs_v4_retained_lifecycle_step step,
+	const uint64_t *changed_indices, uint32_t changed_count,
 	uint8_t out[REFFS_V4_RETAINED_CURRENT_LEN]);
 
 #endif

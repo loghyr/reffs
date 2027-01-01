@@ -227,6 +227,70 @@ int reffs_v4_retained_write_delta_validate(
 	return changed_pos == changed_count ? 0 : -EBADMSG;
 }
 
+int reffs_v4_retained_lifecycle_delta_validate(
+	const struct reffs_v4_retained_manifest *prior,
+	const struct reffs_v4_retained_manifest *next,
+	enum reffs_v4_retained_lifecycle_step step,
+	const uint64_t *changed_indices, uint32_t changed_count)
+{
+	uint32_t changed_pos = 0;
+
+	if (!prior || !next || !changed_indices || !changed_count ||
+	    !manifest_valid(prior) || !manifest_valid(next) ||
+	    changed_count > prior->count ||
+	    (step != REFFS_V4_RETAINED_FINALIZE &&
+	     step != REFFS_V4_RETAINED_COMMIT))
+		return -EINVAL;
+	for (uint32_t i = 0; i < changed_count; i++) {
+		if (changed_indices[i] >= prior->high_water ||
+		    (i && changed_indices[i] <= changed_indices[i - 1]))
+			return -EINVAL;
+	}
+	if (prior->sequence == UINT64_MAX ||
+	    next->sequence != prior->sequence + 1 ||
+	    !memcmp(prior->manifest_id, next->manifest_id, 16) ||
+	    memcmp(prior->store_id, next->store_id, 16) ||
+	    memcmp(prior->super_id, next->super_id, 16) ||
+	    memcmp(prior->file_id, next->file_id, 16) ||
+	    prior->inode_no != next->inode_no ||
+	    prior->nominal_stride != next->nominal_stride ||
+	    prior->checksum_algorithm != next->checksum_algorithm ||
+	    prior->high_water != next->high_water ||
+	    prior->count != next->count)
+		return -EBADMSG;
+	for (uint32_t i = 0; i < prior->count; i++) {
+		const struct reffs_v4_retained_row *old = &prior->rows[i];
+		const struct reffs_v4_retained_row *row = &next->rows[i];
+		struct reffs_v4_retained_row expected = *old;
+
+		if (row->index != old->index)
+			return -EBADMSG;
+		if (changed_pos < changed_count &&
+		    changed_indices[changed_pos] == old->index) {
+			if (step == REFFS_V4_RETAINED_FINALIZE) {
+				if (old->successor_phase != 1)
+					return -EBADMSG;
+				expected.successor_phase = 2;
+			} else {
+				if (old->successor_phase != 2 ||
+				    nonzero(old->predecessor_id, 16))
+					return -EBADMSG;
+				memcpy(expected.predecessor_id, old->visible_id,
+				       16);
+				memcpy(expected.visible_id, old->successor_id,
+				       16);
+				memset(expected.successor_id, 0, 16);
+				expected.visible_phase = 3;
+				expected.successor_phase = 0;
+			}
+			changed_pos++;
+		}
+		if (!row_equal(&expected, row))
+			return -EBADMSG;
+	}
+	return changed_pos == changed_count ? 0 : -EBADMSG;
+}
+
 static void encode_row(uint8_t *p, const struct reffs_v4_retained_row *row)
 {
 	put_u64(p, row->index);
