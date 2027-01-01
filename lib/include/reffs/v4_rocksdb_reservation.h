@@ -216,6 +216,30 @@ int reffs_v4_rocksdb_nested_file_enable_disposable(
 	enum reffs_v4_rocksdb_nested_file_enable_fault fault,
 	struct reffs_v4_rocksdb_birth *result);
 
+enum reffs_v4_rocksdb_nested_file_publish_fault {
+	REFFS_V4_ROCKSDB_NESTED_FILE_PUBLISH_NO_FAULT = 0,
+	REFFS_V4_ROCKSDB_NESTED_FILE_PUBLISH_FAIL_BEFORE_WRITE,
+	REFFS_V4_ROCKSDB_NESTED_FILE_PUBLISH_FAIL_AFTER_WRITE,
+	REFFS_V4_ROCKSDB_NESTED_FILE_PUBLISH_FAIL_READBACK,
+};
+
+/* Disposable final file-under-directory cut only. After an exact cold
+ * ENABLED per-SB graph, advance only the file's namespace birth to
+ * PUBLISHED. No service path or automatic recovery calls this API. */
+int reffs_v4_rocksdb_nested_file_publish_disposable(
+	struct reffs_v4_rocksdb_reservation_owner *owner,
+	const struct reffs_v4_rocksdb_sb_binding *sb,
+	const struct reffs_v4_rocksdb_birth_index *root,
+	const struct reffs_v4_rocksdb_birth_index *directory,
+	const struct reffs_v4_rocksdb_birth_index *reserved_file,
+	const struct reffs_v4_rocksdb_edge *root_edge,
+	const struct reffs_v4_rocksdb_directory_inode *expected_directory,
+	const uint8_t *root_bytes, size_t root_len,
+	const struct reffs_v4_inode_record *enabled_file,
+	const struct reffs_v4_rocksdb_edge *enabled_edge,
+	enum reffs_v4_rocksdb_nested_file_publish_fault fault,
+	struct reffs_v4_rocksdb_birth_index *result);
+
 /* Compatibility wrapper for the existing two-child fixture. */
 int reffs_v4_rocksdb_two_child_inventory_disposable(
 	struct reffs_v4_rocksdb_reservation_owner *owner,
