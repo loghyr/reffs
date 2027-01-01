@@ -2381,20 +2381,20 @@ START_TEST(test_layoutget_settlement_refuses_each_failed_step)
 	ck_assert_uint_eq(dstore_mock_set_chunked_calls(first), 1);
 	ck_assert_uint_eq(dstore_mock_set_chunked_calls(second), 1);
 
-	/* An older DS without attribute 90 may use the draft's other
-	 * identification methods; a supported setter's refusal may not. */
+	/* This runway path has no proof of the draft's other identification
+	 * methods, so a missing setter must also refuse the CHUNK file. */
 	dstore_mock_reset(first);
 	dstore_mock_reset(second);
 	first->dm_ops.set_chunked = NULL;
 	ck_assert_int_eq(layoutget_settle_files(files, 2, true, 100, 200),
-			 0);
+			 -EOPNOTSUPP);
 	ck_assert_uint_eq(dstore_mock_set_chunked_calls(first), 0);
-	ck_assert_uint_eq(dstore_mock_set_chunked_calls(second), 1);
+	ck_assert_uint_eq(dstore_mock_set_chunked_calls(second), 0);
 
 	files[0].ldf_dstore_id = UINT32_MAX;
 	ck_assert_int_eq(layoutget_settle_files(files, 2, false, 100, 200),
 			 -ENODEV);
-	ck_assert_uint_eq(dstore_mock_fence_calls(second), 1);
+	ck_assert_uint_eq(dstore_mock_fence_calls(second), 0);
 
 	dstore_mock_free(first);
 	dstore_mock_free(second);

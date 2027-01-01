@@ -2002,12 +2002,14 @@ int layoutget_settle_files(struct layout_data_file *files, uint32_t nfiles,
 		if (!ret)
 			ret = dstore_data_file_chmod(ds, files[i].ldf_fh,
 						   files[i].ldf_fh_len, NULL);
-		/* Attribute 90 is optional on the DS. A supported setter must
-		 * acknowledge the class before this CHUNK file is granted. */
-		if (!ret && chunked && ds->ds_ops->set_chunked)
-			ret = dstore_data_file_set_chunked(ds, files[i].ldf_fh,
-						     files[i].ldf_fh_len,
-						     true, NULL);
+		/* The draft permits other CHUNK identification methods, but
+		 * this runway path has no proof of a live trust entry or an
+		 * enforced namespace convention. Refuse a missing setter. */
+		if (!ret && chunked)
+			ret = ds->ds_ops->set_chunked ?
+				dstore_data_file_set_chunked(ds, files[i].ldf_fh,
+						files[i].ldf_fh_len, true, NULL) :
+				-EOPNOTSUPP;
 		dstore_put(ds);
 		if (ret)
 			return ret;
