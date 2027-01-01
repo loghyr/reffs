@@ -240,6 +240,28 @@ int reffs_v4_rocksdb_nested_file_publish_disposable(
 	enum reffs_v4_rocksdb_nested_file_publish_fault fault,
 	struct reffs_v4_rocksdb_birth_index *result);
 
+enum reffs_v4_rocksdb_nested_file_cold_state {
+	REFFS_V4_ROCKSDB_NESTED_FILE_COLD_EMPTY = 0,
+	REFFS_V4_ROCKSDB_NESTED_FILE_COLD_PREPARED,
+	REFFS_V4_ROCKSDB_NESTED_FILE_COLD_SB_ENABLED,
+	REFFS_V4_ROCKSDB_NESTED_FILE_COLD_PUBLISHED,
+};
+
+/* Read-only exact classification after a cold reopen. This does not resume
+ * an interrupted transition, admit V4 I/O, or publish a result on refusal. */
+int reffs_v4_rocksdb_nested_file_classify_disposable(
+	struct reffs_v4_rocksdb_reservation_owner *owner,
+	const struct reffs_v4_rocksdb_sb_binding *sb,
+	const struct reffs_v4_rocksdb_birth_index *root,
+	const struct reffs_v4_rocksdb_birth_index *directory,
+	const struct reffs_v4_rocksdb_birth_index *reserved_file,
+	const struct reffs_v4_rocksdb_edge *root_edge,
+	const struct reffs_v4_rocksdb_directory_inode *expected_directory,
+	const uint8_t *root_bytes, size_t root_len,
+	const struct reffs_v4_inode_record *prepared_file,
+	const struct reffs_v4_rocksdb_edge *preparing_edge,
+	enum reffs_v4_rocksdb_nested_file_cold_state *state);
+
 /* Compatibility wrapper for the existing two-child fixture. */
 int reffs_v4_rocksdb_two_child_inventory_disposable(
 	struct reffs_v4_rocksdb_reservation_owner *owner,
