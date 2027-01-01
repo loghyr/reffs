@@ -3555,6 +3555,38 @@ START_TEST(native_return_acceptance_held_owner_and_cold_outcome)
 	snapshot_grant_count = 777;
 	ck_assert_int_eq(reffs_v4_store_cold_snapshot(&owner.native,
 		f.backend, f.state, &cold_limits, combined_files, 3,
+		&combined_file_count,
+		(struct reffs_v4_store_obligation *)combined_files, 5,
+		&combined_obligation_count, cold_grants, 4,
+		cold_grant_bodies, sizeof(cold_grant_bodies),
+		&snapshot_grant_count), -EINVAL);
+	ck_assert_int_eq(reffs_v4_store_cold_snapshot(&owner.native,
+		f.backend, f.state, &cold_limits, combined_files, 3,
+		&combined_file_count, combined_obligations, 5,
+		&combined_obligation_count,
+		(struct reffs_v4_store_grant *)cold_grant_bodies, 4,
+		cold_grant_bodies, sizeof(cold_grant_bodies),
+		&snapshot_grant_count), -EINVAL);
+	ck_assert_int_eq(reffs_v4_store_cold_snapshot(&owner.native,
+		f.backend, f.state, &cold_limits, combined_files, 3,
+		(size_t *)combined_files, combined_obligations, 5,
+		&combined_obligation_count, cold_grants, 4,
+		cold_grant_bodies, sizeof(cold_grant_bodies),
+		&snapshot_grant_count), -EINVAL);
+	ck_assert_uint_eq(combined_file_count, 777);
+	ck_assert_uint_eq(combined_obligation_count, 777);
+	ck_assert_uint_eq(snapshot_grant_count, 777);
+	ck_assert_mem_eq(combined_files, combined_files_before,
+		sizeof(combined_files_before));
+	ck_assert_mem_eq(combined_obligations,
+		combined_obligations_before,
+		sizeof(combined_obligations_before));
+	ck_assert_mem_eq(cold_grants, cold_grants_before,
+		sizeof(cold_grants_before));
+	ck_assert_mem_eq(cold_grant_bodies, cold_grant_bodies_before,
+		sizeof(cold_grant_bodies_before));
+	ck_assert_int_eq(reffs_v4_store_cold_snapshot(&owner.native,
+		f.backend, f.state, &cold_limits, combined_files, 3,
 		&combined_file_count, combined_obligations, 5,
 		&combined_obligation_count, cold_grants, 3,
 		cold_grant_bodies,
