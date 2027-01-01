@@ -95,6 +95,39 @@ out:
 	return ret;
 }
 
+int reffs_v4_checksum_plan_repair_request(const CHUNK_WRITE_REPAIR4args *args,
+	uint32_t algorithm, struct reffs_v4_request_checksum *entries,
+	size_t entry_capacity, size_t *entry_count)
+{
+	CHUNK_WRITE4args write;
+
+	if (!args)
+		return -EINVAL;
+	write = (CHUNK_WRITE4args) {
+		.cwa_offset = args->cwra_offset,
+		.cwa_stable = args->cwra_stable,
+		.cwa_cohort_id = args->cwra_cohort_id,
+		.cwa_client_id = args->cwra_client_id,
+		.cwa_co_ids = {
+			.cwa_co_ids_len = args->cwra_co_ids.cwra_co_ids_len,
+			.cwa_co_ids_val = args->cwra_co_ids.cwra_co_ids_val,
+		},
+		.cwa_payload_id = args->cwra_payload_id,
+		.cwa_guard = { .cwg_check = FALSE },
+		.cwa_chunk_size = args->cwra_chunk_size,
+		.cwa_checksums = {
+			.cwa_checksums_len = args->cwra_checksums.cwra_checksums_len,
+			.cwa_checksums_val = args->cwra_checksums.cwra_checksums_val,
+		},
+		.cwa_chunks = {
+			.cwa_chunks_len = args->cwra_chunks.cwra_chunks_len,
+			.cwa_chunks_val = args->cwra_chunks.cwra_chunks_val,
+		},
+	};
+	return reffs_v4_checksum_plan_request(&write, algorithm, entries,
+		entry_capacity, entry_count);
+}
+
 static int validate_request(const struct request_view *v,
 		const chunk_guard4 *accepted_guards, size_t guard_count,
 		uint32_t stored_algorithm, size_t entry_capacity,
