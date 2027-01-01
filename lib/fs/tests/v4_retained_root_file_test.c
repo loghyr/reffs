@@ -339,8 +339,9 @@ static void publish_generation_id(struct fixture *f, uint32_t index,
 	static const uint8_t payload[] = { 0x41, 0x42, 0x43 };
 	struct reffs_v4_retained_generation generation = { 0 };
 	chunk_guard4 guard = { .cg_client_id = 10 };
-	chunk_owner4 owner = { .co_cohort_id = 9, .co_client_id = 10,
-			       .co_id = 11 };
+	chunk_owner4 owner = { .co_cohort_id = 9,
+			       .co_client_id = 10,
+			       .co_id = 11 + index };
 	uint8_t bytes[256];
 	size_t length = 0;
 	bool linked = false;
@@ -1549,6 +1550,185 @@ START_TEST(test_write_checked_stage_never_written_row)
 }
 END_TEST
 
+START_TEST(test_lifecycle_candidate_owner_and_predecessor)
+{
+	struct reffs_v4_retained_manifest *next;
+	struct reffs_v4_retained_lifecycle_check_inputs inputs = { 0 };
+	struct fixture f;
+	const uint64_t index[] = { 0 };
+	chunk_owner4 owner = { .co_cohort_id = 9,
+			       .co_client_id = 10,
+			       .co_id = 11 };
+	uint8_t pending[REFFS_V4_RETAINED_MANIFEST_HEADER +
+			REFFS_V4_RETAINED_MANIFEST_ROW +
+			REFFS_V4_RETAINED_MANIFEST_SEAL];
+	uint8_t finalized[sizeof(pending)], committed[sizeof(pending)];
+	uint8_t pending_current[128], finalized_current[128], planned[128];
+	size_t pending_len, finalized_len, committed_len;
+
+	fixture_init(&f, REFFS_V4_INODE_ENABLED);
+	put_file(f.dirfd, selected_name, f.manifest, f.manifest_length);
+	publish_generation_id(&f, 0, 1, 0, 5, 2);
+	next = one_pending_successor(&f);
+	pending_len = encode_one_pending_successor(&f, next, pending);
+	ck_assert_int_eq(reffs_v4_retained_successor_current_plan(
+				 &f.inode, f.current, sizeof(f.current),
+				 f.manifest, f.manifest_length, pending,
+				 pending_len, 1, pending_current),
+			 0);
+	next->sequence++;
+	next->manifest_id[0] ^= 0x20;
+	next->rows[0].successor_phase = 2;
+	finalized_len = encode_one_pending_successor(&f, next, finalized);
+	inputs = (struct reffs_v4_retained_lifecycle_check_inputs){
+		.dirfd = f.dirfd,
+		.inode = &f.inode,
+		.old_current = pending_current,
+		.old_current_length = sizeof(pending_current),
+		.old_manifest = pending,
+		.old_manifest_length = pending_len,
+		.next_manifest = finalized,
+		.next_manifest_length = finalized_len,
+		.max_rows = 1,
+		.step = REFFS_V4_RETAINED_FINALIZE,
+		.changed_indices = index,
+		.owners = &owner,
+		.changed_count = 1,
+	};
+	memset(planned, 0xa5, sizeof(planned));
+	ck_assert_int_eq(reffs_v4_retained_lifecycle_candidate_check_at(
+				 &inputs, planned),
+			 -EBADMSG); /* Missing successor. */
+	publish_generation_id(&f, 0, 0x91, 0, 6, 0);
+	ck_assert_int_eq(reffs_v4_retained_lifecycle_candidate_check_at(
+				 &inputs, planned),
+			 -EBADMSG); /* Wrong predecessor. */
+	ck_assert_int_eq(unlinkat(f.dirfd, f.generation_names[0], 0), 0);
+	publish_generation_id(&f, 0, 0x91, 1, 6, 0);
+	owner.co_cohort_id++;
+	ck_assert_int_eq(reffs_v4_retained_lifecycle_candidate_check_at(
+				 &inputs, planned),
+			 -EBADMSG);
+	owner.co_cohort_id--;
+	owner.co_client_id++;
+	ck_assert_int_eq(reffs_v4_retained_lifecycle_candidate_check_at(
+				 &inputs, planned),
+			 -EBADMSG);
+	owner.co_client_id--;
+	owner.co_id++;
+	ck_assert_int_eq(reffs_v4_retained_lifecycle_candidate_check_at(
+				 &inputs, planned),
+			 -EBADMSG);
+	owner.co_id--;
+	int fd = openat(f.dirfd, f.generation_names[0],
+			O_RDWR | O_CLOEXEC | O_NOFOLLOW);
+	uint8_t original, damaged;
+
+	ck_assert_int_ge(fd, 0);
+	ck_assert_int_eq(pread(fd, &original, 1, 0), 1);
+	damaged = original ^ 1;
+	ck_assert_int_eq(pwrite(fd, &damaged, 1, 0), 1);
+	ck_assert_int_eq(close(fd), 0);
+	ck_assert_int_eq(reffs_v4_retained_lifecycle_candidate_check_at(
+				 &inputs, planned),
+			 -EBADMSG);
+	fd = openat(f.dirfd, f.generation_names[0],
+		    O_RDWR | O_CLOEXEC | O_NOFOLLOW);
+	ck_assert_int_ge(fd, 0);
+	ck_assert_int_eq(pwrite(fd, &original, 1, 0), 1);
+	ck_assert_int_eq(close(fd), 0);
+	for (size_t i = 0; i < sizeof(planned); i++)
+		ck_assert_uint_eq(planned[i], 0xa5);
+	ck_assert_int_eq(reffs_v4_retained_lifecycle_candidate_check_at(
+				 &inputs, planned),
+			 0);
+	memcpy(finalized_current, planned, sizeof(planned));
+	memcpy(next->rows[0].predecessor_id, next->rows[0].visible_id, 16);
+	memcpy(next->rows[0].visible_id, next->rows[0].successor_id, 16);
+	memset(next->rows[0].successor_id, 0, 16);
+	next->rows[0].visible_phase = 3;
+	next->rows[0].successor_phase = 0;
+	next->sequence++;
+	next->manifest_id[0] ^= 0x10;
+	committed_len = encode_one_pending_successor(&f, next, committed);
+	inputs.old_current = finalized_current;
+	inputs.old_manifest = finalized;
+	inputs.old_manifest_length = finalized_len;
+	inputs.next_manifest = committed;
+	inputs.next_manifest_length = committed_len;
+	inputs.step = REFFS_V4_RETAINED_COMMIT;
+	memset(planned, 0xa5, sizeof(planned));
+	ck_assert_int_eq(reffs_v4_retained_lifecycle_candidate_check_at(
+				 &inputs, planned),
+			 0);
+	ck_assert_mem_ne(planned, finalized_current, sizeof(planned));
+	reffs_v4_retained_manifest_free(next);
+	fixture_done(&f);
+}
+END_TEST
+
+START_TEST(test_lifecycle_candidate_rejects_duplicate_owner)
+{
+	struct reffs_v4_retained_manifest *next = NULL;
+	struct reffs_v4_retained_lifecycle_check_inputs inputs = { 0 };
+	struct fixture f;
+	const uint64_t indices[] = { 0, 1 };
+	chunk_owner4 owners[] = {
+		{ .co_cohort_id = 9, .co_client_id = 10, .co_id = 11 },
+		{ .co_cohort_id = 9, .co_client_id = 10, .co_id = 11 },
+	};
+	uint8_t pending[300], finalized[300], current[128], planned[128];
+	size_t pending_len, finalized_len = 0;
+
+	fixture_init(&f, REFFS_V4_INODE_ENABLED);
+	fixture_empty(&f);
+	pending_len = successor_manifest(&f, pending);
+	publish_generation(&f, 0);
+	publish_generation(&f, 1);
+	ck_assert_int_eq(reffs_v4_retained_write_current_plan(
+				 &f.inode, f.current, sizeof(f.current),
+				 f.manifest, f.manifest_length, pending,
+				 pending_len, 2, indices, 2, current),
+			 0);
+	ck_assert_int_eq(reffs_v4_retained_manifest_decode(pending, pending_len,
+							   2, &next),
+			 0);
+	next->sequence++;
+	next->manifest_id[0] ^= 0x20;
+	next->rows[0].successor_phase = 2;
+	next->rows[1].successor_phase = 2;
+	ck_assert_int_eq(reffs_v4_retained_manifest_encode(next, finalized,
+							   sizeof(finalized),
+							   &finalized_len),
+			 0);
+	inputs = (struct reffs_v4_retained_lifecycle_check_inputs){
+		.dirfd = f.dirfd,
+		.inode = &f.inode,
+		.old_current = current,
+		.old_current_length = sizeof(current),
+		.old_manifest = pending,
+		.old_manifest_length = pending_len,
+		.next_manifest = finalized,
+		.next_manifest_length = finalized_len,
+		.max_rows = 2,
+		.step = REFFS_V4_RETAINED_FINALIZE,
+		.changed_indices = indices,
+		.owners = owners,
+		.changed_count = 2,
+	};
+	memset(planned, 0xa5, sizeof(planned));
+	ck_assert_int_eq(reffs_v4_retained_lifecycle_candidate_check_at(
+				 &inputs, planned),
+			 -EINVAL);
+	owners[1].co_id = 12;
+	ck_assert_int_eq(reffs_v4_retained_lifecycle_candidate_check_at(
+				 &inputs, planned),
+			 0);
+	reffs_v4_retained_manifest_free(next);
+	fixture_done(&f);
+}
+END_TEST
+
 START_TEST(test_write_checked_stage_refuses_guard_wrap)
 {
 	struct reffs_v4_retained_manifest *old = NULL, *next;
@@ -1864,6 +2044,8 @@ int main(void)
 	tcase_add_test(cases,
 		       test_write_checked_stage_committed_to_pending_only);
 	tcase_add_test(cases, test_write_checked_stage_never_written_row);
+	tcase_add_test(cases, test_lifecycle_candidate_owner_and_predecessor);
+	tcase_add_test(cases, test_lifecycle_candidate_rejects_duplicate_owner);
 	tcase_add_test(cases, test_write_checked_stage_refuses_guard_wrap);
 	tcase_add_test(
 		cases,

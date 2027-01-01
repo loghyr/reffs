@@ -221,6 +221,31 @@ int reffs_v4_retained_write_select_checked_at(
 	bool *selection_visible,
 	uint8_t selected_current[REFFS_V4_RETAINED_CURRENT_LEN]);
 
+struct reffs_v4_retained_lifecycle_check_inputs {
+	int dirfd;
+	const struct reffs_v4_inode_record *inode;
+	const uint8_t *old_current;
+	size_t old_current_length;
+	const uint8_t *old_manifest;
+	size_t old_manifest_length;
+	const uint8_t *next_manifest;
+	size_t next_manifest_length;
+	uint32_t max_rows;
+	enum reffs_v4_retained_lifecycle_step step;
+	const uint64_t *changed_indices;
+	const chunk_owner4 *owners;
+	uint32_t changed_count;
+};
+
+/* Offline lifecycle candidate preflight: exact row transition, complete
+ * referenced objects, and each changed generation's full owner triple and
+ * predecessor. The caller still proves that old_current is selected and
+ * that the request has live authorization. No file is published here.
+ * Refusal leaves planned_current unchanged. */
+int reffs_v4_retained_lifecycle_candidate_check_at(
+	const struct reffs_v4_retained_lifecycle_check_inputs *inputs,
+	uint8_t planned_current[REFFS_V4_RETAINED_CURRENT_LEN]);
+
 /* The caller supplies a trusted inode basename and expected superblock
  * number. A V2 handle is only a lookup key; its unkeyed digest is not
  * admission authority. The complete root and the handle's identities,

@@ -1039,6 +1039,98 @@ out:
 	return ret;
 }
 
+int reffs_v4_retained_lifecycle_candidate_check_at(
+	const struct reffs_v4_retained_lifecycle_check_inputs *inputs,
+	uint8_t planned_current[REFFS_V4_RETAINED_CURRENT_LEN])
+{
+	struct reffs_v4_retained_manifest *prior = NULL, *next = NULL;
+	uint8_t staged[REFFS_V4_RETAINED_CURRENT_LEN];
+	int ret;
+
+	if (!inputs || inputs->dirfd < 0 || !inputs->inode ||
+	    !inputs->old_current || !inputs->old_manifest ||
+	    !inputs->next_manifest || !inputs->changed_indices ||
+	    !inputs->owners || !inputs->changed_count || !planned_current ||
+	    inputs->changed_count > CHUNK_MAX_CHUNKS_PER_OP ||
+	    inputs->max_rows > REFFS_V4_RETAINED_MAX_ROWS)
+		return -EINVAL;
+	for (uint32_t i = 0; i < inputs->changed_count; i++) {
+		const chunk_owner4 *owner = &inputs->owners[i];
+
+		if (!owner->co_client_id)
+			return -EINVAL;
+		for (uint32_t j = 0; j < i; j++) {
+			const chunk_owner4 *earlier = &inputs->owners[j];
+
+			if (owner->co_cohort_id == earlier->co_cohort_id &&
+			    owner->co_client_id == earlier->co_client_id &&
+			    owner->co_id == earlier->co_id)
+				return -EINVAL;
+		}
+	}
+	ret = reffs_v4_retained_lifecycle_current_plan(
+		inputs->inode, inputs->old_current, inputs->old_current_length,
+		inputs->old_manifest, inputs->old_manifest_length,
+		inputs->next_manifest, inputs->next_manifest_length,
+		inputs->max_rows, inputs->step, inputs->changed_indices,
+		inputs->changed_count, staged);
+	if (ret)
+		return ret;
+	ret = reffs_v4_retained_manifest_decode(inputs->old_manifest,
+						inputs->old_manifest_length,
+						inputs->max_rows, &prior);
+	if (ret)
+		return ret;
+	ret = reffs_v4_retained_manifest_decode(inputs->next_manifest,
+						inputs->next_manifest_length,
+						inputs->max_rows, &next);
+	if (ret)
+		goto out;
+	ret = reffs_v4_retained_candidate_references_check_at(
+		inputs->dirfd, inputs->inode, staged, sizeof(staged),
+		inputs->next_manifest, inputs->next_manifest_length,
+		inputs->max_rows);
+	if (ret)
+		goto out;
+	for (uint32_t i = 0; i < inputs->changed_count; i++) {
+		const struct reffs_v4_retained_row *old =
+			find_row(prior, inputs->changed_indices[i]);
+		struct reffs_v4_retained_generation generation;
+		const chunk_owner4 *owner = &inputs->owners[i];
+		uint8_t *bytes = NULL;
+		size_t length = 0;
+
+		if (!old) {
+			ret = -EBADMSG;
+			goto out;
+		}
+		ret = reffs_v4_retained_generation_read_join_at(
+			inputs->dirfd, next, old->index,
+			inputs->step == REFFS_V4_RETAINED_FINALIZE ?
+				REFFS_V4_RETAINED_SUCCESSOR :
+				REFFS_V4_RETAINED_VISIBLE,
+			&bytes, &length, &generation);
+		if (ret)
+			goto out;
+		ret = generation.owner_cohort != owner->co_cohort_id ||
+				      generation.owner_client !=
+					      owner->co_client_id ||
+				      generation.owner_id != owner->co_id ||
+				      memcmp(generation.predecessor_id,
+					     old->visible_id, 16) ?
+			      -EBADMSG :
+			      0;
+		free(bytes);
+		if (ret)
+			goto out;
+	}
+	memcpy(planned_current, staged, sizeof(staged));
+out:
+	reffs_v4_retained_manifest_free(next);
+	reffs_v4_retained_manifest_free(prior);
+	return ret;
+}
+
 static int retained_complete_inspect(
 	const char *backend_path, int root_dirfd, int state_dirfd,
 	int inode_dirfd,
