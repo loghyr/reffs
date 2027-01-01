@@ -208,6 +208,19 @@ int reffs_v4_retained_write_manifest_stage_checked_at(
 	bool *manifest_linked,
 	uint8_t planned_current[REFFS_V4_RETAINED_CURRENT_LEN]);
 
+/* Offline composition through the CURRENT selection point. Recheck the
+ * candidate and old basis under the caller's exclusive serializer; stage the
+ * successor manifest if the old selector remains current, then replace it.
+ * An exact selected retry succeeds after complete revalidation and sync.
+ * *selection_visible reports a post-replacement failure, which requires
+ * cold adjudication and forbids a failed-slot response. selected_current is
+ * unchanged unless the full operation succeeds. No grant or wire admission. */
+int reffs_v4_retained_write_select_checked_at(
+	const struct reffs_v4_retained_write_stage_inputs *inputs,
+	const char *current_temp_name, bool *manifest_linked,
+	bool *selection_visible,
+	uint8_t selected_current[REFFS_V4_RETAINED_CURRENT_LEN]);
+
 /* The caller supplies a trusted inode basename and expected superblock
  * number. A V2 handle is only a lookup key; its unkeyed digest is not
  * admission authority. The complete root and the handle's identities,

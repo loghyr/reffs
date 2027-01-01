@@ -252,6 +252,7 @@ static void fixture_done(struct fixture *f)
 	(void)unlinkat(f->dirfd, selected_name, 0);
 	(void)unlinkat(f->dirfd, "temp-manifest", 0);
 	(void)unlinkat(f->dirfd, "temp-current", 0);
+	(void)unlinkat(f->dirfd, "temp-write-current", 0);
 	ck_assert_int_eq(close(f->dirfd), 0);
 	ck_assert_int_eq(rmdir(f->path), 0);
 }
@@ -427,6 +428,36 @@ static int stage_checked_indices(struct fixture *f, const uint8_t *next,
 {
 	return stage_checked_guard_indices(f, next, next_length, indices, count,
 					   false, 0, 0, 10, linked, planned);
+}
+
+static int select_checked(struct fixture *f, const uint8_t *next,
+			  size_t next_length, bool *manifest_linked,
+			  bool *selection_visible,
+			  uint8_t selected[REFFS_V4_RETAINED_CURRENT_LEN])
+{
+	static const uint64_t indices[] = { 0, 1 };
+	const struct reffs_v4_retained_write_stage_inputs inputs = {
+		.dirfd = f->dirfd,
+		.inode_name = "inode",
+		.manifest_temp_name = "temp-successor",
+		.store_id = f->inode.store_id,
+		.super_id = f->inode.super_id,
+		.inode_no = f->inode.inode_no,
+		.old_current = f->current,
+		.old_current_length = sizeof(f->current),
+		.old_manifest = f->manifest,
+		.old_manifest_length = f->manifest_length,
+		.successor_manifest = next,
+		.successor_manifest_length = next_length,
+		.max_rows = 2,
+		.changed_indices = indices,
+		.changed_count = 2,
+		.writer_client_id = 10,
+	};
+
+	return reffs_v4_retained_write_select_checked_at(
+		&inputs, "temp-write-current", manifest_linked,
+		selection_visible, selected);
 }
 
 static int stage_checked(struct fixture *f, const uint8_t *next,
@@ -1112,6 +1143,211 @@ START_TEST(test_write_checked_stage_reports_postlink_failure)
 }
 END_TEST
 
+START_TEST(test_write_checked_select_and_exact_retry)
+{
+	struct reffs_v4_retained_manifest *selected = NULL, *alternate = NULL;
+	struct reffs_v4_inode_record inode;
+	struct fixture f;
+	uint8_t original;
+	uint8_t successor[300], altered[300];
+	uint8_t planned[REFFS_V4_RETAINED_CURRENT_LEN];
+	uint8_t before[sizeof(planned)];
+	bool manifest_linked = true, selection_visible = true;
+	size_t length, altered_length;
+
+	fixture_init(&f, REFFS_V4_INODE_ENABLED);
+	fixture_empty(&f);
+	length = successor_manifest(&f, successor);
+	publish_generation(&f, 0);
+	memset(planned, 0xa5, sizeof(planned));
+	memcpy(before, planned, sizeof(before));
+	ck_assert_int_eq(select_checked(&f, successor, length, &manifest_linked,
+					&selection_visible, planned),
+			 -EBADMSG);
+	ck_assert(!manifest_linked);
+	ck_assert(!selection_visible);
+	ck_assert_mem_eq(planned, before, sizeof(planned));
+	assert_file_exact(f.dirfd, "CURRENT", f.current, sizeof(f.current));
+	publish_generation(&f, 1);
+	int fd = openat(f.dirfd, f.generation_names[1],
+			O_RDWR | O_CLOEXEC | O_NOFOLLOW);
+
+	ck_assert_int_ge(fd, 0);
+	ck_assert_int_eq(pread(fd, &original, 1, 0), 1);
+	uint8_t damaged = original ^ 1;
+
+	ck_assert_int_eq(pwrite(fd, &damaged, 1, 0), 1);
+	ck_assert_int_eq(close(fd), 0);
+	ck_assert_int_eq(select_checked(&f, successor, length, &manifest_linked,
+					&selection_visible, planned),
+			 -EBADMSG);
+	ck_assert(!manifest_linked);
+	ck_assert(!selection_visible);
+	ck_assert_mem_eq(planned, before, sizeof(planned));
+	assert_file_exact(f.dirfd, "CURRENT", f.current, sizeof(f.current));
+	fd = openat(f.dirfd, f.generation_names[1],
+		    O_RDWR | O_CLOEXEC | O_NOFOLLOW);
+	ck_assert_int_ge(fd, 0);
+	ck_assert_int_eq(pwrite(fd, &original, 1, 0), 1);
+	ck_assert_int_eq(close(fd), 0);
+	ck_assert_int_eq(select_checked(&f, successor, length, &manifest_linked,
+					&selection_visible, planned),
+			 0);
+	ck_assert(manifest_linked);
+	ck_assert(selection_visible);
+	ck_assert_mem_ne(planned, f.current, sizeof(planned));
+	assert_file_exact(f.dirfd, "CURRENT", planned, sizeof(planned));
+	ck_assert_int_eq(reffs_v4_retained_root_select_at(
+				 f.dirfd, "inode", f.inode.store_id,
+				 f.inode.super_id, f.inode.inode_no, 2, &inode,
+				 &selected),
+			 0);
+	ck_assert_uint_eq(selected->count, 2);
+	ck_assert_uint_eq(selected->rows[0].guard_generation, 0);
+	ck_assert_uint_eq(selected->rows[1].guard_generation, 0);
+	reffs_v4_retained_manifest_free(selected);
+	memcpy(before, planned, sizeof(before));
+	memset(planned, 0xa5, sizeof(planned));
+	ck_assert_int_eq(select_checked(&f, successor, length, &manifest_linked,
+					&selection_visible, planned),
+			 0);
+	ck_assert(!manifest_linked);
+	ck_assert(selection_visible);
+	ck_assert_mem_eq(planned, before, sizeof(planned));
+	ck_assert_int_eq(faccessat(f.dirfd, "temp-write-current", F_OK, 0), -1);
+	ck_assert_int_eq(reffs_v4_retained_manifest_decode(successor, length, 2,
+							   &alternate),
+			 0);
+	alternate->manifest_id[1] ^= 1;
+	ck_assert_int_eq(reffs_v4_retained_manifest_encode(alternate, altered,
+							   sizeof(altered),
+							   &altered_length),
+			 0);
+	memset(planned, 0xa5, sizeof(planned));
+	ck_assert_int_eq(select_checked(&f, altered, altered_length,
+					&manifest_linked, &selection_visible,
+					planned),
+			 -EBADMSG);
+	ck_assert(!manifest_linked);
+	ck_assert(!selection_visible);
+	for (size_t i = 0; i < sizeof(planned); i++)
+		ck_assert_uint_eq(planned[i], 0xa5);
+	assert_file_exact(f.dirfd, "CURRENT", before, sizeof(before));
+	reffs_v4_retained_manifest_free(alternate);
+	fixture_done(&f);
+}
+END_TEST
+
+START_TEST(test_write_current_select_post_replace_sync_stop)
+{
+	struct fixture f;
+	uint8_t successor[300], planned[REFFS_V4_RETAINED_CURRENT_LEN];
+	uint8_t selected[sizeof(planned)];
+	bool manifest_linked = false, selection_visible = false;
+	size_t length;
+
+	fixture_init(&f, REFFS_V4_INODE_ENABLED);
+	fixture_empty(&f);
+	length = successor_manifest(&f, successor);
+	publish_generation(&f, 0);
+	publish_generation(&f, 1);
+	ck_assert_int_eq(stage_checked(&f, successor, length, &manifest_linked,
+				       planned),
+			 0);
+	ck_assert(manifest_linked);
+	memset(selected, 0xa5, sizeof(selected));
+	retained_dir_sync_calls = 0;
+	retained_dir_sync_cut = 1;
+	ck_assert_int_eq(reffs_v4_retained_write_current_replace_at(
+				 f.dirfd, "temp-write-current", f.current,
+				 planned, successor, length,
+				 &selection_visible),
+			 -EIO);
+	ck_assert(selection_visible);
+	assert_file_exact(f.dirfd, "CURRENT", planned, sizeof(planned));
+	retained_dir_sync_cut = 0;
+	ck_assert_int_eq(select_checked(&f, successor, length, &manifest_linked,
+					&selection_visible, selected),
+			 0);
+	ck_assert(!manifest_linked);
+	ck_assert(selection_visible);
+	ck_assert_mem_eq(selected, planned, sizeof(planned));
+	fixture_done(&f);
+}
+END_TEST
+
+START_TEST(test_write_checked_select_post_replace_sync_stop)
+{
+	struct fixture f;
+	const uint64_t indices[] = { 0, 1 };
+	uint8_t successor[300], planned[REFFS_V4_RETAINED_CURRENT_LEN];
+	uint8_t selected[sizeof(planned)];
+	bool manifest_linked = false, selection_visible = false;
+	size_t length;
+
+	fixture_init(&f, REFFS_V4_INODE_ENABLED);
+	fixture_empty(&f);
+	length = successor_manifest(&f, successor);
+	publish_generation(&f, 0);
+	publish_generation(&f, 1);
+	ck_assert_int_eq(reffs_v4_retained_write_current_plan(
+				 &f.inode, f.current, sizeof(f.current),
+				 f.manifest, f.manifest_length, successor,
+				 length, 2, indices, 2, planned),
+			 0);
+	memset(selected, 0xa5, sizeof(selected));
+	retained_dir_sync_calls = 0;
+	retained_dir_sync_cut = 2;
+	ck_assert_int_eq(select_checked(&f, successor, length, &manifest_linked,
+					&selection_visible, selected),
+			 -EIO);
+	ck_assert(manifest_linked);
+	ck_assert(selection_visible);
+	for (size_t i = 0; i < sizeof(selected); i++)
+		ck_assert_uint_eq(selected[i], 0xa5);
+	assert_file_exact(f.dirfd, "CURRENT", planned, sizeof(planned));
+	retained_dir_sync_cut = 0;
+	ck_assert_int_eq(select_checked(&f, successor, length, &manifest_linked,
+					&selection_visible, selected),
+			 0);
+	ck_assert(!manifest_linked);
+	ck_assert(selection_visible);
+	ck_assert_mem_eq(selected, planned, sizeof(planned));
+	fixture_done(&f);
+}
+END_TEST
+
+START_TEST(test_write_current_select_pre_replace_sync_stop)
+{
+	struct fixture f;
+	uint8_t successor[300], planned[REFFS_V4_RETAINED_CURRENT_LEN];
+	bool manifest_linked = false, selection_visible = true;
+	size_t length;
+
+	fixture_init(&f, REFFS_V4_INODE_ENABLED);
+	fixture_empty(&f);
+	length = successor_manifest(&f, successor);
+	publish_generation(&f, 0);
+	publish_generation(&f, 1);
+	ck_assert_int_eq(stage_checked(&f, successor, length, &manifest_linked,
+				       planned),
+			 0);
+	ck_assert(manifest_linked);
+	retained_file_sync_calls = 0;
+	retained_file_sync_cut = 2;
+	ck_assert_int_eq(reffs_v4_retained_write_current_replace_at(
+				 f.dirfd, "temp-write-current", f.current,
+				 planned, successor, length,
+				 &selection_visible),
+			 -EIO);
+	ck_assert(!selection_visible);
+	assert_file_exact(f.dirfd, "CURRENT", f.current, sizeof(f.current));
+	ck_assert_int_eq(faccessat(f.dirfd, "temp-write-current", F_OK, 0), 0);
+	retained_file_sync_cut = 0;
+	fixture_done(&f);
+}
+END_TEST
+
 START_TEST(test_write_checked_stage_first_guard_and_cas)
 {
 	struct reffs_v4_retained_manifest *next = NULL;
@@ -1620,6 +1856,10 @@ int main(void)
 	tcase_add_test(cases, test_write_successor_stage_and_exact_retry);
 	tcase_add_test(cases, test_write_checked_stage_requires_all_references);
 	tcase_add_test(cases, test_write_checked_stage_reports_postlink_failure);
+	tcase_add_test(cases, test_write_checked_select_and_exact_retry);
+	tcase_add_test(cases, test_write_current_select_post_replace_sync_stop);
+	tcase_add_test(cases, test_write_checked_select_post_replace_sync_stop);
+	tcase_add_test(cases, test_write_current_select_pre_replace_sync_stop);
 	tcase_add_test(cases, test_write_checked_stage_first_guard_and_cas);
 	tcase_add_test(cases,
 		       test_write_checked_stage_committed_to_pending_only);

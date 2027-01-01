@@ -70,6 +70,24 @@ int reffs_v4_retained_write_manifest_stage_at(
 	bool *manifest_linked,
 	uint8_t planned_current[REFFS_V4_RETAINED_CURRENT_LEN]);
 
+/* Offline selector replacement under the caller's exclusive directory
+ * serializer. The caller must already have validated the old-to-new WRITE
+ * transition, all referenced generations and authorization context. The
+ * immutable candidate manifest must exist with these exact bytes. A synced
+ * distinct temporary CURRENT replaces the old selector atomically. Once
+ * replacement is attempted, *selection_visible means selection may be
+ * visible, including on a rename, sync or readback failure. Such a failure
+ * requires cold adjudication, not rollback or a failed-slot reply. An exact
+ * already-selected retry is accepted after sync/readback. A pre-replace
+ * failure retains the temp file
+ * for explicit disposition and leaves CURRENT unchanged. No service caller. */
+int reffs_v4_retained_write_current_replace_at(int dirfd, const char *temp_name,
+					       const uint8_t *old_current,
+					       const uint8_t *next_current,
+					       const uint8_t *next_manifest,
+					       size_t next_manifest_length,
+					       bool *selection_visible);
+
 /* Offline fault seams; normal definitions call fsync(2). */
 int reffs_v4_retained_sync_file(int fd);
 int reffs_v4_retained_sync_directory(int dirfd);

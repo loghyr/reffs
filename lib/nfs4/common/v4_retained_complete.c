@@ -931,6 +931,114 @@ out:
 	return ret;
 }
 
+int reffs_v4_retained_write_select_checked_at(
+	const struct reffs_v4_retained_write_stage_inputs *inputs,
+	const char *current_temp_name, bool *manifest_linked,
+	bool *selection_visible,
+	uint8_t selected_current[REFFS_V4_RETAINED_CURRENT_LEN])
+{
+	struct reffs_v4_retained_manifest *prior = NULL, *next = NULL;
+	struct reffs_v4_retained_manifest *selected = NULL;
+	struct reffs_v4_inode_record inode, selected_inode;
+	uint8_t staged[REFFS_V4_RETAINED_CURRENT_LEN];
+	uint8_t staged_again[REFFS_V4_RETAINED_CURRENT_LEN];
+	int ret;
+
+	if (manifest_linked)
+		*manifest_linked = false;
+	if (selection_visible)
+		*selection_visible = false;
+	if (!inputs || !manifest_linked || !selection_visible ||
+	    manifest_linked == selection_visible || !selected_current ||
+	    !current_temp_name || inputs->dirfd < 0 || !inputs->inode_name ||
+	    !inputs->store_id || !inputs->super_id || !inputs->inode_no ||
+	    !inputs->old_current || !inputs->old_manifest ||
+	    !inputs->successor_manifest || !inputs->changed_indices ||
+	    !inputs->changed_count ||
+	    inputs->max_rows > REFFS_V4_RETAINED_MAX_ROWS)
+		return -EINVAL;
+	ret = reffs_v4_inode_read_at(inputs->dirfd, inputs->inode_name,
+				     inputs->store_id, inputs->super_id,
+				     inputs->inode_no, &inode);
+	if (ret)
+		return ret;
+	if (inode.phase != REFFS_V4_INODE_ENABLED)
+		return -EALREADY;
+	ret = reffs_v4_retained_write_current_plan(
+		&inode, inputs->old_current, inputs->old_current_length,
+		inputs->old_manifest, inputs->old_manifest_length,
+		inputs->successor_manifest, inputs->successor_manifest_length,
+		inputs->max_rows, inputs->changed_indices,
+		inputs->changed_count, staged);
+	if (ret)
+		return ret;
+	ret = reffs_v4_retained_manifest_decode(inputs->old_manifest,
+						inputs->old_manifest_length,
+						inputs->max_rows, &prior);
+	if (ret)
+		return ret;
+	ret = reffs_v4_retained_manifest_decode(
+		inputs->successor_manifest, inputs->successor_manifest_length,
+		inputs->max_rows, &next);
+	if (ret)
+		goto out;
+	ret = check_pending_write_transitions(inputs->dirfd, prior, next,
+					      inputs);
+	if (ret)
+		goto out;
+	ret = reffs_v4_retained_candidate_references_check_at(
+		inputs->dirfd, &inode, staged, sizeof(staged),
+		inputs->successor_manifest, inputs->successor_manifest_length,
+		inputs->max_rows);
+	if (ret)
+		goto out;
+	ret = reffs_v4_retained_root_select_at(
+		inputs->dirfd, inputs->inode_name, inputs->store_id,
+		inputs->super_id, inputs->inode_no, inputs->max_rows,
+		&selected_inode, &selected);
+	if (ret)
+		goto out;
+	if (!memcmp(selected->manifest_id, next->manifest_id, 16) &&
+	    selected->sequence == next->sequence) {
+		/* The low-level publisher verifies exact selected bytes and syncs. */
+		ret = reffs_v4_retained_write_current_replace_at(
+			inputs->dirfd, current_temp_name, inputs->old_current,
+			staged, inputs->successor_manifest,
+			inputs->successor_manifest_length, selection_visible);
+		goto post_select;
+	}
+	if (memcmp(selected->manifest_id, prior->manifest_id, 16) ||
+	    selected->sequence != prior->sequence) {
+		ret = -EBADMSG;
+		goto out;
+	}
+	ret = reffs_v4_retained_write_manifest_stage_checked_at(
+		inputs, manifest_linked, staged_again);
+	if (ret)
+		goto out;
+	if (memcmp(staged, staged_again, sizeof(staged))) {
+		ret = -EBADMSG;
+		goto out;
+	}
+	ret = reffs_v4_retained_write_current_replace_at(
+		inputs->dirfd, current_temp_name, inputs->old_current, staged,
+		inputs->successor_manifest, inputs->successor_manifest_length,
+		selection_visible);
+post_select:
+	if (!ret)
+		ret = reffs_v4_retained_candidate_references_check_at(
+			inputs->dirfd, &inode, staged, sizeof(staged),
+			inputs->successor_manifest,
+			inputs->successor_manifest_length, inputs->max_rows);
+out:
+	if (!ret)
+		memcpy(selected_current, staged, sizeof(staged));
+	reffs_v4_retained_manifest_free(selected);
+	reffs_v4_retained_manifest_free(next);
+	reffs_v4_retained_manifest_free(prior);
+	return ret;
+}
+
 static int retained_complete_inspect(
 	const char *backend_path, int root_dirfd, int state_dirfd,
 	int inode_dirfd,
