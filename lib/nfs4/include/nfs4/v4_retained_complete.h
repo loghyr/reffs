@@ -238,10 +238,11 @@ int reffs_v4_retained_write_select_request_checked_at(
  * cannot claim direct activation. With no accepted positions, including a
  * zero-payload request, a complete selected old root and exact old selector
  * are checked, then the full result is returned without staging or replacing
- * CURRENT. The caller supplies
- * durable decisions, applied stability and a store verifier, then holds the
- * directory serializer throughout. A post-replacement failure leaves the
- * result unchanged and requires cold review. */
+ * CURRENT. A supplied request-checksum mismatch requires NFS4ERR_IO in its
+ * result slot. The caller supplies durable decisions, applied stability and
+ * a store verifier, then holds the directory serializer throughout. A
+ * post-replacement failure leaves the result unchanged and requires cold
+ * review. */
 int reffs_v4_retained_write_select_result_at(
 	const struct reffs_v4_retained_write_stage_inputs *inputs,
 	const CHUNK_WRITE4args *request,

@@ -15,6 +15,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "nfs4/chunk_checksum.h"
 #include "nfs4/v4_retained_complete.h"
 #include "nfs4/v4_retained_generation_file.h"
 #include "reffs/filehandle_v2.h"
@@ -1175,6 +1176,46 @@ int reffs_v4_retained_write_select_request_checked_at(
 		selected_current);
 }
 
+static int write_result_checksum_statuses_check(
+	const CHUNK_WRITE4args *request,
+	const struct reffs_v4_write_result_entry *entries, uint32_t count,
+	uint32_t algorithm)
+{
+	struct reffs_v4_write_request_check checked;
+	int ret;
+
+	ret = reffs_v4_checksum_write_request_check(request, algorithm, &checked);
+	if (ret)
+		return ret;
+	if (checked.count != count)
+		return -EINVAL;
+	if (!request->cwa_checksums.cwa_checksums_len)
+		return 0;
+	for (uint32_t i = 0; i < count; i++) {
+		const checksum4 *checksum =
+			&request->cwa_checksums.cwa_checksums_val[i];
+		chunk_owner4 owner = {
+			.co_cohort_id = request->cwa_cohort_id,
+			.co_client_id = request->cwa_client_id,
+			.co_id = request->cwa_co_ids.cwa_co_ids_val[i],
+		};
+		size_t offset = (size_t)i * request->cwa_chunk_size;
+		uint32_t length = request->cwa_chunks.cwa_chunks_len - offset;
+
+		if (length > request->cwa_chunk_size)
+			length = request->cwa_chunk_size;
+		ret = chunk_checksum_request_verify(checksum,
+			&request->cwa_guard, &owner, request->cwa_payload_id,
+			(const uint8_t *)request->cwa_chunks.cwa_chunks_val +
+				offset, length);
+		if (ret == -EBADMSG && entries[i].status != NFS4ERR_IO)
+			return -EINVAL;
+		if (ret && ret != -EBADMSG)
+			return ret;
+	}
+	return 0;
+}
+
 int reffs_v4_retained_write_select_result_at(
 	const struct reffs_v4_retained_write_stage_inputs *inputs,
 	const CHUNK_WRITE4args *request,
@@ -1187,6 +1228,7 @@ int reffs_v4_retained_write_select_result_at(
 {
 	CHUNK_WRITE4res staged;
 	struct reffs_v4_retained_manifest *selected = NULL;
+	struct reffs_v4_retained_manifest *prior = NULL;
 	struct reffs_v4_inode_record selected_inode;
 	struct reffs_v4_write_request_check checked;
 	uint32_t count, accepted = 0;
@@ -1236,6 +1278,15 @@ int reffs_v4_retained_write_select_result_at(
 	}
 	if (accepted != inputs->changed_count)
 		return -EINVAL;
+	ret = reffs_v4_retained_manifest_decode(inputs->old_manifest,
+		inputs->old_manifest_length, inputs->max_rows, &prior);
+	if (ret)
+		return ret;
+	ret = write_result_checksum_statuses_check(request, entries, count,
+		prior->checksum_algorithm);
+	reffs_v4_retained_manifest_free(prior);
+	if (ret)
+		return ret;
 	ret = reffs_v4_checksum_plan_write_wire(entries, count,
 						request->cwa_stable, committed,
 						verifier, response_budget,

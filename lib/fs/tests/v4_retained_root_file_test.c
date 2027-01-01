@@ -1503,6 +1503,15 @@ START_TEST(test_write_result_selects_only_accepted_position)
 			 -EINVAL);
 	ck_assert(!linked && !visible);
 	entries[1].owner.co_id--;
+	checksum_bytes[0][0] ^= 1;
+	entries[0].status = NFS4ERR_DELAY;
+	ck_assert_int_eq(reffs_v4_retained_write_select_result_at(
+				 &inputs, &request, entries, 2, FILE_SYNC4,
+				 verifier, 80, "temp-write-current", &linked,
+				 &visible, selected, &result),
+			 -EINVAL);
+	ck_assert(!linked && !visible);
+	entries[0].status = NFS4ERR_IO;
 	ck_assert_mem_eq(&result, &untouched, sizeof(result));
 	ck_assert_mem_eq(selected, before, sizeof(selected));
 	ck_assert_int_eq(faccessat(f.dirfd, f.successor_name, F_OK, 0), -1);
@@ -1580,11 +1589,14 @@ START_TEST(test_write_result_all_rejected_keeps_selected_root)
 {
 	struct fixture f;
 	uint8_t payload[4099] = { 0 };
+	uint8_t checksum_bytes[2][64];
 	uint8_t selected[REFFS_V4_RETAINED_CURRENT_LEN];
 	uint8_t current_before[sizeof(f.current)];
 	uint8_t malformed_manifest[sizeof(f.manifest)];
 	const uint8_t verifier[NFS4_VERIFIER_SIZE] = { 1, 2, 3, 4 };
 	uint32_t ids[] = { 11, 12 };
+	uint32_t checksum_len;
+	checksum4 checksums[2] = { 0 };
 	struct reffs_v4_write_result_entry entries[2] = {
 		{ .status = NFS4ERR_IO,
 		  .owner = { .co_cohort_id = 9, .co_client_id = 10, .co_id = 11 } },
@@ -1656,6 +1668,35 @@ START_TEST(test_write_result_all_rejected_keeps_selected_root)
 	inputs.old_manifest = f.manifest;
 	ck_assert_mem_eq(&result, &untouched, sizeof(result));
 	ck_assert_int_eq(selected[0], 0xa5);
+	for (uint32_t i = 0; i < 2; i++) {
+		chunk_owner4 owner = {
+			.co_cohort_id = request.cwa_cohort_id,
+			.co_client_id = request.cwa_client_id,
+			.co_id = ids[i],
+		};
+		uint32_t length = i ? 3 : 4096;
+
+		ck_assert_int_eq(chunk_checksum_request_digest(
+			CHECKSUM_ALG_CRC32, &request.cwa_guard, &owner,
+			request.cwa_payload_id, payload + i * 4096, length,
+			checksum_bytes[i], &checksum_len), 0);
+		checksums[i].cs_algorithm = CHECKSUM_ALG_CRC32;
+		checksums[i].cs_value.cs_value_len = checksum_len;
+		checksums[i].cs_value.cs_value_val = (char *)checksum_bytes[i];
+	}
+	request.cwa_checksums.cwa_checksums_len = 2;
+	request.cwa_checksums.cwa_checksums_val = checksums;
+	checksum_bytes[0][0] ^= 1;
+	entries[0].status = NFS4ERR_NOSPC;
+	ck_assert_int_eq(reffs_v4_retained_write_select_result_at(
+		&inputs, &request, entries, 2, FILE_SYNC4, verifier, 80,
+		"temp-current", &linked, &visible, selected, &result),
+		-EINVAL);
+	ck_assert(!linked && !visible);
+	ck_assert_mem_eq(&result, &untouched, sizeof(result));
+	ck_assert_int_eq(selected[0], 0xa5);
+	assert_file_exact(f.dirfd, "CURRENT", f.current, sizeof(f.current));
+	entries[0].status = NFS4ERR_IO;
 	memcpy(current_before, f.current, sizeof(current_before));
 	f.current[0] ^= 1;
 	put_file(f.dirfd, "CURRENT", f.current, sizeof(f.current));
