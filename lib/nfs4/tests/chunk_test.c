@@ -44,6 +44,7 @@
 #include <zlib.h>
 
 #include "nfsv42_xdr.h"
+#include "reffs/backend.h"
 #include "reffs/data_block.h"
 #include "reffs/darwin_rpc_compat.h" /* xdr_sizeof shim on __APPLE__ */
 #include "reffs/filehandle.h"
@@ -6189,6 +6190,43 @@ START_TEST(test_non_chunk_op_rejected_on_chunked_file)
 }
 END_TEST
 
+START_TEST(test_reloaded_posix_chunk_file_rejects_ordinary_op)
+{
+	struct cm_ctx *cm = cm_alloc(1);
+	struct super_block *sb = super_block_alloc(
+		8901, "/chunk_cold_dispatch", REFFS_STORAGE_POSIX,
+		cm->compound->c_server_state->ss_state_dir);
+	struct inode *inode, *loaded;
+	uint64_t ino;
+	bool renamed = false;
+
+	ck_assert_ptr_nonnull(sb);
+	ck_assert_int_eq(super_block_dirent_create(
+		sb, NULL, reffs_life_action_birth), 0);
+	inode = inode_alloc(sb, 0);
+	ck_assert_ptr_nonnull(inode);
+	inode->i_mode = S_IFREG | 0640;
+	inode->i_attr_flags |= INODE_CHUNKED_ATTR_PRESENT |
+			       INODE_IS_CHUNKED_DATA_FILE;
+	ino = inode->i_ino;
+	ck_assert_int_eq(inode_sync_to_disk_checked(inode, &renamed), 0);
+	inode_active_put(inode);
+	ck_assert_uint_eq(sb->sb_inode_lru_count, 1);
+	super_block_evict_inodes(sb, 1);
+	ck_assert_uint_eq(sb->sb_inode_lru_count, 0);
+	loaded = inode_alloc(sb, ino);
+	ck_assert_ptr_nonnull(loaded);
+	ck_assert_int_eq(inode_chunked_state(loaded), INODE_CHUNKED_YES);
+	cm_set_inode(cm, loaded);
+	ck_assert_int_eq(dispatch_one(cm, OP_ACCESS), NFS4ERR_NOTSUPP);
+
+	cm_free(cm);
+	inode_active_put(loaded);
+	super_block_release_dirents(sb);
+	super_block_put(sb);
+}
+END_TEST
+
 /*
  * UNIDENTIFIED is not a YES.  A data server that cannot classify the
  * file must not start refusing ordinary NFSv4 traffic on it -- every
@@ -7538,6 +7576,8 @@ static Suite *chunk_suite(void)
 	tcase_add_test(tc_h, test_chunk_ops_allowed_when_chunked);
 	tcase_add_test(tc_h, test_chunk_lifecycle_ops_rejected_on_non_chunked);
 	tcase_add_test(tc_h, test_non_chunk_op_rejected_on_chunked_file);
+	tcase_add_test(tc_h,
+		       test_reloaded_posix_chunk_file_rejects_ordinary_op);
 	tcase_add_test(tc_h, test_non_chunk_op_allowed_when_unidentified);
 	tcase_add_test(tc_h, test_non_chunk_op_allowed_when_non_chunked);
 	tcase_add_test(tc_h, test_non_chunk_op_allowed_on_control_session);
