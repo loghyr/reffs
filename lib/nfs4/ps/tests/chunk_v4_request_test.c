@@ -282,6 +282,70 @@ START_TEST(test_ps_request_to_retained_generation_and_read)
 		encoded_len, &decoded), 0);
 	ck_assert_uint_eq(decoded.owner_id, ids[1]);
 	ck_assert_mem_eq(decoded.payload, payload + 3, 3);
+	ck_assert_int_eq(reffs_v4_checksum_write_generation_match(
+				 &write, 1, &accepted[1], &decoded),
+			 0);
+	ck_assert_int_eq(reffs_v4_checksum_write_generation_match(
+				 &write, 0, &accepted[1], &decoded),
+			 -EBADMSG);
+	wire[1].cs_value.cs_value_val[0] ^= 1;
+	ck_assert_int_eq(reffs_v4_checksum_write_generation_match(
+				 &write, 1, &accepted[1], &decoded),
+			 -EBADMSG);
+	wire[1].cs_value.cs_value_val[0] ^= 1;
+	payload[4] ^= 1;
+	ck_assert_int_eq(reffs_v4_checksum_write_generation_match(
+				 &write, 1, &accepted[1], &decoded),
+			 -EBADMSG);
+	payload[4] ^= 1;
+	decoded.payload_id++;
+	ck_assert_int_eq(reffs_v4_checksum_write_generation_match(
+				 &write, 1, &accepted[1], &decoded),
+			 -EBADMSG);
+	decoded.payload_id--;
+	decoded.owner_id++;
+	ck_assert_int_eq(reffs_v4_checksum_write_generation_match(
+				 &write, 1, &accepted[1], &decoded),
+			 -EBADMSG);
+	decoded.owner_id--;
+	decoded.guard_gen++;
+	ck_assert_int_eq(reffs_v4_checksum_write_generation_match(
+				 &write, 1, &accepted[1], &decoded),
+			 -EBADMSG);
+	decoded.guard_gen--;
+	decoded.index++;
+	ck_assert_int_eq(reffs_v4_checksum_write_generation_match(
+				 &write, 1, &accepted[1], &decoded),
+			 -EBADMSG);
+	decoded.index--;
+	decoded.payload_len--;
+	ck_assert_int_eq(reffs_v4_checksum_write_generation_match(
+				 &write, 1, &accepted[1], &decoded),
+			 -EBADMSG);
+	decoded.payload_len++;
+	decoded.checksum[0] ^= 1;
+	ck_assert_int_eq(reffs_v4_checksum_write_generation_match(
+				 &write, 1, &accepted[1], &decoded),
+			 -EBADMSG);
+	decoded.checksum[0] ^= 1;
+	write.cwa_checksums.cwa_checksums_len = 0;
+	ck_assert_int_eq(reffs_v4_checksum_write_generation_match(
+				 &write, 1, &accepted[1], &decoded),
+			 0);
+	payload[4] ^= 1;
+	ck_assert_int_eq(reffs_v4_checksum_write_generation_match(
+				 &write, 1, &accepted[1], &decoded),
+			 -EBADMSG);
+	payload[4] ^= 1;
+	write.cwa_checksums.cwa_checksums_len = 3;
+	write.cwa_chunk_size = 2;
+	ck_assert_int_eq(reffs_v4_checksum_write_generation_match(
+				 &write, 1, &accepted[1], &decoded),
+			 -EINVAL);
+	write.cwa_chunk_size = 3;
+	ck_assert_int_eq(reffs_v4_checksum_write_generation_match(
+				 &write, 1, &accepted[1], &decoded),
+			 0);
 	ck_assert_int_eq(reffs_v4_checksum_plan_read_generation(&decoded,
 		&current, CHECKSUM_ALG_CRC32, &response), 0);
 	ck_assert_int_ne(memcmp(response.response_checksum,

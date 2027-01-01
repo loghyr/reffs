@@ -303,6 +303,105 @@ int reffs_v4_checksum_plan_repair(const CHUNK_WRITE_REPAIR4args *args,
 		entries, entry_capacity, entry_count, success_count);
 }
 
+int reffs_v4_checksum_write_generation_match(
+	const CHUNK_WRITE4args *args, uint32_t position,
+	const chunk_guard4 *assigned_guard,
+	const struct reffs_v4_retained_generation *joined)
+{
+	checksum4 stored_checksum;
+	chunk_owner4 owner;
+	size_t offset;
+	uint32_t count, length;
+	int expected_len, ret;
+
+	if (!args || !assigned_guard || !joined || !args->cwa_client_id ||
+	    args->cwa_client_id == UINT32_MAX ||
+	    (args->cwa_guard.cwg_check != FALSE &&
+	     args->cwa_guard.cwg_check != TRUE) ||
+	    args->cwa_stable < UNSTABLE4 || args->cwa_stable > FILE_SYNC4 ||
+	    (args->cwa_flags & ~CHUNK_WRITE_FLAGS_ACTIVATE_IF_EMPTY) ||
+	    !args->cwa_chunk_size ||
+	    args->cwa_chunk_size > CHUNK_MAX_PAYLOAD_BYTES ||
+	    !args->cwa_chunks.cwa_chunks_len ||
+	    args->cwa_chunks.cwa_chunks_len > CHUNK_MAX_PAYLOAD_BYTES ||
+	    !args->cwa_chunks.cwa_chunks_val)
+		return -EINVAL;
+	count = args->cwa_chunks.cwa_chunks_len / args->cwa_chunk_size +
+		(args->cwa_chunks.cwa_chunks_len % args->cwa_chunk_size != 0);
+	if (count > CHUNK_MAX_CHUNKS_PER_OP || position >= count ||
+	    args->cwa_offset > UINT64_MAX - (uint64_t)(count - 1) ||
+	    args->cwa_co_ids.cwa_co_ids_len != count ||
+	    !args->cwa_co_ids.cwa_co_ids_val ||
+	    (args->cwa_checksums.cwa_checksums_len != 0 &&
+	     args->cwa_checksums.cwa_checksums_len != count) ||
+	    (args->cwa_checksums.cwa_checksums_len &&
+	     !args->cwa_checksums.cwa_checksums_val))
+		return -EINVAL;
+	expected_len = chunk_checksum_expected_len(joined->algorithm);
+	if (expected_len < 0 ||
+	    joined->checksum_len != (uint32_t)expected_len ||
+	    !joined->payload || !joined->payload_len ||
+	    joined->payload_len > CHUNK_MAX_PAYLOAD_BYTES)
+		return -EINVAL;
+	for (uint32_t i = 0; i < count; i++) {
+		for (uint32_t j = i + 1; j < count; j++)
+			if (args->cwa_co_ids.cwa_co_ids_val[i] ==
+			    args->cwa_co_ids.cwa_co_ids_val[j])
+				return -EINVAL;
+		if (args->cwa_checksums.cwa_checksums_len) {
+			const checksum4 *cs =
+				&args->cwa_checksums.cwa_checksums_val[i];
+
+			if (cs->cs_algorithm != joined->algorithm ||
+			    cs->cs_value.cs_value_len !=
+				    (uint32_t)expected_len ||
+			    (expected_len && !cs->cs_value.cs_value_val))
+				return -EINVAL;
+		}
+	}
+	offset = (size_t)position * args->cwa_chunk_size;
+	length = args->cwa_chunks.cwa_chunks_len - offset;
+	if (length > args->cwa_chunk_size)
+		length = args->cwa_chunk_size;
+	owner = (chunk_owner4){
+		.co_cohort_id = args->cwa_cohort_id,
+		.co_client_id = args->cwa_client_id,
+		.co_id = args->cwa_co_ids.cwa_co_ids_val[position],
+	};
+	if (args->cwa_checksums.cwa_checksums_len) {
+		ret = chunk_checksum_request_verify(
+			&args->cwa_checksums.cwa_checksums_val[position],
+			&args->cwa_guard, &owner, args->cwa_payload_id,
+			(const uint8_t *)args->cwa_chunks.cwa_chunks_val +
+				offset,
+			length);
+		if (ret)
+			return ret;
+	}
+	if (joined->index != args->cwa_offset + position ||
+	    joined->guard_gen != assigned_guard->cg_gen_id ||
+	    joined->guard_client != assigned_guard->cg_client_id ||
+	    joined->owner_cohort != owner.co_cohort_id ||
+	    joined->owner_client != owner.co_client_id ||
+	    joined->owner_id != owner.co_id ||
+	    joined->payload_id != args->cwa_payload_id ||
+	    joined->payload_len != length ||
+	    memcmp(joined->payload,
+		   (const uint8_t *)args->cwa_chunks.cwa_chunks_val + offset,
+		   length))
+		return -EBADMSG;
+	stored_checksum = (checksum4) {
+		.cs_algorithm = joined->algorithm,
+		.cs_value = {
+			.cs_value_len = joined->checksum_len,
+			.cs_value_val = (char *)joined->checksum,
+		},
+	};
+	return chunk_checksum_generation_verify(
+		&stored_checksum, assigned_guard, &owner, joined->payload_id,
+		joined->payload, joined->payload_len);
+}
+
 void reffs_v4_checksum_plan_write_wire_free(CHUNK_WRITE4res *result)
 {
 	CHUNK_WRITE4resok *ok;

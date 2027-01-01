@@ -62,6 +62,15 @@ int reffs_v4_checksum_plan_repair(const CHUNK_WRITE_REPAIR4args *args,
 		size_t entry_capacity, size_t *entry_count,
 		size_t *success_count);
 
+/* Compare one validated WRITE request entry to a joined immutable successor.
+ * The caller must separately establish the selected root and assigned guard.
+ * A malformed request returns -EINVAL; a checksum or generation mismatch
+ * returns -EBADMSG. This neither publishes a generation nor admits I/O. */
+int reffs_v4_checksum_write_generation_match(
+	const CHUNK_WRITE4args *args, uint32_t position,
+	const chunk_guard4 *assigned_guard,
+	const struct reffs_v4_retained_generation *joined);
+
 struct reffs_v4_write_result_entry {
 	nfsstat4 status;
 	bool activated;
