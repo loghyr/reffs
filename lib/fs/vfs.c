@@ -1013,8 +1013,9 @@ int vfs_mknod(struct inode *dir, const char *name, mode_t mode, dev_t rdev,
 	return ret;
 }
 
-int vfs_link(struct inode *inode, struct inode *dir, const char *name,
-	     struct authunix_parms *ap)
+static int vfs_link_common(struct inode *inode, struct inode *dir,
+			   const char *name, struct authunix_parms *ap,
+			   bool reject_chunked)
 {
 	struct reffs_dirent *rd = NULL;
 	struct reffs_dirent *de_dir = vfs_dir_dirent(dir);
@@ -1043,6 +1044,11 @@ int vfs_link(struct inode *inode, struct inode *dir, const char *name,
 		pthread_mutex_lock(&inode->i_attr_mutex);
 	}
 	pthread_rwlock_wrlock(&de_dir->rd_rwlock);
+	/* The CHUNK classification and namespace mutation share this lock. */
+	if (reject_chunked && inode_chunked_state(inode) == INODE_CHUNKED_YES) {
+		ret = -ENOTSUP;
+		goto out_unlock;
+	}
 
 	ret = inode_access_check(dir, ap, W_OK);
 	if (ret)
@@ -1086,4 +1092,16 @@ out_unlock:
 	pthread_mutex_unlock(&dir->i_attr_mutex);
 	dirent_put(rd);
 	return ret;
+}
+
+int vfs_link(struct inode *inode, struct inode *dir, const char *name,
+	     struct authunix_parms *ap)
+{
+	return vfs_link_common(inode, dir, name, ap, false);
+}
+
+int vfs_link_reject_chunked(struct inode *inode, struct inode *dir,
+			    const char *name, struct authunix_parms *ap)
+{
+	return vfs_link_common(inode, dir, name, ap, true);
 }

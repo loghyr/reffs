@@ -142,6 +142,16 @@ START_TEST(test_link_refuses_known_chunk_saved_source)
 	nlink = atomic_load_explicit(&source->i_nlink, memory_order_acquire);
 	changeid = atomic_load_explicit(&test_root->i_changeid,
 					memory_order_acquire);
+	/* The VFS decision must also refuse under the source attribute lock. */
+	ck_assert_int_eq(vfs_link_reject_chunked(source, test_root,
+						 "link-vfs-blocked", &test_ap),
+			 -ENOTSUP);
+	ck_assert_ptr_null(inode_name_get_inode(test_root,
+						"link-vfs-blocked"));
+	ck_assert_uint_eq(atomic_load_explicit(&source->i_nlink,
+						memory_order_acquire), nlink);
+	ck_assert_uint_eq(atomic_load_explicit(&test_root->i_changeid,
+						memory_order_acquire), changeid);
 	ck_assert_uint_eq(nfs4_op_link(&compound), 0);
 	ck_assert_int_eq(result.nfs_resop4_u.oplink.status, NFS4ERR_NOTSUPP);
 	ck_assert(nfs4_error_valid_for_op(OP_LINK,
