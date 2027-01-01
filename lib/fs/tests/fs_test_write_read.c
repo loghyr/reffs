@@ -210,8 +210,8 @@ START_TEST(test_quarantined_file_refuses_direct_io_and_setattr)
 	inode = dirent_ensure_inode(nm->nm_dirent);
 	ck_assert_ptr_nonnull(inode);
 
-	/* A request admitted before the checkpoint must recheck under the
-	 * inode attribute lock before touching data or metadata. */
+	/* The resident quarantine marker refuses direct data and metadata
+	 * changes without changing the file or caller's buffer. */
 	atomic_store_explicit(&inode->i_chunk_class_quarantined, true,
 			      memory_order_release);
 	ck_assert_int_eq(reffs_fs_read("/f", buf, 5, 0), -EIO);
@@ -221,9 +221,20 @@ START_TEST(test_quarantined_file_refuses_direct_io_and_setattr)
 	ck_assert_int_eq(inode->i_size, 5);
 	ck_assert_uint_eq(inode->i_mode & 0777, 0644);
 
-	/* A causal control: the same requests work without quarantine. */
+	/* A closed transition is a distinct, retryable refusal. */
 	atomic_store_explicit(&inode->i_chunk_class_quarantined, false,
 			      memory_order_release);
+	ck_assert(inode_class_admission_close(inode));
+	ck_assert_int_eq(reffs_fs_read("/f", buf, 5, 0), -EAGAIN);
+	ck_assert_mem_eq(buf, "xxxxx", 5);
+	ck_assert_int_eq(reffs_fs_write("/f", "world", 5, 0), -EAGAIN);
+	ck_assert_int_eq(vfs_setattr(inode, &attr, NULL), -EAGAIN);
+	ck_assert_int_eq(inode->i_size, 5);
+	ck_assert_uint_eq(inode->i_mode & 0777, 0644);
+	inode_class_admission_drain(inode);
+	ck_assert(inode_class_admission_open(inode));
+
+	/* A causal control: the same requests work after reopening. */
 	ck_assert_int_eq(reffs_fs_read("/f", buf, 5, 0), 5);
 	ck_assert_mem_eq(buf, "hello", 5);
 	ck_assert_int_eq(reffs_fs_write("/f", "world", 5, 0), 5);

@@ -607,6 +607,10 @@ int reffs_fs_read(const char *path, char *buffer, size_t size, off_t offset)
 		ret = -ENOENT;
 		goto out;
 	}
+	if (!inode_class_admission_acquire(inode)) {
+		ret = inode_chunk_class_quarantined(inode) ? -EIO : -EAGAIN;
+		goto out_inode;
+	}
 
 	pthread_mutex_lock(&inode->i_attr_mutex);
 	pthread_rwlock_rdlock(&inode->i_db_rwlock);
@@ -634,6 +638,8 @@ int reffs_fs_read(const char *path, char *buffer, size_t size, off_t offset)
 out_puts:
 	pthread_rwlock_unlock(&inode->i_db_rwlock);
 	pthread_mutex_unlock(&inode->i_attr_mutex);
+	inode_class_admission_release(inode);
+out_inode:
 	inode_active_put(inode);
 	name_match_free(nm);
 
@@ -897,6 +903,10 @@ int reffs_fs_write(const char *path, const char *buffer, size_t size,
 		ret = -ENOENT;
 		goto out;
 	}
+	if (!inode_class_admission_acquire(inode)) {
+		ret = inode_chunk_class_quarantined(inode) ? -EIO : -EAGAIN;
+		goto out_inode;
+	}
 
 	pthread_mutex_lock(&inode->i_attr_mutex);
 	pthread_rwlock_wrlock(&inode->i_db_rwlock);
@@ -956,6 +966,8 @@ int reffs_fs_write(const char *path, const char *buffer, size_t size,
 out_puts:
 	pthread_rwlock_unlock(&inode->i_db_rwlock);
 	pthread_mutex_unlock(&inode->i_attr_mutex);
+	inode_class_admission_release(inode);
+out_inode:
 	inode_active_put(inode);
 	name_match_free(nm);
 

@@ -721,6 +721,8 @@ int vfs_setattr(struct inode *inode, struct reffs_sattr *sattr,
 	uint64_t flags = 0;
 	bool user_in_current_group = is_user_in_group(
 		ap ? ap->aup_uid : 0, reffs_id_to_uid(inode->i_gid), ap);
+	if (!inode_class_admission_acquire(inode))
+		return inode_chunk_class_quarantined(inode) ? -EIO : -EAGAIN;
 
 	pthread_mutex_lock(&inode->i_attr_mutex);
 	if (inode_chunk_class_quarantined(inode)) {
@@ -917,6 +919,7 @@ int vfs_setattr(struct inode *inode, struct reffs_sattr *sattr,
 
 out_unlock:
 	pthread_mutex_unlock(&inode->i_attr_mutex);
+	inode_class_admission_release(inode);
 	return ret;
 }
 
