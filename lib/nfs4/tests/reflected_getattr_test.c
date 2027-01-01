@@ -836,25 +836,56 @@ START_TEST(test_quarantined_saved_source_refuses_two_file_operations)
 	ck_assert_int_eq(inode_a->i_size, 0);
 	ck_assert_int_eq(inode_b->i_size, 0);
 
-	/* Clear only the synthetic marker: the same requests now reach the
-	 * ordinary empty-source validation and return INVAL. */
+	/* Clear only the synthetic marker, then close admission separately:
+	 * a pending class transition must refuse all saved-source uses. */
 	atomic_store_explicit(&inode_b->i_chunk_class_quarantined, false,
 			      memory_order_release);
+	ck_assert(inode_class_admission_close(inode_b));
 	op->argop = OP_COPY;
+	op->nfs_argop4_u.opcopy.ca_synchronous = TRUE;
+	op->nfs_argop4_u.opcopy.ca_count = 4096;
+	res->nfs_resop4_u.opcopy.cr_status = NFS4_OK;
+	ck_assert_int_eq(nfs4_op_copy(c), 0);
+	ck_assert_int_eq(res->nfs_resop4_u.opcopy.cr_status, NFS4ERR_DELAY);
+	op->argop = OP_CLONE;
+	op->nfs_argop4_u.opclone.cl_count = 4096;
+	res->nfs_resop4_u.opclone.cl_status = NFS4_OK;
+	ck_assert_int_eq(nfs4_op_clone(c), 0);
+	ck_assert_int_eq(res->nfs_resop4_u.opclone.cl_status, NFS4ERR_DELAY);
+	op->argop = OP_EXCHANGE_RANGE;
+	op->nfs_argop4_u.opexchange_range.era_count = 4096;
+	res->nfs_resop4_u.opexchange_range.err_status = NFS4_OK;
+	ck_assert_int_eq(nfs4_op_exchange_range(c), 0);
+	ck_assert_int_eq(res->nfs_resop4_u.opexchange_range.err_status,
+			 NFS4ERR_DELAY);
+	ck_assert_ptr_null(inode_a->i_db);
+	ck_assert_ptr_null(inode_b->i_db);
+	inode_class_admission_drain(inode_b);
+	ck_assert(inode_class_admission_open(inode_b));
+
+	/* With the gate reopened, each call reaches ordinary validation. */
+	op->argop = OP_COPY;
+	op->nfs_argop4_u.opcopy.ca_synchronous = TRUE;
+	op->nfs_argop4_u.opcopy.ca_count = 4096;
 	res->nfs_resop4_u.opcopy.cr_status = NFS4_OK;
 	ck_assert_int_eq(nfs4_op_copy(c), 0);
 	ck_assert_int_eq(res->nfs_resop4_u.opcopy.cr_status, NFS4ERR_INVAL);
 	op->argop = OP_CLONE;
+	op->nfs_argop4_u.opclone.cl_count = 4096;
 	res->nfs_resop4_u.opclone.cl_status = NFS4_OK;
 	ck_assert_int_eq(nfs4_op_clone(c), 0);
 	ck_assert_int_eq(res->nfs_resop4_u.opclone.cl_status, NFS4ERR_INVAL);
 	op->argop = OP_EXCHANGE_RANGE;
+	op->nfs_argop4_u.opexchange_range.era_count = 4096;
 	res->nfs_resop4_u.opexchange_range.err_status = NFS4_OK;
 	ck_assert_int_eq(nfs4_op_exchange_range(c), 0);
 	ck_assert_int_eq(res->nfs_resop4_u.opexchange_range.err_status,
 			 NFS4ERR_INVAL);
 	ck_assert_ptr_null(inode_a->i_db);
 	ck_assert_ptr_null(inode_b->i_db);
+	ck_assert(inode_class_admission_close(inode_b));
+	inode_class_admission_drain(inode_b);
+	ck_assert(inode_class_admission_open(inode_b));
 	free_rg_ctx(ctx);
 }
 END_TEST

@@ -103,6 +103,7 @@ uint32_t nfs4_op_copy(struct compound *compound)
 	struct stateid *src_stid = NULL;
 	struct stateid *dst_stid = NULL;
 	struct inode *src_inode = NULL;
+	bool src_admitted = false;
 	uint64_t copied = 0;
 
 	/* Both current (dst) and saved (src) FH must be set. */
@@ -139,11 +140,13 @@ uint32_t nfs4_op_copy(struct compound *compound)
 		*status = NFS4ERR_STALE;
 		goto out;
 	}
-	/* The compound gate sees only the current (destination) handle. */
-	if (inode_chunk_class_quarantined(src_inode)) {
-		*status = NFS4ERR_IO;
+	/* The compound gate owns the destination token, not this saved source. */
+	if (!inode_class_admission_acquire(src_inode)) {
+		*status = inode_chunk_class_quarantined(src_inode) ?
+				  NFS4ERR_IO : NFS4ERR_DELAY;
 		goto out;
 	}
+	src_admitted = true;
 
 	/* Both must be regular files. */
 	if (!S_ISREG(src_inode->i_mode) ||
@@ -380,6 +383,8 @@ uint32_t nfs4_op_copy(struct compound *compound)
 	resok->cr_requirements.cr_synchronous = TRUE;
 
 out:
+	if (src_admitted)
+		inode_class_admission_release(src_inode);
 	inode_active_put(src_inode);
 	stateid_put(src_stid);
 	stateid_put(dst_stid);
@@ -422,6 +427,7 @@ uint32_t nfs4_op_clone(struct compound *compound)
 	struct stateid *src_stid = NULL;
 	struct stateid *dst_stid = NULL;
 	struct inode *src_inode = NULL;
+	bool src_admitted = false;
 
 	/* Both current and saved FH must be set. */
 	if (network_file_handle_empty(&compound->c_curr_nfh) ||
@@ -448,10 +454,12 @@ uint32_t nfs4_op_clone(struct compound *compound)
 		*status = NFS4ERR_STALE;
 		goto out;
 	}
-	if (inode_chunk_class_quarantined(src_inode)) {
-		*status = NFS4ERR_IO;
+	if (!inode_class_admission_acquire(src_inode)) {
+		*status = inode_chunk_class_quarantined(src_inode) ?
+				  NFS4ERR_IO : NFS4ERR_DELAY;
 		goto out;
 	}
+	src_admitted = true;
 
 	/* Both must be regular files. */
 	if (!S_ISREG(src_inode->i_mode) ||
@@ -646,6 +654,8 @@ uint32_t nfs4_op_clone(struct compound *compound)
 	inode_sync_to_disk(compound->c_inode);
 
 out:
+	if (src_admitted)
+		inode_class_admission_release(src_inode);
 	inode_active_put(src_inode);
 	stateid_put(src_stid);
 	stateid_put(dst_stid);
@@ -692,6 +702,7 @@ uint32_t nfs4_op_exchange_range(struct compound *compound)
 	struct stateid *src_stid = NULL;
 	struct stateid *dst_stid = NULL;
 	struct inode *src_inode = NULL;
+	bool src_admitted = false;
 	struct inode *first_lock = NULL;
 	struct inode *second_lock = NULL;
 	char *buf_src = NULL;
@@ -727,10 +738,12 @@ uint32_t nfs4_op_exchange_range(struct compound *compound)
 		*status = NFS4ERR_STALE;
 		goto out;
 	}
-	if (inode_chunk_class_quarantined(src_inode)) {
-		*status = NFS4ERR_IO;
+	if (!inode_class_admission_acquire(src_inode)) {
+		*status = inode_chunk_class_quarantined(src_inode) ?
+				  NFS4ERR_IO : NFS4ERR_DELAY;
 		goto out;
 	}
+	src_admitted = true;
 
 	/* Both must be regular files. */
 	if (!S_ISREG(src_inode->i_mode) ||
@@ -1030,6 +1043,8 @@ out:
 		pthread_rwlock_unlock(&first_lock->i_db_rwlock);
 	free(buf_src);
 	free(buf_dst);
+	if (src_admitted)
+		inode_class_admission_release(src_inode);
 	inode_active_put(src_inode);
 	stateid_put(src_stid);
 	stateid_put(dst_stid);
