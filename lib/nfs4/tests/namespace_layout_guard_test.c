@@ -7,6 +7,7 @@
 
 #include <errno.h>
 #include <stdatomic.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -21,6 +22,8 @@
 #include "nfs4/compound.h"
 #include "nfs4/errors.h"
 #include "nfs4/ops.h"
+#include "../ps/ps_inode.h"
+#include "../ps/ps_sb.h"
 
 #include "nfs4_test_harness.h"
 
@@ -190,6 +193,71 @@ START_TEST(test_link_refuses_known_chunk_saved_source)
 				    NULL, NULL), 0);
 	inode_active_put(source);
 	free(control);
+}
+END_TEST
+
+START_TEST(test_proxy_link_reaches_metadata_forwarding_with_chunk_source)
+{
+	static const uint8_t root_fh[] = { 0x11 };
+	static const uint8_t source_fh[] = { 0x22 };
+	struct inode *source = create_file("proxy-link-source");
+	struct ps_sb_binding *binding;
+	nfs_argop4 arg = { .argop = OP_LINK };
+	nfs_resop4 result = { .resop = OP_LINK };
+	COMPOUND4args args = {
+		.argarray = { .argarray_len = 1, .argarray_val = &arg },
+	};
+	COMPOUND4res response = {
+		.resarray = { .resarray_len = 1, .resarray_val = &result },
+	};
+	struct compound compound = {
+		.c_curr_op = 0,
+		.c_inode = test_root,
+		.c_curr_sb = test_sb,
+		.c_saved_sb = test_sb,
+		.c_args = &args,
+		.c_res = &response,
+		.c_ap = test_ap,
+	};
+	uint64_t nlink =
+		atomic_load_explicit(&source->i_nlink, memory_order_acquire);
+	uint64_t changeid = atomic_load_explicit(&test_root->i_changeid,
+						 memory_order_acquire);
+
+	binding = ps_sb_binding_alloc(UINT32_MAX, root_fh, sizeof(root_fh));
+	ck_assert_ptr_nonnull(binding);
+	super_block_set_proxy_binding(test_sb, binding, ps_sb_binding_free_cb);
+	ck_assert_int_eq(ps_inode_set_upstream_fh(source, source_fh,
+						  sizeof(source_fh)),
+			 0);
+	source->i_attr_flags |= INODE_CHUNKED_ATTR_PRESENT |
+				INODE_IS_CHUNKED_DATA_FILE;
+	compound.c_curr_nfh.nfh_sb = test_sb->sb_id;
+	compound.c_curr_nfh.nfh_ino = test_root->i_ino;
+	compound.c_saved_nfh.nfh_sb = test_sb->sb_id;
+	compound.c_saved_nfh.nfh_ino = source->i_ino;
+	arg.nfs_argop4_u.oplink.newname.utf8string_val = "proxy-link-new";
+	arg.nfs_argop4_u.oplink.newname.utf8string_len =
+		strlen("proxy-link-new");
+
+	/* No listener is registered: reaching forwarding returns DELAY. */
+	ck_assert_uint_eq(nfs4_op_link(&compound), 0);
+	ck_assert_int_eq(result.nfs_resop4_u.oplink.status, NFS4ERR_DELAY);
+	ck_assert_ptr_null(inode_name_get_inode(test_root, "proxy-link-new"));
+	ck_assert_uint_eq(atomic_load_explicit(&source->i_nlink,
+					       memory_order_acquire),
+			  nlink);
+	ck_assert_uint_eq(atomic_load_explicit(&test_root->i_changeid,
+					       memory_order_acquire),
+			  changeid);
+
+	free(source->i_storage_private);
+	source->i_storage_private = NULL;
+	super_block_set_proxy_binding(test_sb, NULL, NULL);
+	ck_assert_int_eq(vfs_remove(test_root, "proxy-link-source", &test_ap,
+				    NULL, NULL),
+			 0);
+	inode_active_put(source);
 }
 END_TEST
 
@@ -399,6 +467,8 @@ static Suite *namespace_layout_guard_suite(void)
 	tcase_add_test(test, test_remove_refuses_known_chunk_target);
 	tcase_add_test(test, test_rename_rejects_assigned_destination);
 	tcase_add_test(test, test_link_refuses_known_chunk_saved_source);
+	tcase_add_test(test,
+		       test_proxy_link_reaches_metadata_forwarding_with_chunk_source);
 	suite_add_tcase(suite, test);
 	return suite;
 }
