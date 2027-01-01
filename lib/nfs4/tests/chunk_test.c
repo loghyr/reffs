@@ -4075,6 +4075,7 @@ START_TEST(test_attr90_mds_setattr_on_empty_accepted)
 	struct cm_ctx *cm = cm_alloc(1);
 	const struct reffs_storage_ops *saved_ops = g_sb->sb_ops;
 	struct reffs_storage_ops checked_ops = *saved_ops;
+	SETATTR4res *res;
 	uint32_t bits[3];
 	char val[4];
 
@@ -4086,7 +4087,13 @@ START_TEST(test_attr90_mds_setattr_on_empty_accepted)
 
 	/* Empty file: the metadata server may settle the value. */
 	set_chunked_attr_args(cm, true, bits, val);
-	ck_assert_int_eq(run_setattr(cm), NFS4_OK);
+	res = &cm->compound->c_res->resarray.resarray_val[0]
+		       .nfs_resop4_u.opsetattr;
+	nfs4_op_setattr(cm->compound);
+	ck_assert_int_eq(res->status, NFS4_OK);
+	ck_assert_uint_eq(res->attrsset.bitmap4_len, 3);
+	ck_assert_uint_eq(res->attrsset.bitmap4_val[2], bits[2]);
+	bitmap4_destroy(&res->attrsset);
 	ck_assert_int_eq(inode_chunked_state(g_inode), INODE_CHUNKED_YES);
 
 	/* FALSE is equally settable while empty, and is not the same
