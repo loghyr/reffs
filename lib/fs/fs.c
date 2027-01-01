@@ -610,6 +610,10 @@ int reffs_fs_read(const char *path, char *buffer, size_t size, off_t offset)
 
 	pthread_mutex_lock(&inode->i_attr_mutex);
 	pthread_rwlock_rdlock(&inode->i_db_rwlock);
+	if (inode_chunk_class_quarantined(inode)) {
+		ret = -EIO;
+		goto out_puts;
+	}
 
 	if (S_ISDIR(inode->i_mode)) {
 		ret = -EISDIR;
@@ -896,6 +900,10 @@ int reffs_fs_write(const char *path, const char *buffer, size_t size,
 
 	pthread_mutex_lock(&inode->i_attr_mutex);
 	pthread_rwlock_wrlock(&inode->i_db_rwlock);
+	if (inode_chunk_class_quarantined(inode)) {
+		ret = -EIO;
+		goto out_puts;
+	}
 
 	if (S_ISDIR(inode->i_mode)) {
 		ret = -EISDIR;
