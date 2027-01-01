@@ -462,6 +462,51 @@ START_TEST(test_open_trunc_joins_existing_target_class_gate)
 }
 END_TEST
 
+START_TEST(test_open_new_file_releases_admitted_create_token)
+{
+	char name[] = "new-admitted-open";
+	struct cm_ctx *cm = cm_alloc(2, 1000);
+	struct inode *file;
+	OPEN4args *args;
+	OPEN4res *res;
+	size_t active;
+
+	cm_set_inode(cm, g_dir);
+	cm_set_op(cm, 0, OP_OPEN);
+	args = &cm->compound->c_args->argarray.argarray_val[0]
+		.nfs_argop4_u.opopen;
+	fill_open_trunc_args(args, name, strlen(name));
+	ck_assert_int_eq(nfs4_op_open(cm->compound), 0);
+	res = &cm->compound->c_res->resarray.resarray_val[0]
+		.nfs_resop4_u.opopen;
+	ck_assert_int_eq(res->status, NFS4_OK);
+	file = inode_name_get_inode(g_dir, name);
+	ck_assert_ptr_nonnull(file);
+	pthread_mutex_lock(&file->i_class_admission_mutex);
+	active = file->i_class_admission_active;
+	pthread_mutex_unlock(&file->i_class_admission_mutex);
+	ck_assert_uint_eq(active, 0);
+	ck_assert(inode_class_admission_close(file));
+	inode_class_admission_drain(file);
+	ck_assert(inode_class_admission_open(file));
+
+	cm_set_op(cm, 1, OP_CLOSE);
+	CLOSE4args *close_args = &cm->compound->c_args->argarray.argarray_val[1]
+		.nfs_argop4_u.opclose;
+	close_args->open_stateid.seqid = 1;
+	memset(close_args->open_stateid.other, 0,
+	       sizeof(close_args->open_stateid.other));
+	ck_assert_int_eq(nfs4_op_close(cm->compound), 0);
+	ck_assert_int_eq(cm->compound->c_res->resarray.resarray_val[1]
+		.nfs_resop4_u.opclose.status, NFS4_OK);
+
+	bitmap4_destroy(&args->openhow.openflag4_u.how.createhow4_u.createattrs
+		.attrmask);
+	inode_active_put(file);
+	cm_free(cm);
+}
+END_TEST
+
 /* ------------------------------------------------------------------ */
 /* 3. O_RDONLY without truncation on a read-only file: NFS4_OK         */
 /* ------------------------------------------------------------------ */
@@ -538,6 +583,7 @@ Suite *open_trunc_suite(void)
 	tcase_add_test(tc, test_open_rdonly_trunc_owner_allowed);
 	tcase_add_test(tc, test_open_trunc_refuses_existing_ffv2_layout);
 	tcase_add_test(tc, test_open_trunc_joins_existing_target_class_gate);
+	tcase_add_test(tc, test_open_new_file_releases_admitted_create_token);
 	tcase_add_test(tc, test_open_rdonly_no_trunc_allowed);
 	suite_add_tcase(s, tc);
 	return s;

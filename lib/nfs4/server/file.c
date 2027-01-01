@@ -265,6 +265,7 @@ uint32_t nfs4_op_open(struct compound *compound)
 	struct inode *child = NULL; /* active ref; owned for CLAIM_NULL */
 	struct inode *class_target = NULL;
 	bool class_target_admitted = false;
+	bool child_class_admitted = false;
 	struct reffs_dirent *child_de = NULL;
 	char *name = NULL;
 	bool new_file = false;
@@ -715,7 +716,7 @@ uint32_t nfs4_op_open(struct compound *compound)
 				memory_order_relaxed);
 			switch (how->mode) {
 			case UNCHECKED4:
-				ret = vfs_create(compound->c_inode, name, 0666,
+				ret = vfs_create_admitted(compound->c_inode, name, 0666,
 						 &compound->c_ap, &child,
 						 &dir_before, &dir_after);
 				if (ret == 0) {
@@ -740,7 +741,7 @@ uint32_t nfs4_op_open(struct compound *compound)
 				break;
 
 			case GUARDED4:
-				ret = vfs_create(compound->c_inode, name, 0666,
+				ret = vfs_create_admitted(compound->c_inode, name, 0666,
 						 &compound->c_ap, &child,
 						 &dir_before, &dir_after);
 				if (ret == 0) {
@@ -779,7 +780,7 @@ uint32_t nfs4_op_open(struct compound *compound)
 				memcpy(&verf_ts.tv_sec, v, 4);
 				memcpy(&verf_ts.tv_nsec, (uint8_t *)v + 4, 4);
 
-				ret = vfs_create(compound->c_inode, name, 0666,
+				ret = vfs_create_admitted(compound->c_inode, name, 0666,
 						 &compound->c_ap, &child,
 						 &dir_before, &dir_after);
 				if (ret == 0) {
@@ -846,6 +847,9 @@ uint32_t nfs4_op_open(struct compound *compound)
 				*status = NFS4ERR_NOTSUPP;
 				goto out;
 			}
+			/* Only a successful new create returns an admission token.
+			 * An existing-file retry is joined at the resolved target. */
+			child_class_admitted = new_file;
 
 			if (ret) {
 				*status = ret == -EEXIST ?
@@ -928,16 +932,24 @@ uint32_t nfs4_op_open(struct compound *compound)
 	}
 
 	/* Join the resolved local target before existing-file createattrs,
-	 * truncation, or share-state work. CLAIM_NULL name resolution and new
-	 * file creation precede this point and need separate accounting. */
+	 * truncation, or share-state work. New files already carry a token
+	 * acquired before their name became visible. */
 	class_target = inode_active_get(target);
-	if (!class_target || !inode_class_admission_acquire(class_target)) {
-		*status = class_target &&
-			  inode_chunk_class_quarantined(class_target) ?
-				  NFS4ERR_IO : NFS4ERR_DELAY;
+	if (!class_target) {
+		*status = NFS4ERR_DELAY;
 		goto out;
 	}
-	class_target_admitted = true;
+	if (child_class_admitted) {
+		class_target_admitted = true;
+		child_class_admitted = false;
+	} else {
+		if (!inode_class_admission_acquire(class_target)) {
+			*status = inode_chunk_class_quarantined(class_target) ?
+					  NFS4ERR_IO : NFS4ERR_DELAY;
+			goto out;
+		}
+		class_target_admitted = true;
+	}
 
 	/*
 	 * POSIX access check for the requested modes.
@@ -1270,6 +1282,8 @@ uint32_t nfs4_op_open(struct compound *compound)
 	}
 
 out:
+	if (child_class_admitted)
+		inode_class_admission_release(child);
 	if (class_target) {
 		if (class_target_admitted)
 			inode_class_admission_release(class_target);
