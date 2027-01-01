@@ -495,6 +495,32 @@ START_TEST(test_quarantined_file_refuses_name_mutations)
 	/* Causal controls: normal link, rename and remove still operate. */
 	atomic_store_explicit(&destination->i_chunk_class_quarantined,
 			      false, memory_order_release);
+	ck_assert(inode_class_admission_close(source));
+	ck_assert_int_eq(vfs_remove(test_root, "q-source", &test_ap,
+				    NULL, NULL), -EAGAIN);
+	ck_assert_int_eq(vfs_link(source, test_root, "q-link", &test_ap),
+			 -EAGAIN);
+	ck_assert_int_eq(vfs_rename(test_root, "q-source", test_root,
+				    "q-moved", &test_ap, NULL, NULL, NULL,
+				    NULL), -EAGAIN);
+	ck_assert_ptr_null(inode_name_get_inode(test_root, "q-link"));
+	ck_assert_ptr_null(inode_name_get_inode(test_root, "q-moved"));
+	ck_assert_uint_eq(atomic_load_explicit(&source->i_nlink,
+						memory_order_acquire), source_nlink);
+	inode_class_admission_drain(source);
+	ck_assert(inode_class_admission_open(source));
+
+	ck_assert(inode_class_admission_close(destination));
+	ck_assert_int_eq(vfs_rename(test_root, "q-source", test_root,
+				    "q-destination", &test_ap, NULL, NULL,
+				    NULL, NULL), -EAGAIN);
+	found = lookup_file("q-destination");
+	ck_assert_ptr_eq(found, destination);
+	inode_active_put(found);
+	inode_class_admission_drain(destination);
+	ck_assert(inode_class_admission_open(destination));
+
+	/* Open admission restores the existing ordinary namespace controls. */
 	ck_assert_int_eq(vfs_link(source, test_root, "q-link", &test_ap), 0);
 	ck_assert_int_eq(vfs_remove(test_root, "q-link", &test_ap,
 				    NULL, NULL), 0);
