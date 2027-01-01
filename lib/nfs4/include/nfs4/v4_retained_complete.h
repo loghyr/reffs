@@ -184,6 +184,7 @@ struct reffs_v4_retained_write_stage_inputs {
 	size_t successor_manifest_length;
 	uint32_t max_rows;
 	const uint64_t *changed_indices;
+	const chunk_owner4 *owners;
 	uint32_t changed_count;
 	bool guard_check;
 	uint32_t expected_guard_generation;
@@ -200,7 +201,8 @@ struct reffs_v4_retained_write_stage_inputs {
  * failure preserves *manifest_linked to report final-name visibility, but
  * never publishes planned_current. The caller serializes the directory
  * through the whole call. The checked guard must match the selected row;
- * the candidate must carry the assigned next guard and writer identity.
+ * the candidate must carry the assigned next guard, writer identity, and
+ * each changed index's requested full owner triple.
  * -EAGAIN is a private CAS refusal, not a wire status. CURRENT remains
  * unchanged; grant, response, and production admission are separate. */
 int reffs_v4_retained_write_manifest_stage_checked_at(

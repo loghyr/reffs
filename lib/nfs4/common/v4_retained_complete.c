@@ -850,6 +850,7 @@ static int check_pending_write_transitions(
 			find_row(prior, inputs->changed_indices[i]);
 		const struct reffs_v4_retained_row *row =
 			find_row(next, inputs->changed_indices[i]);
+		const chunk_owner4 *owner = &inputs->owners[i];
 		const uint8_t *prior_visible = old ? old->visible_id : empty_id;
 		struct reffs_v4_retained_generation generation;
 		uint32_t old_gen = 0, old_writer = 0, assigned = 0;
@@ -859,6 +860,8 @@ static int check_pending_write_transitions(
 
 		if (!row)
 			return -EBADMSG;
+		if (owner->co_client_id != inputs->writer_client_id)
+			return -EINVAL;
 		if (old && old->successor_phase)
 			return -EOPNOTSUPP;
 		if (old && old->guard_never_written &&
@@ -889,7 +892,12 @@ static int check_pending_write_transitions(
 			&bytes, &length, &generation);
 		if (ret)
 			return ret == -ENOENT ? -EBADMSG : ret;
-		ret = memcmp(generation.predecessor_id, prior_visible, 16) ?
+		ret = memcmp(generation.predecessor_id, prior_visible, 16) ||
+				      generation.owner_cohort !=
+					      owner->co_cohort_id ||
+				      generation.owner_client !=
+					      owner->co_client_id ||
+				      generation.owner_id != owner->co_id ?
 			      -EBADMSG :
 			      0;
 		free(bytes);
@@ -914,9 +922,9 @@ int reffs_v4_retained_write_manifest_stage_checked_at(
 	if (!inputs || !manifest_linked || !planned_current ||
 	    inputs->dirfd < 0 || !inputs->inode_name ||
 	    !inputs->manifest_temp_name || !inputs->store_id ||
-	    !inputs->super_id || !inputs->inode_no ||
-	    !inputs->old_current || !inputs->old_manifest ||
-	    !inputs->successor_manifest || !inputs->changed_indices ||
+	    !inputs->super_id || !inputs->inode_no || !inputs->old_current ||
+	    !inputs->old_manifest || !inputs->successor_manifest ||
+	    !inputs->changed_indices || !inputs->owners ||
 	    !inputs->changed_count ||
 	    inputs->max_rows > REFFS_V4_RETAINED_MAX_ROWS)
 		return -EINVAL;
@@ -1000,7 +1008,7 @@ int reffs_v4_retained_write_select_checked_at(
 	    !inputs->store_id || !inputs->super_id || !inputs->inode_no ||
 	    !inputs->old_current || !inputs->old_manifest ||
 	    !inputs->successor_manifest || !inputs->changed_indices ||
-	    !inputs->changed_count ||
+	    !inputs->owners || !inputs->changed_count ||
 	    inputs->max_rows > REFFS_V4_RETAINED_MAX_ROWS)
 		return -EINVAL;
 	ret = reffs_v4_inode_read_at(inputs->dirfd, inputs->inode_name,
