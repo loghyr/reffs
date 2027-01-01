@@ -345,6 +345,10 @@ AS_IF([test "x$SCAN_BUILD" = "xno"],
 AC_PATH_PROG([XDR_PARSER], [xdr-parser], [no])
 AS_IF([test "x$XDR_PARSER" = "xno"],
       [AC_MSG_ERROR([xdr-parser is required (pip install reply-xdr)])])
+AC_MSG_CHECKING([whether xdr-parser can run])
+AS_IF(["$XDR_PARSER" --help >/dev/null 2>&1],
+      [AC_MSG_RESULT([yes])],
+      [AC_MSG_ERROR([xdr-parser was found but cannot run; check its Python module and dependencies])])
 
 AC_PATH_PROG([BEAR], [bear], [no])
 AS_IF([test "x$BEAR" = "xno"],
