@@ -2720,6 +2720,17 @@ uint32_t nfs4_op_layoutget(struct compound *compound)
 			*status = NFS4ERR_LAYOUTUNAVAILABLE;
 			return 0;
 		}
+		/* A held ordinary CHUNK request must not consume runway handles
+		 * or persist a segment that cannot yet be granted. */
+		if (layout_type == LAYOUT4_FLEX_FILES_V2 &&
+		    fixed_assignment != 1 &&
+		    !reffs_coding_spec_is_unset(&isb->sb_default_coding) &&
+		    isb->sb_default_coding.cs_encoding_type !=
+			    REFFS_ENCODING_PASSTHROUGH) {
+			pthread_mutex_unlock(&compound->c_inode->i_attr_mutex);
+			*status = NFS4ERR_LAYOUTTRYLATER;
+			return 0;
+		}
 
 		/*
 		 * Per-export dstore binding: use the export's
