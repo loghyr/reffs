@@ -778,6 +778,66 @@ int reffs_v4_retained_candidate_references_check_at(
 	return ret;
 }
 
+int reffs_v4_retained_write_manifest_stage_checked_at(
+	const struct reffs_v4_retained_write_stage_inputs *inputs,
+	bool *manifest_linked,
+	uint8_t planned_current[REFFS_V4_RETAINED_CURRENT_LEN])
+{
+	struct reffs_v4_inode_record inode;
+	uint8_t staged[REFFS_V4_RETAINED_CURRENT_LEN];
+	int ret;
+
+	if (manifest_linked)
+		*manifest_linked = false;
+	if (!inputs || !manifest_linked || !planned_current ||
+	    inputs->dirfd < 0 || !inputs->inode_name ||
+	    !inputs->manifest_temp_name || !inputs->store_id ||
+	    !inputs->super_id || !inputs->inode_no ||
+	    !inputs->old_current || !inputs->old_manifest ||
+	    !inputs->successor_manifest || !inputs->changed_indices ||
+	    !inputs->changed_count ||
+	    inputs->max_rows > REFFS_V4_RETAINED_MAX_ROWS)
+		return -EINVAL;
+	ret = reffs_v4_inode_read_at(
+		inputs->dirfd, inputs->inode_name, inputs->store_id,
+		inputs->super_id, inputs->inode_no, &inode);
+	if (ret)
+		return ret;
+	if (inode.phase != REFFS_V4_INODE_ENABLED)
+		return -EALREADY;
+	ret = reffs_v4_retained_write_current_plan(
+		&inode, inputs->old_current, inputs->old_current_length,
+		inputs->old_manifest, inputs->old_manifest_length,
+		inputs->successor_manifest, inputs->successor_manifest_length,
+		inputs->max_rows, inputs->changed_indices, inputs->changed_count,
+		staged);
+	if (ret)
+		return ret;
+	ret = reffs_v4_retained_candidate_references_check_at(
+		inputs->dirfd, &inode, staged, sizeof(staged),
+		inputs->successor_manifest, inputs->successor_manifest_length,
+		inputs->max_rows);
+	if (ret)
+		return ret;
+	ret = reffs_v4_retained_write_manifest_stage_at(
+		inputs->dirfd, inputs->inode_name, inputs->manifest_temp_name,
+		inputs->store_id, inputs->super_id, inputs->inode_no,
+		inputs->old_current, inputs->old_current_length,
+		inputs->old_manifest, inputs->old_manifest_length,
+		inputs->successor_manifest, inputs->successor_manifest_length,
+		inputs->max_rows, inputs->changed_indices, inputs->changed_count,
+		manifest_linked, staged);
+	if (ret)
+		return ret;
+	ret = reffs_v4_retained_candidate_references_check_at(
+		inputs->dirfd, &inode, staged, sizeof(staged),
+		inputs->successor_manifest, inputs->successor_manifest_length,
+		inputs->max_rows);
+	if (!ret)
+		memcpy(planned_current, staged, sizeof(staged));
+	return ret;
+}
+
 static int retained_complete_inspect(
 	const char *backend_path, int root_dirfd, int state_dirfd,
 	int inode_dirfd,

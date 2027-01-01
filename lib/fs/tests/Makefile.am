@@ -238,4 +238,6 @@ v4_retained_root_codec_test_SOURCES = v4_retained_root_codec_test.c
 v4_retained_root_codec_test_LDADD = $(LDADD)
 
 v4_retained_root_file_test_SOURCES = v4_retained_root_file_test.c
-v4_retained_root_file_test_LDADD = $(LDADD)
+v4_retained_root_file_test_LDADD = \
+	$(top_builddir)/lib/nfs4/common/libreffs_nfs4_cold.la \
+	$(top_builddir)/lib/nfs4/common/libreffs_nfs4_common.la $(LDADD)
