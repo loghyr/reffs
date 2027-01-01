@@ -582,7 +582,8 @@ static nfsstat4 chunk_lifecycle_check_range(uint64_t offset, uint32_t count)
 static bool chunk_op_on_non_chunked(const struct compound *compound)
 {
 	return compound->c_inode &&
-	       inode_chunked_state(compound->c_inode) == INODE_CHUNKED_NO;
+	       inode_chunked_state_snapshot(compound->c_inode) ==
+		       INODE_CHUNKED_NO;
 }
 
 /*
