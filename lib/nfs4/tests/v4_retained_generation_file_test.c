@@ -198,6 +198,35 @@ static void candidate_encode(struct file_fixture *f,
 						current_bytes), 0);
 }
 
+static void candidate_active_guard(struct file_fixture *f)
+{
+	struct reffs_v4_retained_generation generation;
+	chunk_guard4 guard;
+	chunk_owner4 owner;
+	uint8_t bytes[sizeof(f->bytes)];
+	size_t length = 0;
+
+	ck_assert_int_eq(reffs_v4_retained_generation_decode(
+		f->bytes, sizeof(f->bytes), &generation), 0);
+	generation.guard_client = generation.owner_client;
+	guard.cg_gen_id = generation.guard_gen;
+	guard.cg_client_id = generation.guard_client;
+	owner.co_cohort_id = generation.owner_cohort;
+	owner.co_client_id = generation.owner_client;
+	owner.co_id = generation.owner_id;
+	ck_assert_int_eq(chunk_checksum_generation_digest(
+		generation.algorithm, &guard, &owner,
+		generation.payload_id, generation.payload,
+		generation.payload_len, generation.checksum,
+		&generation.checksum_len), 0);
+	ck_assert_int_eq(reffs_v4_retained_generation_encode(
+		&generation, bytes, sizeof(bytes), &length), 0);
+	ck_assert_uint_eq(length, sizeof(bytes));
+	memcpy(f->bytes, bytes, length);
+	f->manifest->rows[0].guard_generation = generation.guard_gen;
+	f->manifest->rows[0].guard_writer = generation.guard_client;
+}
+
 START_TEST(test_candidate_references_require_all_joined_objects)
 {
 	struct file_fixture f;
@@ -211,6 +240,7 @@ START_TEST(test_candidate_references_require_all_joined_objects)
 	int fd;
 
 	fixture_init(&f);
+	candidate_active_guard(&f);
 	candidate_encode(&f, &inode, current, manifest, &length);
 	ck_assert_int_eq(reffs_v4_retained_candidate_references_check_at(
 		f.dirfd, &inode, current, sizeof(current), manifest,
@@ -223,6 +253,18 @@ START_TEST(test_candidate_references_require_all_joined_objects)
 		f.dirfd, &inode, current, sizeof(current), manifest,
 		length, 1), 0);
 	ck_assert_int_eq(faccessat(f.dirfd, "CURRENT", F_OK, 0), -1);
+	f.manifest->rows[0].guard_generation++;
+	candidate_encode(&f, &inode, current, manifest, &length);
+	ck_assert_int_eq(reffs_v4_retained_candidate_references_check_at(
+		f.dirfd, &inode, current, sizeof(current), manifest,
+		length, 1), -EBADMSG);
+	f.manifest->rows[0].guard_generation--;
+	f.manifest->rows[0].guard_writer++;
+	candidate_encode(&f, &inode, current, manifest, &length);
+	ck_assert_int_eq(reffs_v4_retained_candidate_references_check_at(
+		f.dirfd, &inode, current, sizeof(current), manifest,
+		length, 1), -EBADMSG);
+	f.manifest->rows[0].guard_writer--;
 	f.manifest->rows[0].successor_id[0] = 0x41;
 	f.manifest->rows[0].successor_phase = 1;
 	candidate_encode(&f, &inode, current, manifest, &length);
@@ -264,6 +306,7 @@ START_TEST(test_candidate_references_multirow_identity_and_selector)
 	int fd;
 
 	fixture_init(&f);
+	candidate_active_guard(&f);
 	ck_assert_int_eq(reffs_v4_retained_generation_publish_at(
 		f.dirfd, "temp", f.bytes, sizeof(f.bytes), &linked), 0);
 	ck_assert_int_eq(reffs_v4_retained_generation_decode(
@@ -282,6 +325,8 @@ START_TEST(test_candidate_references_multirow_identity_and_selector)
 	memset(&f.manifest->rows[1], 0, sizeof(f.manifest->rows[1]));
 	f.manifest->rows[1].index = 4;
 	f.manifest->rows[1].visible_phase = 3;
+	f.manifest->rows[1].guard_generation = second.guard_gen;
+	f.manifest->rows[1].guard_writer = second.guard_client;
 	memcpy(f.manifest->rows[1].visible_id, second.generation_id, 16);
 	f.manifest->high_water = 5;
 	f.manifest->count = 2;
@@ -300,6 +345,35 @@ START_TEST(test_candidate_references_multirow_identity_and_selector)
 		f.dirfd, &inode, current, sizeof(current), manifest,
 		length, 2), -EBADMSG);
 	inode.file_id[0] ^= 1;
+	second.owner_client ^= 1;
+	chunk_guard4 guard = {
+		.cg_gen_id = second.guard_gen,
+		.cg_client_id = second.guard_client,
+	};
+	chunk_owner4 owner = {
+		.co_cohort_id = second.owner_cohort,
+		.co_client_id = second.owner_client,
+		.co_id = second.owner_id,
+	};
+	ck_assert_int_eq(chunk_checksum_generation_digest(
+		second.algorithm, &guard, &owner, second.payload_id,
+		second.payload, second.payload_len, second.checksum,
+		&second.checksum_len), 0);
+	ck_assert_int_eq(reffs_v4_retained_generation_encode(
+		&second, object, sizeof(object), &object_length), 0);
+	fd = openat(f.dirfd, f.second_name, O_WRONLY | O_TRUNC | O_CLOEXEC);
+	ck_assert_int_ge(fd, 0);
+	ck_assert_int_eq(write(fd, object, object_length), object_length);
+	ck_assert_int_eq(close(fd), 0);
+	ck_assert_int_eq(reffs_v4_retained_candidate_references_check_at(
+		f.dirfd, &inode, current, sizeof(current), manifest,
+		length, 2), -EBADMSG);
+	second.owner_client ^= 1;
+	owner.co_client_id = second.owner_client;
+	ck_assert_int_eq(chunk_checksum_generation_digest(
+		second.algorithm, &guard, &owner, second.payload_id,
+		second.payload, second.payload_len, second.checksum,
+		&second.checksum_len), 0);
 	second.file_id[0] ^= 1;
 	ck_assert_int_eq(reffs_v4_retained_generation_encode(
 		&second, object, sizeof(object), &object_length), 0);
