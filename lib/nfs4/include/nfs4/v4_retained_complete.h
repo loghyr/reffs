@@ -188,11 +188,15 @@ struct reffs_v4_retained_write_stage_inputs {
 };
 
 /* Offline composition of the exact old-basis WRITE stager and full candidate
- * generation-reference check. Missing/damaged references refuse before any
- * manifest creation. A post-stage failure preserves *manifest_linked to
- * report final-name visibility, but never publishes planned_current. The
- * caller serializes the directory through the whole call. CURRENT remains
- * unchanged; grant, response, and production admission are separate. */
+ * generation-reference check. Only an EMPTY or COMMITTED row without an
+ * existing successor may acquire a PENDING successor here; same-writer
+ * PENDING replacement and direct activation need separate paths. The new
+ * object's predecessor must name the prior visible generation. Missing or
+ * damaged references refuse before any manifest creation. A post-stage
+ * failure preserves *manifest_linked to report final-name visibility, but
+ * never publishes planned_current. The caller serializes the directory
+ * through the whole call. CURRENT remains unchanged; CAS, grant, response,
+ * and production admission are separate. */
 int reffs_v4_retained_write_manifest_stage_checked_at(
 	const struct reffs_v4_retained_write_stage_inputs *inputs,
 	bool *manifest_linked,
