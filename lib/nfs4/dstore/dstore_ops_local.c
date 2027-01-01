@@ -223,6 +223,11 @@ static int local_set_chunked(struct dstore *ds, const uint8_t *fh,
 			ret = -EINVAL;
 		goto out_unlock;
 	}
+	if (!inode->i_sb || !inode->i_sb->sb_ops ||
+	    !inode->i_sb->sb_ops->inode_sync_checked) {
+		ret = -EOPNOTSUPP;
+		goto out_unlock;
+	}
 	/*
 	 * Mark the answer known as well as recording it -- the wire
 	 * path does the same in nattr_to_inode(), and enforcement must

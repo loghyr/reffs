@@ -4133,6 +4133,34 @@ START_TEST(test_attr90_mds_checkpoint_failure)
 }
 END_TEST
 
+START_TEST(test_attr90_mds_without_checked_sync_keeps_class)
+{
+	struct cm_ctx *cm = cm_alloc(1);
+	const struct reffs_storage_ops *saved_ops = g_sb->sb_ops;
+	struct reffs_storage_ops unsupported_ops = *saved_ops;
+	SETATTR4res *res;
+	uint32_t bits[3];
+	char val[4];
+
+	cm_set_inode(cm, g_inode);
+	cm->compound->c_nfs4_client->nc_exchgid_flags =
+		EXCHGID4_FLAG_USE_PNFS_MDS;
+	set_chunked_attr_args(cm, true, bits, val);
+	unsupported_ops.inode_sync_checked = NULL;
+	g_sb->sb_ops = &unsupported_ops;
+	res = &cm->compound->c_res->resarray.resarray_val[0]
+		       .nfs_resop4_u.opsetattr;
+	nfs4_op_setattr(cm->compound);
+	ck_assert_int_eq(res->status, NFS4ERR_IO);
+	ck_assert_uint_eq(res->attrsset.bitmap4_len, 0);
+	ck_assert_int_eq(inode_chunked_state(g_inode),
+			 INODE_CHUNKED_UNIDENTIFIED);
+	g_sb->sb_ops = saved_ops;
+	bitmap4_destroy(&res->attrsset);
+	cm_free(cm);
+}
+END_TEST
+
 static struct network_file_handle attr90_local_fh(void)
 {
 	return (struct network_file_handle){
@@ -4219,6 +4247,30 @@ START_TEST(test_attr90_local_setter_checkpoint_failure)
 	ck_assert_int_eq(dstore_ops_local.set_chunked(&ds, (const uint8_t *)&fh,
 						      sizeof(fh), true, NULL),
 			 0);
+	g_sb->sb_ops = saved_ops;
+	cm_free(cm);
+}
+END_TEST
+
+START_TEST(test_attr90_local_without_checked_sync_keeps_class)
+{
+	struct cm_ctx *cm = cm_alloc(0);
+	struct network_file_handle fh = attr90_local_fh();
+	struct dstore ds = { 0 };
+	const struct reffs_storage_ops *saved_ops = g_sb->sb_ops;
+	struct reffs_storage_ops unsupported_ops = *saved_ops;
+
+	ck_assert_int_lt(snprintf(ds.ds_state_dir, sizeof(ds.ds_state_dir),
+				  "%s",
+				  cm->compound->c_server_state->ss_state_dir),
+			 (int)sizeof(ds.ds_state_dir));
+	unsupported_ops.inode_sync_checked = NULL;
+	g_sb->sb_ops = &unsupported_ops;
+	ck_assert_int_eq(dstore_ops_local.set_chunked(&ds, (const uint8_t *)&fh,
+						      sizeof(fh), true, NULL),
+			 -EOPNOTSUPP);
+	ck_assert_int_eq(inode_chunked_state(g_inode),
+			 INODE_CHUNKED_UNIDENTIFIED);
 	g_sb->sb_ops = saved_ops;
 	cm_free(cm);
 }
@@ -7871,8 +7923,10 @@ static Suite *chunk_suite(void)
 	tcase_add_test(tc_h, test_attr90_client_setattr_rejected);
 	tcase_add_test(tc_h, test_attr90_mds_setattr_on_empty_accepted);
 	tcase_add_test(tc_h, test_attr90_mds_checkpoint_failure);
+	tcase_add_test(tc_h, test_attr90_mds_without_checked_sync_keeps_class);
 	tcase_add_test(tc_h, test_attr90_local_setter_empty_and_retained_store);
 	tcase_add_test(tc_h, test_attr90_local_setter_checkpoint_failure);
+	tcase_add_test(tc_h, test_attr90_local_without_checked_sync_keeps_class);
 	tcase_add_test(tc_h, test_attr90_mds_setattr_on_nonempty_rejected);
 	tcase_add_test(tc_h, test_attr90_mds_setattr_refuses_cold_chunk_store);
 	tcase_add_test(tc_h, test_attr90_mds_mixed_setattr_refused_without_change);
