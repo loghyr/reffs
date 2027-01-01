@@ -332,16 +332,15 @@ static int stage_successor(struct fixture *f, const uint8_t *next,
 		next_length, 2, indices, count, linked, planned);
 }
 
-static void publish_generation_id(struct fixture *f, uint32_t index,
-				  uint8_t generation_id, uint8_t predecessor_id,
-				  uint32_t guard_generation, size_t name_slot)
+static void publish_generation_id_owner(struct fixture *f, uint32_t index,
+					uint8_t generation_id,
+					uint8_t predecessor_id,
+					uint32_t guard_generation,
+					size_t name_slot, chunk_owner4 owner)
 {
 	static const uint8_t payload[] = { 0x41, 0x42, 0x43 };
 	struct reffs_v4_retained_generation generation = { 0 };
-	chunk_guard4 guard = { .cg_client_id = 10 };
-	chunk_owner4 owner = { .co_cohort_id = 9,
-			       .co_client_id = 10,
-			       .co_id = 11 + index };
+	chunk_guard4 guard = { .cg_client_id = owner.co_client_id };
 	uint8_t bytes[256];
 	size_t length = 0;
 	bool linked = false;
@@ -382,6 +381,19 @@ static void publish_generation_id(struct fixture *f, uint32_t index,
 				 bytes, length, &linked),
 			 0);
 	ck_assert(linked);
+}
+
+static void publish_generation_id(struct fixture *f, uint32_t index,
+				  uint8_t generation_id, uint8_t predecessor_id,
+				  uint32_t guard_generation, size_t name_slot)
+{
+	chunk_owner4 owner = { .co_cohort_id = 9,
+			       .co_client_id = 10,
+			       .co_id = generation_id >= 0x91 ? 11 + index :
+								generation_id };
+
+	publish_generation_id_owner(f, index, generation_id, predecessor_id,
+				    guard_generation, name_slot, owner);
 }
 
 static void publish_generation(struct fixture *f, uint32_t index)
@@ -1667,6 +1679,85 @@ START_TEST(test_lifecycle_candidate_owner_and_predecessor)
 }
 END_TEST
 
+START_TEST(test_candidate_references_reject_duplicate_owner_within_row)
+{
+	struct reffs_v4_retained_manifest *next;
+	struct fixture f;
+	const uint64_t index[] = { 0 };
+	chunk_owner4 owner = { .co_cohort_id = 9,
+			       .co_client_id = 10,
+			       .co_id = 1 };
+	uint8_t successor[REFFS_V4_RETAINED_MANIFEST_HEADER +
+			  REFFS_V4_RETAINED_MANIFEST_ROW +
+			  REFFS_V4_RETAINED_MANIFEST_SEAL];
+	uint8_t current[REFFS_V4_RETAINED_CURRENT_LEN];
+	size_t length;
+
+	fixture_init(&f, REFFS_V4_INODE_ENABLED);
+	publish_generation_id(&f, 0, 1, 0, 5, 2);
+	publish_generation_id_owner(&f, 0, 0x91, 1, 6, 0, owner);
+	next = one_pending_successor(&f);
+	length = encode_one_pending_successor(&f, next, successor);
+	ck_assert_int_eq(reffs_v4_retained_write_current_plan(
+				 &f.inode, f.current, sizeof(f.current),
+				 f.manifest, f.manifest_length, successor,
+				 length, 1, index, 1, current),
+			 0);
+	ck_assert_int_eq(reffs_v4_retained_candidate_references_check_at(
+				 f.dirfd, &f.inode, current, sizeof(current),
+				 successor, length, 1),
+			 -EBADMSG);
+	reffs_v4_retained_manifest_free(next);
+	fixture_done(&f);
+}
+END_TEST
+
+START_TEST(test_candidate_references_owner_unique_across_rows)
+{
+	const chunk_owner4 owners[] = {
+		{ .co_cohort_id = 9, .co_client_id = 10, .co_id = 11 },
+		{ .co_cohort_id = 10, .co_client_id = 10, .co_id = 11 },
+		{ .co_cohort_id = 9, .co_client_id = 11, .co_id = 11 },
+	};
+	const uint64_t indices[] = { 0, 1 };
+
+	for (size_t case_no = 0; case_no < 3; case_no++) {
+		struct reffs_v4_retained_manifest *next = NULL;
+		struct fixture f;
+		uint8_t successor[300], current[REFFS_V4_RETAINED_CURRENT_LEN];
+		size_t length = 0;
+
+		fixture_init(&f, REFFS_V4_INODE_ENABLED);
+		fixture_empty(&f);
+		length = successor_manifest(&f, successor);
+		ck_assert_int_eq(reffs_v4_retained_manifest_decode(
+					 successor, length, 2, &next),
+				 0);
+		next->rows[1].guard_writer = owners[case_no].co_client_id;
+		ck_assert_int_eq(reffs_v4_retained_manifest_encode(
+					 next, successor, sizeof(successor),
+					 &length),
+				 0);
+		publish_generation(&f, 0);
+		publish_generation_id_owner(&f, 1, 0x92, 0, 0, 1,
+					    owners[case_no]);
+		ck_assert_int_eq(reffs_v4_retained_write_current_plan(
+					 &f.inode, f.current, sizeof(f.current),
+					 f.manifest, f.manifest_length,
+					 successor, length, 2, indices, 2,
+					 current),
+				 0);
+		ck_assert_int_eq(
+			reffs_v4_retained_candidate_references_check_at(
+				f.dirfd, &f.inode, current, sizeof(current),
+				successor, length, 2),
+			case_no ? 0 : -EBADMSG);
+		reffs_v4_retained_manifest_free(next);
+		fixture_done(&f);
+	}
+}
+END_TEST
+
 START_TEST(test_lifecycle_candidate_rejects_duplicate_owner)
 {
 	struct reffs_v4_retained_manifest *next = NULL;
@@ -2202,6 +2293,11 @@ int main(void)
 		       test_write_checked_stage_committed_to_pending_only);
 	tcase_add_test(cases, test_write_checked_stage_never_written_row);
 	tcase_add_test(cases, test_lifecycle_candidate_owner_and_predecessor);
+	tcase_add_test(
+		cases,
+		test_candidate_references_reject_duplicate_owner_within_row);
+	tcase_add_test(cases,
+		       test_candidate_references_owner_unique_across_rows);
 	tcase_add_test(cases, test_lifecycle_candidate_rejects_duplicate_owner);
 	tcase_add_test(cases, test_lifecycle_select_finalize_commit_and_retry);
 	tcase_add_test(cases, test_write_checked_stage_refuses_guard_wrap);

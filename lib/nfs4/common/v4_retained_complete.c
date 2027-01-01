@@ -727,9 +727,38 @@ out:
 	return ret;
 }
 
+struct retained_owner_key {
+	uint64_t cohort;
+	uint32_t client;
+	uint32_t id;
+};
+
+static int compare_owner_keys(const void *a, const void *b)
+{
+	const struct retained_owner_key *left = a, *right = b;
+
+	if (left->cohort != right->cohort)
+		return left->cohort < right->cohort ? -1 : 1;
+	if (left->client != right->client)
+		return left->client < right->client ? -1 : 1;
+	if (left->id != right->id)
+		return left->id < right->id ? -1 : 1;
+	return 0;
+}
+
 static int check_references(int dirfd,
 			    const struct reffs_v4_retained_manifest *manifest)
 {
+	struct retained_owner_key *owners;
+	size_t count = 0, capacity;
+	int ret = 0;
+
+	if (manifest->count > REFFS_V4_RETAINED_MAX_ROWS)
+		return -EINVAL;
+	capacity = (size_t)manifest->count * 3;
+	owners = capacity ? calloc(capacity, sizeof(*owners)) : NULL;
+	if (capacity && !owners)
+		return -ENOMEM;
 	for (uint32_t i = 0; i < manifest->count; i++) {
 		const struct reffs_v4_retained_row *row = &manifest->rows[i];
 		const uint8_t *ids[] = { row->visible_id, row->successor_id,
@@ -739,8 +768,6 @@ static int check_references(int dirfd,
 			struct reffs_v4_retained_generation decoded;
 			uint8_t *bytes = NULL;
 			size_t length = 0;
-			int ret;
-
 			if (!nonzero_id(ids[role]))
 				continue;
 			ret = reffs_v4_retained_generation_read_join_at(
@@ -748,8 +775,10 @@ static int check_references(int dirfd,
 				(enum reffs_v4_retained_generation_role)role,
 				&bytes, &length, &decoded);
 			free(bytes);
-			if (ret)
-				return ret == -ENOENT ? -EBADMSG : ret;
+			if (ret) {
+				ret = ret == -ENOENT ? -EBADMSG : ret;
+				goto out;
+			}
 			/* A pending successor owns the current CAS guard; the
 			 * retained visible and predecessor objects may be older. */
 			if ((role == REFFS_V4_RETAINED_SUCCESSOR ||
@@ -758,11 +787,28 @@ static int check_references(int dirfd,
 			    (row->guard_never_written ||
 			     decoded.guard_gen != row->guard_generation ||
 			     decoded.guard_client != row->guard_writer ||
-			     decoded.guard_client != decoded.owner_client))
-				return -EBADMSG;
+			     decoded.guard_client != decoded.owner_client)) {
+				ret = -EBADMSG;
+				goto out;
+			}
+			owners[count++] = (struct retained_owner_key){
+				.cohort = decoded.owner_cohort,
+				.client = decoded.owner_client,
+				.id = decoded.owner_id,
+			};
 		}
 	}
-	return 0;
+	if (count > 1)
+		qsort(owners, count, sizeof(*owners), compare_owner_keys);
+	for (size_t i = 1; i < count; i++) {
+		if (!compare_owner_keys(&owners[i - 1], &owners[i])) {
+			ret = -EBADMSG;
+			break;
+		}
+	}
+out:
+	free(owners);
+	return ret;
 }
 
 int reffs_v4_retained_candidate_references_check_at(
