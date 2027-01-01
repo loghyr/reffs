@@ -26,6 +26,75 @@ struct request_view {
 	uint32_t payload_len;
 };
 
+int reffs_v4_checksum_plan_request(const CHUNK_WRITE4args *args,
+	uint32_t algorithm, struct reffs_v4_request_checksum *entries,
+	size_t entry_capacity, size_t *entry_count)
+{
+	struct reffs_v4_request_checksum *staged;
+	uint32_t n, len;
+	int ret;
+
+	if (!args || !entry_count ||
+	    chunk_checksum_expected_len(algorithm) < 0 ||
+	    !args->cwa_client_id || args->cwa_client_id == UINT32_MAX ||
+	    (args->cwa_guard.cwg_check != FALSE &&
+	     args->cwa_guard.cwg_check != TRUE) ||
+	    args->cwa_stable < UNSTABLE4 || args->cwa_stable > FILE_SYNC4 ||
+	    (args->cwa_flags & ~CHUNK_WRITE_FLAGS_ACTIVATE_IF_EMPTY) ||
+	    !args->cwa_chunk_size ||
+	    args->cwa_chunk_size > CHUNK_MAX_PAYLOAD_BYTES ||
+	    args->cwa_chunks.cwa_chunks_len > CHUNK_MAX_PAYLOAD_BYTES ||
+	    (args->cwa_chunks.cwa_chunks_len &&
+	     !args->cwa_chunks.cwa_chunks_val) ||
+	    args->cwa_checksums.cwa_checksums_len ||
+	    args->cwa_checksums.cwa_checksums_val)
+		return -EINVAL;
+	n = args->cwa_chunks.cwa_chunks_len / args->cwa_chunk_size +
+		(args->cwa_chunks.cwa_chunks_len % args->cwa_chunk_size != 0);
+	if (n > CHUNK_MAX_CHUNKS_PER_OP ||
+	    (n && args->cwa_offset > UINT64_MAX - (uint64_t)(n - 1)) ||
+	    args->cwa_co_ids.cwa_co_ids_len != n ||
+	    (n && (!args->cwa_co_ids.cwa_co_ids_val || !entries)) ||
+	    entry_capacity < n)
+		return -EINVAL;
+	for (uint32_t i = 0; i < n; i++)
+		for (uint32_t j = i + 1; j < n; j++)
+			if (args->cwa_co_ids.cwa_co_ids_val[i] ==
+			    args->cwa_co_ids.cwa_co_ids_val[j])
+				return -EINVAL;
+	if (!n) {
+		*entry_count = 0;
+		return 0;
+	}
+	staged = calloc(n, sizeof(*staged));
+	if (!staged)
+		return -ENOMEM;
+	for (uint32_t i = 0; i < n; i++) {
+		size_t offset = (size_t)i * args->cwa_chunk_size;
+		chunk_owner4 owner = {
+			.co_cohort_id = args->cwa_cohort_id,
+			.co_client_id = args->cwa_client_id,
+			.co_id = args->cwa_co_ids.cwa_co_ids_val[i],
+		};
+
+		len = args->cwa_chunks.cwa_chunks_len - offset;
+		if (len > args->cwa_chunk_size)
+			len = args->cwa_chunk_size;
+		staged[i].algorithm = algorithm;
+		ret = chunk_checksum_request_digest(algorithm, &args->cwa_guard,
+			&owner, args->cwa_payload_id,
+			(const uint8_t *)args->cwa_chunks.cwa_chunks_val + offset,
+			len, staged[i].value, &staged[i].value_len);
+		if (ret)
+			goto out;
+	}
+	memcpy(entries, staged, n * sizeof(*staged));
+	*entry_count = n;
+out:
+	free(staged);
+	return ret;
+}
+
 static int validate_request(const struct request_view *v,
 		const chunk_guard4 *accepted_guards, size_t guard_count,
 		uint32_t stored_algorithm, size_t entry_capacity,
