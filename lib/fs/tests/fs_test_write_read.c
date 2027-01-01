@@ -237,13 +237,9 @@ START_TEST(test_quarantined_file_refuses_direct_io_and_setattr)
 }
 END_TEST
 
-static void *release_admission_after_pause(void *arg)
+static void *drain_admission(void *arg)
 {
-	struct inode *inode = arg;
-	struct timespec pause = { .tv_nsec = 20000000 };
-
-	nanosleep(&pause, NULL);
-	inode_class_admission_release(inode);
+	inode_class_admission_drain(arg);
 	return NULL;
 }
 
@@ -251,8 +247,9 @@ START_TEST(test_inode_class_admission_close_drain_and_reopen)
 {
 	struct name_match *nm;
 	struct inode *inode;
-	pthread_t releaser;
+	pthread_t drainer;
 	size_t active_after_drain;
+	bool saw_waiter = false;
 
 	ck_assert_int_eq(reffs_fs_create("/f", S_IFREG | 0644), 0);
 	ck_assert_int_eq(find_matching_directory_entry(&nm, 0, "/f",
@@ -267,13 +264,23 @@ START_TEST(test_inode_class_admission_close_drain_and_reopen)
 	ck_assert(!inode_class_admission_open(inode));
 	inode_class_admission_release(inode);
 
-	ck_assert_int_eq(pthread_create(&releaser, NULL,
-					release_admission_after_pause, inode), 0);
-	inode_class_admission_drain(inode);
+	ck_assert_int_eq(pthread_create(&drainer, NULL, drain_admission,
+					inode), 0);
+	for (unsigned int i = 0; i < 1000; i++) {
+		pthread_mutex_lock(&inode->i_class_admission_mutex);
+		saw_waiter = inode->i_class_admission_waiters != 0;
+		pthread_mutex_unlock(&inode->i_class_admission_mutex);
+		if (saw_waiter)
+			break;
+		struct timespec pause = { .tv_nsec = 1000000 };
+		nanosleep(&pause, NULL);
+	}
+	inode_class_admission_release(inode);
+	ck_assert_int_eq(pthread_join(drainer, NULL), 0);
 	pthread_mutex_lock(&inode->i_class_admission_mutex);
 	active_after_drain = inode->i_class_admission_active;
 	pthread_mutex_unlock(&inode->i_class_admission_mutex);
-	ck_assert_int_eq(pthread_join(releaser, NULL), 0);
+	ck_assert(saw_waiter);
 	ck_assert_uint_eq(active_after_drain, 0);
 
 	/* A failed class checkpoint may not be reopened by this primitive. */

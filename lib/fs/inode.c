@@ -433,9 +433,11 @@ void inode_class_admission_drain(struct inode *inode)
 	assert(inode);
 	pthread_mutex_lock(&inode->i_class_admission_mutex);
 	assert(inode->i_class_admission_closed);
+	inode->i_class_admission_waiters++;
 	while (inode->i_class_admission_active != 0)
 		pthread_cond_wait(&inode->i_class_admission_drained,
 				  &inode->i_class_admission_mutex);
+	inode->i_class_admission_waiters--;
 	inode->i_class_admission_drain_done = true;
 	pthread_mutex_unlock(&inode->i_class_admission_mutex);
 }
@@ -450,6 +452,7 @@ bool inode_class_admission_open(struct inode *inode)
 	if (inode->i_class_admission_closed &&
 	    inode->i_class_admission_drain_done &&
 	    inode->i_class_admission_active == 0 &&
+	    inode->i_class_admission_waiters == 0 &&
 	    !atomic_load_explicit(&inode->i_chunk_class_quarantined,
 				  memory_order_acquire)) {
 		inode->i_class_admission_closed = false;
