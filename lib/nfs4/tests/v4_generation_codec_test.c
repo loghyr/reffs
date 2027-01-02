@@ -1075,7 +1075,7 @@ static void put_object_file(int dirfd, const char *name, const uint8_t *bytes,
 
 START_TEST(test_generation_publish_reopen_and_retry)
 {
-	char path[] = "/home/loghyr/obj/reffs-v4-generation-publish-XXXXXX";
+	char path[] = "/tmp/reffs-v4-generation-publish-XXXXXX";
 	char name[69];
 	uint8_t bytes[171], digest[32], expected[32];
 	const uint8_t *loaded = NULL;
@@ -1135,7 +1135,7 @@ END_TEST
 
 START_TEST(test_generation_publish_sync_cuts_and_bad_input)
 {
-	char path[] = "/home/loghyr/obj/reffs-v4-generation-publish-XXXXXX";
+	char path[] = "/tmp/reffs-v4-generation-publish-XXXXXX";
 	char name[69];
 	uint8_t bytes[171], digest[32];
 	bool linked = true;
@@ -1189,7 +1189,7 @@ END_TEST
 
 START_TEST(test_initial_slot_publish_and_preparing_reopen)
 {
-	char path[] = "/home/loghyr/obj/reffs-v4-slot-publish-XXXXXX";
+	char path[] = "/tmp/reffs-v4-slot-publish-XXXXXX";
 	char object_name[69];
 	uint8_t object[171], raw_manifest[256], digest[32];
 	struct reffs_v4_inode_record inode = decoded_inode();
@@ -1267,7 +1267,7 @@ END_TEST
 
 START_TEST(test_initial_slot_publish_sync_cuts)
 {
-	char path[] = "/home/loghyr/obj/reffs-v4-slot-publish-XXXXXX";
+	char path[] = "/tmp/reffs-v4-slot-publish-XXXXXX";
 	uint8_t object[171], raw_manifest[256];
 	bool linked = true;
 	int dirfd;

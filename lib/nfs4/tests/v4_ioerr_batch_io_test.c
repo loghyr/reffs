@@ -20,7 +20,7 @@
 #include "nfs4/v4_ioerr_batch_io.h"
 #include "nfs4/v4_ioerr_receipt_io.h"
 
-static const char base[] = "/home/loghyr/obj/reffs-v4-ioerr-batch-io-20261230";
+static const char base[] = "/tmp";
 static char directory[256];
 static int fixture_dirfd, sync_calls, fail_file_sync_on;
 static bool fail_dir_sync;

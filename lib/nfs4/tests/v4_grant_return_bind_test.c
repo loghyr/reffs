@@ -26,7 +26,7 @@
 #include "nfs4/v4_issued_layout_io.h"
 #include "nfs4/v4_return_outcome.h"
 
-static char stage_directory[] = "/home/loghyr/obj/reffs-v4-grant-stage-XXXXXX";
+static char stage_directory[] = "/tmp/reffs-v4-grant-stage-XXXXXX";
 static int stage_dirfd;
 static bool fail_batch_directory_sync;
 static bool fail_receipt_directory_sync;
@@ -61,7 +61,7 @@ int reffs_v4_ioerr_batch_sync_directory(int dirfd)
 
 static void stage_setup(void)
 {
-	memcpy(stage_directory, "/home/loghyr/obj/reffs-v4-grant-stage-XXXXXX",
+	memcpy(stage_directory, "/tmp/reffs-v4-grant-stage-XXXXXX",
 	       sizeof(stage_directory));
 	ck_assert_ptr_nonnull(mkdtemp(stage_directory));
 	stage_dirfd = open(stage_directory, O_RDONLY | O_DIRECTORY | O_CLOEXEC);

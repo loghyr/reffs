@@ -19,8 +19,7 @@
 
 #include "nfs4/v4_issued_layout_io.h"
 
-static const char base[] =
-	"/home/loghyr/obj/reffs-v4-issued-layout-io-20261230";
+static const char base[] = "/tmp";
 static const uint8_t grant_body[] = { 0xde, 0xad, 0xbe, 0xef };
 static char directory[256];
 static int fixture_dirfd;
