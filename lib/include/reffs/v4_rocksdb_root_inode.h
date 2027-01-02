@@ -31,8 +31,9 @@ struct reffs_v4_rocksdb_root_inode {
 int reffs_v4_rocksdb_root_inode_encode(
 	const struct reffs_v4_rocksdb_root_inode *record,
 	uint8_t out[REFFS_V4_ROCKSDB_ROOT_INODE_LEN]);
-int reffs_v4_rocksdb_root_inode_decode(const uint8_t *bytes,
-	size_t length, struct reffs_v4_rocksdb_root_inode *record);
+int reffs_v4_rocksdb_root_inode_decode(
+	const uint8_t *bytes, size_t length,
+	struct reffs_v4_rocksdb_root_inode *record);
 
 /* A caller-held namespace parent index must be independently validated
  * against the namespace DB before this identity join can be trusted. */

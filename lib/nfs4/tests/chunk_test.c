@@ -159,9 +159,8 @@ static void cm_set_inode(struct cm_ctx *cm, struct inode *inode)
 	ck_assert_int_eq(trust_stateid_register_fh(
 				 &cm->chunk_stateid, inode->i_sb->sb_id,
 				 inode->i_ino, cm->nc->nc_client.c_id,
-				 cm->nc->nc_client.c_id,
-				 0xBEEF, LAYOUTIOMODE4_RW,
-				 UINT64_MAX, ""),
+				 cm->nc->nc_client.c_id, 0xBEEF,
+				 LAYOUTIOMODE4_RW, UINT64_MAX, ""),
 			 0);
 	cm->chunk_stateid_registered = true;
 }
@@ -172,10 +171,12 @@ static stateid4 cm_register_read_stateid(struct cm_ctx *cm)
 	struct inode *inode = cm->compound->c_inode;
 	memset(&read_stateid, next_chunk_stateid++, sizeof(read_stateid));
 	read_stateid.seqid = 1;
-	ck_assert_int_eq(trust_stateid_register_fh(
-		&read_stateid, inode->i_sb->sb_id, inode->i_ino,
-		cm->nc->nc_client.c_id, cm->nc->nc_client.c_id,
-		0xBEEF, LAYOUTIOMODE4_READ, UINT64_MAX, ""), 0);
+	ck_assert_int_eq(
+		trust_stateid_register_fh(&read_stateid, inode->i_sb->sb_id,
+					  inode->i_ino, cm->nc->nc_client.c_id,
+					  cm->nc->nc_client.c_id, 0xBEEF,
+					  LAYOUTIOMODE4_READ, UINT64_MAX, ""),
+		0);
 	return read_stateid;
 }
 
@@ -317,8 +318,9 @@ static void set_write_args(struct cm_ctx *cm, char *buf, uint32_t buf_len,
 	args->cwa_payload_id = 0x4242;
 	args->cwa_cohort_id = 0;
 	args->cwa_client_id = 0xBEEF;
-	uint32_t nchunks = chunk_size ?
-		buf_len / chunk_size + (buf_len % chunk_size != 0) : 0;
+	uint32_t nchunks = chunk_size ? buf_len / chunk_size +
+						(buf_len % chunk_size != 0) :
+					0;
 	ck_assert_uint_le(nchunks, sizeof(co_ids) / sizeof(co_ids[0]));
 	args->cwa_co_ids.cwa_co_ids_len = nchunks;
 	args->cwa_co_ids.cwa_co_ids_val = co_ids;
@@ -400,8 +402,8 @@ static void free_rollback_res(struct cm_ctx *cm)
 {
 	CHUNK_ROLLBACK4resok *ok =
 		&cm->compound->c_res->resarray.resarray_val[0]
-			 .nfs_resop4_u.opchunk_rollback
-			 .CHUNK_ROLLBACK4res_u.crr_resok4;
+			 .nfs_resop4_u.opchunk_rollback.CHUNK_ROLLBACK4res_u
+			 .crr_resok4;
 
 	free(ok->crr_chunk_status.crr_chunk_status_val);
 	ok->crr_chunk_status.crr_chunk_status_val = NULL;
@@ -480,8 +482,8 @@ START_TEST(test_chunk_write_preflight_counts_prior_result)
 	nfs4_op_chunk_write(cm->compound);
 	ck_assert_int_eq(slots[1].nfs_resop4_u.opchunk_write.cwr_status,
 			 NFS4_OK);
-	full_size = xdr_sizeof((xdrproc_t)xdr_COMPOUND4res,
-			       cm->compound->c_res);
+	full_size =
+		xdr_sizeof((xdrproc_t)xdr_COMPOUND4res, cm->compound->c_res);
 	/* Compare the preflight's COMPOUND size with the actual accepted-RPC
 	 * allocation at both complete-reply boundaries. */
 	struct rpc_trans wire = { 0 };
@@ -524,7 +526,8 @@ START_TEST(test_chunk_write_preflight_counts_prior_result)
 	ck_assert_int_eq(slots[1].nfs_resop4_u.opchunk_write.cwr_status,
 			 NFS4_OK);
 	ck_assert_uint_eq(xdr_sizeof((xdrproc_t)xdr_COMPOUND4res,
-					   cm->compound->c_res), full_size);
+				     cm->compound->c_res),
+			  full_size);
 	ck_assert_ptr_nonnull(chunk_store_lookup(g_inode->i_chunk_store, 1));
 	free_write_res_at(cm, 1);
 
@@ -545,8 +548,8 @@ START_TEST(test_chunk_write_preflight_counts_prior_result)
 	nfs4_op_chunk_write(cm->compound);
 	ck_assert_int_eq(slots[1].nfs_resop4_u.opchunk_write.cwr_status,
 			 NFS4_OK);
-	full_size = xdr_sizeof((xdrproc_t)xdr_COMPOUND4res,
-			       cm->compound->c_res);
+	full_size =
+		xdr_sizeof((xdrproc_t)xdr_COMPOUND4res, cm->compound->c_res);
 	single = *cm->compound->c_res;
 	single.resarray.resarray_len = 1;
 	single.resarray.resarray_val = &slots[1];
@@ -575,7 +578,8 @@ START_TEST(test_chunk_write_preflight_counts_prior_result)
 	ck_assert_int_eq(slots[1].nfs_resop4_u.opchunk_write.cwr_status,
 			 NFS4_OK);
 	ck_assert_uint_eq(xdr_sizeof((xdrproc_t)xdr_COMPOUND4res,
-					   cm->compound->c_res), full_size);
+				     cm->compound->c_res),
+			  full_size);
 	ck_assert_ptr_nonnull(chunk_store_lookup(g_inode->i_chunk_store, 3));
 	free_write_res_at(cm, 1);
 	cm_free(cm);
@@ -622,7 +626,8 @@ START_TEST(test_read_grant_refuses_mutations_before_store_progress)
 		.nfs_argop4_u.opchunk_write.cwa_stateid = read_stateid;
 	nfs4_op_chunk_write(cm->compound);
 	ck_assert_int_eq(cm->compound->c_res->resarray.resarray_val[0]
-		.nfs_resop4_u.opchunk_write.cwr_status, NFS4ERR_ACCESS);
+				 .nfs_resop4_u.opchunk_write.cwr_status,
+			 NFS4ERR_ACCESS);
 	ck_assert_ptr_null(g_inode->i_chunk_store);
 	ck_assert_ptr_null(g_inode->i_db);
 	free_write_args(cm);
@@ -632,7 +637,8 @@ START_TEST(test_read_grant_refuses_mutations_before_store_progress)
 	set_write_args(cm, payload, sizeof(payload), CHUNK_SZ, 0, NULL, 0);
 	nfs4_op_chunk_write(cm->compound);
 	ck_assert_int_eq(cm->compound->c_res->resarray.resarray_val[0]
-		.nfs_resop4_u.opchunk_write.cwr_status, NFS4_OK);
+				 .nfs_resop4_u.opchunk_write.cwr_status,
+			 NFS4_OK);
 	struct chunk_block *blk = chunk_store_lookup(g_inode->i_chunk_store, 0);
 	ck_assert_ptr_nonnull(blk);
 	ck_assert_int_eq(blk->cb_state, CHUNK_STATE_PENDING);
@@ -645,7 +651,8 @@ START_TEST(test_read_grant_refuses_mutations_before_store_progress)
 		.nfs_argop4_u.opchunk_rollback.cra_stateid = read_stateid;
 	nfs4_op_chunk_rollback(cm->compound);
 	ck_assert_int_eq(cm->compound->c_res->resarray.resarray_val[0]
-		.nfs_resop4_u.opchunk_rollback.crr_status, NFS4ERR_ACCESS);
+				 .nfs_resop4_u.opchunk_rollback.crr_status,
+			 NFS4ERR_ACCESS);
 	ck_assert_int_eq(blk->cb_state, CHUNK_STATE_PENDING);
 	cm_reset_slot(cm, 0);
 
@@ -654,14 +661,16 @@ START_TEST(test_read_grant_refuses_mutations_before_store_progress)
 		.nfs_argop4_u.opchunk_finalize.cfa_stateid = read_stateid;
 	nfs4_op_chunk_finalize(cm->compound);
 	ck_assert_int_eq(cm->compound->c_res->resarray.resarray_val[0]
-		.nfs_resop4_u.opchunk_finalize.cfr_status, NFS4ERR_ACCESS);
+				 .nfs_resop4_u.opchunk_finalize.cfr_status,
+			 NFS4ERR_ACCESS);
 	ck_assert_int_eq(blk->cb_state, CHUNK_STATE_PENDING);
 	cm_reset_slot(cm, 0);
 
 	set_single_lifecycle_args(cm, OP_CHUNK_FINALIZE, 0, &owner);
 	nfs4_op_chunk_finalize(cm->compound);
 	ck_assert_int_eq(cm->compound->c_res->resarray.resarray_val[0]
-		.nfs_resop4_u.opchunk_finalize.cfr_status, NFS4_OK);
+				 .nfs_resop4_u.opchunk_finalize.cfr_status,
+			 NFS4_OK);
 	ck_assert_int_eq(blk->cb_state, CHUNK_STATE_FINALIZED);
 	free_finalize_res(cm);
 	cm_reset_slot(cm, 0);
@@ -671,14 +680,16 @@ START_TEST(test_read_grant_refuses_mutations_before_store_progress)
 		.nfs_argop4_u.opchunk_commit.cca_stateid = read_stateid;
 	nfs4_op_chunk_commit(cm->compound);
 	ck_assert_int_eq(cm->compound->c_res->resarray.resarray_val[0]
-		.nfs_resop4_u.opchunk_commit.ccr_status, NFS4ERR_ACCESS);
+				 .nfs_resop4_u.opchunk_commit.ccr_status,
+			 NFS4ERR_ACCESS);
 	ck_assert_int_eq(blk->cb_state, CHUNK_STATE_FINALIZED);
 	cm_reset_slot(cm, 0);
 
 	set_single_lifecycle_args(cm, OP_CHUNK_COMMIT, 0, &owner);
 	nfs4_op_chunk_commit(cm->compound);
 	ck_assert_int_eq(cm->compound->c_res->resarray.resarray_val[0]
-		.nfs_resop4_u.opchunk_commit.ccr_status, NFS4_OK);
+				 .nfs_resop4_u.opchunk_commit.ccr_status,
+			 NFS4_OK);
 	ck_assert_int_eq(blk->cb_state, CHUNK_STATE_COMMITTED);
 	free_commit_res(cm);
 	cm_free(cm);
@@ -698,7 +709,8 @@ START_TEST(test_chunk_lifecycle_preflights_encoded_response)
 	set_write_args(cm, buf, sizeof(buf), CHUNK_SZ, 0, NULL, 0);
 	nfs4_op_chunk_write(cm->compound);
 	ck_assert_int_eq(cm->compound->c_res->resarray.resarray_val[0]
-			.nfs_resop4_u.opchunk_write.cwr_status, NFS4_OK);
+				 .nfs_resop4_u.opchunk_write.cwr_status,
+			 NFS4_OK);
 	free_write_res(cm);
 	free_write_args(cm);
 
@@ -708,9 +720,10 @@ START_TEST(test_chunk_lifecycle_preflights_encoded_response)
 	set_single_lifecycle_args(cm, OP_CHUNK_FINALIZE, 0, &owner);
 	nfs4_op_chunk_finalize(cm->compound);
 	ck_assert_int_eq(cm->compound->c_res->resarray.resarray_val[0]
-			.nfs_resop4_u.opchunk_finalize.cfr_status, NFS4_OK);
-	encoded_size = xdr_sizeof((xdrproc_t)xdr_COMPOUND4res,
-				  cm->compound->c_res);
+				 .nfs_resop4_u.opchunk_finalize.cfr_status,
+			 NFS4_OK);
+	encoded_size =
+		xdr_sizeof((xdrproc_t)xdr_COMPOUND4res, cm->compound->c_res);
 	ck_assert_uint_gt(encoded_size, 1);
 	free_finalize_res(cm);
 	cm_reset_slot(cm, 0);
@@ -720,7 +733,7 @@ START_TEST(test_chunk_lifecycle_preflights_encoded_response)
 	cm->compound->c_session = &session;
 	nfs4_op_chunk_finalize(cm->compound);
 	ck_assert_int_eq(cm->compound->c_res->resarray.resarray_val[0]
-			.nfs_resop4_u.opchunk_finalize.cfr_status,
+				 .nfs_resop4_u.opchunk_finalize.cfr_status,
 			 NFS4ERR_REP_TOO_BIG);
 	blk = chunk_store_lookup(g_inode->i_chunk_store, 1);
 	ck_assert_ptr_nonnull(blk);
@@ -730,9 +743,11 @@ START_TEST(test_chunk_lifecycle_preflights_encoded_response)
 	session.ns_maxresponsesize = encoded_size + CHUNK_RPC_HEADER_BYTES;
 	nfs4_op_chunk_finalize(cm->compound);
 	ck_assert_int_eq(cm->compound->c_res->resarray.resarray_val[0]
-			.nfs_resop4_u.opchunk_finalize.cfr_status, NFS4_OK);
+				 .nfs_resop4_u.opchunk_finalize.cfr_status,
+			 NFS4_OK);
 	ck_assert_uint_eq(xdr_sizeof((xdrproc_t)xdr_COMPOUND4res,
-					   cm->compound->c_res), encoded_size);
+				     cm->compound->c_res),
+			  encoded_size);
 	ck_assert_int_eq(blk->cb_state, CHUNK_STATE_FINALIZED);
 	free_finalize_res(cm);
 	cm->compound->c_session = NULL;
@@ -744,9 +759,10 @@ START_TEST(test_chunk_lifecycle_preflights_encoded_response)
 		set_single_lifecycle_args(cm, OP_CHUNK_FINALIZE, offset,
 					  &owner);
 		nfs4_op_chunk_finalize(cm->compound);
-		ck_assert_int_eq(cm->compound->c_res->resarray.resarray_val[0]
+		ck_assert_int_eq(
+			cm->compound->c_res->resarray.resarray_val[0]
 				.nfs_resop4_u.opchunk_finalize.cfr_status,
-				 NFS4_OK);
+			NFS4_OK);
 		free_finalize_res(cm);
 	}
 	cm_reset_slot(cm, 0);
@@ -754,9 +770,10 @@ START_TEST(test_chunk_lifecycle_preflights_encoded_response)
 	set_single_lifecycle_args(cm, OP_CHUNK_COMMIT, 2, &owner);
 	nfs4_op_chunk_commit(cm->compound);
 	ck_assert_int_eq(cm->compound->c_res->resarray.resarray_val[0]
-			.nfs_resop4_u.opchunk_commit.ccr_status, NFS4_OK);
-	encoded_size = xdr_sizeof((xdrproc_t)xdr_COMPOUND4res,
-				  cm->compound->c_res);
+				 .nfs_resop4_u.opchunk_commit.ccr_status,
+			 NFS4_OK);
+	encoded_size =
+		xdr_sizeof((xdrproc_t)xdr_COMPOUND4res, cm->compound->c_res);
 	ck_assert_uint_gt(encoded_size, 1);
 	free_commit_res(cm);
 	cm_reset_slot(cm, 0);
@@ -766,7 +783,7 @@ START_TEST(test_chunk_lifecycle_preflights_encoded_response)
 	cm->compound->c_session = &session;
 	nfs4_op_chunk_commit(cm->compound);
 	ck_assert_int_eq(cm->compound->c_res->resarray.resarray_val[0]
-			.nfs_resop4_u.opchunk_commit.ccr_status,
+				 .nfs_resop4_u.opchunk_commit.ccr_status,
 			 NFS4ERR_REP_TOO_BIG);
 	blk = chunk_store_lookup(g_inode->i_chunk_store, 3);
 	ck_assert_ptr_nonnull(blk);
@@ -776,9 +793,11 @@ START_TEST(test_chunk_lifecycle_preflights_encoded_response)
 	session.ns_maxresponsesize = encoded_size + CHUNK_RPC_HEADER_BYTES;
 	nfs4_op_chunk_commit(cm->compound);
 	ck_assert_int_eq(cm->compound->c_res->resarray.resarray_val[0]
-			.nfs_resop4_u.opchunk_commit.ccr_status, NFS4_OK);
+				 .nfs_resop4_u.opchunk_commit.ccr_status,
+			 NFS4_OK);
 	ck_assert_uint_eq(xdr_sizeof((xdrproc_t)xdr_COMPOUND4res,
-					   cm->compound->c_res), encoded_size);
+				     cm->compound->c_res),
+			  encoded_size);
 	ck_assert_int_eq(blk->cb_state, CHUNK_STATE_COMMITTED);
 	free_commit_res(cm);
 	cm->compound->c_session = NULL;
@@ -789,12 +808,15 @@ START_TEST(test_chunk_lifecycle_preflights_encoded_response)
 	set_single_lifecycle_args(cm, OP_CHUNK_ROLLBACK, 4, &owner);
 	nfs4_op_chunk_rollback(cm->compound);
 	ck_assert_int_eq(cm->compound->c_res->resarray.resarray_val[0]
-			.nfs_resop4_u.opchunk_rollback.crr_status, NFS4_OK);
-	ck_assert_uint_eq(cm->compound->c_res->resarray.resarray_val[0]
+				 .nfs_resop4_u.opchunk_rollback.crr_status,
+			 NFS4_OK);
+	ck_assert_uint_eq(
+		cm->compound->c_res->resarray.resarray_val[0]
 			.nfs_resop4_u.opchunk_rollback.CHUNK_ROLLBACK4res_u
-			.crr_resok4.crr_chunk_status.crr_chunk_status_len, 1);
-	encoded_size = xdr_sizeof((xdrproc_t)xdr_COMPOUND4res,
-				  cm->compound->c_res);
+			.crr_resok4.crr_chunk_status.crr_chunk_status_len,
+		1);
+	encoded_size =
+		xdr_sizeof((xdrproc_t)xdr_COMPOUND4res, cm->compound->c_res);
 	ck_assert_uint_gt(encoded_size, 1);
 	free_rollback_res(cm);
 	cm_reset_slot(cm, 0);
@@ -804,7 +826,7 @@ START_TEST(test_chunk_lifecycle_preflights_encoded_response)
 	cm->compound->c_session = &session;
 	nfs4_op_chunk_rollback(cm->compound);
 	ck_assert_int_eq(cm->compound->c_res->resarray.resarray_val[0]
-			.nfs_resop4_u.opchunk_rollback.crr_status,
+				 .nfs_resop4_u.opchunk_rollback.crr_status,
 			 NFS4ERR_REP_TOO_BIG);
 	blk = chunk_store_lookup(g_inode->i_chunk_store, 5);
 	ck_assert_ptr_nonnull(blk);
@@ -814,9 +836,11 @@ START_TEST(test_chunk_lifecycle_preflights_encoded_response)
 	session.ns_maxresponsesize = encoded_size + CHUNK_RPC_HEADER_BYTES;
 	nfs4_op_chunk_rollback(cm->compound);
 	ck_assert_int_eq(cm->compound->c_res->resarray.resarray_val[0]
-			.nfs_resop4_u.opchunk_rollback.crr_status, NFS4_OK);
+				 .nfs_resop4_u.opchunk_rollback.crr_status,
+			 NFS4_OK);
 	ck_assert_uint_eq(xdr_sizeof((xdrproc_t)xdr_COMPOUND4res,
-					   cm->compound->c_res), encoded_size);
+				     cm->compound->c_res),
+			  encoded_size);
 	ck_assert_ptr_null(chunk_store_lookup(g_inode->i_chunk_store, 5));
 	free_rollback_res(cm);
 	cm->compound->c_session = NULL;
@@ -846,7 +870,8 @@ START_TEST(test_chunk_rollback_reports_each_owner_on_wire)
 	set_write_args(cm, payload, sizeof(payload), CHUNK_SZ, 0, NULL, 0);
 	nfs4_op_chunk_write(cm->compound);
 	ck_assert_int_eq(cm->compound->c_res->resarray.resarray_val[0]
-			.nfs_resop4_u.opchunk_write.cwr_status, NFS4_OK);
+				 .nfs_resop4_u.opchunk_write.cwr_status,
+			 NFS4_OK);
 	free_write_res(cm);
 	free_write_args(cm);
 	cm_reset_slot(cm, 0);
@@ -859,7 +884,7 @@ START_TEST(test_chunk_rollback_reports_each_owner_on_wire)
 	args->cra_chunks.cra_chunks_val = owners;
 	nfs4_op_chunk_rollback(cm->compound);
 	res = &cm->compound->c_res->resarray.resarray_val[0]
-			.nfs_resop4_u.opchunk_rollback;
+		       .nfs_resop4_u.opchunk_rollback;
 	ck_assert_int_eq(res->crr_status, NFS4_OK);
 	ok = &res->CHUNK_ROLLBACK4res_u.crr_resok4;
 	ck_assert_uint_eq(ok->crr_chunk_status.crr_chunk_status_len, 4);
@@ -871,8 +896,9 @@ START_TEST(test_chunk_rollback_reports_each_owner_on_wire)
 	ck_assert_int_eq(ok->crr_chunk_status.crr_chunk_status_val[3], NFS4_OK);
 	ck_assert_ptr_null(chunk_store_lookup(g_inode->i_chunk_store, 0));
 	ck_assert_ptr_null(chunk_store_lookup(g_inode->i_chunk_store, 1));
-	ck_assert_int_eq(chunk_store_lookup(g_inode->i_chunk_store, 2)->cb_state,
-			 CHUNK_STATE_PENDING);
+	ck_assert_int_eq(
+		chunk_store_lookup(g_inode->i_chunk_store, 2)->cb_state,
+		CHUNK_STATE_PENDING);
 	size = xdr_sizeof((xdrproc_t)xdr_CHUNK_ROLLBACK4res, res);
 	ck_assert_uint_le(size, sizeof(encoded));
 	xdrmem_create(&xdr, encoded, size, XDR_ENCODE);
@@ -882,9 +908,10 @@ START_TEST(test_chunk_rollback_reports_each_owner_on_wire)
 	xdrmem_create(&xdr, encoded, size, XDR_DECODE);
 	ck_assert(xdr_CHUNK_ROLLBACK4res(&xdr, &decoded));
 	ck_assert_uint_eq(decoded.CHUNK_ROLLBACK4res_u.crr_resok4
-			.crr_chunk_status.crr_chunk_status_len, 4);
+				  .crr_chunk_status.crr_chunk_status_len,
+			  4);
 	ck_assert_int_eq(decoded.CHUNK_ROLLBACK4res_u.crr_resok4
-			.crr_chunk_status.crr_chunk_status_val[1],
+				 .crr_chunk_status.crr_chunk_status_val[1],
 			 NFS4ERR_NO_PREDECESSOR);
 	xdr_destroy(&xdr);
 	xdr_free((xdrproc_t)xdr_CHUNK_ROLLBACK4res, (char *)&decoded);
@@ -894,8 +921,9 @@ START_TEST(test_chunk_rollback_reports_each_owner_on_wire)
 	g_inode->i_chunk_store = NULL;
 	chunk_store_destroy(old);
 	ck_assert_int_eq(chunk_store_load_checked(
-		cm->compound->c_server_state->ss_state_dir,
-		g_inode->i_ino, &reloaded), 0);
+				 cm->compound->c_server_state->ss_state_dir,
+				 g_inode->i_ino, &reloaded),
+			 0);
 	ck_assert_int_eq(chunk_store_lookup_any(reloaded, 0)->cb_state,
 			 CHUNK_STATE_EMPTY);
 	ck_assert_int_eq(chunk_store_lookup_any(reloaded, 1)->cb_state,
@@ -925,7 +953,8 @@ static void check_lifecycle_mixed_lock(nfs_opnum4 op)
 	set_write_args(cm, payload, sizeof(payload), CHUNK_SZ, 0, NULL, 0);
 	nfs4_op_chunk_write(cm->compound);
 	ck_assert_int_eq(cm->compound->c_res->resarray.resarray_val[0]
-			.nfs_resop4_u.opchunk_write.cwr_status, NFS4_OK);
+				 .nfs_resop4_u.opchunk_write.cwr_status,
+			 NFS4_OK);
 	free_write_res(cm);
 	free_write_args(cm);
 	if (op == OP_CHUNK_COMMIT) {
@@ -938,9 +967,10 @@ static void check_lifecycle_mixed_lock(nfs_opnum4 op)
 		args->cfa_count = 2;
 		args->cfa_chunks.cfa_chunks_len = 2;
 		nfs4_op_chunk_finalize(cm->compound);
-		ck_assert_int_eq(cm->compound->c_res->resarray.resarray_val[0]
+		ck_assert_int_eq(
+			cm->compound->c_res->resarray.resarray_val[0]
 				.nfs_resop4_u.opchunk_finalize.cfr_status,
-				 NFS4_OK);
+			NFS4_OK);
 		free_finalize_res(cm);
 	}
 	locked = chunk_store_lookup(g_inode->i_chunk_store, 1);
@@ -967,9 +997,10 @@ static void check_lifecycle_mixed_lock(nfs_opnum4 op)
 
 		status = res->cfr_status;
 		ck_assert_uint_eq(res->CHUNK_FINALIZE4res_u.cfr_resok4
-					.cfr_status.cfr_status_len, 2);
-		entries = res->CHUNK_FINALIZE4res_u.cfr_resok4
-				 .cfr_status.cfr_status_val;
+					  .cfr_status.cfr_status_len,
+				  2);
+		entries = res->CHUNK_FINALIZE4res_u.cfr_resok4.cfr_status
+				  .cfr_status_val;
 		first_state = CHUNK_STATE_FINALIZED;
 		second_state = CHUNK_STATE_PENDING;
 	} else if (op == OP_CHUNK_COMMIT) {
@@ -985,10 +1016,11 @@ static void check_lifecycle_mixed_lock(nfs_opnum4 op)
 				 .nfs_resop4_u.opchunk_commit;
 
 		status = res->ccr_status;
-		ck_assert_uint_eq(res->CHUNK_COMMIT4res_u.ccr_resok4
-					.ccr_status.ccr_status_len, 2);
-		entries = res->CHUNK_COMMIT4res_u.ccr_resok4
-				 .ccr_status.ccr_status_val;
+		ck_assert_uint_eq(res->CHUNK_COMMIT4res_u.ccr_resok4.ccr_status
+					  .ccr_status_len,
+				  2);
+		entries = res->CHUNK_COMMIT4res_u.ccr_resok4.ccr_status
+				  .ccr_status_val;
 		first_state = CHUNK_STATE_COMMITTED;
 		second_state = CHUNK_STATE_FINALIZED;
 	} else {
@@ -1004,20 +1036,24 @@ static void check_lifecycle_mixed_lock(nfs_opnum4 op)
 				 .nfs_resop4_u.opchunk_rollback;
 
 		status = res->crr_status;
-		ck_assert_uint_eq(res->CHUNK_ROLLBACK4res_u.crr_resok4
-					.crr_chunk_status.crr_chunk_status_len, 2);
-		entries = res->CHUNK_ROLLBACK4res_u.crr_resok4
-				 .crr_chunk_status.crr_chunk_status_val;
+		ck_assert_uint_eq(
+			res->CHUNK_ROLLBACK4res_u.crr_resok4.crr_chunk_status
+				.crr_chunk_status_len,
+			2);
+		entries = res->CHUNK_ROLLBACK4res_u.crr_resok4.crr_chunk_status
+				  .crr_chunk_status_val;
 		first_state = CHUNK_STATE_EMPTY;
 		second_state = CHUNK_STATE_PENDING;
 	}
 	ck_assert_int_eq(status, NFS4_OK);
 	ck_assert_int_eq(entries[0], NFS4_OK);
 	ck_assert_int_eq(entries[1], NFS4ERR_CHUNK_LOCKED);
-	ck_assert_int_eq(chunk_store_lookup_any(g_inode->i_chunk_store, 0)
-			->cb_state, first_state);
-	ck_assert_int_eq(chunk_store_lookup_any(g_inode->i_chunk_store, 1)
-			->cb_state, second_state);
+	ck_assert_int_eq(
+		chunk_store_lookup_any(g_inode->i_chunk_store, 0)->cb_state,
+		first_state);
+	ck_assert_int_eq(
+		chunk_store_lookup_any(g_inode->i_chunk_store, 1)->cb_state,
+		second_state);
 	if (op == OP_CHUNK_FINALIZE)
 		free_finalize_res(cm);
 	else if (op == OP_CHUNK_COMMIT)
@@ -1029,8 +1065,9 @@ static void check_lifecycle_mixed_lock(nfs_opnum4 op)
 	g_inode->i_chunk_store = NULL;
 	chunk_store_destroy(old);
 	ck_assert_int_eq(chunk_store_load_checked(
-		cm->compound->c_server_state->ss_state_dir,
-		g_inode->i_ino, &reloaded), 0);
+				 cm->compound->c_server_state->ss_state_dir,
+				 g_inode->i_ino, &reloaded),
+			 0);
 	ck_assert_int_eq(chunk_store_lookup_any(reloaded, 0)->cb_state,
 			 first_state);
 	ck_assert_int_eq(chunk_store_lookup_any(reloaded, 1)->cb_state,
@@ -1069,8 +1106,8 @@ START_TEST(test_chunk_rollback_error_arm_has_no_array)
 		.crr_chunk_status_len = 1;
 	res.CHUNK_ROLLBACK4res_u.crr_resok4.crr_chunk_status
 		.crr_chunk_status_val = &entry;
-	ck_assert_uint_eq(xdr_sizeof((xdrproc_t)xdr_CHUNK_ROLLBACK4res,
-					 &res), sizeof(nfsstat4));
+	ck_assert_uint_eq(xdr_sizeof((xdrproc_t)xdr_CHUNK_ROLLBACK4res, &res),
+			  sizeof(nfsstat4));
 	xdrmem_create(&xdr, encoded, sizeof(encoded), XDR_ENCODE);
 	ck_assert(xdr_CHUNK_ROLLBACK4res(&xdr, &res));
 	ck_assert_uint_eq(xdr_getpos(&xdr), sizeof(nfsstat4));
@@ -1079,7 +1116,8 @@ START_TEST(test_chunk_rollback_error_arm_has_no_array)
 	ck_assert(xdr_CHUNK_ROLLBACK4res(&xdr, &decoded));
 	ck_assert_int_eq(decoded.crr_status, NFS4ERR_INVAL);
 	ck_assert_uint_eq(decoded.CHUNK_ROLLBACK4res_u.crr_resok4
-			.crr_chunk_status.crr_chunk_status_len, 0);
+				  .crr_chunk_status.crr_chunk_status_len,
+			  0);
 	xdr_destroy(&xdr);
 }
 END_TEST
@@ -1095,17 +1133,19 @@ START_TEST(test_chunk_rollback_absent_store_reports_owner)
 	set_single_lifecycle_args(cm, OP_CHUNK_ROLLBACK, 0, &owner);
 	nfs4_op_chunk_rollback(cm->compound);
 	res = &cm->compound->c_res->resarray.resarray_val[0]
-			.nfs_resop4_u.opchunk_rollback;
+		       .nfs_resop4_u.opchunk_rollback;
 	ck_assert_int_eq(res->crr_status, NFS4_OK);
-	ck_assert_uint_eq(res->CHUNK_ROLLBACK4res_u.crr_resok4
-				.crr_chunk_status.crr_chunk_status_len, 1);
-	ck_assert_int_eq(res->CHUNK_ROLLBACK4res_u.crr_resok4
-				.crr_chunk_status.crr_chunk_status_val[0],
+	ck_assert_uint_eq(res->CHUNK_ROLLBACK4res_u.crr_resok4.crr_chunk_status
+				  .crr_chunk_status_len,
+			  1);
+	ck_assert_int_eq(res->CHUNK_ROLLBACK4res_u.crr_resok4.crr_chunk_status
+				 .crr_chunk_status_val[0],
 			 NFS4ERR_NO_PREDECESSOR);
 	ck_assert_ptr_null(g_inode->i_chunk_store);
 	ck_assert_int_eq(chunk_store_load_checked(
-		cm->compound->c_server_state->ss_state_dir,
-		g_inode->i_ino, &loaded), -ENOENT);
+				 cm->compound->c_server_state->ss_state_dir,
+				 g_inode->i_ino, &loaded),
+			 -ENOENT);
 	ck_assert_ptr_null(loaded);
 	free_rollback_res(cm);
 	cm_free(cm);
@@ -1123,8 +1163,7 @@ START_TEST(test_chunk_rollback_absent_store_preflights_reply)
 	cm_set_inode(cm, g_inode);
 	set_single_lifecycle_args(cm, OP_CHUNK_ROLLBACK, 0, &owner);
 	nfs4_op_chunk_rollback(cm->compound);
-	size = xdr_sizeof((xdrproc_t)xdr_COMPOUND4res,
-			  cm->compound->c_res);
+	size = xdr_sizeof((xdrproc_t)xdr_COMPOUND4res, cm->compound->c_res);
 	free_rollback_res(cm);
 
 	cm_reset_slot(cm, 0);
@@ -1133,10 +1172,11 @@ START_TEST(test_chunk_rollback_absent_store_preflights_reply)
 	cm->compound->c_session = &session;
 	nfs4_op_chunk_rollback(cm->compound);
 	res = &cm->compound->c_res->resarray.resarray_val[0]
-			.nfs_resop4_u.opchunk_rollback;
+		       .nfs_resop4_u.opchunk_rollback;
 	ck_assert_int_eq(res->crr_status, NFS4ERR_REP_TOO_BIG);
-	ck_assert_uint_eq(res->CHUNK_ROLLBACK4res_u.crr_resok4
-				.crr_chunk_status.crr_chunk_status_len, 0);
+	ck_assert_uint_eq(res->CHUNK_ROLLBACK4res_u.crr_resok4.crr_chunk_status
+				  .crr_chunk_status_len,
+			  0);
 	ck_assert_ptr_null(g_inode->i_chunk_store);
 
 	cm_reset_slot(cm, 0);
@@ -1144,10 +1184,11 @@ START_TEST(test_chunk_rollback_absent_store_preflights_reply)
 	session.ns_maxresponsesize = size + CHUNK_RPC_HEADER_BYTES;
 	nfs4_op_chunk_rollback(cm->compound);
 	res = &cm->compound->c_res->resarray.resarray_val[0]
-			.nfs_resop4_u.opchunk_rollback;
+		       .nfs_resop4_u.opchunk_rollback;
 	ck_assert_int_eq(res->crr_status, NFS4_OK);
 	ck_assert_uint_eq(xdr_sizeof((xdrproc_t)xdr_COMPOUND4res,
-					   cm->compound->c_res), size);
+				     cm->compound->c_res),
+			  size);
 	ck_assert_ptr_null(g_inode->i_chunk_store);
 	free_rollback_res(cm);
 	cm->compound->c_session = NULL;
@@ -1359,8 +1400,8 @@ START_TEST(test_chunk_write_rejects_oversized_nominal_stride)
 	CHUNK_WRITE4res *res;
 
 	cm_set_inode(cm, g_inode);
-	set_write_args(cm, buf, sizeof(buf), CHUNK_MAX_PAYLOAD_BYTES + 1,
-		       0, NULL, 0);
+	set_write_args(cm, buf, sizeof(buf), CHUNK_MAX_PAYLOAD_BYTES + 1, 0,
+		       NULL, 0);
 	nfs4_op_chunk_write(cm->compound);
 	res = &cm->compound->c_res->resarray.resarray_val[0]
 		       .nfs_resop4_u.opchunk_write;
@@ -1401,8 +1442,8 @@ START_TEST(test_chunk_write_zero_payload_no_store)
 	ck_assert_ptr_null(g_inode->i_chunk_store);
 	ck_assert_ptr_null(g_inode->i_db);
 	ck_assert_int_eq(g_inode->i_size, 0);
-	success_size = xdr_sizeof((xdrproc_t)xdr_COMPOUND4res,
-				   cm->compound->c_res);
+	success_size =
+		xdr_sizeof((xdrproc_t)xdr_COMPOUND4res, cm->compound->c_res);
 	ck_assert_uint_gt(success_size, 1);
 
 	cm_reset_slot(cm, 0);
@@ -1469,21 +1510,19 @@ START_TEST(test_chunk_write_refuses_unrepresentable_extent)
 		((uint64_t)INT64_MAX - CHUNK_SZ) / CHUNK_SZ + 1;
 
 	cm_set_inode(cm, g_inode);
-	set_write_args(cm, buf, CHUNK_SZ, CHUNK_SZ,
-		       beyond_signed_end, NULL, 0);
+	set_write_args(cm, buf, CHUNK_SZ, CHUNK_SZ, beyond_signed_end, NULL, 0);
 	nfs4_op_chunk_write(cm->compound);
 	res = &cm->compound->c_res->resarray.resarray_val[0]
-					.nfs_resop4_u.opchunk_write;
+		       .nfs_resop4_u.opchunk_write;
 	ck_assert_int_eq(res->cwr_status, NFS4ERR_INVAL);
 	ck_assert_ptr_null(g_inode->i_db);
 	ck_assert_int_eq(g_inode->i_size, 0);
 	free_write_args(cm);
 
-	set_write_args(cm, buf, sizeof(buf), CHUNK_SZ,
-		       UINT64_MAX, NULL, 0);
+	set_write_args(cm, buf, sizeof(buf), CHUNK_SZ, UINT64_MAX, NULL, 0);
 	nfs4_op_chunk_write(cm->compound);
 	res = &cm->compound->c_res->resarray.resarray_val[0]
-					.nfs_resop4_u.opchunk_write;
+		       .nfs_resop4_u.opchunk_write;
 	ck_assert_int_eq(res->cwr_status, NFS4ERR_INVAL);
 	ck_assert_ptr_null(g_inode->i_db);
 	ck_assert_int_eq(g_inode->i_size, 0);
@@ -1502,8 +1541,8 @@ START_TEST(test_chunk_write_refuses_request_over_maxima)
 	uint32_t *co_ids;
 
 	cm_set_inode(cm, g_inode);
-	set_write_args(cm, too_many, sizeof(too_many), sizeof(too_many),
-		       0, NULL, 0);
+	set_write_args(cm, too_many, sizeof(too_many), sizeof(too_many), 0,
+		       NULL, 0);
 	args = &cm->compound->c_args->argarray.argarray_val[0]
 			.nfs_argop4_u.opchunk_write;
 	co_ids = calloc(CHUNK_MAX_CHUNKS_PER_OP + 1, sizeof(*co_ids));
@@ -1515,7 +1554,7 @@ START_TEST(test_chunk_write_refuses_request_over_maxima)
 	args->cwa_co_ids.cwa_co_ids_val = co_ids;
 	nfs4_op_chunk_write(cm->compound);
 	res = &cm->compound->c_res->resarray.resarray_val[0]
-			.nfs_resop4_u.opchunk_write;
+		       .nfs_resop4_u.opchunk_write;
 	ck_assert_int_eq(res->cwr_status, NFS4ERR_INVAL);
 	ck_assert_ptr_null(g_inode->i_db);
 	ck_assert_int_eq(g_inode->i_size, 0);
@@ -1524,11 +1563,11 @@ START_TEST(test_chunk_write_refuses_request_over_maxima)
 	free_write_args(cm);
 
 	cm_reset_slot(cm, 0);
-	set_write_args(cm, too_large, sizeof(too_large),
-		       sizeof(too_large), 0, NULL, 0);
+	set_write_args(cm, too_large, sizeof(too_large), sizeof(too_large), 0,
+		       NULL, 0);
 	nfs4_op_chunk_write(cm->compound);
 	res = &cm->compound->c_res->resarray.resarray_val[0]
-			.nfs_resop4_u.opchunk_write;
+		       .nfs_resop4_u.opchunk_write;
 	ck_assert_int_eq(res->cwr_status, NFS4ERR_INVAL);
 	ck_assert_ptr_null(g_inode->i_db);
 	ck_assert_int_eq(g_inode->i_size, 0);
@@ -1552,7 +1591,7 @@ START_TEST(test_chunk_write_preflights_encoded_response)
 	set_write_args(cm, buf, sizeof(buf), CHUNK_SZ, 0, NULL, 0);
 	nfs4_op_chunk_write(cm->compound);
 	res = &cm->compound->c_res->resarray.resarray_val[0]
-			.nfs_resop4_u.opchunk_write;
+		       .nfs_resop4_u.opchunk_write;
 	ck_assert_int_eq(res->cwr_status, NFS4ERR_REP_TOO_BIG);
 	ck_assert_ptr_null(g_inode->i_chunk_store);
 	ck_assert_ptr_null(g_inode->i_db);
@@ -1564,10 +1603,10 @@ START_TEST(test_chunk_write_preflights_encoded_response)
 	set_write_args(cm, buf, sizeof(buf), CHUNK_SZ, 0, NULL, 0);
 	nfs4_op_chunk_write(cm->compound);
 	res = &cm->compound->c_res->resarray.resarray_val[0]
-			.nfs_resop4_u.opchunk_write;
+		       .nfs_resop4_u.opchunk_write;
 	ck_assert_int_eq(res->cwr_status, NFS4_OK);
-	encoded_size = xdr_sizeof((xdrproc_t)xdr_COMPOUND4res,
-				  cm->compound->c_res);
+	encoded_size =
+		xdr_sizeof((xdrproc_t)xdr_COMPOUND4res, cm->compound->c_res);
 	ck_assert_uint_gt(encoded_size, 1);
 	free_write_res(cm);
 	free_write_args(cm);
@@ -1578,7 +1617,7 @@ START_TEST(test_chunk_write_preflights_encoded_response)
 	cm->compound->c_session = &session;
 	nfs4_op_chunk_write(cm->compound);
 	res = &cm->compound->c_res->resarray.resarray_val[0]
-			.nfs_resop4_u.opchunk_write;
+		       .nfs_resop4_u.opchunk_write;
 	ck_assert_int_eq(res->cwr_status, NFS4ERR_REP_TOO_BIG);
 	ck_assert_int_eq(g_inode->i_size, CHUNK_SZ);
 	ck_assert_ptr_null(chunk_store_lookup(g_inode->i_chunk_store, 1));
@@ -1589,10 +1628,11 @@ START_TEST(test_chunk_write_preflights_encoded_response)
 	session.ns_maxresponsesize = encoded_size + CHUNK_RPC_HEADER_BYTES;
 	nfs4_op_chunk_write(cm->compound);
 	res = &cm->compound->c_res->resarray.resarray_val[0]
-			.nfs_resop4_u.opchunk_write;
+		       .nfs_resop4_u.opchunk_write;
 	ck_assert_int_eq(res->cwr_status, NFS4_OK);
 	ck_assert_uint_eq(xdr_sizeof((xdrproc_t)xdr_COMPOUND4res,
-					   cm->compound->c_res), encoded_size);
+				     cm->compound->c_res),
+			  encoded_size);
 	ck_assert_int_eq(g_inode->i_size, 2 * CHUNK_SZ);
 	free_write_res(cm);
 	free_write_args(cm);
@@ -1630,7 +1670,7 @@ START_TEST(test_chunk_write_capacity_refusal_preserves_payload)
 	set_write_args(cm, buf, sizeof(buf), CHUNK_SZ, 1024 * 1024, NULL, 0);
 	nfs4_op_chunk_write(cm->compound);
 	res = &cm->compound->c_res->resarray.resarray_val[0]
-					.nfs_resop4_u.opchunk_write;
+		       .nfs_resop4_u.opchunk_write;
 	ck_assert_int_eq(res->cwr_status, NFS4ERR_DELAY);
 	ck_assert_ptr_null(g_inode->i_db);
 	ck_assert_int_eq(g_inode->i_size, 0);
@@ -1639,27 +1679,29 @@ START_TEST(test_chunk_write_capacity_refusal_preserves_payload)
 	ck_assert_int_eq(cs->cs_high_water, 0);
 	ck_assert(!cs->cs_dirty);
 	ck_assert_int_eq(cs->cs_chunk_size, 0);
-	ck_assert_ptr_null(res->CHUNK_WRITE4res_u.cwr_resok4.cwr_owners.cwr_owners_val);
+	ck_assert_ptr_null(
+		res->CHUNK_WRITE4res_u.cwr_resok4.cwr_owners.cwr_owners_val);
 	free_write_args(cm);
 	cm_free(cm);
 }
 END_TEST
 
-static ssize_t short_chunk_db_write(
-	struct data_block *db __attribute__((unused)),
-	const char *buffer __attribute__((unused)), size_t size,
-	off_t offset __attribute__((unused)))
+static ssize_t short_chunk_db_write(struct data_block *db
+				    __attribute__((unused)),
+				    const char *buffer __attribute__((unused)),
+				    size_t size,
+				    off_t offset __attribute__((unused)))
 {
 	return (ssize_t)(size / 2);
 }
 
 static int injected_chunk_alloc_error;
 
-static int failing_chunk_db_alloc(
-	struct data_block *db __attribute__((unused)),
-	struct inode *inode __attribute__((unused)),
-	const char *buffer __attribute__((unused)),
-	size_t size __attribute__((unused)), off_t offset __attribute__((unused)))
+static int failing_chunk_db_alloc(struct data_block *db __attribute__((unused)),
+				  struct inode *inode __attribute__((unused)),
+				  const char *buffer __attribute__((unused)),
+				  size_t size __attribute__((unused)),
+				  off_t offset __attribute__((unused)))
 {
 	return injected_chunk_alloc_error;
 }
@@ -1672,10 +1714,8 @@ START_TEST(test_chunk_write_initial_alloc_error_status)
 		int error;
 		nfsstat4 status;
 	} cases[] = {
-		{ -ENOSPC, NFS4ERR_NOSPC },
-		{ -EDQUOT, NFS4ERR_NOSPC },
-		{ -ENOMEM, NFS4ERR_DELAY },
-		{ -EAGAIN, NFS4ERR_DELAY },
+		{ -ENOSPC, NFS4ERR_NOSPC }, { -EDQUOT, NFS4ERR_NOSPC },
+		{ -ENOMEM, NFS4ERR_DELAY }, { -EAGAIN, NFS4ERR_DELAY },
 		{ -EIO, NFS4ERR_IO },
 	};
 	struct cm_ctx *cm = cm_alloc(1);
@@ -1699,7 +1739,8 @@ START_TEST(test_chunk_write_initial_alloc_error_status)
 		ck_assert_int_eq(g_inode->i_size, 0);
 		ck_assert_ptr_nonnull(g_inode->i_chunk_store);
 		ck_assert_uint_eq(g_inode->i_chunk_store->cs_chunk_size, 0);
-		ck_assert_uint_eq(g_inode->i_chunk_store->cs_checksum_algorithm, 0);
+		ck_assert_uint_eq(g_inode->i_chunk_store->cs_checksum_algorithm,
+				  0);
 		ck_assert(!g_inode->i_chunk_store->cs_dirty);
 		free_write_args(cm);
 	}
@@ -1720,7 +1761,7 @@ START_TEST(test_chunk_write_short_backend_write_is_not_success)
 	set_write_args(cm, buf, sizeof(buf), CHUNK_SZ, 0, NULL, 0);
 	nfs4_op_chunk_write(cm->compound);
 	res = &cm->compound->c_res->resarray.resarray_val[0]
-					.nfs_resop4_u.opchunk_write;
+		       .nfs_resop4_u.opchunk_write;
 	ck_assert_int_eq(res->cwr_status, NFS4_OK);
 	free_write_args(cm);
 	free_write_res(cm);
@@ -1735,7 +1776,7 @@ START_TEST(test_chunk_write_short_backend_write_is_not_success)
 	set_write_args(cm, buf, sizeof(buf), CHUNK_SZ, 1, NULL, 0);
 	nfs4_op_chunk_write(cm->compound);
 	res = &cm->compound->c_res->resarray.resarray_val[0]
-					.nfs_resop4_u.opchunk_write;
+		       .nfs_resop4_u.opchunk_write;
 	ck_assert_int_eq(res->cwr_status, NFS4ERR_IO);
 	g_inode->i_db->db_ops = saved_ops;
 	ck_assert_int_eq(g_inode->i_size, CHUNK_SZ);
@@ -1871,16 +1912,18 @@ START_TEST(test_chunk_write_refuses_changed_file_stride)
 	set_write_args(cm, first, sizeof(first), CHUNK_SZ, 0, NULL, 0);
 	nfs4_op_chunk_write(cm->compound);
 	ck_assert_int_eq(cm->compound->c_res->resarray.resarray_val[0]
-				 .nfs_resop4_u.opchunk_write.cwr_status, NFS4_OK);
+				 .nfs_resop4_u.opchunk_write.cwr_status,
+			 NFS4_OK);
 	cs = g_inode->i_chunk_store;
 	ck_assert_ptr_nonnull(cs);
 	ck_assert_int_eq(chunk_store_persist(
-		cs, cm->compound->c_server_state->ss_state_dir,
-		g_inode->i_ino), 0);
+				 cs, cm->compound->c_server_state->ss_state_dir,
+				 g_inode->i_ino),
+			 0);
 	chunk_store_destroy(cs);
 	g_inode->i_chunk_store = NULL;
 	cs = chunk_store_get(g_inode,
-		cm->compound->c_server_state->ss_state_dir);
+			     cm->compound->c_server_state->ss_state_dir);
 	ck_assert_ptr_nonnull(cs);
 	ck_assert_uint_eq(cs->cs_chunk_size, CHUNK_SZ);
 	saved = cs->cs_blocks[0];
@@ -1898,7 +1941,8 @@ START_TEST(test_chunk_write_refuses_changed_file_stride)
 	ck_assert_int_eq(g_inode->i_size, saved_size);
 	ck_assert_int_eq(memcmp(&cs->cs_blocks[0], &saved, sizeof(saved)), 0);
 	ck_assert_int_eq(data_block_read(g_inode->i_db, observed,
-					 sizeof(observed), 0), sizeof(observed));
+					 sizeof(observed), 0),
+			 sizeof(observed));
 	ck_assert_int_eq(memcmp(observed, first, sizeof(first)), 0);
 	free_write_args(cm);
 	cm_free(cm);
@@ -1974,7 +2018,7 @@ START_TEST(test_chunk_write_later_block_conflict_is_noop)
 	set_write_args(cm, original, sizeof(original), CHUNK_SZ, 0, NULL, 0);
 	nfs4_op_chunk_write(cm->compound);
 	res = &cm->compound->c_res->resarray.resarray_val[0]
-			.nfs_resop4_u.opchunk_write;
+		       .nfs_resop4_u.opchunk_write;
 	ck_assert_int_eq(res->cwr_status, NFS4_OK);
 	free_write_res(cm);
 	free_write_args(cm);
@@ -1987,28 +2031,30 @@ START_TEST(test_chunk_write_later_block_conflict_is_noop)
 	memcpy(before, cs->cs_blocks, sizeof(before));
 	size_before = g_inode->i_size;
 	ck_assert_int_eq(data_block_read(g_inode->i_db, observed,
-					 sizeof(observed), 0), (ssize_t)sizeof(observed));
+					 sizeof(observed), 0),
+			 (ssize_t)sizeof(observed));
 	ck_assert_int_eq(memcmp(observed, original, sizeof(original)), 0);
 
 	cm_reset_slot(cm, 0);
-	set_write_args(cm, replacement, sizeof(replacement), CHUNK_SZ, 0,
-		       NULL, 0);
+	set_write_args(cm, replacement, sizeof(replacement), CHUNK_SZ, 0, NULL,
+		       0);
 	nfs4_op_chunk_write(cm->compound);
 	res = &cm->compound->c_res->resarray.resarray_val[0]
-			.nfs_resop4_u.opchunk_write;
+		       .nfs_resop4_u.opchunk_write;
 	ck_assert_int_eq(res->cwr_status, NFS4ERR_DELAY);
 	ck_assert_uint_eq(xdr_sizeof((xdrproc_t)xdr_CHUNK_WRITE4res, res),
 			  sizeof(nfsstat4));
-	ck_assert_ptr_null(res->CHUNK_WRITE4res_u.cwr_resok4
-			   .cwr_block_status.cwr_block_status_val);
-	ck_assert_ptr_null(res->CHUNK_WRITE4res_u.cwr_resok4
-			   .cwr_block_activated.cwr_block_activated_val);
-	ck_assert_ptr_null(res->CHUNK_WRITE4res_u.cwr_resok4
-			   .cwr_owners.cwr_owners_val);
+	ck_assert_ptr_null(res->CHUNK_WRITE4res_u.cwr_resok4.cwr_block_status
+				   .cwr_block_status_val);
+	ck_assert_ptr_null(res->CHUNK_WRITE4res_u.cwr_resok4.cwr_block_activated
+				   .cwr_block_activated_val);
+	ck_assert_ptr_null(
+		res->CHUNK_WRITE4res_u.cwr_resok4.cwr_owners.cwr_owners_val);
 	ck_assert_int_eq(g_inode->i_size, size_before);
 	ck_assert_int_eq(memcmp(cs->cs_blocks, before, sizeof(before)), 0);
 	ck_assert_int_eq(data_block_read(g_inode->i_db, observed,
-					 sizeof(observed), 0), (ssize_t)sizeof(observed));
+					 sizeof(observed), 0),
+			 (ssize_t)sizeof(observed));
 	ck_assert_int_eq(memcmp(observed, original, sizeof(original)), 0);
 	free_write_args(cm);
 	cm_free(cm);
@@ -2354,10 +2400,12 @@ START_TEST(test_chunk_finalize_no_store)
 	CHUNK_FINALIZE4res *res = &cm->compound->c_res->resarray.resarray_val[0]
 					   .nfs_resop4_u.opchunk_finalize;
 	ck_assert_int_eq(res->cfr_status, NFS4_OK);
-	ck_assert_uint_eq(res->CHUNK_FINALIZE4res_u.cfr_resok4.cfr_status
-				.cfr_status_len, 1);
+	ck_assert_uint_eq(
+		res->CHUNK_FINALIZE4res_u.cfr_resok4.cfr_status.cfr_status_len,
+		1);
 	ck_assert_int_eq(res->CHUNK_FINALIZE4res_u.cfr_resok4.cfr_status
-				.cfr_status_val[0], NFS4ERR_INVAL);
+				 .cfr_status_val[0],
+			 NFS4ERR_INVAL);
 	ck_assert_ptr_null(g_inode->i_chunk_store);
 	free_finalize_res(cm);
 
@@ -2750,10 +2798,12 @@ START_TEST(test_chunk_commit_no_store)
 	CHUNK_COMMIT4res *res = &cm->compound->c_res->resarray.resarray_val[0]
 					 .nfs_resop4_u.opchunk_commit;
 	ck_assert_int_eq(res->ccr_status, NFS4_OK);
-	ck_assert_uint_eq(res->CHUNK_COMMIT4res_u.ccr_resok4.ccr_status
-				.ccr_status_len, 1);
-	ck_assert_int_eq(res->CHUNK_COMMIT4res_u.ccr_resok4.ccr_status
-				.ccr_status_val[0], NFS4ERR_INVAL);
+	ck_assert_uint_eq(
+		res->CHUNK_COMMIT4res_u.ccr_resok4.ccr_status.ccr_status_len,
+		1);
+	ck_assert_int_eq(
+		res->CHUNK_COMMIT4res_u.ccr_resok4.ccr_status.ccr_status_val[0],
+		NFS4ERR_INVAL);
 	ck_assert_ptr_null(g_inode->i_chunk_store);
 	free_commit_res(cm);
 
@@ -2976,8 +3026,8 @@ START_TEST(test_chunk_read_prefix_xdr_size_is_additive)
 		prior_data;
 	slots[1].resop = OP_CHUNK_READ;
 	slots[1].nfs_resop4_u.opchunk_read.crr_status = NFS4_OK;
-	read_ok = &slots[1].nfs_resop4_u.opchunk_read
-			.CHUNK_READ4res_u.crr_resok4;
+	read_ok =
+		&slots[1].nfs_resop4_u.opchunk_read.CHUNK_READ4res_u.crr_resok4;
 	read_ok->crr_eof = FALSE;
 	read_ok->crr_chunks.crr_chunks_len = 3;
 	read_ok->crr_chunks.crr_chunks_val = chunks;
@@ -3010,8 +3060,9 @@ START_TEST(test_chunk_read_prefix_xdr_size_is_additive)
 	base = full;
 	memcpy(base_slots, slots, sizeof(slots));
 	base.resarray.resarray_val = base_slots;
-	read_ok = &base_slots[1].nfs_resop4_u.opchunk_read
-			.CHUNK_READ4res_u.crr_resok4;
+	read_ok =
+		&base_slots[1]
+			 .nfs_resop4_u.opchunk_read.CHUNK_READ4res_u.crr_resok4;
 	read_ok->crr_chunks.crr_chunks_len = 0;
 	read_ok->crr_chunks.crr_chunks_val = NULL;
 	base_size = xdr_sizeof((xdrproc_t)xdr_COMPOUND4res, &base);
@@ -3030,11 +3081,13 @@ START_TEST(test_chunk_read_prefix_xdr_size_is_additive)
 		predicted += entry_size + ((payload_size + 3) & ~3UL);
 		memcpy(prefix_slots, slots, sizeof(slots));
 		prefix.resarray.resarray_val = prefix_slots;
-		read_ok = &prefix_slots[1].nfs_resop4_u.opchunk_read
-				.CHUNK_READ4res_u.crr_resok4;
+		read_ok = &prefix_slots[1]
+				   .nfs_resop4_u.opchunk_read.CHUNK_READ4res_u
+				   .crr_resok4;
 		read_ok->crr_chunks.crr_chunks_len = i + 1;
 		ck_assert_uint_eq(xdr_sizeof((xdrproc_t)xdr_COMPOUND4res,
-						 &prefix), predicted);
+					     &prefix),
+				  predicted);
 	}
 	ck_assert_uint_eq(predicted, full_size);
 	ck_assert_uint_le(full_size, sizeof(encoded));
@@ -3061,14 +3114,16 @@ START_TEST(test_chunk_read_prefix_xdr_size_is_additive)
 			NFS4ERR_INVAL;
 		empty_slots[1].nfs_resop4_u.opchunk_read.crr_status =
 			NFS4ERR_INVAL;
-		memset(&empty_slots[1].nfs_resop4_u.opchunk_read
-				.CHUNK_READ4res_u, 0,
-		       sizeof(empty_slots[1].nfs_resop4_u.opchunk_read
+		memset(&empty_slots[1]
+				.nfs_resop4_u.opchunk_read.CHUNK_READ4res_u,
+		       0,
+		       sizeof(empty_slots[1]
+				      .nfs_resop4_u.opchunk_read
 				      .CHUNK_READ4res_u));
 		error_size = xdr_sizeof((xdrproc_t)xdr_COMPOUND4res, &error);
 		ck_assert_uint_eq(error_size,
 				  xdr_sizeof((xdrproc_t)xdr_COMPOUND4res,
-						     &empty));
+					     &empty));
 		ck_assert_uint_lt(error_size, full_size);
 		xdrmem_create(&xdr, encoded, error_size, XDR_ENCODE);
 		ck_assert(xdr_COMPOUND4res(&xdr, &error));
@@ -3081,9 +3136,10 @@ START_TEST(test_chunk_read_prefix_xdr_size_is_additive)
 			ck_assert(xdr_COMPOUND4res(&xdr, &decoded));
 			ck_assert_int_eq(decoded.status, NFS4ERR_INVAL);
 			ck_assert_uint_eq(decoded.resarray.resarray_len, 2);
-			ck_assert_int_eq(decoded.resarray.resarray_val[1]
+			ck_assert_int_eq(
+				decoded.resarray.resarray_val[1]
 					.nfs_resop4_u.opchunk_read.crr_status,
-					 NFS4ERR_INVAL);
+				NFS4ERR_INVAL);
 			xdr_destroy(&xdr);
 			xdr_free((xdrproc_t)xdr_COMPOUND4res, (char *)&decoded);
 		}
@@ -3110,8 +3166,8 @@ START_TEST(test_chunk_read_no_store)
 				       .nfs_resop4_u.opchunk_read;
 	ck_assert_int_eq(res->crr_status, NFS4_OK);
 	ck_assert_int_eq(res->CHUNK_READ4res_u.crr_resok4.crr_eof, TRUE);
-	ck_assert_uint_eq(res->CHUNK_READ4res_u.crr_resok4.crr_chunks.crr_chunks_len,
-			  0);
+	ck_assert_uint_eq(
+		res->CHUNK_READ4res_u.crr_resok4.crr_chunks.crr_chunks_len, 0);
 
 	cm_free(cm);
 }
@@ -3126,10 +3182,11 @@ START_TEST(test_chunk_read_unbound_stateid_refused)
 	memset(&unbound, next_chunk_stateid++, sizeof(unbound));
 	unbound.seqid = 1;
 	ck_assert_int_eq(trust_stateid_register_fh(
-		&unbound, g_inode->i_sb->sb_id, g_inode->i_ino,
-		cm->nc->nc_client.c_id, cm->nc->nc_client.c_id,
-		CHUNK_GUARD_CLIENT_ID_NONE, LAYOUTIOMODE4_READ,
-		UINT64_MAX, ""), 0);
+				 &unbound, g_inode->i_sb->sb_id, g_inode->i_ino,
+				 cm->nc->nc_client.c_id, cm->nc->nc_client.c_id,
+				 CHUNK_GUARD_CLIENT_ID_NONE, LAYOUTIOMODE4_READ,
+				 UINT64_MAX, ""),
+			 0);
 	cm_set_op(cm, 0, OP_CHUNK_READ);
 	CHUNK_READ4args *args = &cm->compound->c_args->argarray.argarray_val[0]
 					 .nfs_argop4_u.opchunk_read;
@@ -3158,7 +3215,8 @@ START_TEST(test_chunk_cold_open_refuses_corrupt_metadata)
 	cm_set_inode(cm, g_inode);
 	mark_chunked(g_inode, INODE_CHUNKED_YES);
 	ck_assert_int_eq(chunk_store_load_checked(state_dir, g_inode->i_ino,
-						     &cs), -ENOENT);
+						  &cs),
+			 -ENOENT);
 	ck_assert_ptr_null(cs);
 	cs = chunk_store_get(g_inode, state_dir);
 	ck_assert_ptr_nonnull(cs);
@@ -3172,15 +3230,15 @@ START_TEST(test_chunk_cold_open_refuses_corrupt_metadata)
 	chunk_store_destroy(cs);
 	g_inode->i_chunk_store = NULL;
 	cs = NULL;
-	ck_assert_int_eq(chunk_store_load_checked(state_dir, g_inode->i_ino,
-						     &cs), -EIO);
+	ck_assert_int_eq(
+		chunk_store_load_checked(state_dir, g_inode->i_ino, &cs), -EIO);
 	ck_assert_ptr_null(cs);
 	ck_assert_ptr_null(chunk_store_get(g_inode, state_dir));
 	ck_assert_ptr_null(g_inode->i_chunk_store);
 
 	cm_set_op(cm, 0, OP_CHUNK_READ);
 	CHUNK_READ4args *read = &cm->compound->c_args->argarray.argarray_val[0]
-					       .nfs_argop4_u.opchunk_read;
+					 .nfs_argop4_u.opchunk_read;
 	read->cra_stateid = cm->chunk_stateid;
 	read->cra_count = 1;
 	nfs4_op_chunk_read(cm->compound);
@@ -3202,7 +3260,7 @@ START_TEST(test_chunk_cold_open_refuses_corrupt_metadata)
 	uint32_t size_bit = 1U << FATTR4_SIZE;
 	char zero_size[8] = { 0 };
 	SETATTR4args *setattr = &cm->compound->c_args->argarray.argarray_val[0]
-						.nfs_argop4_u.opsetattr;
+					 .nfs_argop4_u.opsetattr;
 	setattr->obj_attributes.attrmask.bitmap4_len = 1;
 	setattr->obj_attributes.attrmask.bitmap4_val = &size_bit;
 	setattr->obj_attributes.attr_vals.attrlist4_len = sizeof(zero_size);
@@ -3210,7 +3268,8 @@ START_TEST(test_chunk_cold_open_refuses_corrupt_metadata)
 	g_inode->i_size = 7;
 	nfs4_op_setattr(cm->compound);
 	ck_assert_int_eq(cm->compound->c_res->resarray.resarray_val[0]
-				 .nfs_resop4_u.opsetattr.status, NFS4ERR_IO);
+				 .nfs_resop4_u.opsetattr.status,
+			 NFS4ERR_IO);
 	ck_assert_int_eq(g_inode->i_size, 7);
 	ck_assert_ptr_null(g_inode->i_chunk_store);
 	ck_assert_int_eq(stat(path, &st), 0);
@@ -3254,8 +3313,8 @@ START_TEST(test_chunk_cold_open_refuses_unknown_version)
 	chunk_store_destroy(cs);
 	g_inode->i_chunk_store = NULL;
 	cs = NULL;
-	ck_assert_int_eq(chunk_store_load_checked(state_dir, g_inode->i_ino,
-						     &cs), -EIO);
+	ck_assert_int_eq(
+		chunk_store_load_checked(state_dir, g_inode->i_ino, &cs), -EIO);
 	ck_assert_ptr_null(cs);
 	ck_assert_ptr_null(chunk_store_get(g_inode, state_dir));
 	ck_assert_ptr_null(g_inode->i_chunk_store);
@@ -3290,12 +3349,14 @@ START_TEST(test_chunk_cold_open_refuses_trailing_metadata)
 	ck_assert_int_ge(len, 0);
 	ck_assert_uint_lt((size_t)len, sizeof(path));
 	ck_assert_int_eq(chunk_store_load_checked(state_dir, g_inode->i_ino,
-					     &loaded), 0);
+						  &loaded),
+			 0);
 	ck_assert_ptr_nonnull(loaded);
 	chunk_store_destroy(loaded);
 	loaded = NULL;
 	ck_assert_int_eq(stat(path, &before), 0);
-	ck_assert_int_eq(before.st_size, (off_t)sizeof(struct chunk_store_header));
+	ck_assert_int_eq(before.st_size,
+			 (off_t)sizeof(struct chunk_store_header));
 	fd = open(path, O_WRONLY | O_APPEND);
 	ck_assert_int_ge(fd, 0);
 	ck_assert_int_eq(write(fd, "x", 1), 1);
@@ -3305,7 +3366,8 @@ START_TEST(test_chunk_cold_open_refuses_trailing_metadata)
 	g_inode->i_chunk_store = NULL;
 
 	ck_assert_int_eq(chunk_store_load_checked(state_dir, g_inode->i_ino,
-					     &loaded), -EIO);
+						  &loaded),
+			 -EIO);
 	ck_assert_ptr_null(loaded);
 	ck_assert_ptr_null(chunk_store_get(g_inode, state_dir));
 	ck_assert_ptr_null(g_inode->i_chunk_store);
@@ -3334,7 +3396,8 @@ START_TEST(test_chunk_cold_open_refuses_invalid_block_record)
 	cs = chunk_store_get(g_inode, state_dir);
 	ck_assert_ptr_nonnull(cs);
 	cs->cs_high_water = 1;
-	cs->cs_blocks[0].cb_state = (enum chunk_state)(CHUNK_STATE_COMMITTED + 1);
+	cs->cs_blocks[0].cb_state =
+		(enum chunk_state)(CHUNK_STATE_COMMITTED + 1);
 	cs->cs_dirty = true;
 	ck_assert_int_eq(chunk_store_persist(cs, state_dir, g_inode->i_ino), 0);
 	len = snprintf(path, sizeof(path), "%s/chunks/%" PRIu64 ".meta",
@@ -3342,7 +3405,8 @@ START_TEST(test_chunk_cold_open_refuses_invalid_block_record)
 	ck_assert_int_ge(len, 0);
 	ck_assert_uint_lt((size_t)len, sizeof(path));
 	ck_assert_int_eq(chunk_store_load_checked(state_dir, g_inode->i_ino,
-					     &loaded), -EIO);
+						  &loaded),
+			 -EIO);
 	ck_assert_ptr_null(loaded);
 
 	cs->cs_blocks[0].cb_state = CHUNK_STATE_PENDING;
@@ -3352,7 +3416,8 @@ START_TEST(test_chunk_cold_open_refuses_invalid_block_record)
 	cs->cs_dirty = true;
 	ck_assert_int_eq(chunk_store_persist(cs, state_dir, g_inode->i_ino), 0);
 	ck_assert_int_eq(chunk_store_load_checked(state_dir, g_inode->i_ino,
-					     &loaded), -EIO);
+						  &loaded),
+			 -EIO);
 	ck_assert_ptr_null(loaded);
 
 	cs->cs_blocks[0].cb_checksum_len = 0;
@@ -3361,7 +3426,8 @@ START_TEST(test_chunk_cold_open_refuses_invalid_block_record)
 	cs->cs_dirty = true;
 	ck_assert_int_eq(chunk_store_persist(cs, state_dir, g_inode->i_ino), 0);
 	ck_assert_int_eq(chunk_store_load_checked(state_dir, g_inode->i_ino,
-					     &loaded), 0);
+						  &loaded),
+			 0);
 	ck_assert_ptr_nonnull(loaded);
 	chunk_store_destroy(loaded);
 	loaded = NULL;
@@ -3371,7 +3437,8 @@ START_TEST(test_chunk_cold_open_refuses_invalid_block_record)
 	ck_assert_int_eq(chunk_store_persist(cs, state_dir, g_inode->i_ino), 0);
 	ck_assert_int_eq(stat(path, &before), 0);
 	ck_assert_int_eq(chunk_store_load_checked(state_dir, g_inode->i_ino,
-					     &loaded), -EIO);
+						  &loaded),
+			 -EIO);
 	ck_assert_ptr_null(loaded);
 
 	cs->cs_chunk_size = CHUNK_SZ;
@@ -3379,14 +3446,16 @@ START_TEST(test_chunk_cold_open_refuses_invalid_block_record)
 	cs->cs_dirty = true;
 	ck_assert_int_eq(chunk_store_persist(cs, state_dir, g_inode->i_ino), 0);
 	ck_assert_int_eq(chunk_store_load_checked(state_dir, g_inode->i_ino,
-					     &loaded), -EIO);
+						  &loaded),
+			 -EIO);
 	ck_assert_ptr_null(loaded);
 
 	cs->cs_blocks[0].cb_chunk_size = CHUNK_SZ + 1;
 	cs->cs_dirty = true;
 	ck_assert_int_eq(chunk_store_persist(cs, state_dir, g_inode->i_ino), 0);
 	ck_assert_int_eq(chunk_store_load_checked(state_dir, g_inode->i_ino,
-					     &loaded), -EIO);
+						  &loaded),
+			 -EIO);
 	ck_assert_ptr_null(loaded);
 	chunk_store_destroy(cs);
 	g_inode->i_chunk_store = NULL;
@@ -3412,7 +3481,7 @@ START_TEST(test_chunk_read_request_count_maximum)
 	args->cra_count = CHUNK_MAX_CHUNKS_PER_OP + 1;
 	nfs4_op_chunk_read(cm->compound);
 	res = &cm->compound->c_res->resarray.resarray_val[0]
-			.nfs_resop4_u.opchunk_read;
+		       .nfs_resop4_u.opchunk_read;
 	ck_assert_int_eq(res->crr_status, NFS4ERR_INVAL);
 	ck_assert_ptr_null(g_inode->i_chunk_store);
 
@@ -3424,10 +3493,10 @@ START_TEST(test_chunk_read_request_count_maximum)
 	args->cra_count = CHUNK_MAX_CHUNKS_PER_OP;
 	nfs4_op_chunk_read(cm->compound);
 	res = &cm->compound->c_res->resarray.resarray_val[0]
-			.nfs_resop4_u.opchunk_read;
+		       .nfs_resop4_u.opchunk_read;
 	ck_assert_int_eq(res->crr_status, NFS4_OK);
-	ck_assert_uint_eq(res->CHUNK_READ4res_u.crr_resok4.crr_chunks
-				.crr_chunks_len, 0);
+	ck_assert_uint_eq(
+		res->CHUNK_READ4res_u.crr_resok4.crr_chunks.crr_chunks_len, 0);
 	ck_assert_ptr_null(g_inode->i_chunk_store);
 	cm_free(cm);
 }
@@ -3459,8 +3528,8 @@ START_TEST(test_chunk_read_beyond_high_water_is_empty_eof)
 				       .nfs_resop4_u.opchunk_read;
 	ck_assert_int_eq(res->crr_status, NFS4_OK);
 	ck_assert_int_eq(res->CHUNK_READ4res_u.crr_resok4.crr_eof, TRUE);
-	ck_assert_uint_eq(res->CHUNK_READ4res_u.crr_resok4.crr_chunks.crr_chunks_len,
-			  0);
+	ck_assert_uint_eq(
+		res->CHUNK_READ4res_u.crr_resok4.crr_chunks.crr_chunks_len, 0);
 	cm_free(cm);
 }
 END_TEST
@@ -3474,11 +3543,12 @@ START_TEST(test_chunk_read_short_projection_end_is_not_payload_lost)
 
 	memset(projection, 0x5a, sizeof(projection));
 	cm_set_inode(cm, g_inode);
-	set_write_args(cm, projection, sizeof(projection), CHUNK_SZ, 0,
-		       NULL, 0);
+	set_write_args(cm, projection, sizeof(projection), CHUNK_SZ, 0, NULL,
+		       0);
 	nfs4_op_chunk_write(cm->compound);
 	ck_assert_int_eq(cm->compound->c_res->resarray.resarray_val[0]
-				 .nfs_resop4_u.opchunk_write.cwr_status, NFS4_OK);
+				 .nfs_resop4_u.opchunk_write.cwr_status,
+			 NFS4_OK);
 	free_write_res(cm);
 
 	cm_reset_slot(cm, 0);
@@ -3492,14 +3562,14 @@ START_TEST(test_chunk_read_short_projection_end_is_not_payload_lost)
 	fargs->cfa_chunks.cfa_chunks_len = 1;
 	nfs4_op_chunk_finalize(cm->compound);
 	ck_assert_int_eq(cm->compound->c_res->resarray.resarray_val[0]
-				 .nfs_resop4_u.opchunk_finalize.cfr_status, NFS4_OK);
+				 .nfs_resop4_u.opchunk_finalize.cfr_status,
+			 NFS4_OK);
 	free_finalize_res(cm);
 
 	cm_reset_slot(cm, 0);
 	cm_set_op(cm, 0, OP_CHUNK_READ);
-	CHUNK_READ4args *rargs =
-		&cm->compound->c_args->argarray.argarray_val[0]
-			 .nfs_argop4_u.opchunk_read;
+	CHUNK_READ4args *rargs = &cm->compound->c_args->argarray.argarray_val[0]
+					  .nfs_argop4_u.opchunk_read;
 	rargs->cra_stateid = cm->chunk_stateid;
 	rargs->cra_offset = 0;
 	rargs->cra_count = 3;
@@ -3519,7 +3589,8 @@ START_TEST(test_chunk_read_short_projection_end_is_not_payload_lost)
 	ck_assert_int_eq(chunk_checksum_verify(
 				 &chunk->cr_checksum,
 				 (const uint8_t *)chunk->cr_chunk.cr_chunk_val,
-				 sizeof(projection)), 0);
+				 sizeof(projection)),
+			 0);
 	free_read_res(cm);
 
 	cm_reset_slot(cm, 0);
@@ -3531,7 +3602,7 @@ START_TEST(test_chunk_read_short_projection_end_is_not_payload_lost)
 	rargs->cra_count = 1;
 	nfs4_op_chunk_read(cm->compound);
 	res = &cm->compound->c_res->resarray.resarray_val[0]
-			.nfs_resop4_u.opchunk_read;
+		       .nfs_resop4_u.opchunk_read;
 	ok = &res->CHUNK_READ4res_u.crr_resok4;
 	ck_assert_int_eq(res->crr_status, NFS4_OK);
 	ck_assert_int_eq(ok->crr_eof, TRUE);
@@ -3573,13 +3644,17 @@ START_TEST(test_chunk_read_hole_before_eof_is_synthetic_zero)
 	read_chunk4 *hole = &ok->crr_chunks.crr_chunks_val[0];
 	ck_assert_int_eq(hole->cr_status, NFS4ERR_NOENT);
 	ck_assert_uint_eq(hole->cr_effective_len, CHUNK_SZ);
-	ck_assert_uint_eq(hole->cr_owner.co_client_id, CHUNK_GUARD_CLIENT_ID_NONE);
-	ck_assert_uint_eq(hole->cr_guard.cg_client_id, CHUNK_GUARD_CLIENT_ID_NONE);
+	ck_assert_uint_eq(hole->cr_owner.co_client_id,
+			  CHUNK_GUARD_CLIENT_ID_NONE);
+	ck_assert_uint_eq(hole->cr_guard.cg_client_id,
+			  CHUNK_GUARD_CLIENT_ID_NONE);
 	ck_assert_uint_eq(hole->cr_chunk.cr_chunk_len, CHUNK_SZ);
 	ck_assert_int_eq(memcmp(hole->cr_chunk.cr_chunk_val, buf, CHUNK_SZ), 0);
-	ck_assert_int_eq(chunk_checksum_verify(&hole->cr_checksum,
-						(const uint8_t *)hole->cr_chunk.cr_chunk_val,
-						CHUNK_SZ), 0);
+	ck_assert_int_eq(chunk_checksum_verify(
+				 &hole->cr_checksum,
+				 (const uint8_t *)hole->cr_chunk.cr_chunk_val,
+				 CHUNK_SZ),
+			 0);
 	free_read_res(cm);
 	cm_free(cm);
 }
@@ -3643,8 +3718,8 @@ START_TEST(test_chunk_read_empty_reply_preflights_session)
 	res = &slots[1].nfs_resop4_u.opchunk_read;
 	ck_assert_int_eq(res->crr_status, NFS4_OK);
 	ck_assert_ptr_null(g_inode->i_chunk_store);
-	full_size = xdr_sizeof((xdrproc_t)xdr_COMPOUND4res,
-			       cm->compound->c_res);
+	full_size =
+		xdr_sizeof((xdrproc_t)xdr_COMPOUND4res, cm->compound->c_res);
 	single = *cm->compound->c_res;
 	single.resarray.resarray_len = 1;
 	single.resarray.resarray_val = &slots[1];
@@ -3663,8 +3738,8 @@ START_TEST(test_chunk_read_empty_reply_preflights_session)
 	res = &slots[1].nfs_resop4_u.opchunk_read;
 	ck_assert_int_eq(res->crr_status, NFS4ERR_REP_TOO_BIG);
 	ck_assert_ptr_null(g_inode->i_chunk_store);
-	ck_assert_uint_eq(res->CHUNK_READ4res_u.crr_resok4
-				.crr_chunks.crr_chunks_len, 0);
+	ck_assert_uint_eq(
+		res->CHUNK_READ4res_u.crr_resok4.crr_chunks.crr_chunks_len, 0);
 
 	cm_reset_slot(cm, 1);
 	cm_set_op(cm, 1, OP_CHUNK_READ);
@@ -3678,7 +3753,8 @@ START_TEST(test_chunk_read_empty_reply_preflights_session)
 	ck_assert_int_eq(res->crr_status, NFS4_OK);
 	ck_assert_ptr_null(g_inode->i_chunk_store);
 	ck_assert_uint_eq(xdr_sizeof((xdrproc_t)xdr_COMPOUND4res,
-					cm->compound->c_res), full_size);
+				     cm->compound->c_res),
+			  full_size);
 	cm_free(cm);
 }
 END_TEST
@@ -3698,7 +3774,7 @@ START_TEST(test_chunk_read_payload_ceiling_selects_hole_prefix)
 	cs->cs_high_water = 2;
 	cm_set_op(cm, 0, OP_CHUNK_READ);
 	args = &cm->compound->c_args->argarray.argarray_val[0]
-		       .nfs_argop4_u.opchunk_read;
+			.nfs_argop4_u.opchunk_read;
 	args->cra_stateid = cm->chunk_stateid;
 	args->cra_count = 2;
 	nfs4_op_chunk_read(cm->compound);
@@ -3710,14 +3786,15 @@ START_TEST(test_chunk_read_payload_ceiling_selects_hole_prefix)
 	ck_assert_int_eq(ok->crr_eof, FALSE);
 	ck_assert_int_eq(ok->crr_chunks.crr_chunks_val[0].cr_status,
 			 NFS4ERR_NOENT);
-	ck_assert_uint_eq(ok->crr_chunks.crr_chunks_val[0]
-				.cr_chunk.cr_chunk_len, cs->cs_chunk_size);
+	ck_assert_uint_eq(
+		ok->crr_chunks.crr_chunks_val[0].cr_chunk.cr_chunk_len,
+		cs->cs_chunk_size);
 	free_read_res(cm);
 
 	cm_reset_slot(cm, 0);
 	cm_set_op(cm, 0, OP_CHUNK_READ);
 	args = &cm->compound->c_args->argarray.argarray_val[0]
-		       .nfs_argop4_u.opchunk_read;
+			.nfs_argop4_u.opchunk_read;
 	args->cra_stateid = cm->chunk_stateid;
 	args->cra_offset = 1;
 	args->cra_count = 1;
@@ -3758,34 +3835,32 @@ START_TEST(test_chunk_read_session_limit_counts_prior_result)
 		prior_data;
 	cm_set_op(cm, 1, OP_CHUNK_READ);
 	args = &cm->compound->c_args->argarray.argarray_val[1]
-		       .nfs_argop4_u.opchunk_read;
+			.nfs_argop4_u.opchunk_read;
 	args->cra_stateid = cm->chunk_stateid;
 	args->cra_count = 1;
 	nfs4_op_chunk_read(cm->compound);
 	res = &slots[1].nfs_resop4_u.opchunk_read;
 	ck_assert_int_eq(res->crr_status, NFS4_OK);
-	one_size = xdr_sizeof((xdrproc_t)xdr_COMPOUND4res,
-			      cm->compound->c_res);
+	one_size = xdr_sizeof((xdrproc_t)xdr_COMPOUND4res, cm->compound->c_res);
 	free_read_res_at(cm, 1);
 
 	cm_reset_slot(cm, 1);
 	cm_set_op(cm, 1, OP_CHUNK_READ);
 	args = &cm->compound->c_args->argarray.argarray_val[1]
-		       .nfs_argop4_u.opchunk_read;
+			.nfs_argop4_u.opchunk_read;
 	args->cra_stateid = cm->chunk_stateid;
 	args->cra_count = 2;
 	nfs4_op_chunk_read(cm->compound);
 	res = &slots[1].nfs_resop4_u.opchunk_read;
 	ck_assert_int_eq(res->crr_status, NFS4_OK);
-	two_size = xdr_sizeof((xdrproc_t)xdr_COMPOUND4res,
-			      cm->compound->c_res);
+	two_size = xdr_sizeof((xdrproc_t)xdr_COMPOUND4res, cm->compound->c_res);
 	ck_assert_uint_gt(two_size, one_size);
 	free_read_res_at(cm, 1);
 
 	cm_reset_slot(cm, 1);
 	cm_set_op(cm, 1, OP_CHUNK_READ);
 	args = &cm->compound->c_args->argarray.argarray_val[1]
-		       .nfs_argop4_u.opchunk_read;
+			.nfs_argop4_u.opchunk_read;
 	args->cra_stateid = cm->chunk_stateid;
 	args->cra_count = 2;
 	session.ns_maxresponsesize = one_size + CHUNK_RPC_HEADER_BYTES;
@@ -3793,25 +3868,26 @@ START_TEST(test_chunk_read_session_limit_counts_prior_result)
 	nfs4_op_chunk_read(cm->compound);
 	res = &slots[1].nfs_resop4_u.opchunk_read;
 	ck_assert_int_eq(res->crr_status, NFS4_OK);
-	ck_assert_uint_eq(res->CHUNK_READ4res_u.crr_resok4
-				.crr_chunks.crr_chunks_len, 1);
+	ck_assert_uint_eq(
+		res->CHUNK_READ4res_u.crr_resok4.crr_chunks.crr_chunks_len, 1);
 	ck_assert_int_eq(res->CHUNK_READ4res_u.crr_resok4.crr_eof, FALSE);
 	ck_assert_uint_eq(xdr_sizeof((xdrproc_t)xdr_COMPOUND4res,
-					cm->compound->c_res), one_size);
+				     cm->compound->c_res),
+			  one_size);
 	free_read_res_at(cm, 1);
 
 	cm_reset_slot(cm, 1);
 	cm_set_op(cm, 1, OP_CHUNK_READ);
 	args = &cm->compound->c_args->argarray.argarray_val[1]
-		       .nfs_argop4_u.opchunk_read;
+			.nfs_argop4_u.opchunk_read;
 	args->cra_stateid = cm->chunk_stateid;
 	args->cra_count = 1;
 	session.ns_maxresponsesize = one_size + CHUNK_RPC_HEADER_BYTES - 1;
 	nfs4_op_chunk_read(cm->compound);
 	res = &slots[1].nfs_resop4_u.opchunk_read;
 	ck_assert_int_eq(res->crr_status, NFS4ERR_REP_TOO_BIG);
-	ck_assert_uint_eq(res->CHUNK_READ4res_u.crr_resok4
-				.crr_chunks.crr_chunks_len, 0);
+	ck_assert_uint_eq(
+		res->CHUNK_READ4res_u.crr_resok4.crr_chunks.crr_chunks_len, 0);
 	cm_free(cm);
 }
 END_TEST
@@ -3834,7 +3910,7 @@ START_TEST(test_chunk_read_legacy_oversized_hole_refuses_after_prefix)
 	cs->cs_blocks[0].cb_chunk_size = 512;
 	cm_set_op(cm, 0, OP_CHUNK_READ);
 	args = &cm->compound->c_args->argarray.argarray_val[0]
-		       .nfs_argop4_u.opchunk_read;
+			.nfs_argop4_u.opchunk_read;
 	args->cra_stateid = cm->chunk_stateid;
 	args->cra_count = 2;
 	nfs4_op_chunk_read(cm->compound);
@@ -3851,7 +3927,7 @@ START_TEST(test_chunk_read_legacy_oversized_hole_refuses_after_prefix)
 	cm_reset_slot(cm, 0);
 	cm_set_op(cm, 0, OP_CHUNK_READ);
 	args = &cm->compound->c_args->argarray.argarray_val[0]
-		       .nfs_argop4_u.opchunk_read;
+			.nfs_argop4_u.opchunk_read;
 	args->cra_stateid = cm->chunk_stateid;
 	args->cra_offset = 1;
 	args->cra_count = 1;
@@ -3859,10 +3935,9 @@ START_TEST(test_chunk_read_legacy_oversized_hole_refuses_after_prefix)
 	res = &cm->compound->c_res->resarray.resarray_val[0]
 		       .nfs_resop4_u.opchunk_read;
 	ck_assert_int_eq(res->crr_status, NFS4ERR_REP_TOO_BIG);
-	ck_assert_uint_eq(res->CHUNK_READ4res_u.crr_resok4
-				.crr_chunks.crr_chunks_len, 0);
-	ck_assert_uint_eq(cs->cs_chunk_size,
-			  CHUNK_MAX_PAYLOAD_BYTES + 1);
+	ck_assert_uint_eq(
+		res->CHUNK_READ4res_u.crr_resok4.crr_chunks.crr_chunks_len, 0);
+	ck_assert_uint_eq(cs->cs_chunk_size, CHUNK_MAX_PAYLOAD_BYTES + 1);
 	ck_assert_uint_eq(cs->cs_high_water, 2);
 	cm_free(cm);
 }
@@ -3908,7 +3983,7 @@ START_TEST(test_chunk_read_cold_oversized_hole_preserves_v3_bytes)
 
 	cm_set_op(cm, 0, OP_CHUNK_READ);
 	args = &cm->compound->c_args->argarray.argarray_val[0]
-		       .nfs_argop4_u.opchunk_read;
+			.nfs_argop4_u.opchunk_read;
 	args->cra_stateid = cm->chunk_stateid;
 	args->cra_count = 1;
 	nfs4_op_chunk_read(cm->compound);
@@ -3957,8 +4032,8 @@ START_TEST(test_chunk_read_count_zero_before_eof)
 				       .nfs_resop4_u.opchunk_read;
 	ck_assert_int_eq(res->crr_status, NFS4_OK);
 	ck_assert_int_eq(res->CHUNK_READ4res_u.crr_resok4.crr_eof, FALSE);
-	ck_assert_uint_eq(res->CHUNK_READ4res_u.crr_resok4.crr_chunks.crr_chunks_len,
-			  0);
+	ck_assert_uint_eq(
+		res->CHUNK_READ4res_u.crr_resok4.crr_chunks.crr_chunks_len, 0);
 	cm_free(cm);
 }
 END_TEST
@@ -4159,18 +4234,21 @@ START_TEST(test_attr90_wire_checkpoint_drains_admitted_operation)
 	set_chunked_attr_args(cm, true, bits, val);
 	ck_assert(inode_class_admission_acquire(g_inode));
 	ck_assert_int_eq(pthread_create(&thread, NULL,
-					attr90_wire_setter_thread, &call), 0);
+					attr90_wire_setter_thread, &call),
+			 0);
 	ck_assert(attr90_wait_for_drain_waiter(g_inode));
 	ck_assert(!inode_class_admission_acquire(g_inode));
 	ck_assert_uint_eq(atomic_load_explicit(&attr90_observed_checkpoints,
-						memory_order_relaxed), 0);
+					       memory_order_relaxed),
+			  0);
 	ck_assert_int_eq(inode_chunked_state(g_inode),
 			 INODE_CHUNKED_UNIDENTIFIED);
 	inode_class_admission_release(g_inode);
 	ck_assert_int_eq(pthread_join(thread, NULL), 0);
 	ck_assert_int_eq(call.status, NFS4_OK);
 	ck_assert_uint_eq(atomic_load_explicit(&attr90_observed_checkpoints,
-						memory_order_relaxed), 1);
+					       memory_order_relaxed),
+			  1);
 	ck_assert_int_eq(inode_chunked_state(g_inode), INODE_CHUNKED_YES);
 	ck_assert(inode_class_admission_acquire(g_inode));
 	inode_class_admission_release(g_inode);
@@ -4277,7 +4355,8 @@ START_TEST(test_attr90_mds_setattr_reply_budget_before_checkpoint)
 	ck_assert_uint_eq(res->attrsset.bitmap4_len, 3);
 	ck_assert_uint_eq(res->attrsset.bitmap4_val[2], bits[2]);
 	ck_assert_uint_eq(xdr_sizeof((xdrproc_t)xdr_COMPOUND4res,
-					cm->compound->c_res), success_size);
+				     cm->compound->c_res),
+			  success_size);
 	bitmap4_destroy(&res->attrsset);
 	ck_assert_int_eq(inode_chunked_state(g_inode), INODE_CHUNKED_YES);
 
@@ -4297,7 +4376,7 @@ static int attr90_checkpoint_failure(struct inode *inode
 static unsigned int attr90_unchecked_sync_calls;
 
 static void attr90_unchecked_sync_spy(struct inode *inode
-					__attribute__((unused)))
+				      __attribute__((unused)))
 {
 	attr90_unchecked_sync_calls++;
 }
@@ -4352,22 +4431,23 @@ END_TEST
 
 START_TEST(test_attr90_quarantine_eviction_skips_unchecked_sync)
 {
-	struct super_block *sb = super_block_alloc(
-		8990, "/attr90_quarantine", REFFS_STORAGE_RAM, NULL);
+	struct super_block *sb = super_block_alloc(8990, "/attr90_quarantine",
+						   REFFS_STORAGE_RAM, NULL);
 	const struct reffs_storage_ops *saved_ops;
 	struct reffs_storage_ops *spy_ops;
 	struct inode *inode, *reopened;
 	uint64_t held_ino;
 
 	ck_assert_ptr_nonnull(sb);
-	ck_assert_int_eq(super_block_dirent_create(
-		sb, NULL, reffs_life_action_birth), 0);
+	ck_assert_int_eq(super_block_dirent_create(sb, NULL,
+						   reffs_life_action_birth),
+			 0);
 	inode = inode_alloc(sb, 0);
 	ck_assert_ptr_nonnull(inode);
 	inode->i_mode = S_IFREG | 0640;
 	held_ino = inode->i_ino;
-	atomic_store_explicit(&inode->i_chunk_class_quarantined,
-			      true, memory_order_release);
+	atomic_store_explicit(&inode->i_chunk_class_quarantined, true,
+			      memory_order_release);
 	saved_ops = sb->sb_ops;
 	spy_ops = malloc(sizeof(*spy_ops));
 	ck_assert_ptr_nonnull(spy_ops);
@@ -4450,7 +4530,7 @@ START_TEST(test_attr90_local_setter_empty_and_retained_store)
 	const char *state_dir = cm->compound->c_server_state->ss_state_dir;
 	struct timespec settled_ctime;
 	uint64_t changeid = atomic_load_explicit(&g_inode->i_changeid,
-						      memory_order_relaxed);
+						 memory_order_relaxed);
 
 	checked_ops.inode_sync_checked = attr90_checkpoint_success;
 	g_sb->sb_ops = &checked_ops;
@@ -4462,13 +4542,15 @@ START_TEST(test_attr90_local_setter_empty_and_retained_store)
 			 0);
 	ck_assert_int_eq(inode_chunked_state(g_inode), INODE_CHUNKED_YES);
 	ck_assert_uint_eq(atomic_load_explicit(&g_inode->i_changeid,
-						 memory_order_relaxed), changeid + 1);
+					       memory_order_relaxed),
+			  changeid + 1);
 	ck_assert_int_eq(dstore_ops_local.set_chunked(&ds, (const uint8_t *)&fh,
 						      sizeof(fh), false, NULL),
 			 0);
 	ck_assert_int_eq(inode_chunked_state(g_inode), INODE_CHUNKED_NO);
 	ck_assert_uint_eq(atomic_load_explicit(&g_inode->i_changeid,
-						 memory_order_relaxed), changeid + 2);
+					       memory_order_relaxed),
+			  changeid + 2);
 	settled_ctime = g_inode->i_ctime;
 
 	g_inode->i_size = 1;
@@ -4477,7 +4559,8 @@ START_TEST(test_attr90_local_setter_empty_and_retained_store)
 			 -EINVAL);
 	ck_assert_int_eq(inode_chunked_state(g_inode), INODE_CHUNKED_NO);
 	ck_assert_uint_eq(atomic_load_explicit(&g_inode->i_changeid,
-						 memory_order_relaxed), changeid + 2);
+					       memory_order_relaxed),
+			  changeid + 2);
 	ck_assert_int_eq(g_inode->i_ctime.tv_sec, settled_ctime.tv_sec);
 	ck_assert_int_eq(g_inode->i_ctime.tv_nsec, settled_ctime.tv_nsec);
 	g_inode->i_size = 0;
@@ -4496,7 +4579,8 @@ START_TEST(test_attr90_local_setter_empty_and_retained_store)
 			 -EINVAL);
 	ck_assert_int_eq(inode_chunked_state(g_inode), INODE_CHUNKED_NO);
 	ck_assert_uint_eq(atomic_load_explicit(&g_inode->i_changeid,
-						 memory_order_relaxed), changeid + 2);
+					       memory_order_relaxed),
+			  changeid + 2);
 	ck_assert_int_eq(g_inode->i_ctime.tv_sec, settled_ctime.tv_sec);
 	ck_assert_int_eq(g_inode->i_ctime.tv_nsec, settled_ctime.tv_nsec);
 	ck_assert(inode_class_admission_acquire(g_inode));
@@ -4516,9 +4600,9 @@ static void *attr90_local_setter_thread(void *arg)
 {
 	struct attr90_local_thread *call = arg;
 
-	call->ret = dstore_ops_local.set_chunked(
-		call->ds, (const uint8_t *)call->fh, sizeof(*call->fh), true,
-		NULL);
+	call->ret = dstore_ops_local.set_chunked(call->ds,
+						 (const uint8_t *)call->fh,
+						 sizeof(*call->fh), true, NULL);
 	return NULL;
 }
 
@@ -4542,18 +4626,21 @@ START_TEST(test_attr90_local_checkpoint_drains_admitted_operation)
 			 (int)sizeof(ds.ds_state_dir));
 	ck_assert(inode_class_admission_acquire(g_inode));
 	ck_assert_int_eq(pthread_create(&thread, NULL,
-					attr90_local_setter_thread, &call), 0);
+					attr90_local_setter_thread, &call),
+			 0);
 	ck_assert(attr90_wait_for_drain_waiter(g_inode));
 	ck_assert(!inode_class_admission_acquire(g_inode));
 	ck_assert_uint_eq(atomic_load_explicit(&attr90_observed_checkpoints,
-						memory_order_relaxed), 0);
+					       memory_order_relaxed),
+			  0);
 	ck_assert_int_eq(inode_chunked_state(g_inode),
 			 INODE_CHUNKED_UNIDENTIFIED);
 	inode_class_admission_release(g_inode);
 	ck_assert_int_eq(pthread_join(thread, NULL), 0);
 	ck_assert_int_eq(call.ret, 0);
 	ck_assert_uint_eq(atomic_load_explicit(&attr90_observed_checkpoints,
-						memory_order_relaxed), 1);
+					       memory_order_relaxed),
+			  1);
 	ck_assert_int_eq(inode_chunked_state(g_inode), INODE_CHUNKED_YES);
 	ck_assert(inode_class_admission_acquire(g_inode));
 	inode_class_admission_release(g_inode);
@@ -4787,8 +4874,8 @@ static void mark_chunked(struct inode *inode, enum inode_chunked_state st)
 				       INODE_IS_CHUNKED_DATA_FILE;
 		break;
 	case INODE_CHUNKED_QUARANTINED:
-		atomic_store_explicit(&inode->i_chunk_class_quarantined,
-				      true, memory_order_release);
+		atomic_store_explicit(&inode->i_chunk_class_quarantined, true,
+				      memory_order_release);
 		break;
 	}
 	ck_assert_int_eq(inode_chunked_state(inode), st);
@@ -4881,7 +4968,7 @@ START_TEST(test_chunk_write_rechecks_class_before_store)
 	cm_set_inode(cm, g_inode);
 	mark_chunked(g_inode, INODE_CHUNKED_YES);
 	atomic_store(&cm->compound->c_server_state
-			     ->ss_test_chunk_class_set_no_after_snapshot,
+			      ->ss_test_chunk_class_set_no_after_snapshot,
 		     1);
 	ck_assert_int_eq(run_chunk_write(cm, buf), NFS4ERR_NOTSUPP);
 	ck_assert_int_eq(inode_chunked_state(g_inode), INODE_CHUNKED_NO);
@@ -4897,7 +4984,7 @@ START_TEST(test_chunk_read_rechecks_class_before_store)
 	cm_set_inode(cm, g_inode);
 	mark_chunked(g_inode, INODE_CHUNKED_YES);
 	atomic_store(&cm->compound->c_server_state
-			     ->ss_test_chunk_class_set_no_after_snapshot,
+			      ->ss_test_chunk_class_set_no_after_snapshot,
 		     1);
 	ck_assert_int_eq(run_chunk_read(cm), NFS4ERR_NOTSUPP);
 	ck_assert_int_eq(inode_chunked_state(g_inode), INODE_CHUNKED_NO);
@@ -4914,7 +5001,7 @@ START_TEST(test_chunk_finalize_rechecks_class_before_store)
 	cm_set_inode(cm, g_inode);
 	mark_chunked(g_inode, INODE_CHUNKED_YES);
 	atomic_store(&cm->compound->c_server_state
-			     ->ss_test_chunk_class_set_no_after_snapshot,
+			      ->ss_test_chunk_class_set_no_after_snapshot,
 		     1);
 	ck_assert_int_eq(run_chunk_finalize(cm, &owner), NFS4ERR_NOTSUPP);
 	ck_assert_int_eq(inode_chunked_state(g_inode), INODE_CHUNKED_NO);
@@ -5428,12 +5515,14 @@ START_TEST(test_chunk_read_bit_rot_preserves_stored_checksum)
 		ck_assert_uint_eq(resok->crr_chunks.crr_chunks_len, 1);
 		ck_assert_int_eq(resok->crr_chunks.crr_chunks_val[0].cr_status,
 				 NFS4ERR_PAYLOAD_NOT_ATOMIC);
+		ck_assert_uint_eq(
+			resok->crr_chunks.crr_chunks_val[0].cr_effective_len,
+			0);
 		ck_assert_uint_eq(resok->crr_chunks.crr_chunks_val[0]
-					.cr_effective_len, 0);
-		ck_assert_uint_eq(resok->crr_chunks.crr_chunks_val[0]
-					.cr_chunk.cr_chunk_len, 0);
+					  .cr_chunk.cr_chunk_len,
+				  0);
 		ck_assert_ptr_null(resok->crr_chunks.crr_chunks_val[0]
-					.cr_chunk.cr_chunk_val);
+					   .cr_chunk.cr_chunk_val);
 		checksum4 *cs =
 			&resok->crr_chunks.crr_chunks_val[0].cr_checksum;
 		ck_assert_uint_eq(cs->cs_algorithm, CHECKSUM_ALG_CRC32);
@@ -5475,20 +5564,19 @@ START_TEST(test_chunk_read_short_backend_payload_returns_io)
 
 	cm_reset_slot(cm, 0);
 	cm_set_op(cm, 0, OP_CHUNK_READ);
-	CHUNK_READ4args *args =
-		&cm->compound->c_args->argarray.argarray_val[0]
-			 .nfs_argop4_u.opchunk_read;
+	CHUNK_READ4args *args = &cm->compound->c_args->argarray.argarray_val[0]
+					 .nfs_argop4_u.opchunk_read;
 	args->cra_stateid = cm->chunk_stateid;
 	args->cra_offset = 0;
 	args->cra_count = 1;
 	nfs4_op_chunk_read(cm->compound);
 	res = &cm->compound->c_res->resarray.resarray_val[0]
-					.nfs_resop4_u.opchunk_read;
+		       .nfs_resop4_u.opchunk_read;
 	ck_assert_int_eq(res->crr_status, NFS4ERR_IO);
-	ck_assert_uint_eq(res->CHUNK_READ4res_u.crr_resok4.crr_chunks
-				.crr_chunks_len, 0);
-	ck_assert_ptr_null(res->CHUNK_READ4res_u.crr_resok4.crr_chunks
-				.crr_chunks_val);
+	ck_assert_uint_eq(
+		res->CHUNK_READ4res_u.crr_resok4.crr_chunks.crr_chunks_len, 0);
+	ck_assert_ptr_null(
+		res->CHUNK_READ4res_u.crr_resok4.crr_chunks.crr_chunks_val);
 	cm_free(cm);
 }
 END_TEST
@@ -5509,26 +5597,29 @@ START_TEST(test_chunk_read_payload_alloc_failure_keeps_prefix_and_cleanup)
 	set_write_args(cm, payload, sizeof(payload), CHUNK_SZ, 0, NULL, 0);
 	nfs4_op_chunk_write(cm->compound);
 	CHUNK_WRITE4res *write = &cm->compound->c_res->resarray.resarray_val[0]
-					.nfs_resop4_u.opchunk_write;
+					  .nfs_resop4_u.opchunk_write;
 	ck_assert_int_eq(write->cwr_status, NFS4_OK);
-	ck_assert_uint_eq(write->CHUNK_WRITE4res_u.cwr_resok4
-				.cwr_owners.cwr_owners_len, 2);
-	memcpy(owners, write->CHUNK_WRITE4res_u.cwr_resok4
-			.cwr_owners.cwr_owners_val, sizeof(owners));
+	ck_assert_uint_eq(
+		write->CHUNK_WRITE4res_u.cwr_resok4.cwr_owners.cwr_owners_len,
+		2);
+	memcpy(owners,
+	       write->CHUNK_WRITE4res_u.cwr_resok4.cwr_owners.cwr_owners_val,
+	       sizeof(owners));
 	free_write_args(cm);
 	free_write_res(cm);
 
 	cm_reset_slot(cm, 0);
 	cm_set_op(cm, 0, OP_CHUNK_FINALIZE);
 	finalize = &cm->compound->c_args->argarray.argarray_val[0]
-			.nfs_argop4_u.opchunk_finalize;
+			    .nfs_argop4_u.opchunk_finalize;
 	finalize->cfa_offset = 0;
 	finalize->cfa_count = 2;
 	finalize->cfa_chunks.cfa_chunks_len = 2;
 	finalize->cfa_chunks.cfa_chunks_val = owners;
 	nfs4_op_chunk_finalize(cm->compound);
 	ck_assert_int_eq(cm->compound->c_res->resarray.resarray_val[0]
-			.nfs_resop4_u.opchunk_finalize.cfr_status, NFS4_OK);
+				 .nfs_resop4_u.opchunk_finalize.cfr_status,
+			 NFS4_OK);
 	free_finalize_res(cm);
 
 	cm_reset_slot(cm, 0);
@@ -5540,12 +5631,13 @@ START_TEST(test_chunk_read_payload_alloc_failure_keeps_prefix_and_cleanup)
 	atomic_store(&ss->ss_test_chunk_read_alloc_fail_after, 1);
 	nfs4_op_chunk_read(cm->compound);
 	res = &cm->compound->c_res->resarray.resarray_val[0]
-			.nfs_resop4_u.opchunk_read;
+		       .nfs_resop4_u.opchunk_read;
 	ok = &res->CHUNK_READ4res_u.crr_resok4;
 	ck_assert_int_eq(res->crr_status, NFS4ERR_DELAY);
 	ck_assert_uint_eq(ok->crr_chunks.crr_chunks_len, 0);
 	ck_assert_ptr_null(ok->crr_chunks.crr_chunks_val);
-	ck_assert_uint_eq(atomic_load(&ss->ss_test_chunk_read_alloc_fail_after), 0);
+	ck_assert_uint_eq(atomic_load(&ss->ss_test_chunk_read_alloc_fail_after),
+			  0);
 
 	cm_reset_slot(cm, 0);
 	cm_set_op(cm, 0, OP_CHUNK_READ);
@@ -5556,14 +5648,15 @@ START_TEST(test_chunk_read_payload_alloc_failure_keeps_prefix_and_cleanup)
 	atomic_store(&ss->ss_test_chunk_read_alloc_fail_after, 2);
 	nfs4_op_chunk_read(cm->compound);
 	res = &cm->compound->c_res->resarray.resarray_val[0]
-			.nfs_resop4_u.opchunk_read;
+		       .nfs_resop4_u.opchunk_read;
 	ok = &res->CHUNK_READ4res_u.crr_resok4;
 	ck_assert_int_eq(res->crr_status, NFS4_OK);
 	ck_assert_uint_eq(ok->crr_chunks.crr_chunks_len, 1);
 	ck_assert(!ok->crr_eof);
 	ck_assert_mem_eq(ok->crr_chunks.crr_chunks_val[0].cr_chunk.cr_chunk_val,
 			 payload, CHUNK_SZ);
-	ck_assert_uint_eq(atomic_load(&ss->ss_test_chunk_read_alloc_fail_after), 0);
+	ck_assert_uint_eq(atomic_load(&ss->ss_test_chunk_read_alloc_fail_after),
+			  0);
 	free_read_res(cm);
 
 	cm_reset_slot(cm, 0);
@@ -5574,7 +5667,7 @@ START_TEST(test_chunk_read_payload_alloc_failure_keeps_prefix_and_cleanup)
 	read->cra_count = 2;
 	nfs4_op_chunk_read(cm->compound);
 	res = &cm->compound->c_res->resarray.resarray_val[0]
-			.nfs_resop4_u.opchunk_read;
+		       .nfs_resop4_u.opchunk_read;
 	ok = &res->CHUNK_READ4res_u.crr_resok4;
 	ck_assert_int_eq(res->crr_status, NFS4_OK);
 	ck_assert_uint_eq(ok->crr_chunks.crr_chunks_len, 2);
@@ -5860,13 +5953,16 @@ START_TEST(test_chunk_commit_loads_finalized_store)
 	res = &cm->compound->c_res->resarray.resarray_val[0]
 		       .nfs_resop4_u.opchunk_commit;
 	ck_assert_int_eq(res->ccr_status, NFS4_OK);
-	ck_assert_uint_eq(res->CHUNK_COMMIT4res_u.ccr_resok4.ccr_status
-				.ccr_status_len, 1);
-	ck_assert_int_eq(res->CHUNK_COMMIT4res_u.ccr_resok4.ccr_status
-				.ccr_status_val[0], NFS4_OK);
+	ck_assert_uint_eq(
+		res->CHUNK_COMMIT4res_u.ccr_resok4.ccr_status.ccr_status_len,
+		1);
+	ck_assert_int_eq(
+		res->CHUNK_COMMIT4res_u.ccr_resok4.ccr_status.ccr_status_val[0],
+		NFS4_OK);
 	ck_assert_ptr_nonnull(g_inode->i_chunk_store);
-	ck_assert_int_eq(chunk_store_lookup(g_inode->i_chunk_store, 0)
-				->cb_state, CHUNK_STATE_COMMITTED);
+	ck_assert_int_eq(
+		chunk_store_lookup(g_inode->i_chunk_store, 0)->cb_state,
+		CHUNK_STATE_COMMITTED);
 	free_commit_res(cm);
 	cm_free(cm);
 }
@@ -5888,8 +5984,9 @@ START_TEST(test_chunk_finalize_post_rename_error_keeps_visible_state)
 	cm_set_inode(cm, g_inode);
 	ck_assert_int_eq(run_chunk_write(cm, payload), NFS4_OK);
 	state_dir = cm->compound->c_server_state->ss_state_dir;
-	ck_assert_int_eq(chunk_store_persist(g_inode->i_chunk_store,
-					   state_dir, g_inode->i_ino), 0);
+	ck_assert_int_eq(chunk_store_persist(g_inode->i_chunk_store, state_dir,
+					     g_inode->i_ino),
+			 0);
 	len = snprintf(chunks_dir, sizeof(chunks_dir), "%s/chunks", state_dir);
 	ck_assert_int_ge(len, 0);
 	ck_assert_uint_lt((size_t)len, sizeof(chunks_dir));
@@ -5897,10 +5994,12 @@ START_TEST(test_chunk_finalize_post_rename_error_keeps_visible_state)
 	status = run_chunk_finalize(cm, &owner);
 	ck_assert_int_eq(chmod(chunks_dir, 0700), 0);
 	ck_assert_int_eq(status, NFS4ERR_SERVERFAULT);
-	ck_assert_int_eq(chunk_store_lookup(g_inode->i_chunk_store, 0)
-				->cb_state, CHUNK_STATE_FINALIZED);
+	ck_assert_int_eq(
+		chunk_store_lookup(g_inode->i_chunk_store, 0)->cb_state,
+		CHUNK_STATE_FINALIZED);
 	ck_assert_int_eq(chunk_store_load_checked(state_dir, g_inode->i_ino,
-					      &reloaded), 0);
+						  &reloaded),
+			 0);
 	ck_assert_ptr_nonnull(reloaded);
 	ck_assert_int_eq(chunk_store_lookup(reloaded, 0)->cb_state,
 			 CHUNK_STATE_FINALIZED);
@@ -5925,8 +6024,9 @@ START_TEST(test_chunk_finalize_pre_rename_error_restores_state)
 	cm_set_inode(cm, g_inode);
 	ck_assert_int_eq(run_chunk_write(cm, payload), NFS4_OK);
 	state_dir = cm->compound->c_server_state->ss_state_dir;
-	ck_assert_int_eq(chunk_store_persist(g_inode->i_chunk_store,
-					   state_dir, g_inode->i_ino), 0);
+	ck_assert_int_eq(chunk_store_persist(g_inode->i_chunk_store, state_dir,
+					     g_inode->i_ino),
+			 0);
 	len = snprintf(chunks_dir, sizeof(chunks_dir), "%s/chunks", state_dir);
 	ck_assert_int_ge(len, 0);
 	ck_assert_uint_lt((size_t)len, sizeof(chunks_dir));
@@ -5934,10 +6034,12 @@ START_TEST(test_chunk_finalize_pre_rename_error_restores_state)
 	status = run_chunk_finalize(cm, &owner);
 	ck_assert_int_eq(chmod(chunks_dir, 0700), 0);
 	ck_assert_int_eq(status, NFS4ERR_SERVERFAULT);
-	ck_assert_int_eq(chunk_store_lookup(g_inode->i_chunk_store, 0)
-				->cb_state, CHUNK_STATE_PENDING);
+	ck_assert_int_eq(
+		chunk_store_lookup(g_inode->i_chunk_store, 0)->cb_state,
+		CHUNK_STATE_PENDING);
 	ck_assert_int_eq(chunk_store_load_checked(state_dir, g_inode->i_ino,
-					      &reloaded), 0);
+						  &reloaded),
+			 0);
 	ck_assert_ptr_nonnull(reloaded);
 	ck_assert_int_eq(chunk_store_lookup(reloaded, 0)->cb_state,
 			 CHUNK_STATE_PENDING);
@@ -5947,8 +6049,8 @@ START_TEST(test_chunk_finalize_pre_rename_error_restores_state)
 END_TEST
 
 static void check_chunk_escrow_index_persist_failure(bool removing,
-						    mode_t directory_mode,
-						    bool renamed)
+						     mode_t directory_mode,
+						     bool renamed)
 {
 	struct cm_ctx *cm = cm_alloc(1);
 	struct chunk_store *reloaded = NULL;
@@ -5972,8 +6074,8 @@ static void check_chunk_escrow_index_persist_failure(bool removing,
 	state_dir = cm->compound->c_server_state->ss_state_dir;
 	cs = chunk_store_get(g_inode, state_dir);
 	ck_assert_ptr_nonnull(cs);
-	ck_assert_int_eq(chunk_store_write(cs, 7,
-					 removing ? &escrow : &empty), 0);
+	ck_assert_int_eq(chunk_store_write(cs, 7, removing ? &escrow : &empty),
+			 0);
 	ck_assert_int_eq(chunk_store_persist(cs, state_dir, g_inode->i_ino), 0);
 	ck_assert_uint_eq(cs->cs_nescrows, removing ? 1 : 0);
 	*chunk_store_lookup_any(cs, 7) = removing ? empty : escrow;
@@ -5993,14 +6095,15 @@ static void check_chunk_escrow_index_persist_failure(bool removing,
 	}
 	ck_assert_uint_eq(cs->cs_nescrows, expected_escrow ? 1 : 0);
 	ck_assert_int_eq(chunk_store_has_escrow(cs, 7, 1,
-						  escrow.cb_lock_escrow_id),
+						escrow.cb_lock_escrow_id),
 			 expected_escrow);
 	ck_assert_int_eq(chunk_store_load_checked(state_dir, g_inode->i_ino,
-					      &reloaded), 0);
+						  &reloaded),
+			 0);
 	ck_assert_ptr_nonnull(reloaded);
 	ck_assert_uint_eq(reloaded->cs_nescrows, expected_escrow ? 1 : 0);
 	ck_assert_int_eq(chunk_store_has_escrow(reloaded, 7, 1,
-						  escrow.cb_lock_escrow_id),
+						escrow.cb_lock_escrow_id),
 			 expected_escrow);
 	chunk_store_destroy(reloaded);
 	cm_free(cm);
@@ -6059,8 +6162,9 @@ START_TEST(test_chunk_rollback_loads_finalized_store)
 	g_inode->i_chunk_store = NULL;
 	chunk_store_destroy(old);
 	ck_assert_int_eq(chunk_store_load_checked(
-		cm->compound->c_server_state->ss_state_dir,
-		g_inode->i_ino, &reloaded), 0);
+				 cm->compound->c_server_state->ss_state_dir,
+				 g_inode->i_ino, &reloaded),
+			 0);
 	ck_assert_ptr_nonnull(reloaded);
 	ck_assert_int_eq(chunk_store_lookup_any(reloaded, 0)->cb_state,
 			 CHUNK_STATE_EMPTY);
@@ -6081,7 +6185,7 @@ static void check_chunk_rollback_persist_failure(bool finalized,
 	const char *state_dir;
 	char chunks_dir[512];
 	enum chunk_state prior = finalized ? CHUNK_STATE_FINALIZED :
-		CHUNK_STATE_PENDING;
+					     CHUNK_STATE_PENDING;
 	enum chunk_state expected = renamed ? CHUNK_STATE_EMPTY : prior;
 	nfsstat4 status;
 	int len;
@@ -6093,25 +6197,29 @@ static void check_chunk_rollback_persist_failure(bool finalized,
 		ck_assert_int_eq(run_chunk_finalize(cm, &owner), NFS4_OK);
 	else
 		ck_assert_int_eq(chunk_store_persist(g_inode->i_chunk_store,
-						   state_dir, g_inode->i_ino), 0);
+						     state_dir, g_inode->i_ino),
+				 0);
 	len = snprintf(chunks_dir, sizeof(chunks_dir), "%s/chunks", state_dir);
 	ck_assert_int_ge(len, 0);
 	ck_assert_uint_lt((size_t)len, sizeof(chunks_dir));
 	ck_assert_int_eq(chmod(chunks_dir, directory_mode), 0);
 	cm_reset_slot(cm, 0);
 	set_single_lifecycle_args(cm, OP_CHUNK_ROLLBACK, 0, &owner);
-	CHUNK_ROLLBACK4args *rollback = &cm->compound->c_args->argarray
-		.argarray_val[0].nfs_argop4_u.opchunk_rollback;
+	CHUNK_ROLLBACK4args *rollback =
+		&cm->compound->c_args->argarray.argarray_val[0]
+			 .nfs_argop4_u.opchunk_rollback;
 	rollback->cra_stateid = cm->chunk_stateid;
 	nfs4_op_chunk_rollback(cm->compound);
 	status = cm->compound->c_res->resarray.resarray_val[0]
-		.nfs_resop4_u.opchunk_rollback.crr_status;
+			 .nfs_resop4_u.opchunk_rollback.crr_status;
 	ck_assert_int_eq(chmod(chunks_dir, 0700), 0);
 	ck_assert_int_eq(status, NFS4ERR_SERVERFAULT);
-	ck_assert_int_eq(chunk_store_lookup_any(g_inode->i_chunk_store, 0)
-				->cb_state, expected);
+	ck_assert_int_eq(
+		chunk_store_lookup_any(g_inode->i_chunk_store, 0)->cb_state,
+		expected);
 	ck_assert_int_eq(chunk_store_load_checked(state_dir, g_inode->i_ino,
-					      &reloaded), 0);
+						  &reloaded),
+			 0);
 	ck_assert_ptr_nonnull(reloaded);
 	ck_assert_int_eq(chunk_store_lookup_any(reloaded, 0)->cb_state,
 			 expected);
@@ -6179,7 +6287,8 @@ START_TEST(test_chunk_cold_commit_refuses_unreadable_store)
 	set_single_lifecycle_args(cm, OP_CHUNK_COMMIT, 0, &owner);
 	nfs4_op_chunk_commit(cm->compound);
 	ck_assert_int_eq(cm->compound->c_res->resarray.resarray_val[0]
-			 .nfs_resop4_u.opchunk_commit.ccr_status, NFS4ERR_IO);
+				 .nfs_resop4_u.opchunk_commit.ccr_status,
+			 NFS4ERR_IO);
 	ck_assert_ptr_null(g_inode->i_chunk_store);
 	fd = open(path, O_RDONLY);
 	ck_assert_int_ge(fd, 0);
@@ -6242,8 +6351,8 @@ START_TEST(test_chunk_error_quarantines_committed_chunk)
 		chunk_store_lookup(g_inode->i_chunk_store, 0)->cb_flags &
 			CHUNK_BLOCK_ERROR,
 		0);
-	encoded_size = xdr_sizeof((xdrproc_t)xdr_COMPOUND4res,
-				  cm->compound->c_res);
+	encoded_size =
+		xdr_sizeof((xdrproc_t)xdr_COMPOUND4res, cm->compound->c_res);
 	ck_assert_uint_gt(encoded_size, 1);
 
 	cm_reset_slot(cm, 0);
@@ -6262,11 +6371,12 @@ START_TEST(test_chunk_error_quarantines_committed_chunk)
 	cm->compound->c_session = &session;
 	nfs4_op_chunk_error(cm->compound);
 	ck_assert_int_eq(cm->compound->c_res->resarray.resarray_val[0]
-			.nfs_resop4_u.opchunk_error.cer_status,
+				 .nfs_resop4_u.opchunk_error.cer_status,
 			 NFS4ERR_REP_TOO_BIG);
 	ck_assert_uint_eq(
 		chunk_store_lookup(g_inode->i_chunk_store, 0)->cb_flags &
-			CHUNK_BLOCK_ERROR, 0);
+			CHUNK_BLOCK_ERROR,
+		0);
 
 	/* A COMMITTED generation survives without the inode's cache. */
 	struct chunk_store *cold = g_inode->i_chunk_store;
@@ -6292,7 +6402,8 @@ START_TEST(test_chunk_error_quarantines_committed_chunk)
 				 .nfs_resop4_u.opchunk_error.cer_status,
 			 NFS4_OK);
 	ck_assert_uint_eq(xdr_sizeof((xdrproc_t)xdr_COMPOUND4res,
-					   cm->compound->c_res), encoded_size);
+				     cm->compound->c_res),
+			  encoded_size);
 	ck_assert_uint_eq(
 		chunk_store_lookup(g_inode->i_chunk_store, 0)->cb_flags &
 			CHUNK_BLOCK_ERROR,
@@ -6334,8 +6445,7 @@ START_TEST(test_chunk_error_quarantines_committed_chunk)
 		ck_assert_int_eq(ok->crr_chunks.crr_chunks_val[0].cr_status,
 				 NFS4ERR_PAYLOAD_NOT_ATOMIC);
 		ck_assert_uint_eq(
-			ok->crr_chunks.crr_chunks_val[0].cr_effective_len,
-			0);
+			ok->crr_chunks.crr_chunks_val[0].cr_effective_len, 0);
 		ck_assert_uint_eq(
 			ok->crr_chunks.crr_chunks_val[0].cr_chunk.cr_chunk_len,
 			0);
@@ -6363,22 +6473,26 @@ static void check_chunk_error_persist_failure(mode_t directory_mode,
 	ck_assert_int_eq(run_chunk_finalize(cm, &owner), NFS4_OK);
 	cm_reset_slot(cm, 0);
 	set_single_lifecycle_args(cm, OP_CHUNK_COMMIT, 0, &owner);
-	CHUNK_COMMIT4args *commit = &cm->compound->c_args->argarray
-		.argarray_val[0].nfs_argop4_u.opchunk_commit;
+	CHUNK_COMMIT4args *commit =
+		&cm->compound->c_args->argarray.argarray_val[0]
+			 .nfs_argop4_u.opchunk_commit;
 	commit->cca_stateid = cm->chunk_stateid;
 	nfs4_op_chunk_commit(cm->compound);
 	ck_assert_int_eq(cm->compound->c_res->resarray.resarray_val[0]
-			.nfs_resop4_u.opchunk_commit.ccr_status, NFS4_OK);
+				 .nfs_resop4_u.opchunk_commit.ccr_status,
+			 NFS4_OK);
 	free_commit_res(cm);
 
 	/* Retain a pre-existing flag so the refusal checks exact restoration. */
-	struct chunk_block *block = chunk_store_lookup(g_inode->i_chunk_store, 0);
+	struct chunk_block *block =
+		chunk_store_lookup(g_inode->i_chunk_store, 0);
 
 	block->cb_flags |= CHUNK_BLOCK_REPAIR_PROVENANCE;
 	g_inode->i_chunk_store->cs_dirty = true;
 	state_dir = cm->compound->c_server_state->ss_state_dir;
-	ck_assert_int_eq(chunk_store_persist(g_inode->i_chunk_store,
-					   state_dir, g_inode->i_ino), 0);
+	ck_assert_int_eq(chunk_store_persist(g_inode->i_chunk_store, state_dir,
+					     g_inode->i_ino),
+			 0);
 	prior_flags = chunk_store_lookup(g_inode->i_chunk_store, 0)->cb_flags;
 	len = snprintf(chunks_dir, sizeof(chunks_dir), "%s/chunks", state_dir);
 	ck_assert_int_ge(len, 0);
@@ -6386,8 +6500,9 @@ static void check_chunk_error_persist_failure(mode_t directory_mode,
 	ck_assert_int_eq(chmod(chunks_dir, directory_mode), 0);
 	cm_reset_slot(cm, 0);
 	cm_set_op(cm, 0, OP_CHUNK_ERROR);
-	CHUNK_ERROR4args *error = &cm->compound->c_args->argarray
-		.argarray_val[0].nfs_argop4_u.opchunk_error;
+	CHUNK_ERROR4args *error =
+		&cm->compound->c_args->argarray.argarray_val[0]
+			 .nfs_argop4_u.opchunk_error;
 	error->cea_stateid = cm->chunk_stateid;
 	error->cea_offset = 0;
 	error->cea_count = 1;
@@ -6395,16 +6510,17 @@ static void check_chunk_error_persist_failure(mode_t directory_mode,
 	error->cea_owner = owner;
 	nfs4_op_chunk_error(cm->compound);
 	status = cm->compound->c_res->resarray.resarray_val[0]
-		.nfs_resop4_u.opchunk_error.cer_status;
+			 .nfs_resop4_u.opchunk_error.cer_status;
 	ck_assert_int_eq(chmod(chunks_dir, 0700), 0);
 	ck_assert_int_eq(status, NFS4ERR_SERVERFAULT);
-	uint32_t expected = prior_flags |
-		(renamed ? CHUNK_BLOCK_ERROR : 0);
+	uint32_t expected = prior_flags | (renamed ? CHUNK_BLOCK_ERROR : 0);
 
-	ck_assert_uint_eq(chunk_store_lookup(g_inode->i_chunk_store, 0)
-				->cb_flags, expected);
+	ck_assert_uint_eq(
+		chunk_store_lookup(g_inode->i_chunk_store, 0)->cb_flags,
+		expected);
 	ck_assert_int_eq(chunk_store_load_checked(state_dir, g_inode->i_ino,
-					      &reloaded), 0);
+						  &reloaded),
+			 0);
 	ck_assert_ptr_nonnull(reloaded);
 	ck_assert_uint_eq(chunk_store_lookup(reloaded, 0)->cb_flags, expected);
 	chunk_store_destroy(reloaded);
@@ -6454,14 +6570,15 @@ static void set_owner(struct cm_ctx *cm, uint32_t client_id, uint64_t owner_id)
 	stateid4 writer_stateid;
 
 	/* Each simulated writer needs its own layout-grant identity. */
-	memset(&writer_stateid, next_chunk_stateid++,
-	       sizeof(writer_stateid));
+	memset(&writer_stateid, next_chunk_stateid++, sizeof(writer_stateid));
 	writer_stateid.seqid = 1;
 	ck_assert_int_eq(trust_stateid_register_fh(
-		&writer_stateid, cm->compound->c_inode->i_sb->sb_id,
-		cm->compound->c_inode->i_ino, cm->nc->nc_client.c_id,
-		cm->nc->nc_client.c_id, client_id,
-		LAYOUTIOMODE4_RW, UINT64_MAX, ""), 0);
+				 &writer_stateid,
+				 cm->compound->c_inode->i_sb->sb_id,
+				 cm->compound->c_inode->i_ino,
+				 cm->nc->nc_client.c_id, cm->nc->nc_client.c_id,
+				 client_id, LAYOUTIOMODE4_RW, UINT64_MAX, ""),
+			 0);
 	args->cwa_stateid = writer_stateid;
 
 	args->cwa_client_id = client_id;
@@ -6898,8 +7015,9 @@ START_TEST(test_non_chunk_op_rejected_on_chunked_file)
 }
 END_TEST
 
-static void check_reloaded_chunk_file_rejects_ordinary_op(
-	enum reffs_storage_type type, uint64_t sb_id, char *path)
+static void
+check_reloaded_chunk_file_rejects_ordinary_op(enum reffs_storage_type type,
+					      uint64_t sb_id, char *path)
 {
 	struct cm_ctx *cm = cm_alloc(1);
 	struct super_block *sb = super_block_alloc(
@@ -6909,8 +7027,9 @@ static void check_reloaded_chunk_file_rejects_ordinary_op(
 	bool renamed = false;
 
 	ck_assert_ptr_nonnull(sb);
-	ck_assert_int_eq(super_block_dirent_create(
-		sb, NULL, reffs_life_action_birth), 0);
+	ck_assert_int_eq(super_block_dirent_create(sb, NULL,
+						   reffs_life_action_birth),
+			 0);
 	inode = inode_alloc(sb, 0);
 	ck_assert_ptr_nonnull(inode);
 	inode->i_mode = S_IFREG | 0640;
@@ -6936,8 +7055,8 @@ static void check_reloaded_chunk_file_rejects_ordinary_op(
 
 START_TEST(test_reloaded_posix_chunk_file_rejects_ordinary_op)
 {
-	check_reloaded_chunk_file_rejects_ordinary_op(
-		REFFS_STORAGE_POSIX, 8901, "/chunk_cold_posix");
+	check_reloaded_chunk_file_rejects_ordinary_op(REFFS_STORAGE_POSIX, 8901,
+						      "/chunk_cold_posix");
 }
 END_TEST
 
@@ -6949,14 +7068,12 @@ START_TEST(test_reloaded_rocksdb_chunk_file_rejects_ordinary_op)
 END_TEST
 
 static void check_attr90_checkpoint_survives_cold_reopen(
-		enum reffs_storage_type type, uint64_t sb_id, char *path,
-		bool wire)
+	enum reffs_storage_type type, uint64_t sb_id, char *path, bool wire)
 {
 	struct cm_ctx *cm = cm_alloc(1);
-	const char *state_dir =
-		cm->compound->c_server_state->ss_state_dir;
-	struct super_block *sb = super_block_alloc(sb_id, path, type,
-						 state_dir);
+	const char *state_dir = cm->compound->c_server_state->ss_state_dir;
+	struct super_block *sb =
+		super_block_alloc(sb_id, path, type, state_dir);
 	struct inode *inode;
 	struct network_file_handle fh;
 	struct dstore ds = { 0 };
@@ -6966,14 +7083,14 @@ static void check_attr90_checkpoint_survives_cold_reopen(
 	char val[4];
 
 	ck_assert_ptr_nonnull(sb);
-	ck_assert_int_eq(super_block_dirent_create(
-		sb, NULL, reffs_life_action_birth), 0);
+	ck_assert_int_eq(super_block_dirent_create(sb, NULL,
+						   reffs_life_action_birth),
+			 0);
 	inode = inode_alloc(sb, 0);
 	ck_assert_ptr_nonnull(inode);
 	inode->i_mode = S_IFREG | 0640;
 	inode->i_ctime = (struct timespec){ .tv_sec = 1, .tv_nsec = 2 };
-	atomic_store_explicit(&inode->i_changeid, 1000,
-			      memory_order_relaxed);
+	atomic_store_explicit(&inode->i_changeid, 1000, memory_order_relaxed);
 	ino = inode->i_ino;
 	fh = (struct network_file_handle){
 		.nfh_vers = FILEHANDLE_VERSION_CURR,
@@ -6991,12 +7108,15 @@ static void check_attr90_checkpoint_survives_cold_reopen(
 		ck_assert_int_eq(run_setattr(cm), NFS4_OK);
 		cm_set_inode(cm, g_inode);
 	} else {
-		ck_assert_int_eq(dstore_ops_local.set_chunked(
-			&ds, (const uint8_t *)&fh, sizeof(fh), true, NULL), 0);
+		ck_assert_int_eq(
+			dstore_ops_local.set_chunked(&ds, (const uint8_t *)&fh,
+						     sizeof(fh), true, NULL),
+			0);
 	}
 	ck_assert_int_eq(inode_chunked_state(inode), INODE_CHUNKED_YES);
 	ck_assert_uint_eq(atomic_load_explicit(&inode->i_changeid,
-						 memory_order_relaxed), 1001);
+					       memory_order_relaxed),
+			  1001);
 	ck_assert_int_gt(inode->i_ctime.tv_sec, 1);
 	committed_ctime = inode->i_ctime;
 	ck_assert(inode_class_admission_acquire(inode));
@@ -7009,13 +7129,15 @@ static void check_attr90_checkpoint_survives_cold_reopen(
 
 	sb = super_block_alloc(sb_id, path, type, state_dir);
 	ck_assert_ptr_nonnull(sb);
-	ck_assert_int_eq(super_block_dirent_create(
-		sb, NULL, reffs_life_action_birth), 0);
+	ck_assert_int_eq(super_block_dirent_create(sb, NULL,
+						   reffs_life_action_birth),
+			 0);
 	inode = inode_alloc(sb, ino);
 	ck_assert_ptr_nonnull(inode);
 	ck_assert_int_eq(inode_chunked_state(inode), INODE_CHUNKED_YES);
 	ck_assert_uint_eq(atomic_load_explicit(&inode->i_changeid,
-						 memory_order_relaxed), 1001);
+					       memory_order_relaxed),
+			  1001);
 	ck_assert_int_eq(inode->i_ctime.tv_sec, committed_ctime.tv_sec);
 	ck_assert_int_eq(inode->i_ctime.tv_nsec, committed_ctime.tv_nsec);
 	cm_set_inode(cm, inode);
@@ -7053,8 +7175,7 @@ END_TEST
 START_TEST(test_attr90_wire_rocksdb_checkpoint_survives_cold_reopen)
 {
 	check_attr90_checkpoint_survives_cold_reopen(
-		REFFS_STORAGE_ROCKSDB, 8914, "/attr90_wire_cold_rocksdb",
-		true);
+		REFFS_STORAGE_ROCKSDB, 8914, "/attr90_wire_cold_rocksdb", true);
 }
 END_TEST
 
@@ -7074,12 +7195,11 @@ static int attr90_ambiguous_checked_sync(struct inode *inode, bool *renamed)
 	return -EIO;
 }
 
-static void check_attr90_ambiguous_backend_error(
-		enum reffs_storage_type type, uint64_t first_id, bool wire)
+static void check_attr90_ambiguous_backend_error(enum reffs_storage_type type,
+						 uint64_t first_id, bool wire)
 {
 	struct cm_ctx *cm = cm_alloc(1);
-	const char *state_dir =
-		cm->compound->c_server_state->ss_state_dir;
+	const char *state_dir = cm->compound->c_server_state->ss_state_dir;
 
 	for (unsigned published = 0; published < 2; published++) {
 		uint64_t sb_id = first_id + published;
@@ -7101,7 +7221,8 @@ static void check_attr90_ambiguous_backend_error(
 		sb = super_block_alloc(sb_id, path, type, state_dir);
 		ck_assert_ptr_nonnull(sb);
 		ck_assert_int_eq(super_block_dirent_create(
-			sb, NULL, reffs_life_action_birth), 0);
+					 sb, NULL, reffs_life_action_birth),
+				 0);
 		inode = inode_alloc(sb, 0);
 		ck_assert_ptr_nonnull(inode);
 		inode->i_mode = S_IFREG | 0640;
@@ -7133,8 +7254,9 @@ static void check_attr90_ambiguous_backend_error(
 			ck_assert_int_eq(run_setattr(cm), NFS4ERR_IO);
 		} else {
 			ck_assert_int_eq(dstore_ops_local.set_chunked(
-				&ds, (const uint8_t *)&fh, sizeof(fh),
-				true, NULL), -EIO);
+						 &ds, (const uint8_t *)&fh,
+						 sizeof(fh), true, NULL),
+					 -EIO);
 		}
 		ck_assert_int_eq(inode_chunked_state(inode),
 				 INODE_CHUNKED_QUARANTINED);
@@ -7158,7 +7280,8 @@ static void check_attr90_ambiguous_backend_error(
 		sb = super_block_alloc(sb_id, path, type, state_dir);
 		ck_assert_ptr_nonnull(sb);
 		ck_assert_int_eq(super_block_dirent_create(
-			sb, NULL, reffs_life_action_birth), 0);
+					 sb, NULL, reffs_life_action_birth),
+				 0);
 		inode = inode_alloc(sb, ino);
 		ck_assert_ptr_nonnull(inode);
 		ck_assert_int_eq(inode_chunked_state(inode),
@@ -7208,8 +7331,7 @@ END_TEST
 
 START_TEST(test_attr90_ambiguous_wire_rocksdb)
 {
-	check_attr90_ambiguous_backend_error(REFFS_STORAGE_ROCKSDB, 8926,
-					     true);
+	check_attr90_ambiguous_backend_error(REFFS_STORAGE_ROCKSDB, 8926, true);
 }
 END_TEST
 
@@ -7374,8 +7496,7 @@ START_TEST(test_chunk_write_gss_budget_refused_before_store)
 	cm->rt.rt_info.ri_cred.rc_flavor = RPCSEC_GSS;
 	ck_assert_uint_eq(nfs4_compound_response_body_limit(cm->compound), 0);
 	dispatch_compound(cm->compound);
-	ck_assert_int_eq(cm->compound->c_res->status,
-			 NFS4ERR_REP_TOO_BIG);
+	ck_assert_int_eq(cm->compound->c_res->status, NFS4ERR_REP_TOO_BIG);
 	ck_assert_ptr_null(g_inode->i_chunk_store);
 	ck_assert_ptr_null(g_inode->i_db);
 
@@ -7394,14 +7515,14 @@ START_TEST(test_chunk_lock_and_unlock_empty_range)
 	cm_set_inode(cm, g_inode);
 	mark_chunked(g_inode, INODE_CHUNKED_YES);
 	set_chunk_lock_args(cm, 4, 2, 0x1234, 0xBEEF, 7, 0, false);
-	encoded_size = xdr_sizeof((xdrproc_t)xdr_COMPOUND4res,
-				  cm->compound->c_res);
+	encoded_size =
+		xdr_sizeof((xdrproc_t)xdr_COMPOUND4res, cm->compound->c_res);
 	ck_assert_uint_gt(encoded_size, 1);
 	session.ns_maxresponsesize = encoded_size + CHUNK_RPC_HEADER_BYTES - 1;
 	cm->compound->c_session = &session;
 	nfs4_op_chunk_lock(cm->compound);
 	ck_assert_int_eq(cm->compound->c_res->resarray.resarray_val[0]
-			.nfs_resop4_u.opchunk_lock.clr_status,
+				 .nfs_resop4_u.opchunk_lock.clr_status,
 			 NFS4ERR_REP_TOO_BIG);
 	ck_assert_ptr_null(g_inode->i_chunk_store);
 
@@ -7413,7 +7534,8 @@ START_TEST(test_chunk_lock_and_unlock_empty_range)
 				 .nfs_resop4_u.opchunk_lock.clr_status,
 			 NFS4_OK);
 	ck_assert_uint_eq(xdr_sizeof((xdrproc_t)xdr_COMPOUND4res,
-					   cm->compound->c_res), encoded_size);
+				     cm->compound->c_res),
+			  encoded_size);
 
 	blk = chunk_store_lookup_any(g_inode->i_chunk_store, 4);
 	ck_assert_ptr_nonnull(blk);
@@ -7427,16 +7549,17 @@ START_TEST(test_chunk_lock_and_unlock_empty_range)
 
 	cm_reset_slot(cm, 0);
 	set_chunk_unlock_args(cm, 4, 2, 0x1234, 0xBEEF, 7);
-	encoded_size = xdr_sizeof((xdrproc_t)xdr_COMPOUND4res,
-				  cm->compound->c_res);
+	encoded_size =
+		xdr_sizeof((xdrproc_t)xdr_COMPOUND4res, cm->compound->c_res);
 	session.ns_maxresponsesize = encoded_size + CHUNK_RPC_HEADER_BYTES - 1;
 	nfs4_op_chunk_unlock(cm->compound);
 	ck_assert_int_eq(cm->compound->c_res->resarray.resarray_val[0]
-			.nfs_resop4_u.opchunk_unlock.cur_status,
+				 .nfs_resop4_u.opchunk_unlock.cur_status,
 			 NFS4ERR_REP_TOO_BIG);
-	ck_assert_msg(chunk_store_lookup_any(g_inode->i_chunk_store, 4)
-			      ->cb_flags & CHUNK_BLOCK_LOCKED,
-		      "small reply cannot release the lock");
+	ck_assert_msg(
+		chunk_store_lookup_any(g_inode->i_chunk_store, 4)->cb_flags &
+			CHUNK_BLOCK_LOCKED,
+		"small reply cannot release the lock");
 
 	cm_reset_slot(cm, 0);
 	set_chunk_unlock_args(cm, 4, 2, 0x1234, 0xBEEF, 7);
@@ -7450,7 +7573,8 @@ START_TEST(test_chunk_lock_and_unlock_empty_range)
 			CHUNK_BLOCK_LOCKED,
 		0);
 	ck_assert_uint_eq(xdr_sizeof((xdrproc_t)xdr_COMPOUND4res,
-					   cm->compound->c_res), encoded_size);
+				     cm->compound->c_res),
+			  encoded_size);
 
 	cm->compound->c_session = NULL;
 	cm_free(cm);
@@ -7576,8 +7700,8 @@ START_TEST(test_chunk_escrow_install_and_release)
 
 	cm_reset_slot(cm, 0);
 	set_chunk_escrow_install_args(cm, epoch.epoch, 6, 2, escrow);
-	encoded_size = xdr_sizeof((xdrproc_t)xdr_COMPOUND4res,
-				  cm->compound->c_res);
+	encoded_size =
+		xdr_sizeof((xdrproc_t)xdr_COMPOUND4res, cm->compound->c_res);
 	ck_assert_uint_gt(encoded_size, 1);
 	session.ns_maxresponsesize = encoded_size + CHUNK_RPC_HEADER_BYTES - 1;
 	cm->compound->c_session = &session;
@@ -7588,7 +7712,8 @@ START_TEST(test_chunk_escrow_install_and_release)
 		NFS4ERR_REP_TOO_BIG);
 	ck_assert_int_eq(
 		chunk_store_lookup_any(g_inode->i_chunk_store, 6)->cb_flags &
-			CHUNK_BLOCK_ESCROW, 0);
+			CHUNK_BLOCK_ESCROW,
+		0);
 
 	cm_reset_slot(cm, 0);
 	set_chunk_escrow_install_args(cm, epoch.epoch, 6, 2, escrow);
@@ -7599,7 +7724,8 @@ START_TEST(test_chunk_escrow_install_and_release)
 			.nfs_resop4_u.opchunk_escrow_install.ceir_status,
 		NFS4_OK);
 	ck_assert_uint_eq(xdr_sizeof((xdrproc_t)xdr_COMPOUND4res,
-					   cm->compound->c_res), encoded_size);
+				     cm->compound->c_res),
+			  encoded_size);
 	blk = chunk_store_lookup_any(g_inode->i_chunk_store, 6);
 	ck_assert_ptr_nonnull(blk);
 	ck_assert_msg((blk->cb_flags &
@@ -7639,8 +7765,8 @@ START_TEST(test_chunk_escrow_install_and_release)
 
 	cm_reset_slot(cm, 0);
 	set_chunk_escrow_release_args(cm, epoch.epoch, 6, 2, escrow);
-	encoded_size = xdr_sizeof((xdrproc_t)xdr_COMPOUND4res,
-				  cm->compound->c_res);
+	encoded_size =
+		xdr_sizeof((xdrproc_t)xdr_COMPOUND4res, cm->compound->c_res);
 	session.ns_maxresponsesize = encoded_size + CHUNK_RPC_HEADER_BYTES - 1;
 	nfs4_op_chunk_escrow_release(cm->compound);
 	ck_assert_int_eq(
@@ -7649,7 +7775,8 @@ START_TEST(test_chunk_escrow_install_and_release)
 		NFS4ERR_REP_TOO_BIG);
 	ck_assert_uint_eq(
 		chunk_store_lookup_any(g_inode->i_chunk_store, 6)->cb_flags &
-			CHUNK_BLOCK_ESCROW, CHUNK_BLOCK_ESCROW);
+			CHUNK_BLOCK_ESCROW,
+		CHUNK_BLOCK_ESCROW);
 
 	cm_reset_slot(cm, 0);
 	set_chunk_escrow_release_args(cm, epoch.epoch, 6, 2, escrow);
@@ -7660,7 +7787,8 @@ START_TEST(test_chunk_escrow_install_and_release)
 			.nfs_resop4_u.opchunk_escrow_release.cerr_status,
 		NFS4_OK);
 	ck_assert_uint_eq(xdr_sizeof((xdrproc_t)xdr_COMPOUND4res,
-					   cm->compound->c_res), encoded_size);
+				     cm->compound->c_res),
+			  encoded_size);
 	ck_assert_int_eq(
 		chunk_store_lookup_any(g_inode->i_chunk_store, 6)->cb_flags &
 			CHUNK_BLOCK_LOCKED,
@@ -7872,8 +8000,8 @@ START_TEST(test_chunk_escrow_survives_writer_expiry_cleanup)
 }
 END_TEST
 
-static void check_writer_expiry_checked(mode_t directory_mode,
-					bool should_fail, bool renamed)
+static void check_writer_expiry_checked(mode_t directory_mode, bool should_fail,
+					bool renamed)
 {
 	struct server_state *ss = server_state_find();
 	struct cm_ctx *cm = cm_alloc(1);
@@ -7919,8 +8047,8 @@ static void check_writer_expiry_checked(mode_t directory_mode,
 	ck_assert_int_eq(chunk_store_write(cs, 21, &finalized), 0);
 	ck_assert_int_eq(chunk_store_write(cs, 22, &adopted), 0);
 	ck_assert_int_eq(chunk_store_write(cs, 23, &other), 0);
-	ck_assert_int_eq(chunk_store_persist(cs, ss->ss_state_dir,
-						g_inode->i_ino), 0);
+	ck_assert_int_eq(
+		chunk_store_persist(cs, ss->ss_state_dir, g_inode->i_ino), 0);
 	len = snprintf(chunks_dir, sizeof(chunks_dir), "%s/chunks",
 		       ss->ss_state_dir);
 	ck_assert_int_ge(len, 0);
@@ -7944,26 +8072,31 @@ static void check_writer_expiry_checked(mode_t directory_mode,
 	ck_assert_int_eq(chunk_store_lookup_any(cs, 21)->cb_state,
 			 changed ? CHUNK_STATE_EMPTY : CHUNK_STATE_FINALIZED);
 	ck_assert_int_eq(!!(chunk_store_lookup_any(cs, 22)->cb_flags &
-			     CHUNK_BLOCK_ESCROW), changed);
+			    CHUNK_BLOCK_ESCROW),
+			 changed);
 	ck_assert_uint_eq(chunk_store_lookup_any(cs, 22)->cb_lock_client_id,
 			  changed ? CHUNK_GUARD_CLIENT_ID_MDS : 0xBEEF);
 	ck_assert_int_eq(chunk_store_has_escrow(cs, 22, 1,
-						adopted.cb_lock_escrow_id), changed);
+						adopted.cb_lock_escrow_id),
+			 changed);
 	ck_assert_int_eq(chunk_store_lookup_any(cs, 23)->cb_state,
 			 CHUNK_STATE_PENDING);
 	ck_assert_int_eq(chunk_store_load_checked(ss->ss_state_dir,
-						g_inode->i_ino, &cold), 0);
+						  g_inode->i_ino, &cold),
+			 0);
 	ck_assert_ptr_nonnull(cold);
 	ck_assert_int_eq(chunk_store_lookup_any(cold, 20)->cb_state,
 			 changed ? CHUNK_STATE_EMPTY : CHUNK_STATE_PENDING);
 	ck_assert_int_eq(chunk_store_lookup_any(cold, 21)->cb_state,
 			 changed ? CHUNK_STATE_EMPTY : CHUNK_STATE_FINALIZED);
 	ck_assert_int_eq(!!(chunk_store_lookup_any(cold, 22)->cb_flags &
-			     CHUNK_BLOCK_ESCROW), changed);
+			    CHUNK_BLOCK_ESCROW),
+			 changed);
 	ck_assert_uint_eq(chunk_store_lookup_any(cold, 22)->cb_lock_client_id,
 			  changed ? CHUNK_GUARD_CLIENT_ID_MDS : 0xBEEF);
 	ck_assert_int_eq(chunk_store_has_escrow(cold, 22, 1,
-						adopted.cb_lock_escrow_id), changed);
+						adopted.cb_lock_escrow_id),
+			 changed);
 	ck_assert_int_eq(chunk_store_lookup_any(cold, 23)->cb_state,
 			 CHUNK_STATE_PENDING);
 	chunk_store_destroy(cold);
@@ -7984,7 +8117,9 @@ START_TEST(test_writer_expiry_checked_zero_change)
 	cs = chunk_store_get(g_inode, ss->ss_state_dir);
 	ck_assert_ptr_nonnull(cs);
 	ck_assert_int_eq(chunk_store_rollback_for_client_checked(
-		cs, 0xfeed, ss->ss_state_dir, g_inode->i_ino, &outcome), 0);
+				 cs, 0xfeed, ss->ss_state_dir, g_inode->i_ino,
+				 &outcome),
+			 0);
 	ck_assert_uint_eq(outcome.changed, 0);
 	ck_assert(!outcome.renamed);
 	ck_assert(!outcome.restored);
@@ -8166,13 +8301,15 @@ START_TEST(test_chunk_escrow_enumerate_reply_room)
 		EXCHGID4_FLAG_USE_PNFS_MDS;
 	set_chunk_escrow_install_args(cm, epoch.epoch, 0, 1, escrow_a);
 	nfs4_op_chunk_escrow_install(cm->compound);
-	ck_assert_int_eq(slots[0].nfs_resop4_u.opchunk_escrow_install.ceir_status,
-			 NFS4_OK);
+	ck_assert_int_eq(
+		slots[0].nfs_resop4_u.opchunk_escrow_install.ceir_status,
+		NFS4_OK);
 	cm_reset_slot(cm, 0);
 	set_chunk_escrow_install_args(cm, epoch.epoch, 4, 1, escrow_b);
 	nfs4_op_chunk_escrow_install(cm->compound);
-	ck_assert_int_eq(slots[0].nfs_resop4_u.opchunk_escrow_install.ceir_status,
-			 NFS4_OK);
+	ck_assert_int_eq(
+		slots[0].nfs_resop4_u.opchunk_escrow_install.ceir_status,
+		NFS4_OK);
 	ck_assert_uint_eq(g_inode->i_chunk_store->cs_nescrows, 2);
 
 	cm_reset_slot(cm, 0);
@@ -8188,8 +8325,8 @@ START_TEST(test_chunk_escrow_enumerate_reply_room)
 	ok = &res->CHUNK_ESCROW_ENUMERATE4res_u.ceer_resok4;
 	ck_assert_uint_eq(ok->ceer_entries.ceer_entries_len, 2);
 	ck_assert(ok->ceer_eof);
-	full_size = xdr_sizeof((xdrproc_t)xdr_COMPOUND4res,
-			       cm->compound->c_res);
+	full_size =
+		xdr_sizeof((xdrproc_t)xdr_COMPOUND4res, cm->compound->c_res);
 	free(ok->ceer_entries.ceer_entries_val);
 	cm_reset_slot(cm, 1);
 	cm_set_op(cm, 1, OP_CHUNK_ESCROW_ENUMERATE);
@@ -8203,8 +8340,8 @@ START_TEST(test_chunk_escrow_enumerate_reply_room)
 	ck_assert(!ok->ceer_eof);
 	ck_assert_uint_eq(ok->ceer_cookie.ceer_cookie_len, 16);
 	memcpy(cookie, ok->ceer_cookie.ceer_cookie_val, 16);
-	page_size = xdr_sizeof((xdrproc_t)xdr_COMPOUND4res,
-			       cm->compound->c_res);
+	page_size =
+		xdr_sizeof((xdrproc_t)xdr_COMPOUND4res, cm->compound->c_res);
 	single = *cm->compound->c_res;
 	single.resarray.resarray_len = 1;
 	single.resarray.resarray_val = &slots[1];
@@ -8222,8 +8359,9 @@ START_TEST(test_chunk_escrow_enumerate_reply_room)
 	session.ns_maxresponsesize = page_size + CHUNK_RPC_HEADER_BYTES - 1;
 	cm->compound->c_session = &session;
 	nfs4_op_chunk_escrow_enumerate(cm->compound);
-	ck_assert_int_eq(slots[1].nfs_resop4_u.opchunk_escrow_enumerate.ceer_status,
-			 NFS4ERR_REP_TOO_BIG);
+	ck_assert_int_eq(
+		slots[1].nfs_resop4_u.opchunk_escrow_enumerate.ceer_status,
+		NFS4ERR_REP_TOO_BIG);
 	ck_assert_uint_eq(g_inode->i_chunk_store->cs_nescrows, 2);
 
 	cm_reset_slot(cm, 1);
@@ -8240,7 +8378,8 @@ START_TEST(test_chunk_escrow_enumerate_reply_room)
 			 escrow_a, sizeof(escrow_a));
 	ck_assert(!ok->ceer_eof);
 	ck_assert_uint_eq(xdr_sizeof((xdrproc_t)xdr_COMPOUND4res,
-					 cm->compound->c_res), page_size);
+				     cm->compound->c_res),
+			  page_size);
 	free(ok->ceer_entries.ceer_entries_val);
 	free(ok->ceer_cookie.ceer_cookie_val);
 
@@ -8278,7 +8417,8 @@ START_TEST(test_chunk_escrow_enumerate_reply_room)
 	ck_assert_uint_eq(ok->ceer_entries.ceer_entries_len, 2);
 	ck_assert(ok->ceer_eof);
 	ck_assert_uint_eq(xdr_sizeof((xdrproc_t)xdr_COMPOUND4res,
-					 cm->compound->c_res), full_size);
+				     cm->compound->c_res),
+			  full_size);
 	free(ok->ceer_entries.ceer_entries_val);
 	cm_free(cm);
 }
@@ -8445,9 +8585,11 @@ static Suite *chunk_suite(void)
 	tcase_add_test(tc_a, test_chunk_rollback_absent_store_reports_owner);
 	tcase_add_test(tc_a, test_chunk_rollback_absent_store_preflights_reply);
 	tcase_add_test(tc_a, test_chunk_store_reserve_does_not_publish);
-	tcase_add_test(tc_a, test_chunk_write_capacity_refusal_preserves_payload);
+	tcase_add_test(tc_a,
+		       test_chunk_write_capacity_refusal_preserves_payload);
 	tcase_add_test(tc_a, test_chunk_write_initial_alloc_error_status);
-	tcase_add_test(tc_a, test_chunk_write_short_backend_write_is_not_success);
+	tcase_add_test(tc_a,
+		       test_chunk_write_short_backend_write_is_not_success);
 	tcase_add_test(tc_a, test_chunk_write_crc_mismatch);
 	tcase_add_test(tc_a, test_chunk_write_not_regular_file);
 	suite_add_tcase(s, tc_a);
@@ -8493,44 +8635,57 @@ static Suite *chunk_suite(void)
 	tcase_add_test(tc_e, test_chunk_cold_open_refuses_invalid_block_record);
 	tcase_add_test(tc_e, test_chunk_read_request_count_maximum);
 	tcase_add_test(tc_e, test_chunk_read_beyond_high_water_is_empty_eof);
-	tcase_add_test(tc_e,
-		       test_chunk_read_short_projection_end_is_not_payload_lost);
+	tcase_add_test(
+		tc_e, test_chunk_read_short_projection_end_is_not_payload_lost);
 	tcase_add_test(tc_e, test_chunk_read_hole_before_eof_is_synthetic_zero);
 	tcase_add_test(tc_e, test_chunk_read_count_zero);
 	tcase_add_test(tc_e, test_chunk_read_empty_reply_preflights_session);
-	tcase_add_test(tc_e, test_chunk_read_payload_ceiling_selects_hole_prefix);
-	tcase_add_test(tc_e, test_chunk_read_session_limit_counts_prior_result);
 	tcase_add_test(tc_e,
-		       test_chunk_read_legacy_oversized_hole_refuses_after_prefix);
+		       test_chunk_read_payload_ceiling_selects_hole_prefix);
+	tcase_add_test(tc_e, test_chunk_read_session_limit_counts_prior_result);
+	tcase_add_test(
+		tc_e,
+		test_chunk_read_legacy_oversized_hole_refuses_after_prefix);
 	tcase_add_test(tc_e,
 		       test_chunk_read_cold_oversized_hole_preserves_v3_bytes);
 	tcase_add_test(tc_e, test_chunk_read_count_zero_before_eof);
 	tcase_add_test(tc_e, test_chunk_read_pending_returns_delay);
 	tcase_add_test(tc_e, test_chunk_read_bit_rot_preserves_stored_checksum);
 	tcase_add_test(tc_e, test_chunk_read_short_backend_payload_returns_io);
-	tcase_add_test(tc_e, test_chunk_read_payload_alloc_failure_keeps_prefix_and_cleanup);
+	tcase_add_test(
+		tc_e,
+		test_chunk_read_payload_alloc_failure_keeps_prefix_and_cleanup);
 	suite_add_tcase(s, tc_e);
 
 	TCase *tc_f = tcase_create("full_cycle");
 	tcase_add_checked_fixture(tc_f, chunk_setup, chunk_teardown);
 	tcase_add_test(tc_f, test_chunk_full_cycle);
 	tcase_add_test(tc_f, test_chunk_error_quarantines_committed_chunk);
-	tcase_add_test(tc_f, test_chunk_error_pre_rename_failure_restores_flags);
+	tcase_add_test(tc_f,
+		       test_chunk_error_pre_rename_failure_restores_flags);
 	tcase_add_test(tc_f, test_chunk_error_post_rename_failure_keeps_flags);
 	tcase_add_test(tc_f,
 		       test_chunk_read_loads_persisted_store_after_restart);
 	tcase_add_test(tc_f, test_chunk_commit_loads_finalized_store);
-	tcase_add_test(tc_f, test_chunk_finalize_post_rename_error_keeps_visible_state);
-	tcase_add_test(tc_f, test_chunk_finalize_pre_rename_error_restores_state);
+	tcase_add_test(
+		tc_f,
+		test_chunk_finalize_post_rename_error_keeps_visible_state);
+	tcase_add_test(tc_f,
+		       test_chunk_finalize_pre_rename_error_restores_state);
 	tcase_add_test(tc_f, test_chunk_escrow_index_add_pre_rename_failure);
 	tcase_add_test(tc_f, test_chunk_escrow_index_add_post_rename_failure);
 	tcase_add_test(tc_f, test_chunk_escrow_index_remove_pre_rename_failure);
-	tcase_add_test(tc_f, test_chunk_escrow_index_remove_post_rename_failure);
+	tcase_add_test(tc_f,
+		       test_chunk_escrow_index_remove_post_rename_failure);
 	tcase_add_test(tc_f, test_chunk_rollback_loads_finalized_store);
-	tcase_add_test(tc_f, test_chunk_rollback_pending_pre_rename_restores_state);
-	tcase_add_test(tc_f, test_chunk_rollback_pending_post_rename_keeps_state);
-	tcase_add_test(tc_f, test_chunk_rollback_finalized_pre_rename_restores_state);
-	tcase_add_test(tc_f, test_chunk_rollback_finalized_post_rename_keeps_state);
+	tcase_add_test(tc_f,
+		       test_chunk_rollback_pending_pre_rename_restores_state);
+	tcase_add_test(tc_f,
+		       test_chunk_rollback_pending_post_rename_keeps_state);
+	tcase_add_test(tc_f,
+		       test_chunk_rollback_finalized_pre_rename_restores_state);
+	tcase_add_test(tc_f,
+		       test_chunk_rollback_finalized_post_rename_keeps_state);
 	tcase_add_test(tc_f, test_chunk_cold_commit_refuses_unreadable_store);
 	suite_add_tcase(s, tc_f);
 
@@ -8557,20 +8712,26 @@ static Suite *chunk_suite(void)
 	tcase_add_test(tc_h, test_chunk_write_stale_guard_rejected);
 	tcase_add_test(tc_h, test_attr90_client_setattr_rejected);
 	tcase_add_test(tc_h, test_attr90_mds_setattr_on_empty_accepted);
-	tcase_add_test(tc_h, test_attr90_wire_checkpoint_drains_admitted_operation);
-	tcase_add_test(tc_h, test_attr90_mds_setattr_reply_budget_before_checkpoint);
+	tcase_add_test(tc_h,
+		       test_attr90_wire_checkpoint_drains_admitted_operation);
+	tcase_add_test(tc_h,
+		       test_attr90_mds_setattr_reply_budget_before_checkpoint);
 	tcase_add_test(tc_h, test_attr90_mds_checkpoint_failure);
 	tcase_add_test(tc_h,
 		       test_attr90_quarantine_eviction_skips_unchecked_sync);
 	tcase_add_test(tc_h, test_attr90_mds_without_checked_sync_keeps_class);
 	tcase_add_test(tc_h, test_attr90_local_setter_empty_and_retained_store);
-	tcase_add_test(tc_h, test_attr90_local_checkpoint_drains_admitted_operation);
+	tcase_add_test(tc_h,
+		       test_attr90_local_checkpoint_drains_admitted_operation);
 	tcase_add_test(tc_h, test_attr90_local_setter_checkpoint_failure);
-	tcase_add_test(tc_h, test_attr90_local_without_checked_sync_keeps_class);
+	tcase_add_test(tc_h,
+		       test_attr90_local_without_checked_sync_keeps_class);
 	tcase_add_test(tc_h, test_attr90_mds_setattr_on_nonempty_rejected);
 	tcase_add_test(tc_h, test_attr90_mds_setattr_refuses_cold_chunk_store);
-	tcase_add_test(tc_h, test_attr90_mds_mixed_setattr_refused_without_change);
-	tcase_add_test(tc_h, test_attr90_createattrs_refused_before_other_attrs);
+	tcase_add_test(tc_h,
+		       test_attr90_mds_mixed_setattr_refused_without_change);
+	tcase_add_test(tc_h,
+		       test_attr90_createattrs_refused_before_other_attrs);
 	tcase_add_test(tc_h, test_chunk_ops_rejected_on_non_chunked);
 	tcase_add_test(tc_h, test_chunk_write_rechecks_class_before_store);
 	tcase_add_test(tc_h, test_chunk_read_rechecks_class_before_store);
@@ -8585,12 +8746,13 @@ static Suite *chunk_suite(void)
 		       test_reloaded_rocksdb_chunk_file_rejects_ordinary_op);
 	tcase_add_test(tc_h,
 		       test_attr90_local_posix_checkpoint_survives_cold_reopen);
-	tcase_add_test(tc_h,
-		       test_attr90_local_rocksdb_checkpoint_survives_cold_reopen);
+	tcase_add_test(
+		tc_h,
+		test_attr90_local_rocksdb_checkpoint_survives_cold_reopen);
 	tcase_add_test(tc_h,
 		       test_attr90_wire_posix_checkpoint_survives_cold_reopen);
-	tcase_add_test(tc_h,
-		       test_attr90_wire_rocksdb_checkpoint_survives_cold_reopen);
+	tcase_add_test(
+		tc_h, test_attr90_wire_rocksdb_checkpoint_survives_cold_reopen);
 	tcase_add_test(tc_h, test_attr90_ambiguous_local_posix);
 	tcase_add_test(tc_h, test_attr90_ambiguous_local_rocksdb);
 	tcase_add_test(tc_h, test_attr90_ambiguous_wire_posix);
@@ -8665,8 +8827,7 @@ static int attr90_restart_helper(void)
 	sb = super_block_alloc(8939, "/attr90_process", type, state_dir);
 	if (!sb)
 		goto out_setup;
-	if (super_block_dirent_create(sb, NULL,
-				      reffs_life_action_birth) != 0)
+	if (super_block_dirent_create(sb, NULL, reffs_life_action_birth) != 0)
 		goto out_sb;
 	inode = inode_alloc(sb, strcmp(phase, "write") ? ino : 0);
 	if (!inode)
@@ -8702,13 +8863,13 @@ static int attr90_restart_helper(void)
 			if (status != NFS4_OK)
 				goto out_inode;
 		} else {
-			if (snprintf(ds.ds_state_dir,
-				     sizeof(ds.ds_state_dir), "%s",
+			if (snprintf(ds.ds_state_dir, sizeof(ds.ds_state_dir),
+				     "%s",
 				     state_dir) >= (int)sizeof(ds.ds_state_dir))
 				goto out_inode;
 			if (dstore_ops_local.set_chunked(
-				    &ds, (const uint8_t *)&fh, sizeof(fh),
-				    true, NULL) != 0)
+				    &ds, (const uint8_t *)&fh, sizeof(fh), true,
+				    NULL) != 0)
 				goto out_inode;
 		}
 		if (inode_chunked_state(inode) != INODE_CHUNKED_YES)
@@ -8723,7 +8884,8 @@ static int attr90_restart_helper(void)
 		if (dispatch_one(cm, OP_ACCESS) != NFS4ERR_NOTSUPP)
 			goto out_inode;
 		printf("ATTR90_RESTART_READ ino=%" PRIu64
-		       " class=YES access=NOTSUPP\n", ino);
+		       " class=YES access=NOTSUPP\n",
+		       ino);
 		ret = 0;
 	}
 	fflush(stdout);

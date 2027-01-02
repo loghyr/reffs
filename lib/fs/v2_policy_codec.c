@@ -20,8 +20,9 @@
 
 _Static_assert(SB_CLIENT_MATCH_MAX == 128, "V2 rule match width");
 _Static_assert(SB_REGISTRY_MAX_FLAVORS == 8, "V2 rule flavor width");
-_Static_assert(REFFS_V2_POLICY_RULE_LEN == SB_CLIENT_MATCH_MAX + 8 +
-	       SB_REGISTRY_MAX_FLAVORS * 4, "V2 rule length");
+_Static_assert(REFFS_V2_POLICY_RULE_LEN ==
+		       SB_CLIENT_MATCH_MAX + 8 + SB_REGISTRY_MAX_FLAVORS * 4,
+	       "V2 rule length");
 
 static void put_u32(uint8_t *out, uint32_t value)
 {
@@ -39,8 +40,7 @@ static void put_u64(uint8_t *out, uint64_t value)
 
 static uint32_t get_u32(const uint8_t *bytes)
 {
-	return ((uint32_t)bytes[0] << 24) |
-	       ((uint32_t)bytes[1] << 16) |
+	return ((uint32_t)bytes[0] << 24) | ((uint32_t)bytes[1] << 16) |
 	       ((uint32_t)bytes[2] << 8) | bytes[3];
 }
 
@@ -124,7 +124,7 @@ int reffs_v2_policy_encode(const struct reffs_v2_policy_record *record,
 	for (uint32_t i = 0; i < record->count; i++) {
 		const struct reffs_v2_policy_rule *rule = &record->rules[i];
 		uint8_t *row = staged + REFFS_V2_POLICY_HEADER_LEN +
-			(size_t)i * REFFS_V2_POLICY_RULE_LEN;
+			       (size_t)i * REFFS_V2_POLICY_RULE_LEN;
 
 		if (!rule_valid(rule))
 			return -EINVAL;
@@ -160,11 +160,10 @@ int reffs_v2_policy_decode(const uint8_t *bytes, size_t length,
 	count = get_u32(bytes + 12);
 	if (get_u32(bytes) != POLICY_MAGIC ||
 	    get_u32(bytes + 4) != POLICY_VERSION ||
-	    get_u32(bytes + 8) != length ||
-	    count > SB_MAX_CLIENT_RULES ||
+	    get_u32(bytes + 8) != length || count > SB_MAX_CLIENT_RULES ||
 	    length != REFFS_V2_POLICY_HEADER_LEN +
-		      (size_t)count * REFFS_V2_POLICY_RULE_LEN +
-		      REFFS_V2_POLICY_SEAL_LEN ||
+			      (size_t)count * REFFS_V2_POLICY_RULE_LEN +
+			      REFFS_V2_POLICY_SEAL_LEN ||
 	    get_u64(bytes + 16) != expected_sb_id ||
 	    memcmp(bytes + 24, expected_super_id, 16) ||
 	    !nonzero(bytes + 40, 16))
@@ -181,13 +180,14 @@ int reffs_v2_policy_decode(const uint8_t *bytes, size_t length,
 	for (uint32_t i = 0; i < count; i++) {
 		struct reffs_v2_policy_rule *rule = &staged.rules[i];
 		const uint8_t *row = bytes + REFFS_V2_POLICY_HEADER_LEN +
-			(size_t)i * REFFS_V2_POLICY_RULE_LEN;
+				     (size_t)i * REFFS_V2_POLICY_RULE_LEN;
 		const uint8_t *end = memchr(row, 0, SB_CLIENT_MATCH_MAX);
 
 		if (!end || end == row)
 			return -EBADMSG;
 		/* Require canonical zero padding after the first NUL. */
-		for (const uint8_t *p = end + 1; p < row + SB_CLIENT_MATCH_MAX; p++) {
+		for (const uint8_t *p = end + 1; p < row + SB_CLIENT_MATCH_MAX;
+		     p++) {
 			if (*p)
 				return -EBADMSG;
 		}

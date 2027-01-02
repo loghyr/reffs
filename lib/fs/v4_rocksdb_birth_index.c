@@ -14,9 +14,7 @@
 
 #include "reffs/v4_rocksdb_birth_index.h"
 
-static const uint8_t index_magic[8] = {
-	'R', '4', 'B', 'I', 'N', 'D', 'X', '1'
-};
+static const uint8_t index_magic[8] = { 'R', '4', 'B', 'I', 'N', 'D', 'X', '1' };
 static const uint8_t index_domain[] = "REFFS-V4-ROCKSDB-BIRTH-INDEX";
 static const uint8_t index_key_prefix[] = "v4birth-id:";
 
@@ -31,10 +29,9 @@ static bool nonzero_id(const uint8_t id[16])
 
 static bool valid_record(const struct reffs_v4_rocksdb_birth_index *record)
 {
-	return nonzero_id(record->store_id) &&
-	       nonzero_id(record->sb_uuid) &&
-	       nonzero_id(record->birth_id) &&
-	       record->sb_id && record->inode_no && record->allocation_serial &&
+	return nonzero_id(record->store_id) && nonzero_id(record->sb_uuid) &&
+	       nonzero_id(record->birth_id) && record->sb_id &&
+	       record->inode_no && record->allocation_serial &&
 	       (record->phase == REFFS_V4_ROCKSDB_BIRTH_RESERVED ||
 		record->phase == REFFS_V4_ROCKSDB_BIRTH_PUBLISHED ||
 		record->phase == REFFS_V4_ROCKSDB_BIRTH_TOMBSTONED);
@@ -64,7 +61,8 @@ static int index_digest(const uint8_t bytes[96], uint8_t digest[32])
 	return SHA256(input, sizeof(input), digest) ? 0 : -EIO;
 }
 
-int reffs_v4_rocksdb_birth_index_key_encode(const uint8_t birth_id[16],
+int reffs_v4_rocksdb_birth_index_key_encode(
+	const uint8_t birth_id[16],
 	uint8_t out[REFFS_V4_ROCKSDB_BIRTH_INDEX_KEY_LEN])
 {
 	uint8_t staged[REFFS_V4_ROCKSDB_BIRTH_INDEX_KEY_LEN];
@@ -77,8 +75,8 @@ int reffs_v4_rocksdb_birth_index_key_encode(const uint8_t birth_id[16],
 	return 0;
 }
 
-int reffs_v4_rocksdb_birth_index_key_decode(const uint8_t *key,
-	size_t length, uint8_t birth_id[16])
+int reffs_v4_rocksdb_birth_index_key_decode(const uint8_t *key, size_t length,
+					    uint8_t birth_id[16])
 {
 	const uint8_t *id;
 
@@ -119,8 +117,9 @@ int reffs_v4_rocksdb_birth_index_encode(
 	return 0;
 }
 
-int reffs_v4_rocksdb_birth_index_decode(const uint8_t *bytes,
-	size_t length, struct reffs_v4_rocksdb_birth_index *record)
+int reffs_v4_rocksdb_birth_index_decode(
+	const uint8_t *bytes, size_t length,
+	struct reffs_v4_rocksdb_birth_index *record)
 {
 	struct reffs_v4_rocksdb_birth_index staged = { 0 };
 	uint8_t digest[SHA256_DIGEST_LENGTH];
@@ -129,9 +128,8 @@ int reffs_v4_rocksdb_birth_index_decode(const uint8_t *bytes,
 
 	if (!bytes || !record || length != REFFS_V4_ROCKSDB_BIRTH_INDEX_LEN)
 		return -EINVAL;
-	if (memcmp(bytes, index_magic, sizeof(index_magic)) ||
-	    bytes[8] || bytes[9] != 4 || bytes[10] ||
-	    bytes[12] || bytes[13] || bytes[14] ||
+	if (memcmp(bytes, index_magic, sizeof(index_magic)) || bytes[8] ||
+	    bytes[9] != 4 || bytes[10] || bytes[12] || bytes[13] || bytes[14] ||
 	    bytes[15] != REFFS_V4_ROCKSDB_BIRTH_INDEX_LEN)
 		return -EBADMSG;
 	for (unsigned int i = 88; i < 96; i++)
@@ -169,12 +167,12 @@ int reffs_v4_rocksdb_birth_index_identity_join(
 
 	if (!index_key || !index || !birth)
 		return -EINVAL;
-	ret = reffs_v4_rocksdb_sb_binding_join(namespace_record, sb_record,
-		expected_sb_id, expected_sb_uuid);
+	ret = reffs_v4_rocksdb_sb_binding_join(
+		namespace_record, sb_record, expected_sb_id, expected_sb_uuid);
 	if (ret)
 		return ret;
-	ret = reffs_v4_rocksdb_birth_index_key_decode(index_key,
-		index_key_length, key_birth_id);
+	ret = reffs_v4_rocksdb_birth_index_key_decode(
+		index_key, index_key_length, key_birth_id);
 	if (ret)
 		return -EBADMSG;
 	if (!valid_record(index) ||
@@ -185,6 +183,7 @@ int reffs_v4_rocksdb_birth_index_identity_join(
 	    index->inode_no != birth->inode_no)
 		return -EBADMSG;
 	return reffs_v4_rocksdb_birth_join(namespace_record, sb_record,
-		expected_sb_id, expected_sb_uuid, index->inode_no,
-		index->birth_id, birth);
+					   expected_sb_id, expected_sb_uuid,
+					   index->inode_no, index->birth_id,
+					   birth);
 }

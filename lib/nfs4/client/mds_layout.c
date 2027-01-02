@@ -134,18 +134,19 @@ int ec_layout_decode_ffv2(const ffv2_layout4 *ffl, struct ec_layout *layout)
 	per_mirror = passthrough || replicated;
 	switch (layout->el_coding_type) {
 	case FFV2_ENCODING_PASSTHROUGH:
-		protection = &m0->ffv2m_encoding_type_data
-				      .ffv2_encoding_type_data4_u
-				      .ffv2etd_passthrough_protection;
+		protection =
+			&m0->ffv2m_encoding_type_data.ffv2_encoding_type_data4_u
+				 .ffv2etd_passthrough_protection;
 		break;
 	case FFV2_ENCODING_REPLICATED:
-		protection = &m0->ffv2m_encoding_type_data
-				      .ffv2_encoding_type_data4_u
-				      .ffv2etd_replicated_protection;
+		protection =
+			&m0->ffv2m_encoding_type_data.ffv2_encoding_type_data4_u
+				 .ffv2etd_replicated_protection;
 		break;
 	default:
-		protection = &m0->ffv2m_encoding_type_data
-				      .ffv2_encoding_type_data4_u.ffv2etd_protection;
+		protection =
+			&m0->ffv2m_encoding_type_data.ffv2_encoding_type_data4_u
+				 .ffv2etd_protection;
 		break;
 	}
 	layout->el_k = protection->ffv2dp_data;
@@ -170,23 +171,25 @@ int ec_layout_decode_ffv2(const ffv2_layout4 *ffl, struct ec_layout *layout)
 
 			m = &ffl->ffv2l_mirrors.ffv2l_mirrors_val[i];
 			p = passthrough ?
-				&m->ffv2m_encoding_type_data
-				  .ffv2_encoding_type_data4_u
-				  .ffv2etd_passthrough_protection :
-				&m->ffv2m_encoding_type_data
-				  .ffv2_encoding_type_data4_u
-				  .ffv2etd_replicated_protection;
+				    &m->ffv2m_encoding_type_data
+					     .ffv2_encoding_type_data4_u
+					     .ffv2etd_passthrough_protection :
+				    &m->ffv2m_encoding_type_data
+					     .ffv2_encoding_type_data4_u
+					     .ffv2etd_replicated_protection;
 			if (m->ffv2m_encoding_type_data.ffv2etd_encoding !=
-				layout->el_coding_type ||
+				    layout->el_coding_type ||
 			    p->ffv2dp_data != layout->el_k ||
 			    p->ffv2dp_parity != layout->el_m ||
 			    m->ffv2m_stripes.ffv2m_stripes_len != 1 ||
 			    !m->ffv2m_stripes.ffv2m_stripes_val ||
 			    m->ffv2m_striping != m0->ffv2m_striping ||
-			    m->ffv2m_striping_unit_size != layout->el_chunk_size)
+			    m->ffv2m_striping_unit_size !=
+				    layout->el_chunk_size)
 				return -EINVAL;
 			stripe = &m->ffv2m_stripes.ffv2m_stripes_val[0];
-			if (stripe->ffv2s_data_servers.ffv2s_data_servers_len != 1 ||
+			if (stripe->ffv2s_data_servers.ffv2s_data_servers_len !=
+				    1 ||
 			    !stripe->ffv2s_data_servers.ffv2s_data_servers_val)
 				return -EINVAL;
 		}
@@ -194,7 +197,8 @@ int ec_layout_decode_ffv2(const ffv2_layout4 *ffl, struct ec_layout *layout)
 	} else {
 		for (uint32_t s = 0; s < layout->el_nstripes; s++)
 			nds += m0->ffv2m_stripes.ffv2m_stripes_val[s]
-				       .ffv2s_data_servers.ffv2s_data_servers_len;
+				       .ffv2s_data_servers
+				       .ffv2s_data_servers_len;
 	}
 	if (!nds)
 		return -EINVAL;
@@ -211,7 +215,8 @@ int ec_layout_decode_ffv2(const ffv2_layout4 *ffl, struct ec_layout *layout)
 		for (uint32_t d = 0;
 		     d < st->ffv2s_data_servers.ffv2s_data_servers_len; d++) {
 			const ffv2_data_server4 *ds =
-				&st->ffv2s_data_servers.ffv2s_data_servers_val[d];
+				&st->ffv2s_data_servers
+					 .ffv2s_data_servers_val[d];
 			struct ec_mirror *em = &layout->el_mirrors[idx++];
 
 			memcpy(em->em_deviceid, ds->ffv2ds_deviceid,
@@ -223,10 +228,12 @@ int ec_layout_decode_ffv2(const ffv2_layout4 *ffl, struct ec_layout *layout)
 			if (ds->ffv2ds_file_info.ffv2ds_file_info_len == 1 &&
 			    ds->ffv2ds_file_info.ffv2ds_file_info_val) {
 				const ffv2_file_info4 *fi =
-					&ds->ffv2ds_file_info.ffv2ds_file_info_val[0];
+					&ds->ffv2ds_file_info
+						 .ffv2ds_file_info_val[0];
 				const nfs_fh4 *fh = &fi->ffv2fi_fh_vers;
 
-				memcpy(&em->em_data_stateid, &fi->ffv2fi_stateid,
+				memcpy(&em->em_data_stateid,
+				       &fi->ffv2fi_stateid,
 				       sizeof(em->em_data_stateid));
 				em->em_data_stateid_present = true;
 				if (fh->nfs_fh4_len > 0 &&
@@ -238,12 +245,14 @@ int ec_layout_decode_ffv2(const ffv2_layout4 *ffl, struct ec_layout *layout)
 				}
 			}
 			em->em_synthetic_ids_valid =
-				parse_synthetic_id(ds->ffv2ds_user.utf8string_val,
-						   ds->ffv2ds_user.utf8string_len,
-						   &em->em_uid) &&
-				parse_synthetic_id(ds->ffv2ds_group.utf8string_val,
-						   ds->ffv2ds_group.utf8string_len,
-						   &em->em_gid);
+				parse_synthetic_id(
+					ds->ffv2ds_user.utf8string_val,
+					ds->ffv2ds_user.utf8string_len,
+					&em->em_uid) &&
+				parse_synthetic_id(
+					ds->ffv2ds_group.utf8string_val,
+					ds->ffv2ds_group.utf8string_len,
+					&em->em_gid);
 		}
 	}
 	return 0;
@@ -251,14 +260,13 @@ int ec_layout_decode_ffv2(const ffv2_layout4 *ffl, struct ec_layout *layout)
 
 /* Transfer allocations only after the entire bounded XDR body decodes. */
 int ec_layout_decode_ffv2_body(const void *body, size_t length,
-				ffv2_layout4 *decoded)
+			       ffv2_layout4 *decoded)
 {
 	ffv2_layout4 scratch = { 0 };
 	XDR xdrs;
 	bool valid;
 
-	if (!body || !decoded || !length ||
-	    length > EC_MDS_REPLY_MAXCOUNT)
+	if (!body || !decoded || !length || length > EC_MDS_REPLY_MAXCOUNT)
 		return -EINVAL;
 	xdrmem_create(&xdrs, (char *)body, (u_int)length, XDR_DECODE);
 	valid = xdr_ffv2_layout4(&xdrs, &scratch);
@@ -359,7 +367,8 @@ int mds_layout_get(struct mds_session *ms, struct mds_file *mf,
 
 		memset(&ffl, 0, sizeof(ffl));
 		ret = ec_layout_decode_ffv2_body(loc->loc_body.loc_body_val,
-					  loc->loc_body.loc_body_len, &ffl);
+						 loc->loc_body.loc_body_len,
+						 &ffl);
 		if (ret) {
 			mds_compound_fini(&mc);
 			return ret;
@@ -397,11 +406,12 @@ int mds_layout_get(struct mds_session *ms, struct mds_file *mf,
 			}
 			uint32_t flags = em->em_flags;
 
-			if (!(flags & ~(FFV2_DS_FLAGS_ACTIVE |
-					FFV2_DS_FLAGS_PARITY |
-					FFV2_DS_FLAGS_REPAIR)))
+			if (!(flags &
+			      ~(FFV2_DS_FLAGS_ACTIVE | FFV2_DS_FLAGS_PARITY |
+				FFV2_DS_FLAGS_REPAIR)))
 				continue;
-			fprintf(stderr, "mds_layout_get: unsupported v2 data-server flags 0x%x at position %u\n",
+			fprintf(stderr,
+				"mds_layout_get: unsupported v2 data-server flags 0x%x at position %u\n",
 				flags, i);
 			(void)mds_layout_return(ms, mf, creds, layout);
 			ec_layout_free(layout);
@@ -519,7 +529,7 @@ int ec_v2_single_tuple_coupling(const ffv2_device_addr4 *addr,
 				bool *trusted_stateid)
 {
 	const uint32_t known = FFV2_COUPLING_TIGHTLY_COUPLED |
-		FFV2_COUPLING_TRUSTED_STATEID;
+			       FFV2_COUPLING_TRUSTED_STATEID;
 	const ffv2_device_versions4 *ver;
 	uint32_t coupling;
 
@@ -530,8 +540,7 @@ int ec_v2_single_tuple_coupling(const ffv2_device_addr4 *addr,
 	ver = &addr->ffv2da_versions.ffv2da_versions_val[0];
 	coupling = ver->ffv2dv_coupling;
 	if (ver->ffv2dv_version != 4 || ver->ffv2dv_minorversion != 2 ||
-	    (coupling & ~known) ||
-	    coupling == FFV2_COUPLING_TIGHTLY_COUPLED)
+	    (coupling & ~known) || coupling == FFV2_COUPLING_TIGHTLY_COUPLED)
 		return -ENOTSUP;
 	*trusted_stateid = !!(coupling & FFV2_COUPLING_TRUSTED_STATEID);
 	return 0;
@@ -669,8 +678,8 @@ int mds_getdeviceinfo(struct mds_session *ms, const deviceid4 devid,
 
 	/* One selected v2 tuple must match the single file-info entry. */
 	if (ret == 0 && is_v2) {
-		ret = ec_v2_single_tuple_coupling(
-			&ffv2da, &dev->ed_tight_coupled);
+		ret = ec_v2_single_tuple_coupling(&ffv2da,
+						  &dev->ed_tight_coupled);
 	} else if (ret == 0) {
 		for (u_int v = 0; v < ffda.ffda_versions.ffda_versions_len;
 		     v++) {
@@ -875,16 +884,21 @@ int mds_layout_return(struct mds_session *ms, struct mds_file *mf,
 			ret = -EREMOTEIO;
 		else if (mc.mc_res.resarray.resarray_len != 3 ||
 			 !mc.mc_res.resarray.resarray_val ||
-			 mc.mc_res.resarray.resarray_val[0].resop != OP_SEQUENCE ||
+			 mc.mc_res.resarray.resarray_val[0].resop !=
+				 OP_SEQUENCE ||
 			 mc.mc_res.resarray.resarray_val[1].resop != OP_PUTFH ||
-			 mc.mc_res.resarray.resarray_val[2].resop != OP_LAYOUTRETURN ||
-			 mc.mc_res.resarray.resarray_val[0].nfs_resop4_u
-				.opsequence.sr_status != NFS4_OK ||
-			 mc.mc_res.resarray.resarray_val[1].nfs_resop4_u
-				.opputfh.status != NFS4_OK)
+			 mc.mc_res.resarray.resarray_val[2].resop !=
+				 OP_LAYOUTRETURN ||
+			 mc.mc_res.resarray.resarray_val[0]
+					 .nfs_resop4_u.opsequence.sr_status !=
+				 NFS4_OK ||
+			 mc.mc_res.resarray.resarray_val[1]
+					 .nfs_resop4_u.opputfh.status !=
+				 NFS4_OK)
 			ret = -EPROTO;
-		else if (mc.mc_res.resarray.resarray_val[2].nfs_resop4_u
-				 .oplayoutreturn.lorr_status != NFS4_OK)
+		else if (mc.mc_res.resarray.resarray_val[2]
+				 .nfs_resop4_u.oplayoutreturn.lorr_status !=
+			 NFS4_OK)
 			ret = -EREMOTEIO;
 	}
 	mds_compound_fini(&mc);
@@ -976,16 +990,21 @@ int mds_layout_error(struct mds_session *ms, struct mds_file *mf,
 			ret = -EREMOTEIO;
 		else if (mc.mc_res.resarray.resarray_len != 3 ||
 			 !mc.mc_res.resarray.resarray_val ||
-			 mc.mc_res.resarray.resarray_val[0].resop != OP_SEQUENCE ||
+			 mc.mc_res.resarray.resarray_val[0].resop !=
+				 OP_SEQUENCE ||
 			 mc.mc_res.resarray.resarray_val[1].resop != OP_PUTFH ||
-			 mc.mc_res.resarray.resarray_val[2].resop != OP_LAYOUTERROR ||
-			 mc.mc_res.resarray.resarray_val[0].nfs_resop4_u
-				.opsequence.sr_status != NFS4_OK ||
-			 mc.mc_res.resarray.resarray_val[1].nfs_resop4_u
-				.opputfh.status != NFS4_OK)
+			 mc.mc_res.resarray.resarray_val[2].resop !=
+				 OP_LAYOUTERROR ||
+			 mc.mc_res.resarray.resarray_val[0]
+					 .nfs_resop4_u.opsequence.sr_status !=
+				 NFS4_OK ||
+			 mc.mc_res.resarray.resarray_val[1]
+					 .nfs_resop4_u.opputfh.status !=
+				 NFS4_OK)
 			ret = -EPROTO;
-		else if (mc.mc_res.resarray.resarray_val[2].nfs_resop4_u
-				 .oplayouterror.ler_status != NFS4_OK)
+		else if (mc.mc_res.resarray.resarray_val[2]
+				 .nfs_resop4_u.oplayouterror.ler_status !=
+			 NFS4_OK)
 			ret = -EREMOTEIO;
 	}
 	/* mds_compound_fini frees the reply and top-level request array, but

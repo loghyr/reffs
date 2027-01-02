@@ -421,13 +421,13 @@ uint32_t nfs4_op_exchange_id(struct compound *compound)
 	 * Only the USE_* bits and UPD_CONFIRMED_REC_A are valid.
 	 * Undefined bits --> NFS4ERR_INVAL.
 	 */
-#define EID_TRUST_FLAGS                                                   \
+#define EID_TRUST_FLAGS \
 	(EXCHGID4_FLAG_USE_TRUST_STATEID | EXCHGID4_FLAG_USE_PNFS_CONTROL)
 #define EID_VALID_FLAGS                                                   \
 	(EXCHGID4_FLAG_SUPP_MOVED_REFER | EXCHGID4_FLAG_SUPP_MOVED_MIGR | \
 	 EXCHGID4_FLAG_BIND_PRINC_STATEID | EXCHGID4_FLAG_USE_NON_PNFS |  \
 	 EXCHGID4_FLAG_USE_PNFS_MDS | EXCHGID4_FLAG_USE_PNFS_DS |         \
-	 EXCHGID4_FLAG_USE_PROXY_SERVER | EID_TRUST_FLAGS |              \
+	 EXCHGID4_FLAG_USE_PROXY_SERVER | EID_TRUST_FLAGS |               \
 	 EXCHGID4_FLAG_UPD_CONFIRMED_REC_A)
 	if (args->eia_flags & ~EID_VALID_FLAGS) {
 		*status = NFS4ERR_INVAL;
@@ -436,8 +436,8 @@ uint32_t nfs4_op_exchange_id(struct compound *compound)
 #undef EID_VALID_FLAGS
 	if ((args->eia_flags & EXCHGID4_FLAG_USE_PNFS_CONTROL) &&
 	    (!(args->eia_flags & EXCHGID4_FLAG_USE_PNFS_DS) ||
-	     (args->eia_flags & (EXCHGID4_FLAG_USE_PNFS_MDS |
-				  EXCHGID4_FLAG_USE_NON_PNFS)))) {
+	     (args->eia_flags &
+	      (EXCHGID4_FLAG_USE_PNFS_MDS | EXCHGID4_FLAG_USE_NON_PNFS)))) {
 		*status = NFS4ERR_INVAL;
 		goto out;
 	}

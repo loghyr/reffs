@@ -324,9 +324,9 @@ START_TEST(test_proxy_registration_rejects_conflicting_roles)
 	};
 
 	for (size_t i = 0; i < sizeof(conflicts) / sizeof(conflicts[0]); i++) {
-		struct pr_ctx *cm = pr_alloc(EXCHGID4_FLAG_USE_PROXY_SERVER |
-					     conflicts[i],
-					     "host/ps.example.com@REALM");
+		struct pr_ctx *cm =
+			pr_alloc(EXCHGID4_FLAG_USE_PROXY_SERVER | conflicts[i],
+				 "host/ps.example.com@REALM");
 
 		nfs4_op_proxy_registration(cm->compound);
 		ck_assert_int_eq(pr_res(cm)->prrr_status, NFS4ERR_PERM);
@@ -781,8 +781,8 @@ START_TEST(test_registered_ps_identity_eq_same_registration_id)
 {
 	struct pr_ctx *cm_a = pr_alloc(EXCHGID4_FLAG_USE_PROXY_SERVER,
 				       "host/ps.example.com@REALM");
-	struct pr_ctx *cm_b =
-		pr_alloc(EXCHGID4_FLAG_USE_PROXY_SERVER, "host/different@REALM");
+	struct pr_ctx *cm_b = pr_alloc(EXCHGID4_FLAG_USE_PROXY_SERVER,
+				       "host/different@REALM");
 	struct nfs4_client *a = cm_a->compound->c_nfs4_client;
 	struct nfs4_client *b = cm_b->compound->c_nfs4_client;
 	const char id_bytes[] = "ps-instance-7";
@@ -1374,8 +1374,8 @@ END_TEST
 
 START_TEST(test_proxy_progress_xdr_assignment_limit)
 {
-	PROXY_PROGRESS4resok src = {0}, dst = {0};
-	proxy_assignment4 assignments[PROXY_MAX_ASSIGNMENTS_PER_OP] = {0};
+	PROXY_PROGRESS4resok src = { 0 }, dst = { 0 };
+	proxy_assignment4 assignments[PROXY_MAX_ASSIGNMENTS_PER_OP] = { 0 };
 	char wire[8192];
 	XDR xdr;
 	u_int wire_len;
@@ -1410,8 +1410,8 @@ END_TEST
 
 START_TEST(test_proxy_progress_xdr_descriptor_limit)
 {
-	proxy_assignment4 src = {0}, dst = {0};
-	char descriptor[PROXY_MAX_DESCRIPTOR_BYTES + 1] = {0};
+	proxy_assignment4 src = { 0 }, dst = { 0 };
+	char descriptor[PROXY_MAX_DESCRIPTOR_BYTES + 1] = { 0 };
 	char wire[8192];
 	XDR xdr;
 	u_int wire_len;
@@ -1453,8 +1453,7 @@ static Suite *proxy_registration_suite(void)
 	tcase_add_checked_fixture(tc, setup, teardown);
 	tcase_add_test(tc, test_proxy_registration_success);
 	tcase_add_test(tc, test_proxy_registration_reject_bad_prr_flags);
-	tcase_add_test(tc,
-		       test_proxy_registration_rejects_without_proxy_role);
+	tcase_add_test(tc, test_proxy_registration_rejects_without_proxy_role);
 	tcase_add_test(tc, test_proxy_registration_rejects_conflicting_roles);
 	tcase_add_test(tc, test_proxy_registration_rejects_auth_sys_session);
 	tcase_add_test(tc, test_proxy_registration_reject_not_allowlisted);

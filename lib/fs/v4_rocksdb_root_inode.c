@@ -15,9 +15,7 @@
 
 #include "reffs/v4_rocksdb_root_inode.h"
 
-static const uint8_t root_magic[8] = {
-	'R', '4', 'R', 'O', 'O', 'T', 'I', '1'
-};
+static const uint8_t root_magic[8] = { 'R', '4', 'R', 'O', 'O', 'T', 'I', '1' };
 static const uint8_t root_domain[] = "REFFS-V4-ROCKSDB-ROOT-INODE";
 
 static void put_u16(uint8_t *out, uint16_t value)
@@ -74,8 +72,8 @@ static bool valid_root(const struct reffs_v4_rocksdb_root_inode *root)
 {
 	return nonzero_id(root->store_id) && nonzero_id(root->sb_uuid) &&
 	       nonzero_id(root->birth_id) && root->inode_no && root->revision &&
-	       root->mode <= UINT16_MAX &&
-	       (root->mode & S_IFMT) == S_IFDIR && root->nlink >= 2 &&
+	       root->mode <= UINT16_MAX && (root->mode & S_IFMT) == S_IFDIR &&
+	       root->nlink >= 2 &&
 	       (root->phase == REFFS_V4_ROCKSDB_ROOT_PREPARING ||
 		root->phase == REFFS_V4_ROCKSDB_ROOT_ENABLED);
 }
@@ -117,8 +115,9 @@ int reffs_v4_rocksdb_root_inode_encode(
 	return 0;
 }
 
-int reffs_v4_rocksdb_root_inode_decode(const uint8_t *bytes,
-	size_t length, struct reffs_v4_rocksdb_root_inode *record)
+int reffs_v4_rocksdb_root_inode_decode(
+	const uint8_t *bytes, size_t length,
+	struct reffs_v4_rocksdb_root_inode *record)
 {
 	struct reffs_v4_rocksdb_root_inode staged = { 0 };
 	uint8_t digest[SHA256_DIGEST_LENGTH];
@@ -166,7 +165,8 @@ int reffs_v4_rocksdb_root_inode_join(
 	if (!parent_index || !root)
 		return -EINVAL;
 	ret = reffs_v4_rocksdb_sb_binding_join(namespace_record, sb_record,
-		parent_index->sb_id, parent_index->sb_uuid);
+					       parent_index->sb_id,
+					       parent_index->sb_uuid);
 	if (ret)
 		return ret;
 	if (!valid_root(root) ||

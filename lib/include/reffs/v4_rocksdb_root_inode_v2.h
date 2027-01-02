@@ -17,10 +17,11 @@ struct reffs_v4_rocksdb_root_inode_v2 {
 #define REFFS_V4_ROCKSDB_ROOT_V2_MAX_LEN REFFS_V4_ROCKSDB_DIR_INODE_MAX_LEN
 
 int reffs_v4_rocksdb_root_inode_v2_encode(
-	const struct reffs_v4_rocksdb_root_inode_v2 *root,
-	uint8_t *out, size_t capacity, size_t *written);
-int reffs_v4_rocksdb_root_inode_v2_decode(const uint8_t *bytes,
-	size_t length, struct reffs_v4_rocksdb_root_inode_v2 *root);
+	const struct reffs_v4_rocksdb_root_inode_v2 *root, uint8_t *out,
+	size_t capacity, size_t *written);
+int reffs_v4_rocksdb_root_inode_v2_decode(
+	const uint8_t *bytes, size_t length,
+	struct reffs_v4_rocksdb_root_inode_v2 *root);
 
 /* Pure identity join; the namespace index and per-SB bytes must be
  * independently held and their completeness proved by the caller. */

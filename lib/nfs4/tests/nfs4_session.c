@@ -183,34 +183,45 @@ START_TEST(test_exchange_trust_request_no_unsupported_ack)
 
 	/* Even a configured bit cannot advertise an unwired grant path. */
 	g_ss->ss_exchgid_flags |= EXCHGID4_FLAG_USE_TRUST_STATEID |
-		EXCHGID4_FLAG_USE_PNFS_CONTROL;
+				  EXCHGID4_FLAG_USE_PNFS_CONTROL;
 	ck_assert_int_eq(exchange_feature_request(
-		EXCHGID4_FLAG_USE_NON_PNFS |
-		EXCHGID4_FLAG_USE_TRUST_STATEID, &clid, &reply), NFS4_OK);
+				 EXCHGID4_FLAG_USE_NON_PNFS |
+					 EXCHGID4_FLAG_USE_TRUST_STATEID,
+				 &clid, &reply),
+			 NFS4_OK);
 	ck_assert_uint_eq(reply & (EXCHGID4_FLAG_USE_TRUST_STATEID |
-					 EXCHGID4_FLAG_USE_PNFS_CONTROL), 0);
+				   EXCHGID4_FLAG_USE_PNFS_CONTROL),
+			  0);
 	ck_assert_int_eq(exchange_feature_request(
-		EXCHGID4_FLAG_USE_PNFS_CONTROL, NULL, NULL), NFS4ERR_INVAL);
-	ck_assert_int_eq(exchange_feature_request(
-		EXCHGID4_FLAG_USE_PNFS_DS |
-		EXCHGID4_FLAG_USE_PNFS_MDS |
-		EXCHGID4_FLAG_USE_PNFS_CONTROL, NULL, NULL), NFS4ERR_INVAL);
-	ck_assert_int_eq(exchange_feature_request(
-		EXCHGID4_FLAG_USE_PNFS_DS |
-		EXCHGID4_FLAG_USE_NON_PNFS |
-		EXCHGID4_FLAG_USE_PNFS_CONTROL, NULL, NULL), NFS4ERR_INVAL);
+				 EXCHGID4_FLAG_USE_PNFS_CONTROL, NULL, NULL),
+			 NFS4ERR_INVAL);
+	ck_assert_int_eq(
+		exchange_feature_request(EXCHGID4_FLAG_USE_PNFS_DS |
+						 EXCHGID4_FLAG_USE_PNFS_MDS |
+						 EXCHGID4_FLAG_USE_PNFS_CONTROL,
+					 NULL, NULL),
+		NFS4ERR_INVAL);
+	ck_assert_int_eq(
+		exchange_feature_request(EXCHGID4_FLAG_USE_PNFS_DS |
+						 EXCHGID4_FLAG_USE_NON_PNFS |
+						 EXCHGID4_FLAG_USE_PNFS_CONTROL,
+					 NULL, NULL),
+		NFS4ERR_INVAL);
 
 	nc = nfs4_client_find(clid);
 	ck_assert_ptr_nonnull(nc);
 	nc->nc_confirmed = true;
-	ck_assert_int_eq(exchange_feature_request(
-		EXCHGID4_FLAG_USE_NON_PNFS, NULL, NULL), NFS4ERR_INVAL);
+	ck_assert_int_eq(exchange_feature_request(EXCHGID4_FLAG_USE_NON_PNFS,
+						  NULL, NULL),
+			 NFS4ERR_INVAL);
 	ck_assert_uint_eq(nc->nc_exchgid_flags &
-			  EXCHGID4_FLAG_USE_TRUST_STATEID,
+				  EXCHGID4_FLAG_USE_TRUST_STATEID,
 			  EXCHGID4_FLAG_USE_TRUST_STATEID);
 	ck_assert_int_eq(exchange_feature_request(
-		EXCHGID4_FLAG_USE_NON_PNFS |
-		EXCHGID4_FLAG_USE_TRUST_STATEID, NULL, &reply), NFS4_OK);
+				 EXCHGID4_FLAG_USE_NON_PNFS |
+					 EXCHGID4_FLAG_USE_TRUST_STATEID,
+				 NULL, &reply),
+			 NFS4_OK);
 	ck_assert_uint_eq(reply & EXCHGID4_FLAG_USE_TRUST_STATEID, 0);
 	g_ss->ss_exchgid_flags = saved;
 	nfs4_client_expire(g_ss, nc);
@@ -224,18 +235,21 @@ START_TEST(test_exchange_control_request_is_unacknowledged)
 	struct nfs4_client *nc;
 
 	ck_assert_int_eq(exchange_feature_request(
-		EXCHGID4_FLAG_USE_PNFS_DS |
-		EXCHGID4_FLAG_USE_PNFS_CONTROL |
-		EXCHGID4_FLAG_USE_TRUST_STATEID, &clid, &reply), NFS4_OK);
+				 EXCHGID4_FLAG_USE_PNFS_DS |
+					 EXCHGID4_FLAG_USE_PNFS_CONTROL |
+					 EXCHGID4_FLAG_USE_TRUST_STATEID,
+				 &clid, &reply),
+			 NFS4_OK);
 	ck_assert_uint_eq(reply & (EXCHGID4_FLAG_USE_PNFS_CONTROL |
-					 EXCHGID4_FLAG_USE_TRUST_STATEID), 0);
+				   EXCHGID4_FLAG_USE_TRUST_STATEID),
+			  0);
 	nc = nfs4_client_find(clid);
 	ck_assert_ptr_nonnull(nc);
 	ck_assert_uint_eq(nc->nc_exchgid_flags &
-			  (EXCHGID4_FLAG_USE_PNFS_CONTROL |
-			   EXCHGID4_FLAG_USE_TRUST_STATEID),
+				  (EXCHGID4_FLAG_USE_PNFS_CONTROL |
+				   EXCHGID4_FLAG_USE_TRUST_STATEID),
 			  EXCHGID4_FLAG_USE_PNFS_CONTROL |
-			  EXCHGID4_FLAG_USE_TRUST_STATEID);
+				  EXCHGID4_FLAG_USE_TRUST_STATEID);
 	nfs4_client_expire(g_ss, nc);
 }
 END_TEST
@@ -246,14 +260,16 @@ START_TEST(test_exchange_control_without_trust_is_valid)
 	uint32_t reply;
 	struct nfs4_client *nc;
 
-	ck_assert_int_eq(exchange_feature_request(
-		EXCHGID4_FLAG_USE_PNFS_DS |
-		EXCHGID4_FLAG_USE_PNFS_CONTROL, &clid, &reply), NFS4_OK);
+	ck_assert_int_eq(
+		exchange_feature_request(EXCHGID4_FLAG_USE_PNFS_DS |
+						 EXCHGID4_FLAG_USE_PNFS_CONTROL,
+					 &clid, &reply),
+		NFS4_OK);
 	ck_assert_uint_eq(reply & EXCHGID4_FLAG_USE_PNFS_CONTROL, 0);
 	nc = nfs4_client_find(clid);
 	ck_assert_ptr_nonnull(nc);
-	ck_assert_uint_eq(nc->nc_exchgid_flags &
-			  EXCHGID4_FLAG_USE_TRUST_STATEID, 0);
+	ck_assert_uint_eq(
+		nc->nc_exchgid_flags & EXCHGID4_FLAG_USE_TRUST_STATEID, 0);
 	nfs4_client_expire(g_ss, nc);
 }
 END_TEST
@@ -275,7 +291,7 @@ static void *exchange_parallel_request(void *arg)
 START_TEST(test_exchange_confirmed_requests_parallel)
 {
 	const uint32_t base = EXCHGID4_FLAG_USE_NON_PNFS |
-		EXCHGID4_FLAG_USE_TRUST_STATEID;
+			      EXCHGID4_FLAG_USE_TRUST_STATEID;
 	struct exchange_parallel_case cases[] = {
 		{ base, NFS4_OK, 0 },
 		{ EXCHGID4_FLAG_USE_NON_PNFS, NFS4ERR_INVAL, 0 },
@@ -294,13 +310,15 @@ START_TEST(test_exchange_confirmed_requests_parallel)
 	pthread_mutex_unlock(&nc->nc_exchange_mutex);
 	for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++)
 		ck_assert_int_eq(pthread_create(&threads[i], NULL,
-					exchange_parallel_request, &cases[i]), 0);
+						exchange_parallel_request,
+						&cases[i]),
+				 0);
 	for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
 		ck_assert_int_eq(pthread_join(threads[i], NULL), 0);
 		ck_assert_int_eq(cases[i].observed, cases[i].expected);
 	}
 	ck_assert_uint_eq(nc->nc_exchgid_flags &
-			  EXCHGID4_FLAG_USE_TRUST_STATEID,
+				  EXCHGID4_FLAG_USE_TRUST_STATEID,
 			  EXCHGID4_FLAG_USE_TRUST_STATEID);
 	nfs4_client_expire(g_ss, nc);
 }

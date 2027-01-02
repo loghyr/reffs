@@ -199,14 +199,16 @@ START_TEST(test_quarantined_file_refuses_direct_io_and_setattr)
 {
 	struct name_match *nm;
 	struct inode *inode;
-	struct reffs_sattr attr = { .size = 1, .size_set = true,
-				    .mode = 0600, .mode_set = true };
+	struct reffs_sattr attr = {
+		.size = 1, .size_set = true, .mode = 0600, .mode_set = true
+	};
 	char buf[5] = { 'x', 'x', 'x', 'x', 'x' };
 
 	ck_assert_int_eq(reffs_fs_create("/f", S_IFREG | 0644), 0);
 	ck_assert_int_eq(reffs_fs_write("/f", "hello", 5, 0), 5);
 	ck_assert_int_eq(find_matching_directory_entry(&nm, 0, "/f",
-					       LAST_COMPONENT_IS_MATCH), 0);
+						       LAST_COMPONENT_IS_MATCH),
+			 0);
 	inode = dirent_ensure_inode(nm->nm_dirent);
 	ck_assert_ptr_nonnull(inode);
 
@@ -264,7 +266,8 @@ START_TEST(test_inode_class_admission_close_drain_and_reopen)
 
 	ck_assert_int_eq(reffs_fs_create("/f", S_IFREG | 0644), 0);
 	ck_assert_int_eq(find_matching_directory_entry(&nm, 0, "/f",
-					       LAST_COMPONENT_IS_MATCH), 0);
+						       LAST_COMPONENT_IS_MATCH),
+			 0);
 	inode = dirent_ensure_inode(nm->nm_dirent);
 	ck_assert_ptr_nonnull(inode);
 	ck_assert(inode_class_admission_acquire(inode));
@@ -275,8 +278,8 @@ START_TEST(test_inode_class_admission_close_drain_and_reopen)
 	ck_assert(!inode_class_admission_open(inode));
 	inode_class_admission_release(inode);
 
-	ck_assert_int_eq(pthread_create(&drainer, NULL, drain_admission,
-					inode), 0);
+	ck_assert_int_eq(pthread_create(&drainer, NULL, drain_admission, inode),
+			 0);
 	for (unsigned int i = 0; i < 1000; i++) {
 		pthread_mutex_lock(&inode->i_class_admission_mutex);
 		saw_waiter = inode->i_class_admission_waiters != 0;

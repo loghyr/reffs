@@ -986,8 +986,7 @@ int reffs_fs_recover(struct super_block *sb)
 
 	int ret = sb->sb_ops->recover(sb);
 	if (ret) {
-		LOG("Recovery failed for sb %" PRIu64 ": %d", sb->sb_id,
-		    ret);
+		LOG("Recovery failed for sb %" PRIu64 ": %d", sb->sb_id, ret);
 		return ret;
 	}
 

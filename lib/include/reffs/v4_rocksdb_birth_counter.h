@@ -20,7 +20,8 @@ struct reffs_v4_rocksdb_birth_counter {
 int reffs_v4_rocksdb_birth_counter_encode(
 	const struct reffs_v4_rocksdb_birth_counter *record,
 	uint8_t out[REFFS_V4_ROCKSDB_BIRTH_COUNTER_LEN]);
-int reffs_v4_rocksdb_birth_counter_decode(const uint8_t *bytes,
-	size_t length, struct reffs_v4_rocksdb_birth_counter *record);
+int reffs_v4_rocksdb_birth_counter_decode(
+	const uint8_t *bytes, size_t length,
+	struct reffs_v4_rocksdb_birth_counter *record);
 
 #endif

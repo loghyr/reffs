@@ -145,8 +145,8 @@ static inline uint32_t dstore_mock_chmod_calls(const struct dstore_mock *dm)
 	return atomic_load_explicit(&dm->dm_chmod_calls, memory_order_relaxed);
 }
 
-static inline uint32_t dstore_mock_set_chunked_calls(
-	const struct dstore_mock *dm)
+static inline uint32_t
+dstore_mock_set_chunked_calls(const struct dstore_mock *dm)
 {
 	return atomic_load_explicit(&dm->dm_set_chunked_calls,
 				    memory_order_relaxed);

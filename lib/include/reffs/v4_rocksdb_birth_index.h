@@ -30,15 +30,17 @@ struct reffs_v4_rocksdb_birth_index {
 
 /* Namespace V4 family key: "v4birth-id:" plus the 16 raw birth-ID bytes.
  * Decode and value decode publish outputs only after complete validation. */
-int reffs_v4_rocksdb_birth_index_key_encode(const uint8_t birth_id[16],
+int reffs_v4_rocksdb_birth_index_key_encode(
+	const uint8_t birth_id[16],
 	uint8_t out[REFFS_V4_ROCKSDB_BIRTH_INDEX_KEY_LEN]);
-int reffs_v4_rocksdb_birth_index_key_decode(const uint8_t *key,
-	size_t length, uint8_t birth_id[16]);
+int reffs_v4_rocksdb_birth_index_key_decode(const uint8_t *key, size_t length,
+					    uint8_t birth_id[16]);
 int reffs_v4_rocksdb_birth_index_encode(
 	const struct reffs_v4_rocksdb_birth_index *record,
 	uint8_t out[REFFS_V4_ROCKSDB_BIRTH_INDEX_LEN]);
-int reffs_v4_rocksdb_birth_index_decode(const uint8_t *bytes,
-	size_t length, struct reffs_v4_rocksdb_birth_index *record);
+int reffs_v4_rocksdb_birth_index_decode(
+	const uint8_t *bytes, size_t length,
+	struct reffs_v4_rocksdb_birth_index *record);
 
 /* Identity-only join of a caller-decoded index and per-SB sidecar. The
  * namespace, SB UUID and index-key provenance must be independently held

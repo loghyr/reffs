@@ -189,8 +189,7 @@ END_TEST
 
 START_TEST(test_v2_device_body_requires_exact_decode)
 {
-	netaddr4 path = { .na_r_netid = "tcp",
-			  .na_r_addr = "127.0.0.1.8.1" };
+	netaddr4 path = { .na_r_netid = "tcp", .na_r_addr = "127.0.0.1.8.1" };
 	ffv2_device_versions4 version = {
 		.ffv2dv_version = 4,
 		.ffv2dv_minorversion = 2,
@@ -213,19 +212,23 @@ START_TEST(test_v2_device_body_requires_exact_decode)
 	ck_assert(xdr_ffv2_device_addr4(&xdrs, &wire));
 	ck_assert_uint_eq(xdr_getpos(&xdrs), size);
 	xdr_destroy(&xdrs);
-	ck_assert_int_eq(ec_device_addr_decode_body(buffer, size, true,
-						      NULL, &decoded), 0);
+	ck_assert_int_eq(ec_device_addr_decode_body(buffer, size, true, NULL,
+						    &decoded),
+			 0);
 	ck_assert_uint_eq(decoded.ffv2da_versions.ffv2da_versions_len, 1);
-	ck_assert_str_eq(decoded.ffv2da_netaddrs.multipath_list4_val[0]
-				.na_r_addr, path.na_r_addr);
+	ck_assert_str_eq(
+		decoded.ffv2da_netaddrs.multipath_list4_val[0].na_r_addr,
+		path.na_r_addr);
 	xdr_free((xdrproc_t)xdr_ffv2_device_addr4, (caddr_t)&decoded);
 	memset(&decoded, 0, sizeof(decoded));
 	decoded.ffv2da_versions.ffv2da_versions_len = 99;
 	ck_assert_int_eq(ec_device_addr_decode_body(buffer, size - 4, true,
-						      NULL, &decoded), -EIO);
+						    NULL, &decoded),
+			 -EIO);
 	ck_assert_uint_eq(decoded.ffv2da_versions.ffv2da_versions_len, 99);
 	ck_assert_int_eq(ec_device_addr_decode_body(buffer, size + 4, true,
-						      NULL, &decoded), -EIO);
+						    NULL, &decoded),
+			 -EIO);
 	ck_assert_uint_eq(decoded.ffv2da_versions.ffv2da_versions_len, 99);
 	free(buffer);
 }
@@ -234,7 +237,7 @@ END_TEST
 START_TEST(test_v1_device_body_requires_exact_decode)
 {
 	ff_device_versions4 version = { .ffdv_version = 4,
-					 .ffdv_minorversion = 2 };
+					.ffdv_minorversion = 2 };
 	ff_device_addr4 wire = { 0 }, decoded = { 0 };
 	XDR xdrs;
 	u_long size;
@@ -250,15 +253,18 @@ START_TEST(test_v1_device_body_requires_exact_decode)
 	ck_assert(xdr_ff_device_addr4(&xdrs, &wire));
 	xdr_destroy(&xdrs);
 	ck_assert_int_eq(ec_device_addr_decode_body(buffer, size, false,
-						      &decoded, NULL), 0);
+						    &decoded, NULL),
+			 0);
 	ck_assert_uint_eq(decoded.ffda_versions.ffda_versions_len, 1);
 	xdr_free((xdrproc_t)xdr_ff_device_addr4, (caddr_t)&decoded);
 	memset(&decoded, 0, sizeof(decoded));
 	decoded.ffda_versions.ffda_versions_len = 99;
 	ck_assert_int_eq(ec_device_addr_decode_body(buffer, size - 4, false,
-						      &decoded, NULL), -EIO);
+						    &decoded, NULL),
+			 -EIO);
 	ck_assert_int_eq(ec_device_addr_decode_body(buffer, size + 4, false,
-						      &decoded, NULL), -EIO);
+						    &decoded, NULL),
+			 -EIO);
 	ck_assert_uint_eq(decoded.ffda_versions.ffda_versions_len, 99);
 	free(buffer);
 }
@@ -284,9 +290,8 @@ static void make_passthrough_layout(struct passthrough_layout_fixture *f,
 		ffv2_data_server4 *ds = &f->servers[i];
 		ffv2_file_info4 *fi = &f->infos[i];
 		ffv2_data_protection4 *p =
-			&m->ffv2m_encoding_type_data
-			  .ffv2_encoding_type_data4_u
-			  .ffv2etd_passthrough_protection;
+			&m->ffv2m_encoding_type_data.ffv2_encoding_type_data4_u
+				 .ffv2etd_passthrough_protection;
 
 		m->ffv2m_encoding_type_data.ffv2etd_encoding =
 			FFV2_ENCODING_PASSTHROUGH;
@@ -295,7 +300,7 @@ static void make_passthrough_layout(struct passthrough_layout_fixture *f,
 		m->ffv2m_striping = FFV2_STRIPING_DENSE;
 		m->ffv2m_striping_unit_size = 4096;
 		m->ffv2m_checksum_algorithm = i ? CHECKSUM_ALG_SHA256 :
-			CHECKSUM_ALG_CRC32;
+						  CHECKSUM_ALG_CRC32;
 		m->ffv2m_client_id = 123 + i;
 		m->ffv2m_stripes.ffv2m_stripes_len = 1;
 		m->ffv2m_stripes.ffv2m_stripes_val = &f->stripes[i];
@@ -324,9 +329,8 @@ static void make_replicated_layout(struct passthrough_layout_fixture *f,
 	for (uint32_t i = 0; i < count; i++) {
 		ffv2_mirror4 *m = &f->mirrors[i];
 		ffv2_data_protection4 *p =
-			&m->ffv2m_encoding_type_data
-			  .ffv2_encoding_type_data4_u
-			  .ffv2etd_replicated_protection;
+			&m->ffv2m_encoding_type_data.ffv2_encoding_type_data4_u
+				 .ffv2etd_replicated_protection;
 
 		m->ffv2m_encoding_type_data.ffv2etd_encoding =
 			FFV2_ENCODING_REPLICATED;
@@ -392,20 +396,19 @@ START_TEST(test_v2_layout_body_requires_exact_decode)
 	ck_assert_uint_eq(xdr_getpos(&xdrs), size);
 	xdr_destroy(&xdrs);
 
-	ck_assert_int_eq(ec_layout_decode_ffv2_body(buffer, size, &decoded),
-			 0);
+	ck_assert_int_eq(ec_layout_decode_ffv2_body(buffer, size, &decoded), 0);
 	ck_assert_uint_eq(decoded.ffv2l_mirrors.ffv2l_mirrors_len, 2);
 	xdr_free((xdrproc_t)xdr_ffv2_layout4, (caddr_t)&decoded);
 	memset(&decoded, 0, sizeof(decoded));
 	decoded.ffv2l_flags = 0x12345678;
-	ck_assert_int_eq(ec_layout_decode_ffv2_body(buffer, size - 4,
-						   &decoded), -EIO);
+	ck_assert_int_eq(ec_layout_decode_ffv2_body(buffer, size - 4, &decoded),
+			 -EIO);
 	ck_assert_uint_eq(decoded.ffv2l_flags, 0x12345678);
-	ck_assert_int_eq(ec_layout_decode_ffv2_body(buffer, size + 4,
-						   &decoded), -EIO);
+	ck_assert_int_eq(ec_layout_decode_ffv2_body(buffer, size + 4, &decoded),
+			 -EIO);
 	ck_assert_uint_eq(decoded.ffv2l_flags, 0x12345678);
-	ck_assert_int_eq(ec_layout_decode_ffv2_body(buffer, 65537,
-						   &decoded), -EINVAL);
+	ck_assert_int_eq(ec_layout_decode_ffv2_body(buffer, 65537, &decoded),
+			 -EINVAL);
 	ck_assert_uint_eq(decoded.ffv2l_flags, 0x12345678);
 	free(buffer);
 }
@@ -415,8 +418,7 @@ START_TEST(test_v2_io_error_blocks_empty_return)
 {
 	struct ec_layout layout = { .el_layout_type = LAYOUT4_FLEX_FILES_V2 };
 
-	ec_layout_note_io_error(&layout, NFS4ERR_BAD_STATEID,
-				OP_CHUNK_WRITE);
+	ec_layout_note_io_error(&layout, NFS4ERR_BAD_STATEID, OP_CHUNK_WRITE);
 	ec_layout_note_io_error(&layout, NFS4ERR_IO, OP_LAYOUTGET);
 	ck_assert(!layout.el_io_error_pending);
 	ec_layout_note_io_error(&layout, NFS4ERR_IO, OP_READ);
@@ -442,8 +444,8 @@ START_TEST(test_v2_replicated_shape_refusal)
 	ck_assert_int_eq(ec_layout_decode_ffv2(&f.wire, &layout), -EINVAL);
 	ck_assert_ptr_null(layout.el_mirrors);
 	make_replicated_layout(&f, 2);
-	f.mirrors[1].ffv2m_encoding_type_data
-		.ffv2_encoding_type_data4_u
+	f.mirrors[1]
+		.ffv2m_encoding_type_data.ffv2_encoding_type_data4_u
 		.ffv2etd_replicated_protection.ffv2dp_data = 1;
 	ck_assert_int_eq(ec_layout_decode_ffv2(&f.wire, &layout), -EINVAL);
 	ck_assert_ptr_null(layout.el_mirrors);
@@ -465,7 +467,7 @@ START_TEST(test_v2_passthrough_mirrors_roundtrip)
 
 	make_passthrough_layout(&f, 2);
 	f.wire.ffv2l_flags = FFV2_FLAGS_NO_IO_THRU_MDS |
-		FFV2_FLAGS_WRITE_ONE_MIRROR;
+			     FFV2_FLAGS_WRITE_ONE_MIRROR;
 	size = xdr_sizeof((xdrproc_t)xdr_ffv2_layout4, &f.wire);
 	buffer = calloc(1, size);
 	ck_assert_ptr_nonnull(buffer);
@@ -546,8 +548,8 @@ START_TEST(test_v2_passthrough_shape_refusal)
 	ck_assert_int_eq(ec_layout_decode_ffv2(&f.wire, &layout), -EINVAL);
 	ck_assert_ptr_null(layout.el_mirrors);
 	f.stripes[1].ffv2s_data_servers.ffv2s_data_servers_len = 1;
-	f.mirrors[1].ffv2m_encoding_type_data
-		.ffv2_encoding_type_data4_u
+	f.mirrors[1]
+		.ffv2m_encoding_type_data.ffv2_encoding_type_data4_u
 		.ffv2etd_passthrough_protection.ffv2dp_parity = 0;
 	ck_assert_int_eq(ec_layout_decode_ffv2(&f.wire, &layout), -EINVAL);
 	ck_assert_ptr_null(layout.el_mirrors);

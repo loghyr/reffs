@@ -31,10 +31,11 @@ struct reffs_v4_rocksdb_directory_inode {
 
 /* Refusal leaves caller output and length unchanged. */
 int reffs_v4_rocksdb_directory_inode_encode(
-	const struct reffs_v4_rocksdb_directory_inode *record,
-	uint8_t *out, size_t capacity, size_t *written);
-int reffs_v4_rocksdb_directory_inode_decode(const uint8_t *bytes,
-	size_t length, struct reffs_v4_rocksdb_directory_inode *record);
+	const struct reffs_v4_rocksdb_directory_inode *record, uint8_t *out,
+	size_t capacity, size_t *written);
+int reffs_v4_rocksdb_directory_inode_decode(
+	const uint8_t *bytes, size_t length,
+	struct reffs_v4_rocksdb_directory_inode *record);
 
 /* Pure join of independently supplied namespace, SB, parent/child indices,
  * edge key/value, and decoded child. It neither proves the parent's inode

@@ -236,8 +236,8 @@ uint32_t server_alloc_client_slot(struct server_state *ss)
 
 	pthread_mutex_lock(&ss->ss_persist_mutex);
 	slot = ss->ss_persist.sps_slot_next;
-	if (atomic_load_explicit(&ss->ss_lifecycle,
-				 memory_order_acquire) == SERVER_SHUTTING_DOWN ||
+	if (atomic_load_explicit(&ss->ss_lifecycle, memory_order_acquire) ==
+		    SERVER_SHUTTING_DOWN ||
 	    slot == 0 || slot == UINT32_MAX) {
 		LOG("server_alloc_client_slot: slot allocation unavailable");
 		goto unavailable;

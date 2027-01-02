@@ -19,10 +19,11 @@ int ps_chunk_write_result_plan(const CHUNK_WRITE4resok *ok,
 {
 	if (!ok || !accepted_count ||
 	    requested_count > CHUNK_MAX_CHUNKS_PER_OP ||
-	    (requested_count && first_owner_id >
-				UINT32_MAX - (requested_count - 1)) ||
+	    (requested_count &&
+	     first_owner_id > UINT32_MAX - (requested_count - 1)) ||
 	    ok->cwr_block_status.cwr_block_status_len != requested_count ||
-	    ok->cwr_block_activated.cwr_block_activated_len != requested_count ||
+	    ok->cwr_block_activated.cwr_block_activated_len !=
+		    requested_count ||
 	    ok->cwr_owners.cwr_owners_len != requested_count ||
 	    (requested_count &&
 	     (!ok->cwr_block_status.cwr_block_status_val ||

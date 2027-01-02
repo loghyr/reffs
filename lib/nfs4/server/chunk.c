@@ -105,7 +105,8 @@ static nfsstat4 chunk_write_response_preflight(struct compound *compound,
 	memset(&slots[count - 1], 0, sizeof(*slots));
 	if (repair) {
 		CHUNK_WRITE_REPAIR4resok *ok =
-			&slots[count - 1].nfs_resop4_u.opchunk_write_repair
+			&slots[count - 1]
+				 .nfs_resop4_u.opchunk_write_repair
 				 .CHUNK_WRITE_REPAIR4res_u.cwrr_resok4;
 
 		slots[count - 1].resop = OP_CHUNK_WRITE_REPAIR;
@@ -127,9 +128,9 @@ static nfsstat4 chunk_write_response_preflight(struct compound *compound,
 		free(ok->cwrr_block_status.cwrr_block_status_val);
 		free(ok->cwrr_owners.cwrr_owners_val);
 	} else {
-		CHUNK_WRITE4resok *ok =
-			&slots[count - 1].nfs_resop4_u.opchunk_write
-				 .CHUNK_WRITE4res_u.cwr_resok4;
+		CHUNK_WRITE4resok *ok = &slots[count - 1]
+						 .nfs_resop4_u.opchunk_write
+						 .CHUNK_WRITE4res_u.cwr_resok4;
 
 		slots[count - 1].resop = OP_CHUNK_WRITE;
 		ok->cwr_count = nchunks;
@@ -142,9 +143,10 @@ static nfsstat4 chunk_write_response_preflight(struct compound *compound,
 		ok->cwr_owners.cwr_owners_len = nchunks;
 		ok->cwr_owners.cwr_owners_val =
 			nchunks ? calloc(nchunks, sizeof(chunk_owner4)) : NULL;
-		if (nchunks && (!ok->cwr_block_status.cwr_block_status_val ||
-		    !ok->cwr_block_activated.cwr_block_activated_val ||
-		    !ok->cwr_owners.cwr_owners_val)) {
+		if (nchunks &&
+		    (!ok->cwr_block_status.cwr_block_status_val ||
+		     !ok->cwr_block_activated.cwr_block_activated_val ||
+		     !ok->cwr_owners.cwr_owners_val)) {
 			free(ok->cwr_block_status.cwr_block_status_val);
 			free(ok->cwr_block_activated.cwr_block_activated_val);
 			free(ok->cwr_owners.cwr_owners_val);
@@ -167,8 +169,8 @@ static nfsstat4 chunk_write_response_preflight(struct compound *compound,
 /* Lifecycle successes have one fixed-width status per owner.  Measure the
  * complete successful reply before transitioning any chunk state. */
 static nfsstat4 chunk_lifecycle_response_preflight(struct compound *compound,
-						  nfs_opnum4 op,
-						  uint32_t nowners)
+						   nfs_opnum4 op,
+						   uint32_t nowners)
 {
 	COMPOUND4res trial;
 	nfs_resop4 *slots;
@@ -205,19 +207,22 @@ static nfsstat4 chunk_lifecycle_response_preflight(struct compound *compound,
 	}
 	if (op == OP_CHUNK_FINALIZE) {
 		CHUNK_FINALIZE4resok *ok =
-			&slots[count - 1].nfs_resop4_u.opchunk_finalize
+			&slots[count - 1]
+				 .nfs_resop4_u.opchunk_finalize
 				 .CHUNK_FINALIZE4res_u.cfr_resok4;
 		ok->cfr_status.cfr_status_len = nowners;
 		ok->cfr_status.cfr_status_val = statuses;
 	} else if (op == OP_CHUNK_COMMIT) {
 		CHUNK_COMMIT4resok *ok =
-			&slots[count - 1].nfs_resop4_u.opchunk_commit
-				 .CHUNK_COMMIT4res_u.ccr_resok4;
+			&slots[count - 1]
+				 .nfs_resop4_u.opchunk_commit.CHUNK_COMMIT4res_u
+				 .ccr_resok4;
 		ok->ccr_status.ccr_status_len = nowners;
 		ok->ccr_status.ccr_status_val = statuses;
 	} else {
 		CHUNK_ROLLBACK4resok *ok =
-			&slots[count - 1].nfs_resop4_u.opchunk_rollback
+			&slots[count - 1]
+				 .nfs_resop4_u.opchunk_rollback
 				 .CHUNK_ROLLBACK4res_u.crr_resok4;
 		ok->crr_chunk_status.crr_chunk_status_len = nowners;
 		ok->crr_chunk_status.crr_chunk_status_val = statuses;
@@ -236,8 +241,8 @@ static nfsstat4 chunk_lifecycle_response_preflight(struct compound *compound,
 /* These repair-state operations have status-only success results.  A nearly
  * full preceding COMPOUND can still make that result too large, so check it
  * before changing quarantine or layout flags. */
-static nfsstat4 chunk_repair_status_response_preflight(
-	struct compound *compound, nfs_opnum4 op)
+static nfsstat4
+chunk_repair_status_response_preflight(struct compound *compound, nfs_opnum4 op)
 {
 	COMPOUND4res trial;
 	nfs_resop4 *slots;
@@ -350,7 +355,8 @@ static nfsstat4 chunk_escrow_enumerate_page_fits(struct compound *compound,
 	trial.resarray.resarray_val = slots;
 	memset(&slots[count - 1], 0, sizeof(*slots));
 	slots[count - 1].resop = OP_CHUNK_ESCROW_ENUMERATE;
-	ok = &slots[count - 1].nfs_resop4_u.opchunk_escrow_enumerate
+	ok = &slots[count - 1]
+		      .nfs_resop4_u.opchunk_escrow_enumerate
 		      .CHUNK_ESCROW_ENUMERATE4res_u.ceer_resok4;
 	ok->ceer_eof = !more;
 	ok->ceer_cookie.ceer_cookie_len = more ? sizeof(cookie) : 0;
@@ -597,8 +603,7 @@ static bool chunk_op_on_non_chunked(const struct compound *compound)
 			~(uint64_t)INODE_IS_CHUNKED_DATA_FILE;
 		pthread_mutex_unlock(&compound->c_inode->i_attr_mutex);
 	}
-	return state == INODE_CHUNKED_NO ||
-	       state == INODE_CHUNKED_QUARANTINED;
+	return state == INODE_CHUNKED_NO || state == INODE_CHUNKED_QUARANTINED;
 }
 
 /* Caller holds i_attr_mutex.  Attribute 90 changes under this lock too. */
@@ -606,8 +611,7 @@ static bool chunk_op_on_non_chunked_locked(const struct compound *compound)
 {
 	enum inode_chunked_state state = inode_chunked_state(compound->c_inode);
 
-	return state == INODE_CHUNKED_NO ||
-	       state == INODE_CHUNKED_QUARANTINED;
+	return state == INODE_CHUNKED_NO || state == INODE_CHUNKED_QUARANTINED;
 }
 
 /*
@@ -645,13 +649,11 @@ static bool chunk_op_on_non_chunked_locked(const struct compound *compound)
  * vs "CHUNK_WRITE_REPAIR") so log readers can attribute the
  * failure to the originating op.
  */
-static nfsstat4
-chunk_write_validate_payload(struct compound *compound, uint32_t chunk_size,
-			     const char *chunks_data, uint32_t chunks_len,
-			     uint32_t co_client_id, const checksum4 *checksums,
-			     uint32_t nchecksums, const char *op_log_tag,
-			     bool allow_empty, uint32_t *out_wire_algo,
-			     uint32_t *out_nchunks)
+static nfsstat4 chunk_write_validate_payload(
+	struct compound *compound, uint32_t chunk_size, const char *chunks_data,
+	uint32_t chunks_len, uint32_t co_client_id, const checksum4 *checksums,
+	uint32_t nchecksums, const char *op_log_tag, bool allow_empty,
+	uint32_t *out_wire_algo, uint32_t *out_nchunks)
 {
 	*out_wire_algo = 0;
 	*out_nchunks = 0;
@@ -681,11 +683,10 @@ chunk_write_validate_payload(struct compound *compound, uint32_t chunk_size,
 	 * produce variable-sized shards).
 	 */
 	uint32_t total_data = chunks_len;
-	uint32_t nchunks = total_data / chunk_size +
-		(total_data % chunk_size != 0);
+	uint32_t nchunks =
+		total_data / chunk_size + (total_data % chunk_size != 0);
 
-	if ((nchunks == 0 && !allow_empty) ||
-	    nchunks > CHUNK_MAX_CHUNKS_PER_OP)
+	if ((nchunks == 0 && !allow_empty) || nchunks > CHUNK_MAX_CHUNKS_PER_OP)
 		return NFS4ERR_INVAL;
 
 	if (nchecksums > 0 && nchecksums != nchunks)
@@ -775,8 +776,7 @@ static nfsstat4 chunk_validate_co_ids(const uint32_t *co_ids, uint32_t nco_ids,
 static nfsstat4 chunk_write_validate_extent(uint64_t block_offset,
 					    uint32_t chunk_size,
 					    uint32_t total_data,
-					    uint32_t nchunks,
-					    int64_t *new_end)
+					    uint32_t nchunks, int64_t *new_end)
 {
 	uint64_t max_start;
 
@@ -846,9 +846,9 @@ static bool chunk_test_read_alloc_failure(struct server_state *ss)
 
 	while (remaining != 0) {
 		if (atomic_compare_exchange_weak_explicit(
-		    &ss->ss_test_chunk_read_alloc_fail_after, &remaining,
-		    remaining - 1, memory_order_relaxed,
-		    memory_order_relaxed))
+			    &ss->ss_test_chunk_read_alloc_fail_after,
+			    &remaining, remaining - 1, memory_order_relaxed,
+			    memory_order_relaxed))
 			return remaining == 1;
 	}
 	return false;
@@ -881,8 +881,7 @@ static void chunk_write_results_discard(CHUNK_WRITE4resok *resok)
 	resok->cwr_owners.cwr_owners_len = 0;
 }
 
-static int chunk_write_results_alloc(CHUNK_WRITE4resok *resok,
-				     uint32_t nchunks)
+static int chunk_write_results_alloc(CHUNK_WRITE4resok *resok, uint32_t nchunks)
 {
 	/* XDR bool_t is wider than C bool: size each generated element. */
 	resok->cwr_block_status.cwr_block_status_val = calloc(
@@ -934,10 +933,9 @@ uint32_t nfs4_op_chunk_write(struct compound *compound)
 		return 0;
 	}
 	if (nchunks) {
-		vs = chunk_write_validate_extent(args->cwa_offset,
-						 args->cwa_chunk_size,
-						 args->cwa_chunks.cwa_chunks_len,
-						 nchunks, &new_end);
+		vs = chunk_write_validate_extent(
+			args->cwa_offset, args->cwa_chunk_size,
+			args->cwa_chunks.cwa_chunks_len, nchunks, &new_end);
 		if (vs != NFS4_OK) {
 			*status = vs;
 			return 0;
@@ -971,7 +969,8 @@ uint32_t nfs4_op_chunk_write(struct compound *compound)
 		memset(resok, 0, sizeof(*resok));
 		resok->cwr_count = 0;
 		resok->cwr_committed = FILE_SYNC4;
-		chunk_write_verf(compound->c_server_state, resok->cwr_writeverf);
+		chunk_write_verf(compound->c_server_state,
+				 resok->cwr_writeverf);
 		*status = NFS4_OK;
 		return 0;
 	}
@@ -1017,12 +1016,12 @@ uint32_t nfs4_op_chunk_write(struct compound *compound)
 	 */
 	if (nchecksums > 0 && cs->cs_checksum_algorithm != 0 &&
 	    cs->cs_checksum_algorithm != wire_algo) {
-			TRACE("CHUNK_WRITE: per-file algorithm mismatch "
-			      "(file=%u wire=%u)",
-			      cs->cs_checksum_algorithm, wire_algo);
-			pthread_mutex_unlock(&compound->c_inode->i_attr_mutex);
-			*status = NFS4ERR_INVAL;
-			return 0;
+		TRACE("CHUNK_WRITE: per-file algorithm mismatch "
+		      "(file=%u wire=%u)",
+		      cs->cs_checksum_algorithm, wire_algo);
+		pthread_mutex_unlock(&compound->c_inode->i_attr_mutex);
+		*status = NFS4ERR_INVAL;
+		return 0;
 	}
 
 	/*
@@ -1419,7 +1418,7 @@ static void chunk_read_discard(CHUNK_READ4resok *resok)
 
 /* Refuse a session reply that cannot hold even an empty CHUNK_READ success. */
 static nfsstat4 chunk_read_empty_response_preflight(struct compound *compound,
-						   u_long *base_size)
+						    u_long *base_size)
 {
 	COMPOUND4res trial;
 	nfs_resop4 *slots;
@@ -1450,14 +1449,15 @@ static nfsstat4 chunk_read_empty_response_preflight(struct compound *compound,
 		return NFS4ERR_SERVERFAULT;
 	*base_size = encoded_size;
 	return encoded_size > nfs4_compound_response_body_limit(compound) ?
-		NFS4ERR_REP_TOO_BIG : NFS4_OK;
+		       NFS4ERR_REP_TOO_BIG :
+		       NFS4_OK;
 }
 
 /* Select a reply prefix before allocating any payload, including hole zeros. */
 static nfsstat4 chunk_read_select_prefix(struct compound *compound,
-					 struct chunk_store *cs, uint64_t offset,
-					 uint32_t available, u_long base_size,
-					 uint32_t *selected)
+					 struct chunk_store *cs,
+					 uint64_t offset, uint32_t available,
+					 u_long base_size, uint32_t *selected)
 {
 	char checksum_bytes[CHUNK_VALUE_MAX] = { 0 };
 	uint64_t payload_bytes = 0;
@@ -1481,7 +1481,8 @@ static nfsstat4 chunk_read_select_prefix(struct compound *compound,
 				cs->cs_checksum_algorithm);
 		} else {
 			payload_len = (blk->cb_flags & CHUNK_BLOCK_ERROR) ?
-				0 : blk->cb_chunk_size;
+					      0 :
+					      blk->cb_chunk_size;
 			checksum_len = blk->cb_checksum_len;
 		}
 		if (checksum_len < 0 || checksum_len > CHUNK_VALUE_MAX)
@@ -1493,7 +1494,7 @@ static nfsstat4 chunk_read_select_prefix(struct compound *compound,
 			return NFS4ERR_SERVERFAULT;
 		/* A later checksum refusal can only reduce this payload bound. */
 		entry_size = (uint64_t)fixed_size +
-			(((uint64_t)payload_len + 3) & ~UINT64_C(3));
+			     (((uint64_t)payload_len + 3) & ~UINT64_C(3));
 		if (payload_bytes + payload_len > CHUNK_MAX_PAYLOAD_BYTES ||
 		    (compound->c_session &&
 		     (response_bytes > response_limit ||
@@ -1568,7 +1569,8 @@ uint32_t nfs4_op_chunk_read(struct compound *compound)
 
 		if (load_error != 0 && load_error != -ENOENT) {
 			pthread_mutex_unlock(&compound->c_inode->i_attr_mutex);
-			*status = load_error == -ENOMEM ? NFS4ERR_DELAY : NFS4ERR_IO;
+			*status = load_error == -ENOMEM ? NFS4ERR_DELAY :
+							  NFS4ERR_IO;
 			return 0;
 		}
 		if (cs)
@@ -1674,22 +1676,27 @@ uint32_t nfs4_op_chunk_read(struct compound *compound)
 			rc->cr_effective_len = cs->cs_chunk_size;
 			rc->cr_owner.co_client_id = CHUNK_GUARD_CLIENT_ID_NONE;
 			rc->cr_guard.cg_client_id = CHUNK_GUARD_CLIENT_ID_NONE;
-			rc->cr_chunk.cr_chunk_val = calloc(1, cs->cs_chunk_size);
+			rc->cr_chunk.cr_chunk_val =
+				calloc(1, cs->cs_chunk_size);
 			if (!rc->cr_chunk.cr_chunk_val) {
 				chunk_read_discard(resok);
-				pthread_rwlock_unlock(&compound->c_inode->i_db_rwlock);
-				pthread_mutex_unlock(&compound->c_inode->i_attr_mutex);
+				pthread_rwlock_unlock(
+					&compound->c_inode->i_db_rwlock);
+				pthread_mutex_unlock(
+					&compound->c_inode->i_attr_mutex);
 				*status = NFS4ERR_DELAY;
 				return 0;
 			}
 			rc->cr_chunk.cr_chunk_len = cs->cs_chunk_size;
-			if (chunk_checksum_pack_data(&rc->cr_checksum,
-						     cs->cs_checksum_algorithm,
-						     (const uint8_t *)rc->cr_chunk.cr_chunk_val,
-						     cs->cs_chunk_size) < 0) {
+			if (chunk_checksum_pack_data(
+				    &rc->cr_checksum, cs->cs_checksum_algorithm,
+				    (const uint8_t *)rc->cr_chunk.cr_chunk_val,
+				    cs->cs_chunk_size) < 0) {
 				chunk_read_discard(resok);
-				pthread_rwlock_unlock(&compound->c_inode->i_db_rwlock);
-				pthread_mutex_unlock(&compound->c_inode->i_attr_mutex);
+				pthread_rwlock_unlock(
+					&compound->c_inode->i_db_rwlock);
+				pthread_mutex_unlock(
+					&compound->c_inode->i_attr_mutex);
 				*status = NFS4ERR_DELAY;
 				return 0;
 			}
@@ -1743,7 +1750,8 @@ uint32_t nfs4_op_chunk_read(struct compound *compound)
 
 		/* Read chunk data from data block. */
 		if (!chunk_test_read_alloc_failure(compound->c_server_state))
-			rc->cr_chunk.cr_chunk_val = calloc(1, blk->cb_chunk_size);
+			rc->cr_chunk.cr_chunk_val =
+				calloc(1, blk->cb_chunk_size);
 		if (!rc->cr_chunk.cr_chunk_val) {
 			/*
 			 * A first-entry allocation failure made no progress;
@@ -1753,8 +1761,10 @@ uint32_t nfs4_op_chunk_read(struct compound *compound)
 			 */
 			if (i == 0) {
 				chunk_read_discard(resok);
-				pthread_rwlock_unlock(&compound->c_inode->i_db_rwlock);
-				pthread_mutex_unlock(&compound->c_inode->i_attr_mutex);
+				pthread_rwlock_unlock(
+					&compound->c_inode->i_db_rwlock);
+				pthread_mutex_unlock(
+					&compound->c_inode->i_attr_mutex);
 				*status = NFS4ERR_DELAY;
 				return 0;
 			}
@@ -1772,7 +1782,7 @@ uint32_t nfs4_op_chunk_read(struct compound *compound)
 		 */
 		if (!cs->cs_chunk_size ||
 		    off > ((uint64_t)INT64_MAX - blk->cb_chunk_size) /
-			   cs->cs_chunk_size ||
+				    cs->cs_chunk_size ||
 		    !compound->c_inode->i_db ||
 		    data_block_read(compound->c_inode->i_db,
 				    rc->cr_chunk.cr_chunk_val,
@@ -1823,8 +1833,9 @@ uint32_t nfs4_op_chunk_read(struct compound *compound)
 	pthread_mutex_unlock(&compound->c_inode->i_attr_mutex);
 
 	resok->crr_eof = (resok->crr_chunks.crr_chunks_len >=
-			    high_water - args->cra_offset) ? TRUE :
-									FALSE;
+			  high_water - args->cra_offset) ?
+				 TRUE :
+				 FALSE;
 
 	return 0;
 }
@@ -1899,9 +1910,8 @@ uint32_t nfs4_op_chunk_finalize(struct compound *compound)
 		return 0;
 	}
 
-	nfsstat4 stid_err =
-		chunk_check_trusted_stateid(compound, &args->cfa_stateid,
-					    CHUNK_GUARD_CLIENT_ID_NONE, true);
+	nfsstat4 stid_err = chunk_check_trusted_stateid(
+		compound, &args->cfa_stateid, CHUNK_GUARD_CLIENT_ID_NONE, true);
 
 	if (stid_err != NFS4_OK) {
 		*status = stid_err;
@@ -1932,8 +1942,8 @@ uint32_t nfs4_op_chunk_finalize(struct compound *compound)
 	*status = NFS4_OK;
 
 	if (cs && chunk_lifecycle_test_delay(
-		    &compound->c_server_state
-			     ->ss_test_chunk_finalize_delay_count)) {
+			  &compound->c_server_state
+				   ->ss_test_chunk_finalize_delay_count)) {
 		TRACE("CHUNK_FINALIZE: test delay injection");
 		pthread_mutex_unlock(&compound->c_inode->i_attr_mutex);
 		*status = NFS4ERR_DELAY;
@@ -1971,11 +1981,11 @@ uint32_t nfs4_op_chunk_finalize(struct compound *compound)
 		}
 
 		if (chunk_lifecycle_owner_offset(cs, args->cfa_offset, count,
-					 co, &owner_offset) &&
-		    chunk_lock_conflict(cs, owner_offset, 1,
-					co->co_cohort_id, co->co_client_id,
-					co->co_id)) {
-			resok->cfr_status.cfr_status_val[i] = NFS4ERR_CHUNK_LOCKED;
+						 co, &owner_offset) &&
+		    chunk_lock_conflict(cs, owner_offset, 1, co->co_cohort_id,
+					co->co_client_id, co->co_id)) {
+			resok->cfr_status.cfr_status_val[i] =
+				NFS4ERR_CHUNK_LOCKED;
 			continue;
 		}
 		int ret = chunk_store_transition(cs, args->cfa_offset, count,
@@ -1989,9 +1999,9 @@ uint32_t nfs4_op_chunk_finalize(struct compound *compound)
 
 	/* Persist metadata -- FINALIZED state must survive DS restart. */
 	bool renamed = false;
-	if (cs && chunk_store_persist_outcome(cs,
-				compound->c_server_state->ss_state_dir,
-				compound->c_inode->i_ino, &renamed) != 0) {
+	if (cs && chunk_store_persist_outcome(
+			  cs, compound->c_server_state->ss_state_dir,
+			  compound->c_inode->i_ino, &renamed) != 0) {
 		for (uint32_t i = 0; !renamed && i < nowners; i++) {
 			if (resok->cfr_status.cfr_status_val[i] == NFS4_OK) {
 				chunk_owner4 *co =
@@ -2065,9 +2075,8 @@ uint32_t nfs4_op_chunk_commit(struct compound *compound)
 		return 0;
 	}
 
-	nfsstat4 stid_err =
-		chunk_check_trusted_stateid(compound, &args->cca_stateid,
-					    CHUNK_GUARD_CLIENT_ID_NONE, true);
+	nfsstat4 stid_err = chunk_check_trusted_stateid(
+		compound, &args->cca_stateid, CHUNK_GUARD_CLIENT_ID_NONE, true);
 
 	if (stid_err != NFS4_OK) {
 		*status = stid_err;
@@ -2098,8 +2107,8 @@ uint32_t nfs4_op_chunk_commit(struct compound *compound)
 	*status = NFS4_OK;
 
 	if (cs && chunk_lifecycle_test_delay(
-		    &compound->c_server_state
-			     ->ss_test_chunk_commit_delay_count)) {
+			  &compound->c_server_state
+				   ->ss_test_chunk_commit_delay_count)) {
 		TRACE("CHUNK_COMMIT: test delay injection");
 		pthread_mutex_unlock(&compound->c_inode->i_attr_mutex);
 		*status = NFS4ERR_DELAY;
@@ -2133,11 +2142,11 @@ uint32_t nfs4_op_chunk_commit(struct compound *compound)
 		}
 
 		if (chunk_lifecycle_owner_offset(cs, args->cca_offset, count,
-					 co, &owner_offset) &&
-		    chunk_lock_conflict(cs, owner_offset, 1,
-					co->co_cohort_id, co->co_client_id,
-					co->co_id)) {
-			resok->ccr_status.ccr_status_val[i] = NFS4ERR_CHUNK_LOCKED;
+						 co, &owner_offset) &&
+		    chunk_lock_conflict(cs, owner_offset, 1, co->co_cohort_id,
+					co->co_client_id, co->co_id)) {
+			resok->ccr_status.ccr_status_val[i] =
+				NFS4ERR_CHUNK_LOCKED;
 			continue;
 		}
 		int ret = chunk_store_transition(cs, args->cca_offset, count,
@@ -2151,9 +2160,9 @@ uint32_t nfs4_op_chunk_commit(struct compound *compound)
 
 	/* Persist metadata -- COMMITTED state is the durability guarantee. */
 	bool renamed = false;
-	if (cs && chunk_store_persist_outcome(cs,
-				compound->c_server_state->ss_state_dir,
-				compound->c_inode->i_ino, &renamed) != 0) {
+	if (cs && chunk_store_persist_outcome(
+			  cs, compound->c_server_state->ss_state_dir,
+			  compound->c_inode->i_ino, &renamed) != 0) {
 		for (uint32_t i = 0; !renamed && i < nowners; i++) {
 			if (resok->ccr_status.ccr_status_val[i] == NFS4_OK) {
 				chunk_owner4 *co =
@@ -2261,7 +2270,7 @@ uint32_t nfs4_op_chunk_error(struct compound *compound)
 		}
 	}
 	*status = chunk_repair_status_response_preflight(compound,
-							OP_CHUNK_ERROR);
+							 OP_CHUNK_ERROR);
 	if (*status != NFS4_OK) {
 		pthread_mutex_unlock(&compound->c_inode->i_attr_mutex);
 		return 0;
@@ -2284,9 +2293,9 @@ uint32_t nfs4_op_chunk_error(struct compound *compound)
 	}
 
 	bool renamed = false;
-	if (chunk_store_persist_outcome(cs,
-				compound->c_server_state->ss_state_dir,
-				compound->c_inode->i_ino, &renamed) != 0) {
+	if (chunk_store_persist_outcome(
+		    cs, compound->c_server_state->ss_state_dir,
+		    compound->c_inode->i_ino, &renamed) != 0) {
 		if (!renamed) {
 			for (uint32_t i = 0; i < args->cea_count; i++) {
 				struct chunk_block *blk = chunk_store_lookup(
@@ -2633,9 +2642,9 @@ uint32_t nfs4_op_chunk_lock(struct compound *compound)
 
 	bool renamed = false;
 	if (chunk_test_persist_failure(compound->c_server_state) ||
-	    chunk_store_persist_outcome(cs,
-				compound->c_server_state->ss_state_dir,
-				compound->c_inode->i_ino, &renamed) != 0) {
+	    chunk_store_persist_outcome(
+		    cs, compound->c_server_state->ss_state_dir,
+		    compound->c_inode->i_ino, &renamed) != 0) {
 		for (uint32_t i = 0; !renamed && i < args->cla_count; i++) {
 			struct chunk_block *blk = chunk_store_lookup_any(
 				cs, args->cla_offset + i);
@@ -2793,11 +2802,11 @@ uint32_t nfs4_op_chunk_repaired(struct compound *compound)
 		}
 
 		bool renamed = false;
-		if (chunk_store_persist_outcome(cs,
-					compound->c_server_state->ss_state_dir,
-					compound->c_inode->i_ino,
-					&renamed) != 0) {
-			for (uint32_t i = 0; !renamed && i < args->cpa_count; i++) {
+		if (chunk_store_persist_outcome(
+			    cs, compound->c_server_state->ss_state_dir,
+			    compound->c_inode->i_ino, &renamed) != 0) {
+			for (uint32_t i = 0; !renamed && i < args->cpa_count;
+			     i++) {
 				struct chunk_block *blk = chunk_store_lookup(
 					cs, args->cpa_offset + i);
 				blk->cb_flags |= CHUNK_BLOCK_ERROR;
@@ -2916,9 +2925,8 @@ uint32_t nfs4_op_chunk_rollback(struct compound *compound)
 		return 0;
 	}
 
-	nfsstat4 stid_err =
-		chunk_check_trusted_stateid(compound, &args->cra_stateid,
-					    CHUNK_GUARD_CLIENT_ID_NONE, true);
+	nfsstat4 stid_err = chunk_check_trusted_stateid(
+		compound, &args->cra_stateid, CHUNK_GUARD_CLIENT_ID_NONE, true);
 
 	if (stid_err != NFS4_OK) {
 		*status = stid_err;
@@ -2962,8 +2970,8 @@ uint32_t nfs4_op_chunk_rollback(struct compound *compound)
 		uint64_t offset;
 		enum chunk_state prior_state;
 	};
-	struct rollback_change *saved = cs ?
-		calloc(nowners, sizeof(*saved)) : NULL;
+	struct rollback_change *saved = cs ? calloc(nowners, sizeof(*saved)) :
+					     NULL;
 	if (cs && !saved) {
 		free(entry_status);
 		resok->crr_chunk_status.crr_chunk_status_val = NULL;
@@ -2988,10 +2996,9 @@ uint32_t nfs4_op_chunk_rollback(struct compound *compound)
 			continue;
 		}
 		if (chunk_lifecycle_owner_offset(cs, args->cra_offset, count,
-					 co, &owner_offset) &&
-		    chunk_lock_conflict(cs, owner_offset, 1,
-					co->co_cohort_id, co->co_client_id,
-					co->co_id)) {
+						 co, &owner_offset) &&
+		    chunk_lock_conflict(cs, owner_offset, 1, co->co_cohort_id,
+					co->co_client_id, co->co_id)) {
 			entry_status[i] = NFS4ERR_CHUNK_LOCKED;
 			continue;
 		}
@@ -3001,10 +3008,10 @@ uint32_t nfs4_op_chunk_rollback(struct compound *compound)
 					       co->co_cohort_id,
 					       co->co_client_id, co->co_id,
 					       &changed_offset, &prior_state);
-		entry_status[i] = ret == 0 ? NFS4_OK :
-			ret == -ENOTSUP ? NFS4ERR_NOTSUPP :
-			ret == -ENOENT ? NFS4ERR_NO_PREDECESSOR :
-			NFS4ERR_INVAL;
+		entry_status[i] = ret == 0	  ? NFS4_OK :
+				  ret == -ENOTSUP ? NFS4ERR_NOTSUPP :
+				  ret == -ENOENT  ? NFS4ERR_NO_PREDECESSOR :
+						    NFS4ERR_INVAL;
 		if (ret == 0) {
 			saved[nsaved].offset = changed_offset;
 			saved[nsaved].prior_state = prior_state;
@@ -3014,9 +3021,9 @@ uint32_t nfs4_op_chunk_rollback(struct compound *compound)
 
 	/* Persist all successful transitions before publishing their statuses. */
 	bool renamed = false;
-	if (nsaved && chunk_store_persist_outcome(cs,
-				compound->c_server_state->ss_state_dir,
-				compound->c_inode->i_ino, &renamed) != 0) {
+	if (nsaved && chunk_store_persist_outcome(
+			      cs, compound->c_server_state->ss_state_dir,
+			      compound->c_inode->i_ino, &renamed) != 0) {
 		if (!renamed) {
 			for (uint32_t i = nsaved; i > 0; i--)
 				cs->cs_blocks[saved[i - 1].offset].cb_state =
@@ -3126,9 +3133,9 @@ uint32_t nfs4_op_chunk_unlock(struct compound *compound)
 	}
 
 	bool renamed = false;
-	if (chunk_store_persist_outcome(cs,
-				compound->c_server_state->ss_state_dir,
-				compound->c_inode->i_ino, &renamed) != 0) {
+	if (chunk_store_persist_outcome(
+		    cs, compound->c_server_state->ss_state_dir,
+		    compound->c_inode->i_ino, &renamed) != 0) {
 		for (uint32_t i = 0; !renamed && i < args->cua_count; i++) {
 			struct chunk_block *blk = chunk_store_lookup_any(
 				cs, args->cua_offset + i);
@@ -3387,8 +3394,8 @@ uint32_t nfs4_op_chunk_write_repair(struct compound *compound)
 		args->cwra_chunks.cwra_chunks_val,
 		args->cwra_chunks.cwra_chunks_len, args->cwra_client_id,
 		args->cwra_checksums.cwra_checksums_val,
-		args->cwra_checksums.cwra_checksums_len, "CHUNK_WRITE_REPAIR", false,
-		&wire_algo, &nchunks);
+		args->cwra_checksums.cwra_checksums_len, "CHUNK_WRITE_REPAIR",
+		false, &wire_algo, &nchunks);
 
 	if (vs != NFS4_OK) {
 		*status = vs;
@@ -3481,12 +3488,12 @@ uint32_t nfs4_op_chunk_write_repair(struct compound *compound)
 	 */
 	if (nchecksums > 0 && cs->cs_checksum_algorithm != 0 &&
 	    cs->cs_checksum_algorithm != wire_algo) {
-			TRACE("CHUNK_WRITE_REPAIR: per-file algorithm mismatch "
-			      "(file=%u wire=%u)",
-			      cs->cs_checksum_algorithm, wire_algo);
-			pthread_mutex_unlock(&compound->c_inode->i_attr_mutex);
-			*status = NFS4ERR_INVAL;
-			return 0;
+		TRACE("CHUNK_WRITE_REPAIR: per-file algorithm mismatch "
+		      "(file=%u wire=%u)",
+		      cs->cs_checksum_algorithm, wire_algo);
+		pthread_mutex_unlock(&compound->c_inode->i_attr_mutex);
+		*status = NFS4ERR_INVAL;
+		return 0;
 	}
 	if (chunk_store_reserve(cs, args->cwra_offset + nchunks - 1) != 0) {
 		pthread_mutex_unlock(&compound->c_inode->i_attr_mutex);
@@ -3687,7 +3694,7 @@ uint32_t nfs4_op_chunk_escrow_install(struct compound *compound)
 	if (*status != NFS4_OK)
 		return 0;
 	*status = chunk_lock_response_preflight(compound,
-						  OP_CHUNK_ESCROW_INSTALL);
+						OP_CHUNK_ESCROW_INSTALL);
 	if (*status != NFS4_OK)
 		return 0;
 
@@ -3787,9 +3794,9 @@ uint32_t nfs4_op_chunk_escrow_install(struct compound *compound)
 
 	bool renamed = false;
 	if (chunk_test_persist_failure(compound->c_server_state) ||
-	    chunk_store_persist_outcome(cs,
-				compound->c_server_state->ss_state_dir,
-				compound->c_inode->i_ino, &renamed) != 0) {
+	    chunk_store_persist_outcome(
+		    cs, compound->c_server_state->ss_state_dir,
+		    compound->c_inode->i_ino, &renamed) != 0) {
 		if (!renamed)
 			chunk_escrow_restore_install(cs, args->ceia_offset,
 						     args->ceia_count, saved,
@@ -3853,7 +3860,7 @@ uint32_t nfs4_op_chunk_escrow_release(struct compound *compound)
 		return 0;
 	}
 	*status = chunk_lock_response_preflight(compound,
-						  OP_CHUNK_ESCROW_RELEASE);
+						OP_CHUNK_ESCROW_RELEASE);
 	if (*status != NFS4_OK)
 		return 0;
 	saved = calloc(args->cera_count, sizeof(*saved));
@@ -3905,9 +3912,9 @@ uint32_t nfs4_op_chunk_escrow_release(struct compound *compound)
 	}
 	bool renamed = false;
 	if (chunk_test_persist_failure(compound->c_server_state) ||
-	    chunk_store_persist_outcome(cs,
-				compound->c_server_state->ss_state_dir,
-				compound->c_inode->i_ino, &renamed) != 0) {
+	    chunk_store_persist_outcome(
+		    cs, compound->c_server_state->ss_state_dir,
+		    compound->c_inode->i_ino, &renamed) != 0) {
 		for (uint32_t i = 0; !renamed && i < args->cera_count; i++) {
 			struct chunk_block *blk = chunk_store_lookup_any(
 				cs, args->cera_offset + i);
@@ -3964,8 +3971,8 @@ uint32_t nfs4_op_chunk_escrow_enumerate(struct compound *compound)
 	if (args->ceea_maxcount == 0) {
 		CHUNK_ESCROW_ENUMERATE4resok *resok =
 			&res->CHUNK_ESCROW_ENUMERATE4res_u.ceer_resok4;
-		nfsstat4 size_err = chunk_escrow_enumerate_page_fits(
-			compound, 0, false);
+		nfsstat4 size_err =
+			chunk_escrow_enumerate_page_fits(compound, 0, false);
 
 		if (size_err != NFS4_OK) {
 			*status = size_err;
@@ -4066,7 +4073,8 @@ uint32_t nfs4_op_chunk_escrow_enumerate(struct compound *compound)
 			break;
 	}
 	uint32_t nentries = available < args->ceea_maxcount ?
-		available : args->ceea_maxcount;
+				    available :
+				    args->ceea_maxcount;
 	nfsstat4 size_err = chunk_escrow_enumerate_page_fits(
 		compound, nentries, available > nentries);
 	if (size_err == NFS4ERR_REP_TOO_BIG && nentries) {

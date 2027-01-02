@@ -113,7 +113,7 @@ int layout_segments_disk_format(const struct layout_segments *lss)
 	int format = known ? REFFS_DISK_VERSION_2 : REFFS_DISK_VERSION_1;
 
 	uint32_t saved_format = atomic_load_explicit(&lss->lss_disk_version,
-						  memory_order_relaxed);
+						     memory_order_relaxed);
 
 	if (saved_format && saved_format != (uint32_t)format)
 		return -EINVAL;

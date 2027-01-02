@@ -480,7 +480,7 @@ bool rpc_accepted_reply_within_session(const struct rpc_trans *rt)
 	if (!rt->rt_session_reply_limit_valid)
 		return true;
 	return rt->rt_reply_len - sizeof(uint32_t) <=
-		rt->rt_session_reply_limit;
+	       rt->rt_session_reply_limit;
 }
 
 int rpc_alloc_denied_reply(struct rpc_trans *rt, size_t body_size)
@@ -1941,7 +1941,8 @@ handle_rpc_error:
 	if (rt->rt_reply && !rpc_accepted_reply_within_session(rt)) {
 		LOG("CHUNK session reply exceeds ca_maxresponsesize: %zu > %u",
 		    rt->rt_reply_len >= sizeof(uint32_t) ?
-			    rt->rt_reply_len - sizeof(uint32_t) : 0,
+			    rt->rt_reply_len - sizeof(uint32_t) :
+			    0,
 		    rt->rt_session_reply_limit);
 		free(rt->rt_reply);
 		rt->rt_reply = NULL;

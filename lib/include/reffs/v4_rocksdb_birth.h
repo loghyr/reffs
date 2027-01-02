@@ -42,15 +42,15 @@ struct reffs_v4_rocksdb_birth_slice {
 /* Refusal leaves output unchanged. A successful identity join is not I/O
  * admission and does not prove that a DB record was durably published. */
 int reffs_v4_rocksdb_birth_encode(const struct reffs_v4_rocksdb_birth *record,
-	uint8_t out[REFFS_V4_ROCKSDB_BIRTH_LEN]);
+				  uint8_t out[REFFS_V4_ROCKSDB_BIRTH_LEN]);
 int reffs_v4_rocksdb_birth_decode(const uint8_t *bytes, size_t length,
-	struct reffs_v4_rocksdb_birth *record);
+				  struct reffs_v4_rocksdb_birth *record);
 /* Candidate key in the V4 per-SB family: "v4birth:" + BE64(inode_no).
  * These helpers do not read/write a database. Refusal preserves output. */
-int reffs_v4_rocksdb_birth_key_encode(uint64_t inode_no,
-	uint8_t out[REFFS_V4_ROCKSDB_BIRTH_KEY_LEN]);
+int reffs_v4_rocksdb_birth_key_encode(
+	uint64_t inode_no, uint8_t out[REFFS_V4_ROCKSDB_BIRTH_KEY_LEN]);
 int reffs_v4_rocksdb_birth_key_decode(const uint8_t *key, size_t length,
-	uint64_t *inode_no);
+				      uint64_t *inode_no);
 int reffs_v4_rocksdb_birth_join(
 	const struct reffs_v4_rocksdb_binding *namespace_record,
 	const struct reffs_v4_rocksdb_sb_binding *sb_record,

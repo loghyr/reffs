@@ -287,7 +287,8 @@ static size_t successor_manifest_count(struct fixture *f, uint32_t count,
 
 	ck_assert_ptr_nonnull(next);
 	ck_assert_int_eq(reffs_v4_retained_current_decode(
-		f->current, sizeof(f->current), &prior), 0);
+				 f->current, sizeof(f->current), &prior),
+			 0);
 	memcpy(next->store_id, f->inode.store_id, 16);
 	memcpy(next->super_id, f->inode.super_id, 16);
 	memcpy(next->file_id, f->inode.file_id, 16);
@@ -307,12 +308,15 @@ static size_t successor_manifest_count(struct fixture *f, uint32_t count,
 		next->rows[i].guard_writer = 10;
 	}
 	ck_assert_int_eq(reffs_v4_retained_manifest_name(next->manifest_id,
-		f->successor_name), 0);
+							 f->successor_name),
+			 0);
 	ck_assert_int_eq(reffs_v4_retained_manifest_encode(next, out, capacity,
-		&length), 0);
-	ck_assert_uint_eq(length, REFFS_V4_RETAINED_MANIFEST_HEADER +
-		count * REFFS_V4_RETAINED_MANIFEST_ROW +
-		REFFS_V4_RETAINED_MANIFEST_SEAL);
+							   &length),
+			 0);
+	ck_assert_uint_eq(length,
+			  REFFS_V4_RETAINED_MANIFEST_HEADER +
+				  count * REFFS_V4_RETAINED_MANIFEST_ROW +
+				  REFFS_V4_RETAINED_MANIFEST_SEAL);
 	free(next);
 	return length;
 }
@@ -366,11 +370,14 @@ static void publish_generation_id_owner(struct fixture *f, uint32_t index,
 	generation.payload = payload;
 	generation.payload_len = sizeof(payload);
 	ck_assert_int_eq(chunk_checksum_generation_digest(
-		generation.algorithm, &guard, &owner,
-		generation.payload_id, payload, sizeof(payload),
-		generation.checksum, &generation.checksum_len), 0);
+				 generation.algorithm, &guard, &owner,
+				 generation.payload_id, payload,
+				 sizeof(payload), generation.checksum,
+				 &generation.checksum_len),
+			 0);
 	ck_assert_int_eq(reffs_v4_retained_generation_encode(
-		&generation, bytes, sizeof(bytes), &length), 0);
+				 &generation, bytes, sizeof(bytes), &length),
+			 0);
 	ck_assert_int_eq(reffs_v4_retained_generation_name(
 				 generation.generation_id,
 				 f->generation_names[name_slot]),
@@ -1074,25 +1081,30 @@ START_TEST(test_write_successor_stage_and_exact_retry)
 	memset(planned, 0xa5, sizeof(planned));
 	memcpy(before, planned, sizeof(before));
 	ck_assert_int_eq(stage_successor(&f, successor, length, indices, 2,
-		&linked, planned), 0);
+					 &linked, planned),
+			 0);
 	ck_assert(linked);
 	ck_assert_mem_ne(planned, before, sizeof(planned));
-	ck_assert_int_eq(reffs_v4_retained_current_decode(planned,
-		sizeof(planned), &planned_record), 0);
+	ck_assert_int_eq(reffs_v4_retained_current_decode(
+				 planned, sizeof(planned), &planned_record),
+			 0);
 	ck_assert_uint_eq(planned_record.sequence, 3);
 	ck_assert_int_eq(faccessat(f.dirfd, f.successor_name, F_OK, 0), 0);
 	ck_assert_int_eq(faccessat(f.dirfd, "temp-successor", F_OK, 0), -1);
 	assert_file_exact(f.dirfd, "CURRENT", f.current, sizeof(f.current));
-	ck_assert_int_eq(reffs_v4_retained_root_select_at(f.dirfd, "inode",
-		f.inode.store_id, f.inode.super_id, f.inode.inode_no, 2,
-		&inode, &selected), 0);
+	ck_assert_int_eq(reffs_v4_retained_root_select_at(
+				 f.dirfd, "inode", f.inode.store_id,
+				 f.inode.super_id, f.inode.inode_no, 2, &inode,
+				 &selected),
+			 0);
 	ck_assert_uint_eq(selected->count, 0); /* CURRENT is still old. */
 	reffs_v4_retained_manifest_free(selected);
 	linked = true;
 	memcpy(before, planned, sizeof(before));
 	memset(planned, 0xa5, sizeof(planned));
 	ck_assert_int_eq(stage_successor(&f, successor, length, indices, 2,
-		&linked, planned), 0);
+					 &linked, planned),
+			 0);
 	ck_assert(!linked);
 	ck_assert_mem_eq(planned, before, sizeof(planned));
 	fixture_done(&f);
@@ -1111,28 +1123,28 @@ START_TEST(test_write_checked_stage_requires_all_references)
 	length = successor_manifest(&f, successor);
 	memset(planned, 0xa5, sizeof(planned));
 	memcpy(before, planned, sizeof(before));
-	ck_assert_int_eq(stage_checked(&f, successor, length, &linked,
-				       planned), -EBADMSG);
+	ck_assert_int_eq(stage_checked(&f, successor, length, &linked, planned),
+			 -EBADMSG);
 	ck_assert(!linked);
 	ck_assert_mem_eq(planned, before, sizeof(planned));
 	ck_assert_int_eq(faccessat(f.dirfd, f.successor_name, F_OK, 0), -1);
 	ck_assert_int_eq(faccessat(f.dirfd, "temp-successor", F_OK, 0), -1);
 	publish_generation(&f, 0);
-	ck_assert_int_eq(stage_checked(&f, successor, length, &linked,
-				       planned), -EBADMSG);
+	ck_assert_int_eq(stage_checked(&f, successor, length, &linked, planned),
+			 -EBADMSG);
 	ck_assert(!linked);
 	ck_assert_int_eq(faccessat(f.dirfd, f.successor_name, F_OK, 0), -1);
 	publish_generation(&f, 1);
-	ck_assert_int_eq(stage_checked(&f, successor, length, &linked,
-				       planned), 0);
+	ck_assert_int_eq(stage_checked(&f, successor, length, &linked, planned),
+			 0);
 	ck_assert(linked);
 	ck_assert_mem_ne(planned, before, sizeof(planned));
 	assert_file_exact(f.dirfd, "CURRENT", f.current, sizeof(f.current));
 	memcpy(before, planned, sizeof(before));
 	memset(planned, 0xa5, sizeof(planned));
 	linked = true;
-	ck_assert_int_eq(stage_checked(&f, successor, length, &linked,
-				       planned), 0);
+	ck_assert_int_eq(stage_checked(&f, successor, length, &linked, planned),
+			 0);
 	ck_assert(!linked);
 	ck_assert_mem_eq(planned, before, sizeof(planned));
 	fixture_done(&f);
@@ -1155,16 +1167,16 @@ START_TEST(test_write_checked_stage_reports_postlink_failure)
 	memcpy(before, planned, sizeof(before));
 	retained_dir_sync_calls = 0;
 	retained_dir_sync_cut = 1;
-	ck_assert_int_eq(stage_checked(&f, successor, length, &linked,
-				       planned), -EIO);
+	ck_assert_int_eq(stage_checked(&f, successor, length, &linked, planned),
+			 -EIO);
 	ck_assert(linked);
 	ck_assert_mem_eq(planned, before, sizeof(planned));
 	ck_assert_int_eq(faccessat(f.dirfd, f.successor_name, F_OK, 0), 0);
 	assert_file_exact(f.dirfd, "CURRENT", f.current, sizeof(f.current));
 	retained_dir_sync_cut = 0;
 	linked = true;
-	ck_assert_int_eq(stage_checked(&f, successor, length, &linked,
-				       planned), 0);
+	ck_assert_int_eq(stage_checked(&f, successor, length, &linked, planned),
+			 0);
 	ck_assert(!linked);
 	ck_assert_mem_ne(planned, before, sizeof(planned));
 	fixture_done(&f);
@@ -1599,9 +1611,13 @@ START_TEST(test_write_result_all_rejected_keeps_selected_root)
 	checksum4 checksums[2] = { 0 };
 	struct reffs_v4_write_result_entry entries[2] = {
 		{ .status = NFS4ERR_IO,
-		  .owner = { .co_cohort_id = 9, .co_client_id = 10, .co_id = 11 } },
+		  .owner = { .co_cohort_id = 9,
+			     .co_client_id = 10,
+			     .co_id = 11 } },
 		{ .status = NFS4ERR_NOSPC,
-		  .owner = { .co_cohort_id = 9, .co_client_id = 10, .co_id = 12 } },
+		  .owner = { .co_cohort_id = 9,
+			     .co_client_id = 10,
+			     .co_id = 12 } },
 	};
 	CHUNK_WRITE4args request = {
 		.cwa_cohort_id = 9,
@@ -1635,25 +1651,28 @@ START_TEST(test_write_result_all_rejected_keeps_selected_root)
 	memset(&result, 0xa5, sizeof(result));
 	untouched = result;
 	ck_assert_int_eq(reffs_v4_retained_write_select_result_at(
-		&inputs, &request, entries, 2, FILE_SYNC4, verifier, 79,
-		"temp-current", &linked, &visible, selected, &result),
-		-EMSGSIZE);
+				 &inputs, &request, entries, 2, FILE_SYNC4,
+				 verifier, 79, "temp-current", &linked,
+				 &visible, selected, &result),
+			 -EMSGSIZE);
 	ck_assert(!linked && !visible);
 	ck_assert_mem_eq(&result, &untouched, sizeof(result));
 	ck_assert_int_eq(selected[0], 0xa5);
 	request.cwa_co_ids.cwa_co_ids_len = 1;
 	ck_assert_int_eq(reffs_v4_retained_write_select_result_at(
-		&inputs, &request, entries, 2, FILE_SYNC4, verifier, 80,
-		"temp-current", &linked, &visible, selected, &result),
-		-EINVAL);
+				 &inputs, &request, entries, 2, FILE_SYNC4,
+				 verifier, 80, "temp-current", &linked,
+				 &visible, selected, &result),
+			 -EINVAL);
 	request.cwa_co_ids.cwa_co_ids_len = 2;
 	ck_assert_mem_eq(&result, &untouched, sizeof(result));
 	ck_assert_int_eq(selected[0], 0xa5);
 	/* The selected manifest names a generation that is not present. */
 	ck_assert_int_eq(reffs_v4_retained_write_select_result_at(
-		&inputs, &request, entries, 2, FILE_SYNC4, verifier, 80,
-		"temp-current", &linked, &visible, selected, &result),
-		-EBADMSG);
+				 &inputs, &request, entries, 2, FILE_SYNC4,
+				 verifier, 80, "temp-current", &linked,
+				 &visible, selected, &result),
+			 -EBADMSG);
 	ck_assert_mem_eq(&result, &untouched, sizeof(result));
 	ck_assert_int_eq(selected[0], 0xa5);
 	fixture_empty(&f);
@@ -1662,9 +1681,10 @@ START_TEST(test_write_result_all_rejected_keeps_selected_root)
 	malformed_manifest[0] ^= 1;
 	inputs.old_manifest = malformed_manifest;
 	ck_assert_int_eq(reffs_v4_retained_write_select_result_at(
-		&inputs, &request, entries, 2, FILE_SYNC4, verifier, 80,
-		"temp-current", &linked, &visible, selected, &result),
-		-EBADMSG);
+				 &inputs, &request, entries, 2, FILE_SYNC4,
+				 verifier, 80, "temp-current", &linked,
+				 &visible, selected, &result),
+			 -EBADMSG);
 	inputs.old_manifest = f.manifest;
 	ck_assert_mem_eq(&result, &untouched, sizeof(result));
 	ck_assert_int_eq(selected[0], 0xa5);
@@ -1677,9 +1697,11 @@ START_TEST(test_write_result_all_rejected_keeps_selected_root)
 		uint32_t length = i ? 3 : 4096;
 
 		ck_assert_int_eq(chunk_checksum_request_digest(
-			CHECKSUM_ALG_CRC32, &request.cwa_guard, &owner,
-			request.cwa_payload_id, payload + i * 4096, length,
-			checksum_bytes[i], &checksum_len), 0);
+					 CHECKSUM_ALG_CRC32, &request.cwa_guard,
+					 &owner, request.cwa_payload_id,
+					 payload + i * 4096, length,
+					 checksum_bytes[i], &checksum_len),
+				 0);
 		checksums[i].cs_algorithm = CHECKSUM_ALG_CRC32;
 		checksums[i].cs_value.cs_value_len = checksum_len;
 		checksums[i].cs_value.cs_value_val = (char *)checksum_bytes[i];
@@ -1689,9 +1711,10 @@ START_TEST(test_write_result_all_rejected_keeps_selected_root)
 	checksum_bytes[0][0] ^= 1;
 	entries[0].status = NFS4ERR_NOSPC;
 	ck_assert_int_eq(reffs_v4_retained_write_select_result_at(
-		&inputs, &request, entries, 2, FILE_SYNC4, verifier, 80,
-		"temp-current", &linked, &visible, selected, &result),
-		-EINVAL);
+				 &inputs, &request, entries, 2, FILE_SYNC4,
+				 verifier, 80, "temp-current", &linked,
+				 &visible, selected, &result),
+			 -EINVAL);
 	ck_assert(!linked && !visible);
 	ck_assert_mem_eq(&result, &untouched, sizeof(result));
 	ck_assert_int_eq(selected[0], 0xa5);
@@ -1701,34 +1724,46 @@ START_TEST(test_write_result_all_rejected_keeps_selected_root)
 	f.current[0] ^= 1;
 	put_file(f.dirfd, "CURRENT", f.current, sizeof(f.current));
 	ck_assert_int_eq(reffs_v4_retained_write_select_result_at(
-		&inputs, &request, entries, 2, FILE_SYNC4, verifier, 80,
-		"temp-current", &linked, &visible, selected, &result),
-		-EBADMSG);
+				 &inputs, &request, entries, 2, FILE_SYNC4,
+				 verifier, 80, "temp-current", &linked,
+				 &visible, selected, &result),
+			 -EBADMSG);
 	memcpy(f.current, current_before, sizeof(f.current));
 	put_file(f.dirfd, "CURRENT", f.current, sizeof(f.current));
 	ck_assert_mem_eq(&result, &untouched, sizeof(result));
 	ck_assert_int_eq(selected[0], 0xa5);
 	ck_assert_int_eq(reffs_v4_retained_write_select_result_at(
-		&inputs, &request, entries, 2, FILE_SYNC4, verifier, 80,
-		"temp-current", &linked, &visible, selected, &result), 0);
+				 &inputs, &request, entries, 2, FILE_SYNC4,
+				 verifier, 80, "temp-current", &linked,
+				 &visible, selected, &result),
+			 0);
 	ck_assert(!linked && !visible);
 	ck_assert_mem_eq(selected, f.current, sizeof(selected));
 	ck_assert_int_eq(result.cwr_status, NFS4_OK);
 	ck_assert_uint_eq(result.CHUNK_WRITE4res_u.cwr_resok4.cwr_count, 0);
 	ck_assert_uint_eq(result.CHUNK_WRITE4res_u.cwr_resok4.cwr_block_status
-				  .cwr_block_status_len, 2);
+				  .cwr_block_status_len,
+			  2);
 	ck_assert_int_eq(result.CHUNK_WRITE4res_u.cwr_resok4.cwr_block_status
-				 .cwr_block_status_val[0], NFS4ERR_IO);
+				 .cwr_block_status_val[0],
+			 NFS4ERR_IO);
 	ck_assert_int_eq(result.CHUNK_WRITE4res_u.cwr_resok4.cwr_block_status
-				 .cwr_block_status_val[1], NFS4ERR_NOSPC);
+				 .cwr_block_status_val[1],
+			 NFS4ERR_NOSPC);
 	ck_assert_int_eq(result.CHUNK_WRITE4res_u.cwr_resok4.cwr_block_activated
-				 .cwr_block_activated_val[0], FALSE);
+				 .cwr_block_activated_val[0],
+			 FALSE);
 	ck_assert_int_eq(result.CHUNK_WRITE4res_u.cwr_resok4.cwr_block_activated
-				 .cwr_block_activated_val[1], FALSE);
+				 .cwr_block_activated_val[1],
+			 FALSE);
 	ck_assert_uint_eq(result.CHUNK_WRITE4res_u.cwr_resok4.cwr_owners
-				  .cwr_owners_val[0].co_id, ids[0]);
+				  .cwr_owners_val[0]
+				  .co_id,
+			  ids[0]);
 	ck_assert_uint_eq(result.CHUNK_WRITE4res_u.cwr_resok4.cwr_owners
-				  .cwr_owners_val[1].co_id, ids[1]);
+				  .cwr_owners_val[1]
+				  .co_id,
+			  ids[1]);
 	reffs_v4_checksum_plan_write_wire_free(&result);
 	assert_file_exact(f.dirfd, "CURRENT", f.current, sizeof(f.current));
 	assert_file_exact(f.dirfd, selected_name, f.manifest,
@@ -1773,23 +1808,26 @@ START_TEST(test_write_result_zero_payload_keeps_selected_root)
 	memset(&result, 0xa5, sizeof(result));
 	untouched = result;
 	ck_assert_int_eq(reffs_v4_retained_write_select_result_at(
-		&inputs, &request, NULL, 0, FILE_SYNC4, verifier, 31,
-		"temp-current", &linked, &visible, selected, &result),
-		-EMSGSIZE);
+				 &inputs, &request, NULL, 0, FILE_SYNC4,
+				 verifier, 31, "temp-current", &linked,
+				 &visible, selected, &result),
+			 -EMSGSIZE);
 	ck_assert(!linked && !visible);
 	ck_assert_mem_eq(&result, &untouched, sizeof(result));
 	ck_assert_int_eq(selected[0], 0xa5);
 	request.cwa_co_ids.cwa_co_ids_len = 1;
 	ck_assert_int_eq(reffs_v4_retained_write_select_result_at(
-		&inputs, &request, NULL, 0, FILE_SYNC4, verifier, 32,
-		"temp-current", &linked, &visible, selected, &result),
-		-EINVAL);
+				 &inputs, &request, NULL, 0, FILE_SYNC4,
+				 verifier, 32, "temp-current", &linked,
+				 &visible, selected, &result),
+			 -EINVAL);
 	request.cwa_co_ids.cwa_co_ids_len = 0;
 	request.cwa_checksums.cwa_checksums_len = 1;
 	ck_assert_int_eq(reffs_v4_retained_write_select_result_at(
-		&inputs, &request, NULL, 0, FILE_SYNC4, verifier, 32,
-		"temp-current", &linked, &visible, selected, &result),
-		-EINVAL);
+				 &inputs, &request, NULL, 0, FILE_SYNC4,
+				 verifier, 32, "temp-current", &linked,
+				 &visible, selected, &result),
+			 -EINVAL);
 	request.cwa_checksums.cwa_checksums_len = 0;
 	ck_assert_mem_eq(&result, &untouched, sizeof(result));
 	ck_assert_int_eq(selected[0], 0xa5);
@@ -1797,25 +1835,31 @@ START_TEST(test_write_result_zero_payload_keeps_selected_root)
 	corrupted[0] ^= 1;
 	put_file(f.dirfd, "CURRENT", corrupted, sizeof(corrupted));
 	ck_assert_int_eq(reffs_v4_retained_write_select_result_at(
-		&inputs, &request, NULL, 0, FILE_SYNC4, verifier, 32,
-		"temp-current", &linked, &visible, selected, &result),
-		-EBADMSG);
+				 &inputs, &request, NULL, 0, FILE_SYNC4,
+				 verifier, 32, "temp-current", &linked,
+				 &visible, selected, &result),
+			 -EBADMSG);
 	put_file(f.dirfd, "CURRENT", f.current, sizeof(f.current));
 	ck_assert_mem_eq(&result, &untouched, sizeof(result));
 	ck_assert_int_eq(selected[0], 0xa5);
 	ck_assert_int_eq(reffs_v4_retained_write_select_result_at(
-		&inputs, &request, NULL, 0, FILE_SYNC4, verifier, 32,
-		"temp-current", &linked, &visible, selected, &result), 0);
+				 &inputs, &request, NULL, 0, FILE_SYNC4,
+				 verifier, 32, "temp-current", &linked,
+				 &visible, selected, &result),
+			 0);
 	ck_assert(!linked && !visible);
 	ck_assert_mem_eq(selected, f.current, sizeof(selected));
 	ck_assert_int_eq(result.cwr_status, NFS4_OK);
 	ck_assert_uint_eq(result.CHUNK_WRITE4res_u.cwr_resok4.cwr_count, 0);
 	ck_assert_uint_eq(result.CHUNK_WRITE4res_u.cwr_resok4.cwr_block_status
-				  .cwr_block_status_len, 0);
-	ck_assert_uint_eq(result.CHUNK_WRITE4res_u.cwr_resok4.cwr_block_activated
-				  .cwr_block_activated_len, 0);
-	ck_assert_uint_eq(result.CHUNK_WRITE4res_u.cwr_resok4.cwr_owners
-				  .cwr_owners_len, 0);
+				  .cwr_block_status_len,
+			  0);
+	ck_assert_uint_eq(result.CHUNK_WRITE4res_u.cwr_resok4
+				  .cwr_block_activated.cwr_block_activated_len,
+			  0);
+	ck_assert_uint_eq(
+		result.CHUNK_WRITE4res_u.cwr_resok4.cwr_owners.cwr_owners_len,
+		0);
 	reffs_v4_checksum_plan_write_wire_free(&result);
 	assert_file_exact(f.dirfd, "CURRENT", f.current, sizeof(f.current));
 	assert_file_exact(f.dirfd, selected_name, f.manifest,
@@ -2807,28 +2851,33 @@ START_TEST(test_write_successor_stage_refuses_bad_basis_and_conflict)
 	memcpy(before, planned, sizeof(before));
 	successor[length - 1] ^= 1;
 	ck_assert_int_ne(stage_successor(&f, successor, length, indices, 2,
-		&linked, planned), 0);
+					 &linked, planned),
+			 0);
 	ck_assert(!linked);
 	successor[length - 1] ^= 1;
 	ck_assert_int_eq(stage_successor(&f, successor, length, invalid, 2,
-		&linked, planned), -EINVAL);
+					 &linked, planned),
+			 -EINVAL);
 	ck_assert(!linked);
 	memcpy(bad_current, f.current, sizeof(bad_current));
 	bad_current[sizeof(bad_current) - 1] ^= 1;
 	put_file(f.dirfd, "CURRENT", bad_current, sizeof(bad_current));
 	ck_assert_int_eq(stage_successor(&f, successor, length, indices, 2,
-		&linked, planned), -EBADMSG);
+					 &linked, planned),
+			 -EBADMSG);
 	ck_assert(!linked);
 	put_file(f.dirfd, "CURRENT", f.current, sizeof(f.current));
 	put_file(f.dirfd, selected_name, bad_current, sizeof(bad_current));
 	ck_assert_int_eq(stage_successor(&f, successor, length, indices, 2,
-		&linked, planned), -EBADMSG);
+					 &linked, planned),
+			 -EBADMSG);
 	ck_assert(!linked);
 	put_file(f.dirfd, selected_name, f.manifest, f.manifest_length);
 	f.inode.phase = REFFS_V4_INODE_PREPARING;
 	put_inode(&f);
 	ck_assert_int_eq(stage_successor(&f, successor, length, indices, 2,
-		&linked, planned), -EALREADY);
+					 &linked, planned),
+			 -EALREADY);
 	ck_assert(!linked);
 	f.inode.phase = REFFS_V4_INODE_ENABLED;
 	put_inode(&f);
@@ -2836,7 +2885,8 @@ START_TEST(test_write_successor_stage_refuses_bad_basis_and_conflict)
 	bad_successor[length - 1] ^= 1;
 	put_file(f.dirfd, f.successor_name, bad_successor, length);
 	ck_assert_int_eq(stage_successor(&f, successor, length, indices, 2,
-		&linked, planned), -EBADMSG);
+					 &linked, planned),
+			 -EBADMSG);
 	ck_assert(!linked);
 	ck_assert_mem_eq(planned, before, sizeof(planned));
 	assert_file_exact(f.dirfd, "CURRENT", f.current, sizeof(f.current));
@@ -2848,8 +2898,8 @@ START_TEST(test_write_successor_stage_streams_large_manifest)
 {
 	struct fixture f;
 	uint8_t successor[REFFS_V4_RETAINED_MANIFEST_HEADER +
-		60 * REFFS_V4_RETAINED_MANIFEST_ROW +
-		REFFS_V4_RETAINED_MANIFEST_SEAL];
+			  60 * REFFS_V4_RETAINED_MANIFEST_ROW +
+			  REFFS_V4_RETAINED_MANIFEST_SEAL];
 	uint8_t planned[REFFS_V4_RETAINED_CURRENT_LEN];
 	uint64_t indices[60];
 	bool linked = false;
@@ -2859,21 +2909,24 @@ START_TEST(test_write_successor_stage_streams_large_manifest)
 	fixture_empty(&f);
 	for (uint32_t i = 0; i < 60; i++)
 		indices[i] = i;
-	length = successor_manifest_count(&f, 60, successor,
-		sizeof(successor));
+	length = successor_manifest_count(&f, 60, successor, sizeof(successor));
 	ck_assert_uint_gt(length, 4096);
 	ck_assert_int_eq(reffs_v4_retained_write_manifest_stage_at(
-		f.dirfd, "inode", "temp-successor", f.inode.store_id,
-		f.inode.super_id, f.inode.inode_no, f.current,
-		sizeof(f.current), f.manifest, f.manifest_length, successor,
-		length, 60, indices, 60, &linked, planned), 0);
+				 f.dirfd, "inode", "temp-successor",
+				 f.inode.store_id, f.inode.super_id,
+				 f.inode.inode_no, f.current, sizeof(f.current),
+				 f.manifest, f.manifest_length, successor,
+				 length, 60, indices, 60, &linked, planned),
+			 0);
 	ck_assert(linked);
 	linked = true;
 	ck_assert_int_eq(reffs_v4_retained_write_manifest_stage_at(
-		f.dirfd, "inode", "temp-successor", f.inode.store_id,
-		f.inode.super_id, f.inode.inode_no, f.current,
-		sizeof(f.current), f.manifest, f.manifest_length, successor,
-		length, 60, indices, 60, &linked, planned), 0);
+				 f.dirfd, "inode", "temp-successor",
+				 f.inode.store_id, f.inode.super_id,
+				 f.inode.inode_no, f.current, sizeof(f.current),
+				 f.manifest, f.manifest_length, successor,
+				 length, 60, indices, 60, &linked, planned),
+			 0);
 	ck_assert(!linked);
 	fixture_done(&f);
 }
@@ -2894,7 +2947,8 @@ START_TEST(test_write_successor_stage_sync_stops_preserve_state)
 	memcpy(before, planned, sizeof(before));
 	retained_file_sync_cut = 3;
 	ck_assert_int_eq(stage_successor(&f, successor, length, indices, 2,
-		&linked, planned), -EIO);
+					 &linked, planned),
+			 -EIO);
 	ck_assert(!linked);
 	ck_assert_int_eq(faccessat(f.dirfd, "temp-successor", F_OK, 0), 0);
 	ck_assert_int_eq(faccessat(f.dirfd, f.successor_name, F_OK, 0), -1);
@@ -2904,7 +2958,8 @@ START_TEST(test_write_successor_stage_sync_stops_preserve_state)
 	retained_file_sync_calls = 0;
 	retained_dir_sync_cut = 1;
 	ck_assert_int_eq(stage_successor(&f, successor, length, indices, 2,
-		&linked, planned), -EIO);
+					 &linked, planned),
+			 -EIO);
 	ck_assert(linked);
 	ck_assert_int_eq(faccessat(f.dirfd, f.successor_name, F_OK, 0), 0);
 	ck_assert_mem_eq(planned, before, sizeof(planned));
@@ -2912,7 +2967,8 @@ START_TEST(test_write_successor_stage_sync_stops_preserve_state)
 	retained_dir_sync_cut = 0;
 	linked = true;
 	ck_assert_int_eq(stage_successor(&f, successor, length, indices, 2,
-		&linked, planned), 0);
+					 &linked, planned),
+			 0);
 	ck_assert(!linked);
 	ck_assert_mem_ne(planned, before, sizeof(planned));
 	fixture_done(&f);
@@ -2952,7 +3008,8 @@ int main(void)
 		       test_initial_current_directory_sync_stop_and_retry);
 	tcase_add_test(cases, test_write_successor_stage_and_exact_retry);
 	tcase_add_test(cases, test_write_checked_stage_requires_all_references);
-	tcase_add_test(cases, test_write_checked_stage_reports_postlink_failure);
+	tcase_add_test(cases,
+		       test_write_checked_stage_reports_postlink_failure);
 	tcase_add_test(
 		cases,
 		test_write_checked_requires_requested_owner_before_selection);
@@ -2960,8 +3017,10 @@ int main(void)
 		cases,
 		test_write_request_checked_selects_only_matching_successor);
 	tcase_add_test(cases, test_write_result_selects_only_accepted_position);
-	tcase_add_test(cases, test_write_result_all_rejected_keeps_selected_root);
-	tcase_add_test(cases, test_write_result_zero_payload_keeps_selected_root);
+	tcase_add_test(cases,
+		       test_write_result_all_rejected_keeps_selected_root);
+	tcase_add_test(cases,
+		       test_write_result_zero_payload_keeps_selected_root);
 	tcase_add_test(cases, test_write_checked_select_and_exact_retry);
 	tcase_add_test(cases, test_write_current_select_post_replace_sync_stop);
 	tcase_add_test(cases, test_write_checked_select_post_replace_sync_stop);
@@ -2984,8 +3043,9 @@ int main(void)
 		test_write_checked_stage_refuses_wrong_object_predecessor);
 	tcase_add_test(cases,
 		       test_write_checked_stage_holds_existing_successor);
-	tcase_add_test(cases,
-		       test_write_successor_stage_refuses_bad_basis_and_conflict);
+	tcase_add_test(
+		cases,
+		test_write_successor_stage_refuses_bad_basis_and_conflict);
 	tcase_add_test(cases,
 		       test_write_successor_stage_sync_stops_preserve_state);
 	tcase_add_test(cases,

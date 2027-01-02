@@ -396,15 +396,16 @@ START_TEST(test_partial_same_shard_overlay_preserves_old_bytes)
 	pthread_mutex_lock(&buf->pwb_mutex);
 	ck_assert_int_eq(ps_write_buffer_mark_dirty(buf, 10, 2), 0);
 	ck_assert_int_eq(ps_write_buffer_mark_dirty(buf, TG_SHARD + 7, 1), 0);
-	ck_assert_int_eq(ps_write_buffer_mark_dirty(buf,
-						3 * TG_SHARD + 1, 1), 0);
+	ck_assert_int_eq(ps_write_buffer_mark_dirty(buf, 3 * TG_SHARD + 1, 1),
+			 0);
 	ds = ps_write_buffer_dirty_lookup(buf, 0);
 	ck_assert_ptr_nonnull(ds);
 	ck_assert(!ps_dirty_stripe_is_fully_dirty(ds));
 	ck_assert(ps_dirty_stripe_byte_is_dirty(ds, 10));
 	ck_assert(!ps_dirty_stripe_byte_is_dirty(ds, 12));
 	ck_assert_int_eq(ps_dirty_stripe_overlay(ds, old_stripe, TG_STRIPE,
-						 buffered, TG_STRIPE, 0), 0);
+						 buffered, TG_STRIPE, 0),
+			 0);
 	for (uint32_t byte = 0; byte < TG_STRIPE; byte++) {
 		uint8_t expected = 0x5a;
 
@@ -434,17 +435,19 @@ START_TEST(test_every_shard_touched_does_not_skip_rmw)
 	buf = alloc_with_geom(pls, stateid, fh, sizeof(fh));
 	pthread_mutex_lock(&buf->pwb_mutex);
 	for (uint32_t shard = 0; shard < TG_K; shard++)
-		ck_assert_int_eq(ps_write_buffer_mark_dirty(buf,
-						shard * TG_SHARD, 1), 0);
+		ck_assert_int_eq(
+			ps_write_buffer_mark_dirty(buf, shard * TG_SHARD, 1),
+			0);
 	ds = ps_write_buffer_dirty_lookup(buf, 0);
 	ck_assert_ptr_nonnull(ds);
 	ck_assert(!ps_dirty_stripe_is_fully_dirty(ds));
 	for (uint32_t shard = 0; shard < TG_K; shard++)
 		ck_assert(ps_dirty_stripe_shard_is_dirty(ds, shard));
 	for (uint32_t shard = 0; shard < TG_K; shard++) {
-		ck_assert_int_eq(ps_write_buffer_mark_dirty(buf,
-						shard * TG_SHARD + 1,
-						TG_SHARD - 1), 0);
+		ck_assert_int_eq(
+			ps_write_buffer_mark_dirty(buf, shard * TG_SHARD + 1,
+						   TG_SHARD - 1),
+			0);
 		if (shard != TG_K - 1)
 			ck_assert(!ps_dirty_stripe_is_fully_dirty(ds));
 	}

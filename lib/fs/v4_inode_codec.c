@@ -93,15 +93,18 @@ static bool record_valid(const struct reffs_v4_inode_record *r)
 
 static int seal(uint8_t *out, size_t prefix_len)
 {
-	uint8_t input[sizeof(inode_domain) + REFFS_V4_INODE_MAX_LEN - SHA256_DIGEST_LENGTH];
+	uint8_t input[sizeof(inode_domain) + REFFS_V4_INODE_MAX_LEN -
+		      SHA256_DIGEST_LENGTH];
 	memcpy(input, inode_domain, sizeof(inode_domain));
 	memcpy(input + sizeof(inode_domain), out, prefix_len);
 	return SHA256(input, sizeof(inode_domain) + prefix_len,
-		      out + prefix_len) ? 0 : -EIO;
+		      out + prefix_len) ?
+		       0 :
+		       -EIO;
 }
 
-int reffs_v4_inode_encode(const struct reffs_v4_inode_record *r,
-			  uint8_t *out, size_t capacity, size_t *written)
+int reffs_v4_inode_encode(const struct reffs_v4_inode_record *r, uint8_t *out,
+			  size_t capacity, size_t *written)
 {
 	if (!r || !out || !written || !record_valid(r))
 		return -EINVAL;
@@ -160,12 +163,14 @@ int reffs_v4_inode_decode(const uint8_t *bytes, size_t length,
 	    get_u16(bytes + 202) || get_u16(bytes + 204) ||
 	    get_u16(bytes + 206))
 		return -EBADMSG;
-	uint8_t seal_input[sizeof(inode_domain) + REFFS_V4_INODE_MAX_LEN - SHA256_DIGEST_LENGTH];
+	uint8_t seal_input[sizeof(inode_domain) + REFFS_V4_INODE_MAX_LEN -
+			   SHA256_DIGEST_LENGTH];
 	uint8_t digest[SHA256_DIGEST_LENGTH];
 	memcpy(seal_input, inode_domain, sizeof(inode_domain));
 	memcpy(seal_input + sizeof(inode_domain), bytes,
 	       length - SHA256_DIGEST_LENGTH);
-	if (!SHA256(seal_input, sizeof(inode_domain) + length - SHA256_DIGEST_LENGTH,
+	if (!SHA256(seal_input,
+		    sizeof(inode_domain) + length - SHA256_DIGEST_LENGTH,
 		    digest) ||
 	    CRYPTO_memcmp(digest, bytes + length - SHA256_DIGEST_LENGTH,
 			  SHA256_DIGEST_LENGTH))

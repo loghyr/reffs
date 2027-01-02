@@ -41,17 +41,15 @@ static struct reffs_v4_rocksdb_directory_inode fixture(void)
 
 static void reseal(uint8_t *bytes, size_t length)
 {
-	static const uint8_t domain[] =
-		"REFFS-V4-ROCKSDB-DIRECTORY-INODE";
-	uint8_t input[sizeof(domain) +
-		REFFS_V4_ROCKSDB_DIR_INODE_MAX_LEN - SHA256_DIGEST_LENGTH];
+	static const uint8_t domain[] = "REFFS-V4-ROCKSDB-DIRECTORY-INODE";
+	uint8_t input[sizeof(domain) + REFFS_V4_ROCKSDB_DIR_INODE_MAX_LEN -
+		      SHA256_DIGEST_LENGTH];
 
 	memcpy(input, domain, sizeof(domain));
-	memcpy(input + sizeof(domain), bytes,
-		length - SHA256_DIGEST_LENGTH);
-	ck_assert_ptr_nonnull(SHA256(input,
-		sizeof(domain) + length - SHA256_DIGEST_LENGTH,
-		bytes + length - SHA256_DIGEST_LENGTH));
+	memcpy(input + sizeof(domain), bytes, length - SHA256_DIGEST_LENGTH);
+	ck_assert_ptr_nonnull(
+		SHA256(input, sizeof(domain) + length - SHA256_DIGEST_LENGTH,
+		       bytes + length - SHA256_DIGEST_LENGTH));
 }
 
 START_TEST(test_directory_inode_vector_and_roundtrip)
@@ -70,8 +68,9 @@ START_TEST(test_directory_inode_vector_and_roundtrip)
 	uint8_t bytes[REFFS_V4_ROCKSDB_DIR_INODE_MAX_LEN];
 	size_t written = 0;
 
-	ck_assert_int_eq(reffs_v4_rocksdb_directory_inode_encode(&directory,
-		bytes, sizeof(bytes), &written), 0);
+	ck_assert_int_eq(reffs_v4_rocksdb_directory_inode_encode(
+				 &directory, bytes, sizeof(bytes), &written),
+			 0);
 	ck_assert_uint_eq(written, REFFS_V4_ROCKSDB_DIR_INODE_MIN_LEN);
 	ck_assert_mem_eq(bytes, "R4DIRI1", 7);
 	ck_assert_uint_eq(bytes[7], 0);
@@ -84,28 +83,32 @@ START_TEST(test_directory_inode_vector_and_roundtrip)
 	ck_assert_uint_eq(bytes[95], 2);
 	ck_assert_uint_eq(bytes[199], 7);
 	ck_assert_mem_eq(bytes + 224, digest, sizeof(digest));
-	ck_assert_int_eq(reffs_v4_rocksdb_directory_inode_decode(bytes,
-		written, &decoded), 0);
+	ck_assert_int_eq(reffs_v4_rocksdb_directory_inode_decode(bytes, written,
+								 &decoded),
+			 0);
 	ck_assert_mem_eq(&decoded, &directory, sizeof(directory));
 	ck_assert_int_eq(reffs_v4_inode_decode(bytes, written, &regular),
-		-EBADMSG);
+			 -EBADMSG);
 
 	directory.metadata.sec_label_len = 3;
 	memcpy(directory.metadata.sec_label, "abc", 3);
-	ck_assert_int_eq(reffs_v4_rocksdb_directory_inode_encode(&directory,
-		bytes, sizeof(bytes), &written), 0);
+	ck_assert_int_eq(reffs_v4_rocksdb_directory_inode_encode(
+				 &directory, bytes, sizeof(bytes), &written),
+			 0);
 	ck_assert_uint_eq(written, REFFS_V4_ROCKSDB_DIR_INODE_MIN_LEN + 3);
-	ck_assert_int_eq(reffs_v4_rocksdb_directory_inode_decode(bytes,
-		written, &decoded), 0);
+	ck_assert_int_eq(reffs_v4_rocksdb_directory_inode_decode(bytes, written,
+								 &decoded),
+			 0);
 	ck_assert_mem_eq(&decoded, &directory, sizeof(directory));
 	directory.metadata.sec_label_len = REFFS_V4_INODE_MAX_LABEL;
-	memset(directory.metadata.sec_label, 'x',
-		REFFS_V4_INODE_MAX_LABEL);
-	ck_assert_int_eq(reffs_v4_rocksdb_directory_inode_encode(&directory,
-		bytes, sizeof(bytes), &written), 0);
+	memset(directory.metadata.sec_label, 'x', REFFS_V4_INODE_MAX_LABEL);
+	ck_assert_int_eq(reffs_v4_rocksdb_directory_inode_encode(
+				 &directory, bytes, sizeof(bytes), &written),
+			 0);
 	ck_assert_uint_eq(written, REFFS_V4_ROCKSDB_DIR_INODE_MAX_LEN);
-	ck_assert_int_eq(reffs_v4_rocksdb_directory_inode_decode(bytes,
-		written, &decoded), 0);
+	ck_assert_int_eq(reffs_v4_rocksdb_directory_inode_decode(bytes, written,
+								 &decoded),
+			 0);
 	ck_assert_mem_eq(&decoded, &directory, sizeof(directory));
 }
 END_TEST
@@ -121,40 +124,48 @@ START_TEST(test_directory_inode_refusals_preserve_outputs)
 	memset(bytes, 0xa5, sizeof(bytes));
 	memcpy(old_bytes, bytes, sizeof(bytes));
 	directory.metadata.mode = S_IFREG | 0600;
-	ck_assert_int_eq(reffs_v4_rocksdb_directory_inode_encode(&directory,
-		bytes, sizeof(bytes), &written), -EINVAL);
+	ck_assert_int_eq(reffs_v4_rocksdb_directory_inode_encode(
+				 &directory, bytes, sizeof(bytes), &written),
+			 -EINVAL);
 	ck_assert_mem_eq(bytes, old_bytes, sizeof(bytes));
 	ck_assert_uint_eq(written, 77);
 	directory = fixture();
 	directory.metadata.parent_ino = directory.inode_no;
-	ck_assert_int_eq(reffs_v4_rocksdb_directory_inode_encode(&directory,
-		bytes, sizeof(bytes), &written), -EINVAL);
+	ck_assert_int_eq(reffs_v4_rocksdb_directory_inode_encode(
+				 &directory, bytes, sizeof(bytes), &written),
+			 -EINVAL);
 	directory = fixture();
-	ck_assert_int_eq(reffs_v4_rocksdb_directory_inode_encode(&directory,
-		bytes, REFFS_V4_ROCKSDB_DIR_INODE_MIN_LEN - 1, &written),
-		-ENOSPC);
+	ck_assert_int_eq(reffs_v4_rocksdb_directory_inode_encode(
+				 &directory, bytes,
+				 REFFS_V4_ROCKSDB_DIR_INODE_MIN_LEN - 1,
+				 &written),
+			 -ENOSPC);
 	ck_assert_mem_eq(bytes, old_bytes, sizeof(bytes));
 	ck_assert_uint_eq(written, 77);
-	ck_assert_int_eq(reffs_v4_rocksdb_directory_inode_encode(&directory,
-		bytes, sizeof(bytes), &written), 0);
+	ck_assert_int_eq(reffs_v4_rocksdb_directory_inode_encode(
+				 &directory, bytes, sizeof(bytes), &written),
+			 0);
 	length = written;
 	memset(&decoded, 0xa5, sizeof(decoded));
 	sentinel = decoded;
 	bytes[length - 1] ^= 1;
-	ck_assert_int_eq(reffs_v4_rocksdb_directory_inode_decode(bytes,
-		length, &decoded), -EBADMSG);
+	ck_assert_int_eq(reffs_v4_rocksdb_directory_inode_decode(bytes, length,
+								 &decoded),
+			 -EBADMSG);
 	ck_assert_mem_eq(&decoded, &sentinel, sizeof(decoded));
 	bytes[length - 1] ^= 1;
 	bytes[218] = 1;
 	reseal(bytes, length);
-	ck_assert_int_eq(reffs_v4_rocksdb_directory_inode_decode(bytes,
-		length, &decoded), -EBADMSG);
+	ck_assert_int_eq(reffs_v4_rocksdb_directory_inode_decode(bytes, length,
+								 &decoded),
+			 -EBADMSG);
 	ck_assert_mem_eq(&decoded, &sentinel, sizeof(decoded));
 	bytes[218] = 0;
 	bytes[199] = 9;
 	reseal(bytes, length);
-	ck_assert_int_eq(reffs_v4_rocksdb_directory_inode_decode(bytes,
-		length, &decoded), -EBADMSG);
+	ck_assert_int_eq(reffs_v4_rocksdb_directory_inode_decode(bytes, length,
+								 &decoded),
+			 -EBADMSG);
 	ck_assert_mem_eq(&decoded, &sentinel, sizeof(decoded));
 }
 END_TEST
@@ -203,29 +214,44 @@ START_TEST(test_directory_inode_parent_child_join)
 	edge.name_len = 5;
 	memcpy(edge.name, "child", 5);
 	ck_assert_int_eq(reffs_v4_rocksdb_edge_key_encode(parent.birth_id,
-		edge.cookie, key), 0);
-	ck_assert_int_eq(reffs_v4_rocksdb_directory_inode_join(&ns, &sb,
-		&parent, &child, key, &edge, &directory), 0);
+							  edge.cookie, key),
+			 0);
+	ck_assert_int_eq(
+		reffs_v4_rocksdb_directory_inode_join(&ns, &sb, &parent, &child,
+						      key, &edge, &directory),
+		0);
 	directory.parent_birth_id[0] ^= 1;
-	ck_assert_int_eq(reffs_v4_rocksdb_directory_inode_join(&ns, &sb,
-		&parent, &child, key, &edge, &directory), -EBADMSG);
+	ck_assert_int_eq(
+		reffs_v4_rocksdb_directory_inode_join(&ns, &sb, &parent, &child,
+						      key, &edge, &directory),
+		-EBADMSG);
 	directory.parent_birth_id[0] ^= 1;
 	directory.metadata.parent_ino++;
-	ck_assert_int_eq(reffs_v4_rocksdb_directory_inode_join(&ns, &sb,
-		&parent, &child, key, &edge, &directory), -EBADMSG);
+	ck_assert_int_eq(
+		reffs_v4_rocksdb_directory_inode_join(&ns, &sb, &parent, &child,
+						      key, &edge, &directory),
+		-EBADMSG);
 	directory.metadata.parent_ino--;
 	edge.phase = REFFS_V4_ROCKSDB_EDGE_ENABLED;
-	ck_assert_int_eq(reffs_v4_rocksdb_directory_inode_join(&ns, &sb,
-		&parent, &child, key, &edge, &directory), -EBADMSG);
+	ck_assert_int_eq(
+		reffs_v4_rocksdb_directory_inode_join(&ns, &sb, &parent, &child,
+						      key, &edge, &directory),
+		-EBADMSG);
 	directory.phase = REFFS_V4_ROCKSDB_DIR_ENABLED;
-	ck_assert_int_eq(reffs_v4_rocksdb_directory_inode_join(&ns, &sb,
-		&parent, &child, key, &edge, &directory), 0);
+	ck_assert_int_eq(
+		reffs_v4_rocksdb_directory_inode_join(&ns, &sb, &parent, &child,
+						      key, &edge, &directory),
+		0);
 	child.phase = REFFS_V4_ROCKSDB_BIRTH_PUBLISHED;
-	ck_assert_int_eq(reffs_v4_rocksdb_directory_inode_join(&ns, &sb,
-		&parent, &child, key, &edge, &directory), 0);
+	ck_assert_int_eq(
+		reffs_v4_rocksdb_directory_inode_join(&ns, &sb, &parent, &child,
+						      key, &edge, &directory),
+		0);
 	parent.phase = REFFS_V4_ROCKSDB_BIRTH_RESERVED;
-	ck_assert_int_eq(reffs_v4_rocksdb_directory_inode_join(&ns, &sb,
-		&parent, &child, key, &edge, &directory), -EBADMSG);
+	ck_assert_int_eq(
+		reffs_v4_rocksdb_directory_inode_join(&ns, &sb, &parent, &child,
+						      key, &edge, &directory),
+		-EBADMSG);
 }
 END_TEST
 

@@ -14,9 +14,7 @@
 
 #include "reffs/v4_rocksdb_edge.h"
 
-static const uint8_t edge_magic[8] = {
-	'R', '4', 'D', 'E', 'D', 'G', 'E', '1'
-};
+static const uint8_t edge_magic[8] = { 'R', '4', 'D', 'E', 'D', 'G', 'E', '1' };
 static const uint8_t edge_domain[] = "REFFS-V4-ROCKSDB-EDGE";
 static const uint8_t edge_prefix[] = "v4edge:";
 
@@ -98,7 +96,8 @@ static bool valid_edge(const struct reffs_v4_rocksdb_edge *edge)
 }
 
 int reffs_v4_rocksdb_edge_key_encode(const uint8_t parent_birth_id[16],
-	uint64_t cookie, uint8_t out[REFFS_V4_ROCKSDB_EDGE_KEY_LEN])
+				     uint64_t cookie,
+				     uint8_t out[REFFS_V4_ROCKSDB_EDGE_KEY_LEN])
 {
 	uint8_t staged[REFFS_V4_ROCKSDB_EDGE_KEY_LEN];
 
@@ -113,7 +112,8 @@ int reffs_v4_rocksdb_edge_key_encode(const uint8_t parent_birth_id[16],
 }
 
 int reffs_v4_rocksdb_edge_key_decode(const uint8_t *key, size_t length,
-	uint8_t parent_birth_id[16], uint64_t *cookie)
+				     uint8_t parent_birth_id[16],
+				     uint64_t *cookie)
 {
 	uint64_t staged_cookie;
 
@@ -132,18 +132,19 @@ int reffs_v4_rocksdb_edge_key_decode(const uint8_t *key, size_t length,
 }
 
 static int edge_digest(const uint8_t *bytes, size_t prefix_length,
-	uint8_t digest[32])
+		       uint8_t digest[32])
 {
 	uint8_t input[sizeof(edge_domain) + REFFS_V4_ROCKSDB_EDGE_MAX_LEN - 32];
 
 	memcpy(input, edge_domain, sizeof(edge_domain));
 	memcpy(input + sizeof(edge_domain), bytes, prefix_length);
 	return SHA256(input, sizeof(edge_domain) + prefix_length, digest) ?
-		0 : -EIO;
+		       0 :
+		       -EIO;
 }
 
 int reffs_v4_rocksdb_edge_encode(const struct reffs_v4_rocksdb_edge *record,
-	uint8_t *out, size_t capacity, size_t *written)
+				 uint8_t *out, size_t capacity, size_t *written)
 {
 	uint8_t bytes[REFFS_V4_ROCKSDB_EDGE_MAX_LEN] = { 0 };
 	size_t length;
@@ -168,7 +169,7 @@ int reffs_v4_rocksdb_edge_encode(const struct reffs_v4_rocksdb_edge *record,
 	put_u16(bytes + 104, record->name_len);
 	memcpy(bytes + 112, record->name, record->name_len);
 	ret = edge_digest(bytes, length - SHA256_DIGEST_LENGTH,
-		bytes + length - SHA256_DIGEST_LENGTH);
+			  bytes + length - SHA256_DIGEST_LENGTH);
 	if (ret)
 		return ret;
 	memcpy(out, bytes, length);
@@ -177,7 +178,7 @@ int reffs_v4_rocksdb_edge_encode(const struct reffs_v4_rocksdb_edge *record,
 }
 
 int reffs_v4_rocksdb_edge_decode(const uint8_t *bytes, size_t length,
-	struct reffs_v4_rocksdb_edge *record)
+				 struct reffs_v4_rocksdb_edge *record)
 {
 	struct reffs_v4_rocksdb_edge staged = { 0 };
 	uint8_t digest[SHA256_DIGEST_LENGTH];
@@ -188,8 +189,7 @@ int reffs_v4_rocksdb_edge_decode(const uint8_t *bytes, size_t length,
 	    length > REFFS_V4_ROCKSDB_EDGE_MAX_LEN)
 		return -EINVAL;
 	if (memcmp(bytes, edge_magic, sizeof(edge_magic)) ||
-	    get_u16(bytes + 8) != 4 ||
-	    get_u32(bytes + 12) != length)
+	    get_u16(bytes + 8) != 4 || get_u32(bytes + 12) != length)
 		return -EBADMSG;
 	for (unsigned int i = 106; i < 112; i++)
 		reserved |= bytes[i];
@@ -238,12 +238,12 @@ int reffs_v4_rocksdb_edge_identity_join(
 	    !nonzero_id(expected_parent_birth_id) || !child_index ||
 	    !edge_key || !edge)
 		return -EINVAL;
-	ret = reffs_v4_rocksdb_sb_binding_join(namespace_record, sb_record,
-		expected_sb_id, expected_sb_uuid);
+	ret = reffs_v4_rocksdb_sb_binding_join(
+		namespace_record, sb_record, expected_sb_id, expected_sb_uuid);
 	if (ret)
 		return ret;
-	ret = reffs_v4_rocksdb_edge_key_decode(edge_key,
-		edge_key_length, key_parent_birth, &key_cookie);
+	ret = reffs_v4_rocksdb_edge_key_decode(edge_key, edge_key_length,
+					       key_parent_birth, &key_cookie);
 	if (ret)
 		return -EBADMSG;
 	if (!valid_edge(edge) ||
@@ -278,11 +278,10 @@ int reffs_v4_rocksdb_edge_set_join(
 	int ret;
 
 	if (!namespace_record || !sb_record || !parent || !members ||
-	    !validated_count || !count ||
-	    count > REFFS_V4_ROCKSDB_EDGE_SET_MAX)
+	    !validated_count || !count || count > REFFS_V4_ROCKSDB_EDGE_SET_MAX)
 		return -EINVAL;
 	ret = reffs_v4_rocksdb_sb_binding_join(namespace_record, sb_record,
-		parent->sb_id, parent->sb_uuid);
+					       parent->sb_id, parent->sb_uuid);
 	if (ret)
 		return ret;
 	ret = reffs_v4_rocksdb_birth_index_encode(parent, encoded_index);
@@ -293,23 +292,23 @@ int reffs_v4_rocksdb_edge_set_join(
 	    memcmp(parent->birth_id, sb_record->selected_root_id, 16))
 		return -EBADMSG;
 	for (size_t i = 0; i < count; i++) {
-		const struct reffs_v4_rocksdb_edge_member *member =
-			&members[i];
+		const struct reffs_v4_rocksdb_edge_member *member = &members[i];
 
 		ret = reffs_v4_rocksdb_birth_index_encode(&member->child,
-			encoded_index);
+							  encoded_index);
 		if (ret)
 			return ret;
-		ret = reffs_v4_rocksdb_edge_identity_join(namespace_record,
-			sb_record, parent->sb_id, parent->sb_uuid,
-			parent->inode_no, parent->birth_id, &member->child,
-			member->key, sizeof(member->key), &member->edge);
+		ret = reffs_v4_rocksdb_edge_identity_join(
+			namespace_record, sb_record, parent->sb_id,
+			parent->sb_uuid, parent->inode_no, parent->birth_id,
+			&member->child, member->key, sizeof(member->key),
+			&member->edge);
 		if (ret)
 			return ret;
 		if (member->child.inode_no == parent->inode_no ||
 		    !memcmp(member->child.birth_id, parent->birth_id, 16) ||
 		    member->child.allocation_serial ==
-			parent->allocation_serial)
+			    parent->allocation_serial)
 			return -EBADMSG;
 		for (size_t j = 0; j < i; j++) {
 			const struct reffs_v4_rocksdb_edge_member *prior =
@@ -318,12 +317,12 @@ int reffs_v4_rocksdb_edge_set_join(
 			if (member->edge.cookie == prior->edge.cookie ||
 			    (member->edge.name_len == prior->edge.name_len &&
 			     !memcmp(member->edge.name, prior->edge.name,
-				member->edge.name_len)) ||
+				     member->edge.name_len)) ||
 			    !memcmp(member->child.birth_id,
-				prior->child.birth_id, 16) ||
+				    prior->child.birth_id, 16) ||
 			    member->child.inode_no == prior->child.inode_no ||
 			    member->child.allocation_serial ==
-				prior->child.allocation_serial)
+				    prior->child.allocation_serial)
 				return -EBADMSG;
 		}
 	}

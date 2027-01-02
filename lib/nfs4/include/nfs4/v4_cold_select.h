@@ -60,8 +60,8 @@ typedef int (*reffs_v4_cold_fetch_fn)(void *context, uint64_t index,
 				      uint64_t generation_id,
 				      const uint8_t digest[32],
 				      const uint8_t **bytes, size_t *length);
-typedef void (*reffs_v4_cold_release_fn)(void *context,
-					 const uint8_t *bytes, size_t length);
+typedef void (*reffs_v4_cold_release_fn)(void *context, const uint8_t *bytes,
+					 size_t length);
 
 /* objects must be sorted uniquely by (index, generation_id). Validates every
  * present slot and every nonempty reference, including the unselected slot.
@@ -69,8 +69,7 @@ typedef void (*reffs_v4_cold_release_fn)(void *context,
  * On refusal, *result and *selected_slot remain unchanged. Offline only. */
 int reffs_v4_cold_select(const struct reffs_v4_cold_slot slots[2],
 			 const struct reffs_v4_cold_object *objects,
-			 size_t object_count,
-			 struct reffs_v4_manifest **result,
+			 size_t object_count, struct reffs_v4_manifest **result,
 			 unsigned int *selected_slot);
 
 /* Same slot rules without retaining an array of complete object buffers.
@@ -93,19 +92,20 @@ int reffs_v4_cold_inode_join(const struct reffs_v4_inode_record *inode,
 			     unsigned int *selected_slot);
 
 /* Streaming equivalent with the same PREPARING/ENABLED phase gate. */
-int reffs_v4_cold_inode_join_stream(
-		const struct reffs_v4_inode_record *inode,
-		const struct reffs_v4_cold_slot slots[2], void *context,
-		reffs_v4_cold_fetch_fn fetch, reffs_v4_cold_release_fn release,
-		struct reffs_v4_manifest **result, unsigned int *selected_slot);
+int reffs_v4_cold_inode_join_stream(const struct reffs_v4_inode_record *inode,
+				    const struct reffs_v4_cold_slot slots[2],
+				    void *context, reffs_v4_cold_fetch_fn fetch,
+				    reffs_v4_cold_release_fn release,
+				    struct reffs_v4_manifest **result,
+				    unsigned int *selected_slot);
 
 /* Validation-only counterpart for a PREPARING inode. It checks the same
  * complete root and exact identities, but never admits I/O or changes the
  * inode phase. On refusal, outputs remain unchanged. Offline only. */
 int reffs_v4_cold_preparing_validate_stream(
-		const struct reffs_v4_inode_record *inode,
-		const struct reffs_v4_cold_slot slots[2], void *context,
-		reffs_v4_cold_fetch_fn fetch, reffs_v4_cold_release_fn release,
-		struct reffs_v4_manifest **result, unsigned int *selected_slot);
+	const struct reffs_v4_inode_record *inode,
+	const struct reffs_v4_cold_slot slots[2], void *context,
+	reffs_v4_cold_fetch_fn fetch, reffs_v4_cold_release_fn release,
+	struct reffs_v4_manifest **result, unsigned int *selected_slot);
 
 #endif

@@ -58,8 +58,9 @@ int reffs_v4_rocksdb_birth_counter_encode(
 	return 0;
 }
 
-int reffs_v4_rocksdb_birth_counter_decode(const uint8_t *bytes,
-	size_t length, struct reffs_v4_rocksdb_birth_counter *record)
+int reffs_v4_rocksdb_birth_counter_decode(
+	const uint8_t *bytes, size_t length,
+	struct reffs_v4_rocksdb_birth_counter *record)
 {
 	struct reffs_v4_rocksdb_birth_counter staged = { 0 };
 	uint8_t digest[SHA256_DIGEST_LENGTH];
@@ -68,10 +69,9 @@ int reffs_v4_rocksdb_birth_counter_decode(const uint8_t *bytes,
 
 	if (!bytes || !record || length != REFFS_V4_ROCKSDB_BIRTH_COUNTER_LEN)
 		return -EINVAL;
-	if (memcmp(bytes, counter_magic, sizeof(counter_magic)) ||
-	    bytes[8] || bytes[9] != 4 || bytes[10] || bytes[11] ||
-	    bytes[12] || bytes[13] || bytes[14] ||
-	    bytes[15] != REFFS_V4_ROCKSDB_BIRTH_COUNTER_LEN)
+	if (memcmp(bytes, counter_magic, sizeof(counter_magic)) || bytes[8] ||
+	    bytes[9] != 4 || bytes[10] || bytes[11] || bytes[12] || bytes[13] ||
+	    bytes[14] || bytes[15] != REFFS_V4_ROCKSDB_BIRTH_COUNTER_LEN)
 		return -EBADMSG;
 	for (unsigned int i = 40; i < 64; i++)
 		reserved |= bytes[i];

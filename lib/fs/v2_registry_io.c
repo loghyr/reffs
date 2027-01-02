@@ -15,16 +15,17 @@
 #include "reffs/v2_registry_io.h"
 
 #define REGISTRY_NAME "superblocks.registry"
-#define REGISTRY_MIN_LEN (REFFS_V2_REGISTRY_HEADER_LEN + \
-	REFFS_V2_REGISTRY_SEAL_LEN)
-#define REGISTRY_MAX_LEN (REGISTRY_MIN_LEN + \
-	REFFS_V2_REGISTRY_MAX_ENTRIES * (REFFS_V2_REGISTRY_ENTRY_LEN + \
-	REFFS_V2_REGISTRY_REF_LEN))
+#define REGISTRY_MIN_LEN \
+	(REFFS_V2_REGISTRY_HEADER_LEN + REFFS_V2_REGISTRY_SEAL_LEN)
+#define REGISTRY_MAX_LEN                 \
+	(REGISTRY_MIN_LEN +              \
+	 REFFS_V2_REGISTRY_MAX_ENTRIES * \
+		 (REFFS_V2_REGISTRY_ENTRY_LEN + REFFS_V2_REGISTRY_REF_LEN))
 
 int reffs_v2_registry_read_join_at(
 	int dirfd, struct sb_registry_entry *entries_out,
-	struct reffs_v2_registry_policy_ref *refs_out,
-	size_t capacity, uint32_t *count_out, uint32_t *next_id_out)
+	struct reffs_v2_registry_policy_ref *refs_out, size_t capacity,
+	uint32_t *count_out, uint32_t *next_id_out)
 {
 	struct stat before, after;
 	uint8_t *bytes = NULL, extra;
@@ -85,8 +86,9 @@ out:
 		ret = -errno;
 	if (!ret)
 		ret = reffs_v2_registry_join_policies_at(dirfd, bytes, size,
-				entries_out, refs_out, capacity, count_out,
-				 next_id_out);
+							 entries_out, refs_out,
+							 capacity, count_out,
+							 next_id_out);
 	free(bytes);
 	return ret;
 }

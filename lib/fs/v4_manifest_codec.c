@@ -15,9 +15,8 @@
 
 #include "reffs/v4_manifest_codec.h"
 
-static const uint8_t manifest_magic[8] = {
-	'F', 'F', 'V', '2', 'M', 'N', 'F', '4'
-};
+static const uint8_t manifest_magic[8] = { 'F', 'F', 'V', '2',
+					   'M', 'N', 'F', '4' };
 
 static uint32_t get_u32(const uint8_t *p)
 {
@@ -94,7 +93,8 @@ int reffs_v4_manifest_encode(const struct reffs_v4_manifest *manifest,
 	    manifest->count > REFFS_V4_MANIFEST_MAX_ENTRIES)
 		return -EINVAL;
 	for (uint32_t i = 0; i < manifest->count; i++) {
-		const struct reffs_v4_manifest_entry *entry = &manifest->entries[i];
+		const struct reffs_v4_manifest_entry *entry =
+			&manifest->entries[i];
 
 		if ((i && entry->index <= previous) ||
 		    entry->index >= manifest->high_water ||
@@ -126,7 +126,8 @@ int reffs_v4_manifest_encode(const struct reffs_v4_manifest *manifest,
 	put_u64(staged + 84, manifest->high_water);
 	put_u32(staged + 92, manifest->count);
 	for (uint32_t i = 0; i < manifest->count; i++) {
-		const struct reffs_v4_manifest_entry *entry = &manifest->entries[i];
+		const struct reffs_v4_manifest_entry *entry =
+			&manifest->entries[i];
 		uint8_t *p = staged + REFFS_V4_MANIFEST_HEADER_LEN +
 			     (size_t)i * REFFS_V4_MANIFEST_ENTRY_LEN;
 
@@ -149,8 +150,10 @@ int reffs_v4_manifest_encode(const struct reffs_v4_manifest *manifest,
 int reffs_v4_manifest_decode(const uint8_t *bytes, size_t length,
 			     struct reffs_v4_manifest **result)
 {
-	if (!bytes || !result || length < REFFS_V4_MANIFEST_HEADER_LEN +
-		REFFS_V4_MANIFEST_SEAL_LEN || length > REFFS_V4_MANIFEST_MAX_LEN)
+	if (!bytes || !result ||
+	    length <
+		    REFFS_V4_MANIFEST_HEADER_LEN + REFFS_V4_MANIFEST_SEAL_LEN ||
+	    length > REFFS_V4_MANIFEST_MAX_LEN)
 		return -EINVAL;
 	if (memcmp(bytes, manifest_magic, sizeof(manifest_magic)) ||
 	    get_u32(bytes + 8) != 4 || get_u32(bytes + 12) != 1 ||
@@ -164,16 +167,16 @@ int reffs_v4_manifest_decode(const uint8_t *bytes, size_t length,
 	if (high_water > REFFS_V4_MANIFEST_MAX_CHUNKS ||
 	    count > REFFS_V4_MANIFEST_MAX_ENTRIES ||
 	    length != REFFS_V4_MANIFEST_HEADER_LEN +
-		(size_t)count * REFFS_V4_MANIFEST_ENTRY_LEN +
-		REFFS_V4_MANIFEST_SEAL_LEN)
+			      (size_t)count * REFFS_V4_MANIFEST_ENTRY_LEN +
+			      REFFS_V4_MANIFEST_SEAL_LEN)
 		return -EBADMSG;
 	uint8_t digest[SHA256_DIGEST_LENGTH];
 	if (!SHA256(bytes, length - REFFS_V4_MANIFEST_SEAL_LEN, digest) ||
 	    CRYPTO_memcmp(digest, bytes + length - REFFS_V4_MANIFEST_SEAL_LEN,
 			  REFFS_V4_MANIFEST_SEAL_LEN))
 		return -EBADMSG;
-	struct reffs_v4_manifest *tmp = calloc(1, sizeof(*tmp) +
-		(size_t)count * sizeof(tmp->entries[0]));
+	struct reffs_v4_manifest *tmp = calloc(
+		1, sizeof(*tmp) + (size_t)count * sizeof(tmp->entries[0]));
 	if (!tmp)
 		return -ENOMEM;
 	memcpy(tmp->store_id, bytes + 20, 16);
@@ -186,7 +189,7 @@ int reffs_v4_manifest_decode(const uint8_t *bytes, size_t length,
 	uint64_t previous = 0;
 	for (uint32_t i = 0; i < count; i++) {
 		const uint8_t *p = bytes + REFFS_V4_MANIFEST_HEADER_LEN +
-			(size_t)i * REFFS_V4_MANIFEST_ENTRY_LEN;
+				   (size_t)i * REFFS_V4_MANIFEST_ENTRY_LEN;
 		struct reffs_v4_manifest_entry *entry = &tmp->entries[i];
 		entry->index = get_u64(p);
 		parse_ref(&entry->committed, p + 8);

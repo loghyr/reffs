@@ -913,7 +913,7 @@ int dstore_fixed_inventory_recover(struct dstore *ds)
 		ret = -ESTALE;
 	}
 	if (!ret && !layout_segment_encoding_valid(
-			&owner->i_layout_segments->lss_segs[0]))
+			    &owner->i_layout_segments->lss_segs[0]))
 		ret = -ESTALE;
 	if (!ret && record->state == FFV2_INVENTORY_ASSIGNED) {
 		if (record->metadata_state != FFV2_METADATA_CLEAN) {

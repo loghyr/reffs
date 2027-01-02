@@ -20,9 +20,10 @@
 #include "reffs/v2_registry_codec.h"
 
 _Static_assert(REFFS_V2_REGISTRY_ENTRY_LEN ==
-	       8 + 4 + 4 + 16 + 4 + 4 + SB_REGISTRY_MAX_FLAVORS * 4 +
-	       4 + SB_REGISTRY_MAX_DSTORES * 4 + 4 + 4 + 4 + 2 + 2 +
-	       SB_REGISTRY_MAX_PATH * 2, "V2 registry entry width");
+		       8 + 4 + 4 + 16 + 4 + 4 + SB_REGISTRY_MAX_FLAVORS * 4 +
+			       4 + SB_REGISTRY_MAX_DSTORES * 4 + 4 + 4 + 4 + 2 +
+			       2 + SB_REGISTRY_MAX_PATH * 2,
+	       "V2 registry entry width");
 
 static void put_u16(uint8_t *out, uint16_t value)
 {
@@ -51,8 +52,7 @@ static uint16_t get_u16(const uint8_t *bytes)
 
 static uint32_t get_u32(const uint8_t *bytes)
 {
-	return ((uint32_t)bytes[0] << 24) |
-	       ((uint32_t)bytes[1] << 16) |
+	return ((uint32_t)bytes[0] << 24) | ((uint32_t)bytes[1] << 16) |
 	       ((uint32_t)bytes[2] << 8) | bytes[3];
 }
 
@@ -71,8 +71,8 @@ static void put_header(uint8_t *out, uint32_t count, uint32_t next_id)
 	put_u32(out + 20, REFFS_V2_REGISTRY_REF_LEN);
 }
 
-static bool get_header(const uint8_t *bytes, size_t length,
-		       uint32_t *count, uint32_t *next_id)
+static bool get_header(const uint8_t *bytes, size_t length, uint32_t *count,
+		       uint32_t *next_id)
 {
 	if (length < REFFS_V2_REGISTRY_HEADER_LEN ||
 	    get_u32(bytes) != SB_REGISTRY_MAGIC ||
@@ -89,11 +89,17 @@ static void put_entry(uint8_t *out, const struct sb_registry_entry *entry)
 {
 	uint8_t *p = out;
 
-#define PUT32(v) do { put_u32(p, (v)); p += 4; } while (0)
-	put_u64(p, entry->sre_id); p += 8;
+#define PUT32(v)                 \
+	do {                     \
+		put_u32(p, (v)); \
+		p += 4;          \
+	} while (0)
+	put_u64(p, entry->sre_id);
+	p += 8;
 	PUT32(entry->sre_state);
 	PUT32(entry->sre_storage_type);
-	memcpy(p, entry->sre_uuid, 16); p += 16;
+	memcpy(p, entry->sre_uuid, 16);
+	p += 16;
 	PUT32(entry->sre_layout_types);
 	PUT32(entry->sre_nflavors);
 	for (size_t i = 0; i < SB_REGISTRY_MAX_FLAVORS; i++)
@@ -104,8 +110,10 @@ static void put_entry(uint8_t *out, const struct sb_registry_entry *entry)
 	PUT32(entry->sre_stripe_unit);
 	PUT32(entry->sre_checksum_algorithm);
 	PUT32(entry->sre_default_coding.cs_encoding_type);
-	put_u16(p, entry->sre_default_coding.cs_k); p += 2;
-	put_u16(p, entry->sre_default_coding.cs_m); p += 2;
+	put_u16(p, entry->sre_default_coding.cs_k);
+	p += 2;
+	put_u16(p, entry->sre_default_coding.cs_m);
+	p += 2;
 	memcpy(p, entry->sre_path, SB_REGISTRY_MAX_PATH);
 	p += SB_REGISTRY_MAX_PATH;
 	memcpy(p, entry->sre_backend_path, SB_REGISTRY_MAX_PATH);
@@ -116,11 +124,17 @@ static void get_entry(const uint8_t *bytes, struct sb_registry_entry *entry)
 {
 	const uint8_t *p = bytes;
 
-#define GET32(v) do { (v) = get_u32(p); p += 4; } while (0)
-	entry->sre_id = get_u64(p); p += 8;
+#define GET32(v)                  \
+	do {                      \
+		(v) = get_u32(p); \
+		p += 4;           \
+	} while (0)
+	entry->sre_id = get_u64(p);
+	p += 8;
 	GET32(entry->sre_state);
 	GET32(entry->sre_storage_type);
-	memcpy(entry->sre_uuid, p, 16); p += 16;
+	memcpy(entry->sre_uuid, p, 16);
+	p += 16;
 	GET32(entry->sre_layout_types);
 	GET32(entry->sre_nflavors);
 	for (size_t i = 0; i < SB_REGISTRY_MAX_FLAVORS; i++)
@@ -131,8 +145,10 @@ static void get_entry(const uint8_t *bytes, struct sb_registry_entry *entry)
 	GET32(entry->sre_stripe_unit);
 	GET32(entry->sre_checksum_algorithm);
 	GET32(entry->sre_default_coding.cs_encoding_type);
-	entry->sre_default_coding.cs_k = get_u16(p); p += 2;
-	entry->sre_default_coding.cs_m = get_u16(p); p += 2;
+	entry->sre_default_coding.cs_k = get_u16(p);
+	p += 2;
+	entry->sre_default_coding.cs_m = get_u16(p);
+	p += 2;
 	memcpy(entry->sre_path, p, SB_REGISTRY_MAX_PATH);
 	p += SB_REGISTRY_MAX_PATH;
 	memcpy(entry->sre_backend_path, p, SB_REGISTRY_MAX_PATH);
@@ -180,8 +196,7 @@ static bool canonical_path(const char *path, size_t length, bool required)
 			length - (size_t)(end - path) - 1);
 }
 
-static bool entry_valid(const struct sb_registry_entry *entry,
-			uint32_t next_id)
+static bool entry_valid(const struct sb_registry_entry *entry, uint32_t next_id)
 {
 	const uint32_t known_layouts = SB_LAYOUT_FILE | SB_LAYOUT_FLEX_FILES |
 				       SB_LAYOUT_FLEX_FILES_V2;
@@ -189,13 +204,13 @@ static bool entry_valid(const struct sb_registry_entry *entry,
 	if (entry->sre_nflavors > SB_REGISTRY_MAX_FLAVORS ||
 	    entry->sre_ndstores > SB_REGISTRY_MAX_DSTORES)
 		return false;
-	for (uint32_t i = entry->sre_nflavors;
-	     i < SB_REGISTRY_MAX_FLAVORS; i++) {
+	for (uint32_t i = entry->sre_nflavors; i < SB_REGISTRY_MAX_FLAVORS;
+	     i++) {
 		if (entry->sre_flavors[i])
 			return false;
 	}
-	for (uint32_t i = entry->sre_ndstores;
-	     i < SB_REGISTRY_MAX_DSTORES; i++) {
+	for (uint32_t i = entry->sre_ndstores; i < SB_REGISTRY_MAX_DSTORES;
+	     i++) {
 		if (entry->sre_dstore_ids[i])
 			return false;
 	}
@@ -218,12 +233,13 @@ static bool ref_valid(const struct reffs_v2_registry_policy_ref *ref,
 {
 	if (ref->mode == REFFS_V2_POLICY_EMPTY)
 		return !entry->sre_nflavors && !ref->sidecar_len &&
-		       all_zero(ref->generation_id, sizeof(ref->generation_id)) &&
+		       all_zero(ref->generation_id,
+				sizeof(ref->generation_id)) &&
 		       all_zero(ref->digest, sizeof(ref->digest));
 	if (ref->mode != REFFS_V2_POLICY_SIDECAR)
 		return false;
-	return ref->sidecar_len >= REFFS_V2_POLICY_HEADER_LEN +
-				    REFFS_V2_POLICY_SEAL_LEN &&
+	return ref->sidecar_len >=
+		       REFFS_V2_POLICY_HEADER_LEN + REFFS_V2_POLICY_SEAL_LEN &&
 	       ref->sidecar_len <= REFFS_V2_POLICY_MAX_LEN &&
 	       nonzero(ref->generation_id, sizeof(ref->generation_id)) &&
 	       nonzero(ref->digest, sizeof(ref->digest));
@@ -234,8 +250,7 @@ static int validate_set(const struct sb_registry_entry *entries,
 			uint32_t count, uint32_t next_id)
 {
 	if (count > REFFS_V2_REGISTRY_MAX_ENTRIES ||
-	    next_id < SB_REGISTRY_FIRST_ID ||
-	    (count && (!entries || !refs)))
+	    next_id < SB_REGISTRY_FIRST_ID || (count && (!entries || !refs)))
 		return -EINVAL;
 	for (uint32_t i = 0; i < count; i++) {
 		if (!entry_valid(&entries[i], next_id) ||
@@ -243,7 +258,8 @@ static int validate_set(const struct sb_registry_entry *entries,
 			return -EBADMSG;
 		for (uint32_t j = 0; j < i; j++) {
 			if (entries[i].sre_id == entries[j].sre_id ||
-			    !memcmp(entries[i].sre_uuid, entries[j].sre_uuid, 16))
+			    !memcmp(entries[i].sre_uuid, entries[j].sre_uuid,
+				    16))
 				return -EBADMSG;
 		}
 	}
@@ -252,22 +268,22 @@ static int validate_set(const struct sb_registry_entry *entries,
 
 static bool record_length(uint32_t count, size_t *length)
 {
-	size_t each = REFFS_V2_REGISTRY_ENTRY_LEN +
-		      REFFS_V2_REGISTRY_REF_LEN;
+	size_t each = REFFS_V2_REGISTRY_ENTRY_LEN + REFFS_V2_REGISTRY_REF_LEN;
 
 	if (count > REFFS_V2_REGISTRY_MAX_ENTRIES ||
 	    count > (SIZE_MAX - REFFS_V2_REGISTRY_HEADER_LEN -
-		     REFFS_V2_REGISTRY_SEAL_LEN) / each)
+		     REFFS_V2_REGISTRY_SEAL_LEN) /
+			    each)
 		return false;
-	*length = REFFS_V2_REGISTRY_HEADER_LEN +
-		  (size_t)count * each + REFFS_V2_REGISTRY_SEAL_LEN;
+	*length = REFFS_V2_REGISTRY_HEADER_LEN + (size_t)count * each +
+		  REFFS_V2_REGISTRY_SEAL_LEN;
 	return true;
 }
 
 int reffs_v2_registry_encode(const struct sb_registry_entry *entries,
 			     const struct reffs_v2_registry_policy_ref *refs,
-			     uint32_t count, uint32_t next_id,
-			     uint8_t *out, size_t capacity, size_t *written)
+			     uint32_t count, uint32_t next_id, uint8_t *out,
+			     size_t capacity, size_t *written)
 {
 	uint8_t *staged;
 	size_t length, entries_len;
@@ -288,15 +304,19 @@ int reffs_v2_registry_encode(const struct sb_registry_entry *entries,
 	if (count) {
 		for (uint32_t i = 0; i < count; i++) {
 			put_entry(staged + REFFS_V2_REGISTRY_HEADER_LEN +
-				  (size_t)i * REFFS_V2_REGISTRY_ENTRY_LEN,
+					  (size_t)i *
+						  REFFS_V2_REGISTRY_ENTRY_LEN,
 				  &entries[i]);
 			put_ref(staged + REFFS_V2_REGISTRY_HEADER_LEN +
-				entries_len + (size_t)i * REFFS_V2_REGISTRY_REF_LEN,
+					entries_len +
+					(size_t)i * REFFS_V2_REGISTRY_REF_LEN,
 				&refs[i]);
 		}
 	}
 	ret = SHA256(staged, length - REFFS_V2_REGISTRY_SEAL_LEN,
-		     staged + length - REFFS_V2_REGISTRY_SEAL_LEN) ? 0 : -EIO;
+		     staged + length - REFFS_V2_REGISTRY_SEAL_LEN) ?
+		      0 :
+		      -EIO;
 	if (!ret) {
 		memcpy(out, staged, length);
 		*written = length;
@@ -323,8 +343,7 @@ int reffs_v2_registry_decode(const uint8_t *bytes, size_t length,
 		return -EINVAL;
 	if (!get_header(bytes, length, &count, &next_id) ||
 	    !record_length(count, &expected) || expected != length ||
-	    count > capacity ||
-	    (count && (!entries_out || !refs_out)))
+	    count > capacity || (count && (!entries_out || !refs_out)))
 		return -EBADMSG;
 	if (!SHA256(bytes, length - REFFS_V2_REGISTRY_SEAL_LEN, digest))
 		return -EIO;
@@ -343,10 +362,12 @@ int reffs_v2_registry_decode(const uint8_t *bytes, size_t length,
 	if (count) {
 		for (uint32_t i = 0; i < count; i++) {
 			get_entry(bytes + REFFS_V2_REGISTRY_HEADER_LEN +
-				  (size_t)i * REFFS_V2_REGISTRY_ENTRY_LEN,
+					  (size_t)i *
+						  REFFS_V2_REGISTRY_ENTRY_LEN,
 				  &entries[i]);
 			get_ref(bytes + REFFS_V2_REGISTRY_HEADER_LEN +
-				entries_len + (size_t)i * REFFS_V2_REGISTRY_REF_LEN,
+					entries_len +
+					(size_t)i * REFFS_V2_REGISTRY_REF_LEN,
 				&refs[i]);
 		}
 	}
@@ -396,8 +417,8 @@ static bool union_matches(const struct sb_registry_entry *entry,
 int reffs_v2_registry_join_policies_at(
 	int dirfd, const uint8_t *bytes, size_t length,
 	struct sb_registry_entry *entries_out,
-	struct reffs_v2_registry_policy_ref *refs_out,
-	size_t capacity, uint32_t *count_out, uint32_t *next_id_out)
+	struct reffs_v2_registry_policy_ref *refs_out, size_t capacity,
+	uint32_t *count_out, uint32_t *next_id_out)
 {
 	struct sb_registry_entry *entries = NULL;
 	struct reffs_v2_registry_policy_ref *refs = NULL;
@@ -413,8 +434,7 @@ int reffs_v2_registry_join_policies_at(
 	if (!get_header(bytes, length, &count, &next_id) ||
 	    !record_length(count, &expected) || expected != length)
 		return -EBADMSG;
-	if (count > capacity ||
-	    (count && (!entries_out || !refs_out)))
+	if (count > capacity || (count && (!entries_out || !refs_out)))
 		return -ENOSPC;
 	if (count) {
 		entries = calloc(count, sizeof(*entries));
@@ -424,8 +444,8 @@ int reffs_v2_registry_join_policies_at(
 			goto out;
 		}
 	}
-	ret = reffs_v2_registry_decode(bytes, length, entries, refs,
-					 count, &count, &next_id);
+	ret = reffs_v2_registry_decode(bytes, length, entries, refs, count,
+				       &count, &next_id);
 	if (ret)
 		goto out;
 	for (uint32_t i = 0; i < count; i++) {
@@ -438,16 +458,16 @@ int reffs_v2_registry_join_policies_at(
 		ret = reffs_v2_policy_name(&policy, name, sizeof(name));
 		if (ret)
 			goto out;
-		ret = reffs_v2_policy_read_at(dirfd, name,
-					      entries[i].sre_id,
+		ret = reffs_v2_policy_read_at(dirfd, name, entries[i].sre_id,
 					      entries[i].sre_uuid,
 					      refs[i].generation_id,
 					      refs[i].digest, &policy);
 		if (ret)
 			goto out;
-		if (refs[i].sidecar_len != REFFS_V2_POLICY_HEADER_LEN +
-					  policy.count * REFFS_V2_POLICY_RULE_LEN +
-					  REFFS_V2_POLICY_SEAL_LEN ||
+		if (refs[i].sidecar_len !=
+			    REFFS_V2_POLICY_HEADER_LEN +
+				    policy.count * REFFS_V2_POLICY_RULE_LEN +
+				    REFFS_V2_POLICY_SEAL_LEN ||
 		    !union_matches(&entries[i], &policy)) {
 			ret = -EBADMSG;
 			goto out;

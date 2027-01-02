@@ -33,19 +33,17 @@ static CHUNK_WRITE4resok make_reply(nfsstat4 status[3], bool_t active[3],
 static int plan(const CHUNK_WRITE4resok *ok, bool allow_activation,
 		uint32_t *indices, uint32_t capacity, uint32_t *count)
 {
-	return ps_chunk_write_result_plan(ok, 3, 21, 17, 100,
-					  allow_activation, indices, capacity,
-					  count);
+	return ps_chunk_write_result_plan(ok, 3, 21, 17, 100, allow_activation,
+					  indices, capacity, count);
 }
 
-static void check_refusal(const CHUNK_WRITE4resok *ok,
-			  bool allow_activation, uint32_t capacity,
-			  int expected_error)
+static void check_refusal(const CHUNK_WRITE4resok *ok, bool allow_activation,
+			  uint32_t capacity, int expected_error)
 {
 	uint32_t indices[3] = { 99, 99, 99 };
 	uint32_t count = 88;
-	ck_assert_int_eq(plan(ok, allow_activation, indices, capacity,
-			      &count), expected_error);
+	ck_assert_int_eq(plan(ok, allow_activation, indices, capacity, &count),
+			 expected_error);
 	ck_assert_uint_eq(count, 88);
 	for (uint32_t i = 0; i < 3; i++)
 		ck_assert_uint_eq(indices[i], 99);
@@ -130,9 +128,10 @@ START_TEST(test_malformed_reply_does_not_publish)
 	active[2] = FALSE;
 	check_refusal(&ok, false, 1, -ENOSPC);
 	uint32_t count = 88;
-	ck_assert_int_eq(ps_chunk_write_result_plan(
-		&ok, 3, 21, 17, UINT32_MAX - 1, false, NULL, 0,
-		&count), -EINVAL);
+	ck_assert_int_eq(ps_chunk_write_result_plan(&ok, 3, 21, 17,
+						    UINT32_MAX - 1, false, NULL,
+						    0, &count),
+			 -EINVAL);
 	ck_assert_uint_eq(count, 88);
 }
 END_TEST
@@ -153,8 +152,10 @@ START_TEST(test_activated_success_and_empty_result)
 
 	CHUNK_WRITE4resok empty = { 0 };
 	count = 88;
-	ck_assert_int_eq(ps_chunk_write_result_plan(
-		&empty, 0, 21, 17, UINT32_MAX, false, NULL, 0, &count), 0);
+	ck_assert_int_eq(ps_chunk_write_result_plan(&empty, 0, 21, 17,
+						    UINT32_MAX, false, NULL, 0,
+						    &count),
+			 0);
 	ck_assert_uint_eq(count, 0);
 }
 END_TEST

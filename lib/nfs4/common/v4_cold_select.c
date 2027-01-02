@@ -21,24 +21,26 @@ static int object_key_compare(uint64_t index, uint64_t generation_id,
 	return 0;
 }
 
-static const struct reffs_v4_cold_object *find_object(
-		const struct reffs_v4_cold_object *objects, size_t count,
-		uint64_t index, uint64_t generation_id)
+static const struct reffs_v4_cold_object *
+find_object(const struct reffs_v4_cold_object *objects, size_t count,
+	    uint64_t index, uint64_t generation_id)
 {
 	size_t left = 0, right = count;
 
 	while (left < right) {
 		size_t mid = left + (right - left) / 2;
-		int cmp = object_key_compare(index, generation_id, &objects[mid]);
+		int cmp =
+			object_key_compare(index, generation_id, &objects[mid]);
 
 		if (cmp > 0)
 			left = mid + 1;
 		else
 			right = mid;
 	}
-	return left < count &&
-		!object_key_compare(index, generation_id, &objects[left]) ?
-		&objects[left] : NULL;
+	return left < count && !object_key_compare(index, generation_id,
+						   &objects[left]) ?
+		       &objects[left] :
+		       NULL;
 }
 
 static int check_references(const struct reffs_v4_manifest *manifest,
@@ -46,9 +48,11 @@ static int check_references(const struct reffs_v4_manifest *manifest,
 			    reffs_v4_cold_release_fn release)
 {
 	for (uint32_t i = 0; i < manifest->count; i++) {
-		const struct reffs_v4_manifest_entry *entry = &manifest->entries[i];
+		const struct reffs_v4_manifest_entry *entry =
+			&manifest->entries[i];
 		const struct reffs_v4_manifest_ref *refs[3] = {
-			&entry->committed, &entry->private_ref, &entry->predecessor
+			&entry->committed, &entry->private_ref,
+			&entry->predecessor
 		};
 
 		for (unsigned int role = 0; role < 3; role++) {
@@ -59,7 +63,8 @@ static int check_references(const struct reffs_v4_manifest *manifest,
 
 			if (!refs[role]->generation_id)
 				continue;
-			ret = fetch(context, entry->index, refs[role]->generation_id,
+			ret = fetch(context, entry->index,
+				    refs[role]->generation_id,
 				    refs[role]->digest, &bytes, &length);
 			if (ret)
 				return ret < 0 ? ret : -EINVAL;
@@ -121,7 +126,8 @@ static int cold_select_common(const struct reffs_v4_cold_slot slots[2],
 			winner = 1;
 		else if (manifest[1]->sequence == manifest[0]->sequence &&
 			 (slots[0].length != slots[1].length ||
-			  memcmp(slots[0].bytes, slots[1].bytes, slots[0].length))) {
+			  memcmp(slots[0].bytes, slots[1].bytes,
+				 slots[0].length))) {
 			ret = -EBADMSG;
 			goto out;
 		}
@@ -144,12 +150,12 @@ struct array_context {
 };
 
 static int array_fetch(void *context, uint64_t index, uint64_t generation_id,
-		       const uint8_t digest[32],
-		       const uint8_t **bytes, size_t *length)
+		       const uint8_t digest[32], const uint8_t **bytes,
+		       size_t *length)
 {
 	const struct array_context *array = context;
-	const struct reffs_v4_cold_object *object = find_object(
-		array->objects, array->count, index, generation_id);
+	const struct reffs_v4_cold_object *object =
+		find_object(array->objects, array->count, index, generation_id);
 
 	(void)digest;
 	if (!object)
@@ -168,8 +174,7 @@ static void array_release(void *context, const uint8_t *bytes, size_t length)
 
 int reffs_v4_cold_select(const struct reffs_v4_cold_slot slots[2],
 			 const struct reffs_v4_cold_object *objects,
-			 size_t object_count,
-			 struct reffs_v4_manifest **result,
+			 size_t object_count, struct reffs_v4_manifest **result,
 			 unsigned int *selected_slot)
 {
 	struct array_context context = { objects, object_count };
@@ -181,9 +186,9 @@ int reffs_v4_cold_select(const struct reffs_v4_cold_slot slots[2],
 		if (!objects[i].bytes ||
 		    objects[i].length > REFFS_V4_GENERATION_MAX_LEN ||
 		    !objects[i].generation_id ||
-		    (i && object_key_compare(objects[i-1].index,
-					 objects[i-1].generation_id,
-					 &objects[i]) >= 0))
+		    (i && object_key_compare(objects[i - 1].index,
+					     objects[i - 1].generation_id,
+					     &objects[i]) >= 0))
 			return -EINVAL;
 	}
 	return cold_select_common(slots, &context, array_fetch, array_release,
@@ -203,10 +208,12 @@ int reffs_v4_cold_select_stream(const struct reffs_v4_cold_slot slots[2],
 static int inode_matches_selected(const struct reffs_v4_inode_record *inode,
 				  struct reffs_v4_manifest *selected)
 {
-	return memcmp(inode->store_id, selected->store_id, 16) ||
-		memcmp(inode->super_id, selected->super_id, 16) ||
-		memcmp(inode->file_id, selected->file_id, 16) ||
-		inode->inode_no != selected->inode_no ? -EBADMSG : 0;
+	return memcmp(inode->store_id, selected->store_id,
+		      16) || memcmp(inode->super_id, selected->super_id, 16) ||
+			       memcmp(inode->file_id, selected->file_id, 16) ||
+			       inode->inode_no != selected->inode_no ?
+		       -EBADMSG :
+		       0;
 }
 
 int reffs_v4_cold_inode_join(const struct reffs_v4_inode_record *inode,
@@ -224,8 +231,8 @@ int reffs_v4_cold_inode_join(const struct reffs_v4_inode_record *inode,
 		return -EINVAL;
 	if (inode->phase != REFFS_V4_INODE_ENABLED)
 		return -EACCES;
-	ret = reffs_v4_cold_select(slots, objects, object_count,
-				   &selected, &slot);
+	ret = reffs_v4_cold_select(slots, objects, object_count, &selected,
+				   &slot);
 	if (ret)
 		return ret;
 	ret = inode_matches_selected(inode, selected);
@@ -238,12 +245,13 @@ int reffs_v4_cold_inode_join(const struct reffs_v4_inode_record *inode,
 	return 0;
 }
 
-static int cold_inode_join_stream_phase(
-		const struct reffs_v4_inode_record *inode,
-		const struct reffs_v4_cold_slot slots[2], void *context,
-		reffs_v4_cold_fetch_fn fetch, reffs_v4_cold_release_fn release,
-		struct reffs_v4_manifest **result, unsigned int *selected_slot,
-		uint16_t phase)
+static int
+cold_inode_join_stream_phase(const struct reffs_v4_inode_record *inode,
+			     const struct reffs_v4_cold_slot slots[2],
+			     void *context, reffs_v4_cold_fetch_fn fetch,
+			     reffs_v4_cold_release_fn release,
+			     struct reffs_v4_manifest **result,
+			     unsigned int *selected_slot, uint16_t phase)
 {
 	struct reffs_v4_manifest *selected = NULL;
 	unsigned int slot;
@@ -267,11 +275,12 @@ static int cold_inode_join_stream_phase(
 	return 0;
 }
 
-int reffs_v4_cold_inode_join_stream(
-		const struct reffs_v4_inode_record *inode,
-		const struct reffs_v4_cold_slot slots[2], void *context,
-		reffs_v4_cold_fetch_fn fetch, reffs_v4_cold_release_fn release,
-		struct reffs_v4_manifest **result, unsigned int *selected_slot)
+int reffs_v4_cold_inode_join_stream(const struct reffs_v4_inode_record *inode,
+				    const struct reffs_v4_cold_slot slots[2],
+				    void *context, reffs_v4_cold_fetch_fn fetch,
+				    reffs_v4_cold_release_fn release,
+				    struct reffs_v4_manifest **result,
+				    unsigned int *selected_slot)
 {
 	return cold_inode_join_stream_phase(inode, slots, context, fetch,
 					    release, result, selected_slot,
@@ -279,10 +288,10 @@ int reffs_v4_cold_inode_join_stream(
 }
 
 int reffs_v4_cold_preparing_validate_stream(
-		const struct reffs_v4_inode_record *inode,
-		const struct reffs_v4_cold_slot slots[2], void *context,
-		reffs_v4_cold_fetch_fn fetch, reffs_v4_cold_release_fn release,
-		struct reffs_v4_manifest **result, unsigned int *selected_slot)
+	const struct reffs_v4_inode_record *inode,
+	const struct reffs_v4_cold_slot slots[2], void *context,
+	reffs_v4_cold_fetch_fn fetch, reffs_v4_cold_release_fn release,
+	struct reffs_v4_manifest **result, unsigned int *selected_slot)
 {
 	return cold_inode_join_stream_phase(inode, slots, context, fetch,
 					    release, result, selected_slot,
@@ -315,9 +324,9 @@ int reffs_v4_file_format_select_offline(
 			selected.format = REFFS_V4_FILE_PREPARING;
 		} else if (inode->phase == REFFS_V4_INODE_ENABLED) {
 			ret = reffs_v4_cold_inode_join(inode, slots, objects,
-						object_count,
-						&selected.manifest,
-						&selected.selected_slot);
+						       object_count,
+						       &selected.manifest,
+						       &selected.selected_slot);
 			if (ret)
 				return ret;
 			selected.format = REFFS_V4_FILE_ENABLED;

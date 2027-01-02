@@ -108,8 +108,8 @@ static int make_self_signed(SSL_CTX *server_ctx)
 
 	if (!name ||
 	    X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC,
-				   (const unsigned char *)"reffs-test", -1, -1,
-				   0) != 1 ||
+				       (const unsigned char *)"reffs-test", -1,
+				       -1, 0) != 1 ||
 	    X509_set_subject_name(x, name) != 1 ||
 	    X509_set_issuer_name(x, name) != 1 ||
 	    X509_sign(x, pkey, EVP_sha256()) <= 0) {

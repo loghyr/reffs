@@ -50,7 +50,7 @@ int reffs_v4_cold_file_fetch(void *context, uint64_t index,
 			     uint64_t generation_id, const uint8_t digest[32],
 			     const uint8_t **bytes, size_t *length);
 void reffs_v4_cold_file_release(void *context, const uint8_t *bytes,
-				 size_t length);
+				size_t length);
 
 /* Publish already validated generation bytes at their SHA-256 object name.
  * Existing identical bytes are verified and synced; a differing final file
@@ -58,8 +58,10 @@ void reffs_v4_cold_file_release(void *context, const uint8_t *bytes,
  * unlink or directory sync fails. On error digest_out stays unchanged and a
  * temporary file may remain for explicit disposition. This is offline only. */
 int reffs_v4_cold_file_publish_generation_at(int dirfd, const char *temp_name,
-					     const uint8_t *bytes, size_t length,
-					     uint8_t digest_out[32], bool *linked);
+					     const uint8_t *bytes,
+					     size_t length,
+					     uint8_t digest_out[32],
+					     bool *linked);
 
 /* Offline fault seams; normal definitions call fsync(2). */
 int reffs_v4_generation_sync_file(int fd);
@@ -70,11 +72,10 @@ int reffs_v4_generation_sync_directory(int dirfd);
  * This does not replace an existing slot or implement subsequent updates.
  * *linked reports final-name visibility after a post-link failure; retained
  * temp names require caller disposition. */
-int reffs_v4_cold_file_publish_initial_slot_at(int dirfd,
-					const char *temp_name,
-					const char *final_name,
-					const uint8_t *bytes,
-					size_t length, bool *linked);
+int reffs_v4_cold_file_publish_initial_slot_at(int dirfd, const char *temp_name,
+					       const char *final_name,
+					       const uint8_t *bytes,
+					       size_t length, bool *linked);
 
 /* Offline fault seams; normal definitions call fsync(2). */
 int reffs_v4_slot_sync_file(int fd);

@@ -364,16 +364,19 @@ int mds_file_close(struct mds_session *ms, struct mds_file *mf)
 			ret = -EREMOTEIO;
 		else if (mc.mc_res.resarray.resarray_len != 3 ||
 			 !mc.mc_res.resarray.resarray_val ||
-			 mc.mc_res.resarray.resarray_val[0].resop != OP_SEQUENCE ||
+			 mc.mc_res.resarray.resarray_val[0].resop !=
+				 OP_SEQUENCE ||
 			 mc.mc_res.resarray.resarray_val[1].resop != OP_PUTFH ||
 			 mc.mc_res.resarray.resarray_val[2].resop != OP_CLOSE ||
-			 mc.mc_res.resarray.resarray_val[0].nfs_resop4_u
-				.opsequence.sr_status != NFS4_OK ||
-			 mc.mc_res.resarray.resarray_val[1].nfs_resop4_u
-				.opputfh.status != NFS4_OK)
+			 mc.mc_res.resarray.resarray_val[0]
+					 .nfs_resop4_u.opsequence.sr_status !=
+				 NFS4_OK ||
+			 mc.mc_res.resarray.resarray_val[1]
+					 .nfs_resop4_u.opputfh.status !=
+				 NFS4_OK)
 			ret = -EPROTO;
-		else if (mc.mc_res.resarray.resarray_val[2].nfs_resop4_u
-				 .opclose.status != NFS4_OK)
+		else if (mc.mc_res.resarray.resarray_val[2]
+				 .nfs_resop4_u.opclose.status != NFS4_OK)
 			ret = -EREMOTEIO;
 	}
 	mds_compound_fini(&mc);
@@ -717,7 +720,7 @@ static int mds_file_get_size_attrs(struct mds_session *ms, struct mds_file *mf,
 	fattr4 *attrs;
 	bool with_change = change_out != NULL;
 	uint32_t attr_mask = (1U << FATTR4_SIZE) |
-		(with_change ? 1U << FATTR4_CHANGE : 0);
+			     (with_change ? 1U << FATTR4_CHANGE : 0);
 	uint32_t words[4];
 	size_t attr_bytes = with_change ? sizeof(words) : sizeof(words) / 2;
 	uint64_t change;
@@ -759,23 +762,22 @@ static int mds_file_get_size_attrs(struct mds_session *ms, struct mds_file *mf,
 	    mc.mc_res.resarray.resarray_val[0].resop != OP_SEQUENCE ||
 	    mc.mc_res.resarray.resarray_val[1].resop != OP_PUTFH ||
 	    mc.mc_res.resarray.resarray_val[2].resop != OP_GETATTR ||
-	    mc.mc_res.resarray.resarray_val[0].nfs_resop4_u.opsequence.sr_status !=
-		NFS4_OK ||
+	    mc.mc_res.resarray.resarray_val[0]
+			    .nfs_resop4_u.opsequence.sr_status != NFS4_OK ||
 	    mc.mc_res.resarray.resarray_val[1].nfs_resop4_u.opputfh.status !=
-		NFS4_OK) {
+		    NFS4_OK) {
 		ret = -EPROTO;
 		goto out;
 	}
-	if (mc.mc_res.resarray.resarray_val[2]
-		.nfs_resop4_u.opgetattr.status != NFS4_OK) {
+	if (mc.mc_res.resarray.resarray_val[2].nfs_resop4_u.opgetattr.status !=
+	    NFS4_OK) {
 		ret = -EREMOTEIO;
 		goto out;
 	}
 	ok = &mc.mc_res.resarray.resarray_val[2]
-		.nfs_resop4_u.opgetattr.GETATTR4res_u.resok4;
+		      .nfs_resop4_u.opgetattr.GETATTR4res_u.resok4;
 	attrs = &ok->obj_attributes;
-	if (!attrs->attrmask.bitmap4_len ||
-	    !attrs->attrmask.bitmap4_val ||
+	if (!attrs->attrmask.bitmap4_len || !attrs->attrmask.bitmap4_val ||
 	    attrs->attrmask.bitmap4_val[0] != attr_mask ||
 	    attrs->attr_vals.attrlist4_len != attr_bytes ||
 	    !attrs->attr_vals.attrlist4_val) {

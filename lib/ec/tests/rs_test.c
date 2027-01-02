@@ -58,10 +58,8 @@ END_TEST
 START_TEST(test_draft_vector_k2m1)
 {
 	static const uint8_t vectors[][3] = {
-		{ 0x00, 0x00, 0x00 },
-		{ 0x01, 0x00, 0x01 },
-		{ 0x00, 0x01, 0x01 },
-		{ 0x01, 0x01, 0x00 },
+		{ 0x00, 0x00, 0x00 }, { 0x01, 0x00, 0x01 },
+		{ 0x00, 0x01, 0x01 }, { 0x01, 0x01, 0x00 },
 		{ 0x80, 0x80, 0x00 },
 	};
 	struct ec_encoding *c = ec_rs_create(2, 1);
@@ -102,10 +100,10 @@ START_TEST(test_draft_vector_k3m2)
 		uint8_t *parity[2] = { &out[0], &out[1] };
 
 		ck_assert_int_eq(c->ec_encode(c, data, parity, 1), 0);
-		ck_assert_msg(out[0] == vectors[i][3] &&
-			      out[1] == vectors[i][4],
-			      "RS k=3,m=2 vector %zu: got P=0x%02x Q=0x%02x, want P=0x%02x Q=0x%02x",
-			      i, out[0], out[1], vectors[i][3], vectors[i][4]);
+		ck_assert_msg(
+			out[0] == vectors[i][3] && out[1] == vectors[i][4],
+			"RS k=3,m=2 vector %zu: got P=0x%02x Q=0x%02x, want P=0x%02x Q=0x%02x",
+			i, out[0], out[1], vectors[i][3], vectors[i][4]);
 	}
 	ec_encoding_destroy(c);
 }

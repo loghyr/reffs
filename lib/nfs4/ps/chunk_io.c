@@ -72,7 +72,7 @@ static bool chunk_layout_client_id_valid(uint32_t layout_client_id)
 /* A transport-successful COMPOUND is not an operation receipt until its
  * ordered NFS result array and preceding operation statuses are validated. */
 static nfs_resop4 *chunk_compound_result(struct mds_compound *mc,
-					nfs_opnum4 final_op)
+					 nfs_opnum4 final_op)
 {
 	nfs_resop4 *ops = mc->mc_res.resarray.resarray_val;
 
@@ -91,8 +91,8 @@ static nfs_resop4 *chunk_compound_result(struct mds_compound *mc,
  * continuation, and any recovery after a partial operation. */
 int ds_v42_plain_write_once(struct mds_session *ds, const uint8_t *fh,
 			    uint32_t fh_len, const stateid4 *stateid,
-			    uint64_t offset, const uint8_t *data,
-			    uint32_t len, const struct authunix_parms *creds)
+			    uint64_t offset, const uint8_t *data, uint32_t len,
+			    const struct authunix_parms *creds)
 {
 	struct mds_compound mc;
 	nfs_argop4 *slot;
@@ -135,10 +135,10 @@ int ds_v42_plain_write_once(struct mds_session *ds, const uint8_t *fh,
 	    !mc.mc_res.resarray.resarray_val ||
 	    mc.mc_res.resarray.resarray_val[0].resop != OP_SEQUENCE ||
 	    mc.mc_res.resarray.resarray_val[1].resop != OP_PUTFH ||
-	    mc.mc_res.resarray.resarray_val[0].nfs_resop4_u.opsequence.sr_status !=
-		NFS4_OK ||
+	    mc.mc_res.resarray.resarray_val[0]
+			    .nfs_resop4_u.opsequence.sr_status != NFS4_OK ||
 	    mc.mc_res.resarray.resarray_val[1].nfs_resop4_u.opputfh.status !=
-		NFS4_OK ||
+		    NFS4_OK ||
 	    mc.mc_res.resarray.resarray_val[2].resop != OP_WRITE) {
 		ret = -EPROTO;
 		goto out;
@@ -202,10 +202,10 @@ int ds_v42_plain_read_once(struct mds_session *ds, const uint8_t *fh,
 	    !mc.mc_res.resarray.resarray_val ||
 	    mc.mc_res.resarray.resarray_val[0].resop != OP_SEQUENCE ||
 	    mc.mc_res.resarray.resarray_val[1].resop != OP_PUTFH ||
-	    mc.mc_res.resarray.resarray_val[0].nfs_resop4_u.opsequence.sr_status !=
-		NFS4_OK ||
+	    mc.mc_res.resarray.resarray_val[0]
+			    .nfs_resop4_u.opsequence.sr_status != NFS4_OK ||
 	    mc.mc_res.resarray.resarray_val[1].nfs_resop4_u.opputfh.status !=
-		NFS4_OK ||
+		    NFS4_OK ||
 	    mc.mc_res.resarray.resarray_val[2].resop != OP_READ) {
 		ret = -EPROTO;
 		goto out;
@@ -246,8 +246,7 @@ out:
 /* ------------------------------------------------------------------ */
 
 int ds_chunk_write_plan(uint64_t block_offset, uint32_t chunk_size,
-			uint32_t data_len, uint32_t owner_id,
-			uint32_t *nchunks)
+			uint32_t data_len, uint32_t owner_id, uint32_t *nchunks)
 {
 	uint32_t count;
 
@@ -273,14 +272,14 @@ int ds_chunk_write_plan(uint64_t block_offset, uint32_t chunk_size,
 }
 
 int ds_chunk_write_observed(struct mds_session *ds, const uint8_t *fh,
-			    uint32_t fh_len,
-		   uint64_t block_offset, uint32_t chunk_size,
-		   const uint8_t *data, uint32_t data_len, uint64_t cohort_id,
-		   uint32_t owner_id, uint32_t layout_client_id,
-		   uint32_t checksum_algorithm, const stateid4 *stateid,
-		   const chunk_guard4 *guard,
-		   const struct authunix_parms *creds,
-		   struct ps_chunk_write_observation *observation)
+			    uint32_t fh_len, uint64_t block_offset,
+			    uint32_t chunk_size, const uint8_t *data,
+			    uint32_t data_len, uint64_t cohort_id,
+			    uint32_t owner_id, uint32_t layout_client_id,
+			    uint32_t checksum_algorithm,
+			    const stateid4 *stateid, const chunk_guard4 *guard,
+			    const struct authunix_parms *creds,
+			    struct ps_chunk_write_observation *observation)
 {
 	struct mds_compound mc;
 	nfs_argop4 *slot;
@@ -290,8 +289,8 @@ int ds_chunk_write_observed(struct mds_session *ds, const uint8_t *fh,
 	if (observation)
 		memset(observation, 0, sizeof(*observation));
 
-	ret = ds_chunk_write_plan(block_offset, chunk_size, data_len,
-				  owner_id, &nchunks);
+	ret = ds_chunk_write_plan(block_offset, chunk_size, data_len, owner_id,
+				  &nchunks);
 	if (ret)
 		return ret;
 	if (!chunk_layout_client_id_valid(layout_client_id))
@@ -369,8 +368,8 @@ int ds_chunk_write_observed(struct mds_session *ds, const uint8_t *fh,
 	 * sized shards).
 	 */
 	cwa->cwa_co_ids.cwa_co_ids_len = nchunks;
-	cwa->cwa_co_ids.cwa_co_ids_val = nchunks ?
-		calloc(nchunks, sizeof(uint32_t)) : NULL;
+	cwa->cwa_co_ids.cwa_co_ids_val =
+		nchunks ? calloc(nchunks, sizeof(uint32_t)) : NULL;
 	if (nchunks && !cwa->cwa_co_ids.cwa_co_ids_val) {
 		ret = -ENOMEM;
 		goto out;
@@ -449,19 +448,19 @@ int ds_chunk_write_observed(struct mds_session *ds, const uint8_t *fh,
 			else
 				ret = -EIO;
 		} else {
-			CHUNK_WRITE4resok *ok = &res_slot->nfs_resop4_u
-				.opchunk_write.CHUNK_WRITE4res_u.cwr_resok4;
+			CHUNK_WRITE4resok *ok =
+				&res_slot->nfs_resop4_u.opchunk_write
+					 .CHUNK_WRITE4res_u.cwr_resok4;
 			struct ps_chunk_write_observation parsed = {
 				.requested_count = nchunks,
 			};
 
 			if (ok->cwr_committed > FILE_SYNC4 ||
-			    ps_chunk_write_result_plan(ok, nchunks, cohort_id,
-						   cwa->cwa_client_id,
-						   owner_id, false,
-						   parsed.accepted_indices,
-						   CHUNK_MAX_CHUNKS_PER_OP,
-						   &parsed.accepted_count)) {
+			    ps_chunk_write_result_plan(
+				    ok, nchunks, cohort_id, cwa->cwa_client_id,
+				    owner_id, false, parsed.accepted_indices,
+				    CHUNK_MAX_CHUNKS_PER_OP,
+				    &parsed.accepted_count)) {
 				ret = -EIO;
 			} else {
 				parsed.valid = true;
@@ -563,8 +562,8 @@ int ds_chunk_write_repair(struct mds_session *ds, const uint8_t *fh,
 
 	if (!stateid || !data_len)
 		return -EINVAL;
-	ret = ds_chunk_write_plan(block_offset, chunk_size, data_len,
-				  owner_id, &nchunks);
+	ret = ds_chunk_write_plan(block_offset, chunk_size, data_len, owner_id,
+				  &nchunks);
 	if (ret)
 		return ret;
 	if (!chunk_layout_client_id_valid(layout_client_id))
@@ -658,8 +657,8 @@ int ds_chunk_write_repair(struct mds_session *ds, const uint8_t *fh,
 	if (ret)
 		goto out_crc;
 
-	nfs_resop4 *res_slot = chunk_compound_result(&mc,
-						   OP_CHUNK_WRITE_REPAIR);
+	nfs_resop4 *res_slot =
+		chunk_compound_result(&mc, OP_CHUNK_WRITE_REPAIR);
 
 	if (!res_slot) {
 		ret = -EIO;
@@ -675,13 +674,14 @@ int ds_chunk_write_repair(struct mds_session *ds, const uint8_t *fh,
 			else
 				ret = -EIO;
 		} else {
-			CHUNK_WRITE_REPAIR4resok *ok = &res_slot->nfs_resop4_u
-				.opchunk_write_repair.CHUNK_WRITE_REPAIR4res_u
-				.cwrr_resok4;
+			CHUNK_WRITE_REPAIR4resok *ok =
+				&res_slot->nfs_resop4_u.opchunk_write_repair
+					 .CHUNK_WRITE_REPAIR4res_u.cwrr_resok4;
 
 			if (ok->cwrr_count != nchunks ||
 			    ok->cwrr_committed != FILE_SYNC4 ||
-			    ok->cwrr_block_status.cwrr_block_status_len != nchunks ||
+			    ok->cwrr_block_status.cwrr_block_status_len !=
+				    nchunks ||
 			    !ok->cwrr_block_status.cwrr_block_status_val ||
 			    ok->cwrr_owners.cwrr_owners_len != nchunks ||
 			    !ok->cwrr_owners.cwrr_owners_val) {
@@ -689,12 +689,16 @@ int ds_chunk_write_repair(struct mds_session *ds, const uint8_t *fh,
 			} else {
 				for (uint32_t i = 0; i < nchunks; i++) {
 					chunk_owner4 *owner =
-						&ok->cwrr_owners.cwrr_owners_val[i];
+						&ok->cwrr_owners
+							 .cwrr_owners_val[i];
 
 					if (ok->cwrr_block_status
-						    .cwrr_block_status_val[i] != NFS4_OK ||
+							    .cwrr_block_status_val
+								    [i] !=
+						    NFS4_OK ||
 					    owner->co_cohort_id != cohort_id ||
-					    owner->co_client_id != cwra->cwra_client_id ||
+					    owner->co_client_id !=
+						    cwra->cwra_client_id ||
 					    owner->co_id != owner_id + i) {
 						ret = -EIO;
 						break;
@@ -737,9 +741,8 @@ int ds_chunk_read(struct mds_session *ds, const uint8_t *fh, uint32_t fh_len,
 		  uint64_t block_offset, uint32_t count, uint8_t *out_data,
 		  uint32_t chunk_size, uint32_t checksum_algorithm,
 		  uint32_t expected_bytes, uint32_t *nread,
-		  const stateid4 *stateid,
-		  chunk_owner4 *out_owners, chunk_guard4 *out_guards,
-		  const struct authunix_parms *creds)
+		  const stateid4 *stateid, chunk_owner4 *out_owners,
+		  chunk_guard4 *out_guards, const struct authunix_parms *creds)
 {
 	struct mds_compound mc;
 	nfs_argop4 *slot;
@@ -752,10 +755,11 @@ int ds_chunk_read(struct mds_session *ds, const uint8_t *fh, uint32_t fh_len,
 	    expected_bytes > CHUNK_MAX_PAYLOAD_BYTES)
 		return -E2BIG;
 	if (!chunk_size ||
-	    (count == 0 ? expected_bytes != 0 :
-	     (!expected_bytes || !out_data ||
-	      expected_bytes > (uint64_t)count * chunk_size ||
-	      expected_bytes <= (uint64_t)(count - 1) * chunk_size)))
+	    (count == 0 ?
+		     expected_bytes != 0 :
+		     (!expected_bytes || !out_data ||
+		      expected_bytes > (uint64_t)count * chunk_size ||
+		      expected_bytes <= (uint64_t)(count - 1) * chunk_size)))
 		return -EINVAL;
 
 	ret = mds_compound_init(&mc, 3, "chunk_read");
@@ -846,14 +850,16 @@ int ds_chunk_read(struct mds_session *ds, const uint8_t *fh, uint32_t fh_len,
 		read_chunk4 *rc = &resok->crr_chunks.crr_chunks_val[i];
 		uint32_t copy = rc->cr_chunk.cr_chunk_len;
 		uint32_t required = i + 1 == count ?
-			expected_bytes - i * chunk_size : chunk_size;
+					    expected_bytes - i * chunk_size :
+					    chunk_size;
 		bool hole = rc->cr_status == NFS4ERR_NOENT;
 
 		/* A per-chunk failure is not a usable erasure-code shard. */
 		if (rc->cr_status != NFS4_OK &&
 		    rc->cr_status != NFS4ERR_NOENT) {
 			ret = rc->cr_status == NFS4ERR_PAYLOAD_LOST ?
-				FFV2_ERR_PAYLOAD_LOST : -EIO;
+				      FFV2_ERR_PAYLOAD_LOST :
+				      -EIO;
 			goto out;
 		}
 		if (copy > chunk_size || copy > CHUNK_MAX_PAYLOAD_BYTES ||
@@ -874,10 +880,10 @@ int ds_chunk_read(struct mds_session *ds, const uint8_t *fh, uint32_t fh_len,
 			if (copy != chunk_size || rc->cr_owner.co_cohort_id ||
 			    rc->cr_owner.co_id ||
 			    rc->cr_owner.co_client_id !=
-				CHUNK_GUARD_CLIENT_ID_NONE ||
+				    CHUNK_GUARD_CLIENT_ID_NONE ||
 			    rc->cr_guard.cg_gen_id ||
 			    rc->cr_guard.cg_client_id !=
-				CHUNK_GUARD_CLIENT_ID_NONE ||
+				    CHUNK_GUARD_CLIENT_ID_NONE ||
 			    rc->cr_payload_id) {
 				ret = -EIO;
 				goto out;
@@ -970,7 +976,8 @@ int ds_chunk_read(struct mds_session *ds, const uint8_t *fh, uint32_t fh_len,
 	for (uint32_t i = 0; i < got; i++) {
 		read_chunk4 *rc = &resok->crr_chunks.crr_chunks_val[i];
 		uint32_t publish = i + 1 == count ?
-			expected_bytes - i * chunk_size : chunk_size;
+					   expected_bytes - i * chunk_size :
+					   chunk_size;
 
 		memcpy(out_data + (size_t)i * chunk_size,
 		       rc->cr_chunk.cr_chunk_val, publish);
@@ -1067,8 +1074,8 @@ int ds_chunk_finalize(struct mds_session *ds, const uint8_t *fh,
 	cfa->cfa_offset = block_offset;
 	cfa->cfa_count = count;
 	cfa->cfa_chunks.cfa_chunks_len = count;
-	cfa->cfa_chunks.cfa_chunks_val = count ?
-		calloc(count, sizeof(chunk_owner4)) : NULL;
+	cfa->cfa_chunks.cfa_chunks_val =
+		count ? calloc(count, sizeof(chunk_owner4)) : NULL;
 	if (count && !cfa->cfa_chunks.cfa_chunks_val) {
 		ret = -ENOMEM;
 		goto out;
@@ -1096,8 +1103,9 @@ int ds_chunk_finalize(struct mds_session *ds, const uint8_t *fh,
 	    res_slot->nfs_resop4_u.opchunk_finalize.cfr_status != NFS4_OK)
 		ret = -EIO;
 	else {
-		CHUNK_FINALIZE4resok *ok = &res_slot->nfs_resop4_u
-			.opchunk_finalize.CHUNK_FINALIZE4res_u.cfr_resok4;
+		CHUNK_FINALIZE4resok *ok =
+			&res_slot->nfs_resop4_u.opchunk_finalize
+				 .CHUNK_FINALIZE4res_u.cfr_resok4;
 
 		if (!chunk_lifecycle_statuses_ok(ok->cfr_status.cfr_status_val,
 						 ok->cfr_status.cfr_status_len,
@@ -1130,8 +1138,7 @@ out:
 int ds_chunk_commit(struct mds_session *ds, const uint8_t *fh, uint32_t fh_len,
 		    uint64_t block_offset, uint32_t count, uint64_t cohort_id,
 		    uint32_t layout_client_id, uint32_t owner_id,
-		    const stateid4 *stateid,
-		    uint8_t writeverf_out[8],
+		    const stateid4 *stateid, uint8_t writeverf_out[8],
 		    const struct authunix_parms *creds)
 {
 	struct mds_compound mc;
@@ -1175,8 +1182,8 @@ int ds_chunk_commit(struct mds_session *ds, const uint8_t *fh, uint32_t fh_len,
 	cca->cca_offset = block_offset;
 	cca->cca_count = count;
 	cca->cca_chunks.cca_chunks_len = count;
-	cca->cca_chunks.cca_chunks_val = count ?
-		calloc(count, sizeof(chunk_owner4)) : NULL;
+	cca->cca_chunks.cca_chunks_val =
+		count ? calloc(count, sizeof(chunk_owner4)) : NULL;
 	if (count && !cca->cca_chunks.cca_chunks_val) {
 		ret = -ENOMEM;
 		goto out;
@@ -1204,8 +1211,9 @@ int ds_chunk_commit(struct mds_session *ds, const uint8_t *fh, uint32_t fh_len,
 	    res_slot->nfs_resop4_u.opchunk_commit.ccr_status != NFS4_OK) {
 		ret = -EIO;
 	} else {
-		CHUNK_COMMIT4resok *ok = &res_slot->nfs_resop4_u
-			.opchunk_commit.CHUNK_COMMIT4res_u.ccr_resok4;
+		CHUNK_COMMIT4resok *ok =
+			&res_slot->nfs_resop4_u.opchunk_commit
+				 .CHUNK_COMMIT4res_u.ccr_resok4;
 
 		if (!chunk_lifecycle_statuses_ok(ok->ccr_status.ccr_status_val,
 						 ok->ccr_status.ccr_status_len,
@@ -1244,7 +1252,8 @@ out:
 int ds_chunk_rollback_accepted(struct mds_session *ds, const uint8_t *fh,
 			       uint32_t fh_len, uint64_t block_offset,
 			       uint32_t requested_count, uint64_t cohort_id,
-			       uint32_t layout_client_id, uint32_t first_owner_id,
+			       uint32_t layout_client_id,
+			       uint32_t first_owner_id,
 			       const uint32_t *accepted_indices,
 			       uint32_t accepted_count, const stateid4 *stateid,
 			       const struct authunix_parms *creds)
@@ -1316,8 +1325,9 @@ int ds_chunk_rollback_accepted(struct mds_session *ds, const uint8_t *fh,
 	    res_slot->nfs_resop4_u.opchunk_rollback.crr_status != NFS4_OK) {
 		ret = -EIO;
 	} else {
-		CHUNK_ROLLBACK4resok *ok = &res_slot->nfs_resop4_u
-			.opchunk_rollback.CHUNK_ROLLBACK4res_u.crr_resok4;
+		CHUNK_ROLLBACK4resok *ok =
+			&res_slot->nfs_resop4_u.opchunk_rollback
+				 .CHUNK_ROLLBACK4res_u.crr_resok4;
 
 		if (!chunk_lifecycle_statuses_ok(
 			    ok->crr_chunk_status.crr_chunk_status_val,
@@ -1331,7 +1341,8 @@ out:
 
 		free(op->nfs_argop4_u.opchunk_rollback.cra_chunks
 			     .cra_chunks_val);
-		op->nfs_argop4_u.opchunk_rollback.cra_chunks.cra_chunks_val = NULL;
+		op->nfs_argop4_u.opchunk_rollback.cra_chunks.cra_chunks_val =
+			NULL;
 	}
 	if (mc.mc_args.argarray.argarray_len > 1) {
 		nfs_argop4 *pfh = &mc.mc_args.argarray.argarray_val[1];

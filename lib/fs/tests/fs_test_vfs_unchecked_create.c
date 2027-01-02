@@ -183,8 +183,9 @@ START_TEST(test_vfs_create_admitted_hands_off_new_inode_token)
 	ck_assert_ptr_nonnull(sb);
 	dir = inode_find(sb, INODE_ROOT_ID);
 	ck_assert_ptr_nonnull(dir);
-	ck_assert_int_eq(vfs_create_admitted(dir, "admitted-file", 0644,
-					      &ap, &file, NULL, NULL), 0);
+	ck_assert_int_eq(vfs_create_admitted(dir, "admitted-file", 0644, &ap,
+					     &file, NULL, NULL),
+			 0);
 	ck_assert_ptr_nonnull(file);
 	pthread_mutex_lock(&file->i_class_admission_mutex);
 	active = file->i_class_admission_active;
@@ -195,8 +196,8 @@ START_TEST(test_vfs_create_admitted_hands_off_new_inode_token)
 	inode_class_admission_release(file);
 	inode_class_admission_drain(file);
 	ck_assert(inode_class_admission_open(file));
-	ck_assert_int_eq(vfs_create_admitted(dir, "admitted-file", 0644,
-					      &ap, &duplicate, NULL, NULL),
+	ck_assert_int_eq(vfs_create_admitted(dir, "admitted-file", 0644, &ap,
+					     &duplicate, NULL, NULL),
 			 -EEXIST);
 	ck_assert_ptr_null(duplicate);
 

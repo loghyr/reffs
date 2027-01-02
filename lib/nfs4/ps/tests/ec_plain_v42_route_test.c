@@ -46,8 +46,7 @@ static unsigned int g_error_mirror;
 static unsigned int g_read_mirror;
 
 int __wrap_mds_file_open(struct mds_session *ms, const char *path,
-			 struct mds_file *mf,
-			 const ffv2_layouthint4 *hint)
+			 struct mds_file *mf, const ffv2_layouthint4 *hint)
 {
 	ck_assert_ptr_eq(ms, &g_mds);
 	ck_assert_str_eq(path, "fixture");
@@ -72,7 +71,8 @@ int __wrap_mds_layout_get(struct mds_session *ms, struct mds_file *mf,
 	memset(layout, 0, sizeof(*layout));
 	layout->el_layout_type = type;
 	layout->el_coding_type = g_mode == ROUTE_WRONG_ENCODING ?
-		FFV2_ENCODING_REPLICATED : FFV2_ENCODING_PASSTHROUGH;
+					 FFV2_ENCODING_REPLICATED :
+					 FFV2_ENCODING_PASSTHROUGH;
 	layout->el_nmirrors = 2;
 	layout->el_nlayout_mirrors = 2;
 	layout->el_mirrors = calloc(2, sizeof(*layout->el_mirrors));
@@ -82,8 +82,9 @@ int __wrap_mds_layout_get(struct mds_session *ms, struct mds_file *mf,
 
 		em->em_deviceid[0] = i + 1;
 		em->em_flags = (g_mode == ROUTE_INACTIVE_FIRST && !i) ||
-			g_mode == ROUTE_INACTIVE_ALL ?
-			FFV2_DS_FLAGS_UNAVAILABLE : FFV2_DS_FLAGS_ACTIVE;
+					       g_mode == ROUTE_INACTIVE_ALL ?
+				       FFV2_DS_FLAGS_UNAVAILABLE :
+				       FFV2_DS_FLAGS_ACTIVE;
 		em->em_fh[0] = 0x50 + i;
 		em->em_fh_len = 1;
 		em->em_data_stateid_present = true;
@@ -100,14 +101,13 @@ int __wrap_mds_layout_get(struct mds_session *ms, struct mds_file *mf,
 }
 
 int __wrap_mds_getdeviceinfo(struct mds_session *ms, const deviceid4 devid,
-			      layouttype4 type, struct ec_device *dev)
+			     layouttype4 type, struct ec_device *dev)
 {
 	ck_assert_ptr_eq(ms, &g_mds);
 	ck_assert_int_eq(type, LAYOUT4_FLEX_FILES_V2);
 	ck_assert(devid[0] == 1 || devid[0] == 2);
 	memset(dev, 0, sizeof(*dev));
-	dev->ed_host[0] = g_mode == ROUTE_DUPLICATE_HOST ?
-		'b' : 'a' + devid[0];
+	dev->ed_host[0] = g_mode == ROUTE_DUPLICATE_HOST ? 'b' : 'a' + devid[0];
 	dev->ed_port = 2049;
 	dev->ed_tight_coupled = devid[0] == 1;
 	g_device++;
@@ -116,8 +116,7 @@ int __wrap_mds_getdeviceinfo(struct mds_session *ms, const deviceid4 devid,
 	return 0;
 }
 
-int __wrap_mds_session_create(struct mds_session *ms,
-			      const char *host)
+int __wrap_mds_session_create(struct mds_session *ms, const char *host)
 {
 	unsigned int mirror = host[0] == 'b' ? 0 : 1;
 
@@ -138,10 +137,8 @@ void __wrap_mds_session_destroy(struct mds_session *ms)
 	g_destroy++;
 }
 
-int __wrap_mds_file_get_change_size(struct mds_session *ms,
-				     struct mds_file *mf,
-				     uint64_t *change_out,
-				     uint64_t *size_out)
+int __wrap_mds_file_get_change_size(struct mds_session *ms, struct mds_file *mf,
+				    uint64_t *change_out, uint64_t *size_out)
 {
 	ck_assert_ptr_eq(ms, &g_mds);
 	ck_assert_ptr_eq(mf->mf_fh.nfs_fh4_val, &g_mds_fh);
@@ -151,22 +148,20 @@ int __wrap_mds_file_get_change_size(struct mds_session *ms,
 	return 0;
 }
 
-int __wrap_ds_v42_plain_read_once(struct mds_session *ds,
-				   const uint8_t *fh, uint32_t fh_len,
-				   const stateid4 *stateid,
-				   uint64_t offset, uint8_t *data,
-				   uint32_t len, uint32_t *nread,
-				   bool *eof,
-				   const struct authunix_parms *creds)
+int __wrap_ds_v42_plain_read_once(struct mds_session *ds, const uint8_t *fh,
+				  uint32_t fh_len, const stateid4 *stateid,
+				  uint64_t offset, uint8_t *data, uint32_t len,
+				  uint32_t *nread, bool *eof,
+				  const struct authunix_parms *creds)
 {
 	unsigned int mirror = fh[0] == 0x50 ? 0 : 1;
 
 	ck_assert_ptr_nonnull(ds);
 	ck_assert_uint_eq(fh_len, 1);
 	ck_assert_uint_eq(offset,
-		g_mode == ROUTE_SHORT_NON_EOF && g_read == 1 ? 2 : 0);
+			  g_mode == ROUTE_SHORT_NON_EOF && g_read == 1 ? 2 : 0);
 	ck_assert_uint_eq(len,
-		g_mode == ROUTE_SHORT_NON_EOF && g_read == 1 ? 2 : 4);
+			  g_mode == ROUTE_SHORT_NON_EOF && g_read == 1 ? 2 : 4);
 	ck_assert_uint_eq(stateid->seqid, mirror ? 0 : 0x1234);
 	if (mirror) {
 		ck_assert_ptr_nonnull(creds);
@@ -176,10 +171,8 @@ int __wrap_ds_v42_plain_read_once(struct mds_session *ds,
 		ck_assert_ptr_null(creds);
 	}
 	if (!mirror && !g_read &&
-	    (g_mode == ROUTE_SHORT_NON_EOF ||
-	     g_mode == ROUTE_EOF_NORMAL ||
-	     g_mode == ROUTE_EOF_CONFLICT ||
-	     g_mode == ROUTE_EOF_CHANGED)) {
+	    (g_mode == ROUTE_SHORT_NON_EOF || g_mode == ROUTE_EOF_NORMAL ||
+	     g_mode == ROUTE_EOF_CONFLICT || g_mode == ROUTE_EOF_CHANGED)) {
 		memset(data, 0x41, 2);
 		*nread = 2;
 		*eof = g_mode != ROUTE_SHORT_NON_EOF;
@@ -241,16 +234,18 @@ static void route_setup(void)
 	g_error_mirror = g_read_mirror = UINT32_MAX;
 }
 
-static void route_teardown(void) { }
+static void route_teardown(void)
+{
+}
 
 START_TEST(test_v2_plain_read_success_route)
 {
 	uint8_t data[4] = { 0 };
 	size_t out_len = 99;
 
-	ck_assert_int_eq(plain_read(&g_mds, "fixture", data,
-				     sizeof(data), &out_len,
-				     LAYOUT4_FLEX_FILES_V2), 0);
+	ck_assert_int_eq(plain_read(&g_mds, "fixture", data, sizeof(data),
+				    &out_len, LAYOUT4_FLEX_FILES_V2),
+			 0);
 	ck_assert_uint_eq(out_len, 4);
 	ck_assert_uint_eq(data[0], 0x41);
 	ck_assert_uint_eq(g_read_mirror, 0);
@@ -273,9 +268,9 @@ START_TEST(test_v2_plain_read_skips_inactive_copy)
 	size_t out_len = 99;
 
 	g_mode = ROUTE_INACTIVE_FIRST;
-	ck_assert_int_eq(plain_read(&g_mds, "fixture", data,
-				     sizeof(data), &out_len,
-				     LAYOUT4_FLEX_FILES_V2), 0);
+	ck_assert_int_eq(plain_read(&g_mds, "fixture", data, sizeof(data),
+				    &out_len, LAYOUT4_FLEX_FILES_V2),
+			 0);
 	ck_assert_uint_eq(out_len, 4);
 	ck_assert_uint_eq(data[0], 0x42);
 	ck_assert_uint_eq(g_device, 1);
@@ -294,9 +289,9 @@ START_TEST(test_v2_plain_read_refuses_all_inactive_copies)
 	size_t out_len = 99;
 
 	g_mode = ROUTE_INACTIVE_ALL;
-	ck_assert_int_eq(plain_read(&g_mds, "fixture", data,
-				     sizeof(data), &out_len,
-				     LAYOUT4_FLEX_FILES_V2), -ENODATA);
+	ck_assert_int_eq(plain_read(&g_mds, "fixture", data, sizeof(data),
+				    &out_len, LAYOUT4_FLEX_FILES_V2),
+			 -ENODATA);
 	ck_assert_uint_eq(out_len, 99);
 	ck_assert_uint_eq(data[0], 0xA5);
 	ck_assert_uint_eq(g_device, 0);
@@ -313,9 +308,9 @@ START_TEST(test_v2_plain_read_survives_first_deviceinfo_failure)
 	size_t out_len = 99;
 
 	g_mode = ROUTE_DEVICE_FAIL_FIRST;
-	ck_assert_int_eq(plain_read(&g_mds, "fixture", data,
-				     sizeof(data), &out_len,
-				     LAYOUT4_FLEX_FILES_V2), 0);
+	ck_assert_int_eq(plain_read(&g_mds, "fixture", data, sizeof(data),
+				    &out_len, LAYOUT4_FLEX_FILES_V2),
+			 0);
 	ck_assert_uint_eq(out_len, 4);
 	ck_assert_uint_eq(data[0], 0x42);
 	ck_assert_uint_eq(g_device, 2);
@@ -332,9 +327,9 @@ START_TEST(test_v2_plain_read_deduplicates_shared_session)
 	size_t out_len = 99;
 
 	g_mode = ROUTE_DUPLICATE_HOST;
-	ck_assert_int_eq(plain_read(&g_mds, "fixture", data,
-				     sizeof(data), &out_len,
-				     LAYOUT4_FLEX_FILES_V2), 0);
+	ck_assert_int_eq(plain_read(&g_mds, "fixture", data, sizeof(data),
+				    &out_len, LAYOUT4_FLEX_FILES_V2),
+			 0);
 	ck_assert_uint_eq(out_len, 4);
 	ck_assert_uint_eq(data[0], 0x41);
 	ck_assert_uint_eq(g_device, 2);
@@ -350,9 +345,9 @@ START_TEST(test_v2_plain_read_survives_first_connection_failure)
 	size_t out_len = 99;
 
 	g_mode = ROUTE_CONNECT_FAIL_FIRST;
-	ck_assert_int_eq(plain_read(&g_mds, "fixture", data,
-				     sizeof(data), &out_len,
-				     LAYOUT4_FLEX_FILES_V2), 0);
+	ck_assert_int_eq(plain_read(&g_mds, "fixture", data, sizeof(data),
+				    &out_len, LAYOUT4_FLEX_FILES_V2),
+			 0);
 	ck_assert_uint_eq(out_len, 4);
 	ck_assert_uint_eq(data[0], 0x42);
 	ck_assert_uint_eq(g_device, 2);
@@ -372,9 +367,9 @@ START_TEST(test_v2_plain_read_stops_when_all_connections_fail)
 	size_t out_len = 99;
 
 	g_mode = ROUTE_CONNECT_FAIL_ALL;
-	ck_assert_int_eq(plain_read(&g_mds, "fixture", data,
-				     sizeof(data), &out_len,
-				     LAYOUT4_FLEX_FILES_V2), -ECONNREFUSED);
+	ck_assert_int_eq(plain_read(&g_mds, "fixture", data, sizeof(data),
+				    &out_len, LAYOUT4_FLEX_FILES_V2),
+			 -ECONNREFUSED);
 	ck_assert_uint_eq(out_len, 99);
 	ck_assert_uint_eq(data[0], 0xA5);
 	ck_assert_uint_eq(g_device, 2);
@@ -394,9 +389,9 @@ START_TEST(test_v2_plain_read_stops_on_resource_failure)
 	size_t out_len = 99;
 
 	g_mode = ROUTE_RESOURCE_FAIL;
-	ck_assert_int_eq(plain_read(&g_mds, "fixture", data,
-				     sizeof(data), &out_len,
-				     LAYOUT4_FLEX_FILES_V2), -ENOMEM);
+	ck_assert_int_eq(plain_read(&g_mds, "fixture", data, sizeof(data),
+				    &out_len, LAYOUT4_FLEX_FILES_V2),
+			 -ENOMEM);
 	ck_assert_uint_eq(out_len, 99);
 	ck_assert_uint_eq(data[0], 0xA5);
 	ck_assert_uint_eq(g_device, 1);
@@ -415,9 +410,9 @@ START_TEST(test_v2_plain_read_cleanup_failure_hides_output)
 	size_t out_len = 99;
 
 	g_mode = ROUTE_LAYOUTRETURN_ERROR;
-	ck_assert_int_eq(plain_read(&g_mds, "fixture", data,
-				     sizeof(data), &out_len,
-				     LAYOUT4_FLEX_FILES_V2), -EIO);
+	ck_assert_int_eq(plain_read(&g_mds, "fixture", data, sizeof(data),
+				    &out_len, LAYOUT4_FLEX_FILES_V2),
+			 -EIO);
 	ck_assert_uint_eq(out_len, 99);
 	ck_assert_uint_eq(g_read, 1);
 	ck_assert_uint_eq(g_return, 1);
@@ -431,9 +426,9 @@ START_TEST(test_v2_plain_read_keeps_encoded_gate)
 	size_t out_len = 99;
 
 	g_mode = ROUTE_WRONG_ENCODING;
-	ck_assert_int_eq(plain_read(&g_mds, "fixture", data,
-				     sizeof(data), &out_len,
-				     LAYOUT4_FLEX_FILES_V2), -EOPNOTSUPP);
+	ck_assert_int_eq(plain_read(&g_mds, "fixture", data, sizeof(data),
+				    &out_len, LAYOUT4_FLEX_FILES_V2),
+			 -EOPNOTSUPP);
 	ck_assert_uint_eq(out_len, 99);
 	ck_assert_uint_eq(g_device, 0);
 	ck_assert_uint_eq(g_connect, 0);
@@ -449,9 +444,9 @@ START_TEST(test_v2_plain_read_continues_short_non_eof)
 	size_t out_len = 99;
 
 	g_mode = ROUTE_SHORT_NON_EOF;
-	ck_assert_int_eq(plain_read(&g_mds, "fixture", data,
-				     sizeof(data), &out_len,
-				     LAYOUT4_FLEX_FILES_V2), 0);
+	ck_assert_int_eq(plain_read(&g_mds, "fixture", data, sizeof(data),
+				    &out_len, LAYOUT4_FLEX_FILES_V2),
+			 0);
 	ck_assert_uint_eq(out_len, 4);
 	for (size_t i = 0; i < sizeof(data); i++)
 		ck_assert_uint_eq(data[i], 0x41);
@@ -468,9 +463,9 @@ START_TEST(test_v2_plain_read_continues_zero_non_eof)
 	size_t out_len = 99;
 
 	g_mode = ROUTE_ZERO_NON_EOF;
-	ck_assert_int_eq(plain_read(&g_mds, "fixture", data,
-				     sizeof(data), &out_len,
-				     LAYOUT4_FLEX_FILES_V2), 0);
+	ck_assert_int_eq(plain_read(&g_mds, "fixture", data, sizeof(data),
+				    &out_len, LAYOUT4_FLEX_FILES_V2),
+			 0);
 	ck_assert_uint_eq(out_len, 4);
 	ck_assert_uint_eq(data[0], 0x41);
 	ck_assert_uint_eq(g_read, 2);
@@ -485,9 +480,9 @@ START_TEST(test_v2_plain_read_tries_copy_after_zero_stall)
 	size_t out_len = 99;
 
 	g_mode = ROUTE_ZERO_STALLED_FIRST;
-	ck_assert_int_eq(plain_read(&g_mds, "fixture", data,
-				     sizeof(data), &out_len,
-				     LAYOUT4_FLEX_FILES_V2), 0);
+	ck_assert_int_eq(plain_read(&g_mds, "fixture", data, sizeof(data),
+				    &out_len, LAYOUT4_FLEX_FILES_V2),
+			 0);
 	ck_assert_uint_eq(out_len, sizeof(data));
 	for (size_t i = 0; i < sizeof(data); i++)
 		ck_assert_uint_eq(data[i], 0x42);
@@ -505,9 +500,9 @@ START_TEST(test_v2_plain_read_all_zero_stalls_are_retryable)
 	size_t out_len = 99;
 
 	g_mode = ROUTE_ZERO_STALLED_ALL;
-	ck_assert_int_eq(plain_read(&g_mds, "fixture", data,
-				     sizeof(data), &out_len,
-				     LAYOUT4_FLEX_FILES_V2), -EAGAIN);
+	ck_assert_int_eq(plain_read(&g_mds, "fixture", data, sizeof(data),
+				    &out_len, LAYOUT4_FLEX_FILES_V2),
+			 -EAGAIN);
 	ck_assert_uint_eq(out_len, 99);
 	for (size_t i = 0; i < sizeof(data); i++)
 		ck_assert_uint_eq(data[i], 0xA5);
@@ -524,9 +519,9 @@ START_TEST(test_v2_plain_read_accepts_consistent_eof)
 	size_t out_len = 99;
 
 	g_mode = ROUTE_EOF_NORMAL;
-	ck_assert_int_eq(plain_read(&g_mds, "fixture", data,
-				     sizeof(data), &out_len,
-				     LAYOUT4_FLEX_FILES_V2), 0);
+	ck_assert_int_eq(plain_read(&g_mds, "fixture", data, sizeof(data),
+				    &out_len, LAYOUT4_FLEX_FILES_V2),
+			 0);
 	ck_assert_uint_eq(out_len, 2);
 	ck_assert_uint_eq(data[0], 0x41);
 	ck_assert_uint_eq(data[1], 0x41);
@@ -542,9 +537,9 @@ START_TEST(test_v2_plain_read_retries_conflicting_eof)
 	size_t out_len = 99;
 
 	g_mode = ROUTE_EOF_CONFLICT;
-	ck_assert_int_eq(plain_read(&g_mds, "fixture", data,
-				     sizeof(data), &out_len,
-				     LAYOUT4_FLEX_FILES_V2), 0);
+	ck_assert_int_eq(plain_read(&g_mds, "fixture", data, sizeof(data),
+				    &out_len, LAYOUT4_FLEX_FILES_V2),
+			 0);
 	ck_assert_uint_eq(out_len, 4);
 	for (size_t i = 0; i < sizeof(data); i++)
 		ck_assert_uint_eq(data[i], 0x42);
@@ -562,9 +557,9 @@ START_TEST(test_v2_plain_read_refreshes_changed_eof_view)
 	size_t out_len = 99;
 
 	g_mode = ROUTE_EOF_CHANGED;
-	ck_assert_int_eq(plain_read(&g_mds, "fixture", data,
-				     sizeof(data), &out_len,
-				     LAYOUT4_FLEX_FILES_V2), 0);
+	ck_assert_int_eq(plain_read(&g_mds, "fixture", data, sizeof(data),
+				    &out_len, LAYOUT4_FLEX_FILES_V2),
+			 0);
 	ck_assert_uint_eq(out_len, 4);
 	ck_assert_uint_eq(data[0], 0x42);
 	ck_assert_uint_eq(g_read, 2);
@@ -583,9 +578,11 @@ static Suite *route_suite(void)
 	tcase_add_test(tc, test_v2_plain_read_success_route);
 	tcase_add_test(tc, test_v2_plain_read_skips_inactive_copy);
 	tcase_add_test(tc, test_v2_plain_read_refuses_all_inactive_copies);
-	tcase_add_test(tc, test_v2_plain_read_survives_first_deviceinfo_failure);
+	tcase_add_test(tc,
+		       test_v2_plain_read_survives_first_deviceinfo_failure);
 	tcase_add_test(tc, test_v2_plain_read_deduplicates_shared_session);
-	tcase_add_test(tc, test_v2_plain_read_survives_first_connection_failure);
+	tcase_add_test(tc,
+		       test_v2_plain_read_survives_first_connection_failure);
 	tcase_add_test(tc, test_v2_plain_read_stops_when_all_connections_fail);
 	tcase_add_test(tc, test_v2_plain_read_stops_on_resource_failure);
 	tcase_add_test(tc, test_v2_plain_read_cleanup_failure_hides_output);

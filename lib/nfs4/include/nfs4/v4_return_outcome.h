@@ -26,33 +26,34 @@ struct reffs_v4_return_outcome {
 int reffs_v4_return_outcome_name(
 	const char batch_name[REFFS_V4_IOERR_BATCH_NAME_LEN],
 	char name[REFFS_V4_RETURN_OUTCOME_NAME_LEN]);
-int reffs_v4_return_outcome_encode(
-	const struct reffs_v4_return_outcome *outcome,
-	uint8_t bytes[REFFS_V4_RETURN_OUTCOME_LEN]);
-int reffs_v4_return_outcome_decode(
-	const uint8_t *bytes, size_t length,
-	struct reffs_v4_return_outcome *outcome);
+int reffs_v4_return_outcome_encode(const struct reffs_v4_return_outcome *outcome,
+				   uint8_t bytes[REFFS_V4_RETURN_OUTCOME_LEN]);
+int reffs_v4_return_outcome_decode(const uint8_t *bytes, size_t length,
+				   struct reffs_v4_return_outcome *outcome);
 
 /* The caller owns and serializes dirfd. A full cold grant/receipt/batch join
  * precedes immutable publication. An exact existing outcome is a retry.
  * On post-link failure *linked remains true; inspect it before any retry.
  * A zero return means synced bytes, never permission for a live MDS ACK. */
-int reffs_v4_return_outcome_publish_at(
-	int dirfd, const char *temp_name, const char *batch_name,
-	const uint8_t store_id[16], const uint8_t super_id[16],
-	const uint8_t file_id[16], uint64_t inode_no,
-	size_t max_batch_bytes, bool *linked);
+int reffs_v4_return_outcome_publish_at(int dirfd, const char *temp_name,
+				       const char *batch_name,
+				       const uint8_t store_id[16],
+				       const uint8_t super_id[16],
+				       const uint8_t file_id[16],
+				       uint64_t inode_no,
+				       size_t max_batch_bytes, bool *linked);
 
 /* Cold join the outcome with the exact batch, grant and receipts. Outputs
  * remain unchanged on refusal; the batch points at caller-owned seals_out. */
-int reffs_v4_return_outcome_read_at(
-	int dirfd, const char *outcome_name,
-	const uint8_t store_id[16], const uint8_t super_id[16],
-	const uint8_t file_id[16], uint64_t inode_no,
-	size_t max_batch_bytes, struct reffs_v4_ioerr_batch *batch_out,
-	uint8_t *seals_out, size_t seals_capacity,
-	struct reffs_v4_ioerr_receipt *receipts_out,
-	size_t receipts_capacity);
+int reffs_v4_return_outcome_read_at(int dirfd, const char *outcome_name,
+				    const uint8_t store_id[16],
+				    const uint8_t super_id[16],
+				    const uint8_t file_id[16],
+				    uint64_t inode_no, size_t max_batch_bytes,
+				    struct reffs_v4_ioerr_batch *batch_out,
+				    uint8_t *seals_out, size_t seals_capacity,
+				    struct reffs_v4_ioerr_receipt *receipts_out,
+				    size_t receipts_capacity);
 
 int reffs_v4_return_outcome_sync_file(int fd);
 int reffs_v4_return_outcome_sync_directory(int dirfd);

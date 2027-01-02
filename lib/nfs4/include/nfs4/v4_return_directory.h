@@ -34,14 +34,14 @@ struct reffs_v4_return_child {
  * unchanged on refusal. A valid child still needs a complete inode/root join
  * and per-child record inventory before it can enter recovery. */
 int reffs_v4_return_directory_discover_store(
-	const struct reffs_v4_native_root_owner *root,
-	const char *backend_path, const char *state_path, size_t max_entries,
+	const struct reffs_v4_native_root_owner *root, const char *backend_path,
+	const char *state_path, size_t max_entries,
 	struct reffs_v4_return_child *out, size_t capacity, size_t *count);
 
 /* Compatibility form for an already held selected-file owner. */
 int reffs_v4_return_directory_discover(
-	const struct reffs_v4_retained_owner *owner,
-	const char *backend_path, const char *state_path, size_t max_entries,
+	const struct reffs_v4_retained_owner *owner, const char *backend_path,
+	const char *state_path, size_t max_entries,
 	struct reffs_v4_return_child *out, size_t capacity, size_t *count);
 
 /* Join one discovered, scoped custody child to an already checked V4 file
@@ -50,15 +50,13 @@ int reffs_v4_return_directory_discover(
  * join neither inventories records nor grants repair or return ACK authority.
  * Refusal leaves *directory unchanged. */
 int reffs_v4_return_directory_open_joined(
-	const struct reffs_v4_native_root_owner *root,
-	const char *backend_path, const char *state_path,
-	const struct reffs_v4_retained_file_child *file,
+	const struct reffs_v4_native_root_owner *root, const char *backend_path,
+	const char *state_path, const struct reffs_v4_retained_file_child *file,
 	const struct reffs_v4_return_child *discovered,
 	struct reffs_v4_return_directory *directory);
 int reffs_v4_return_directory_recheck_joined(
-	const struct reffs_v4_native_root_owner *root,
-	const char *backend_path, const char *state_path,
-	const struct reffs_v4_retained_file_child *file,
+	const struct reffs_v4_native_root_owner *root, const char *backend_path,
+	const char *state_path, const struct reffs_v4_retained_file_child *file,
 	const struct reffs_v4_return_child *discovered,
 	const struct reffs_v4_return_directory *directory);
 
@@ -118,9 +116,8 @@ int reffs_v4_return_directory_obligations(
  * serializes the root and both children; refusal leaves *out and *count
  * unchanged. No repair scheduling or discharge authority follows. */
 int reffs_v4_return_directory_obligations_joined(
-	const struct reffs_v4_native_root_owner *root,
-	const char *backend_path, const char *state_path,
-	const struct reffs_v4_retained_file_child *file,
+	const struct reffs_v4_native_root_owner *root, const char *backend_path,
+	const char *state_path, const struct reffs_v4_retained_file_child *file,
 	const struct reffs_v4_return_child *discovered,
 	const struct reffs_v4_return_directory *directory, size_t max_entries,
 	size_t max_batch_bytes, struct reffs_v4_repair_obligation *out,
@@ -138,10 +135,9 @@ struct reffs_v4_store_obligation {
  * retains the store owner. Outputs remain unchanged on refusal. No repair
  * or production admission authority follows from success. */
 int reffs_v4_return_directory_obligations_store(
-	const struct reffs_v4_native_root_owner *root,
-	const char *backend_path, const char *state_path,
-	size_t max_state_entries, size_t max_children, uint32_t max_rows,
-	size_t max_child_entries, size_t max_batch_bytes,
+	const struct reffs_v4_native_root_owner *root, const char *backend_path,
+	const char *state_path, size_t max_state_entries, size_t max_children,
+	uint32_t max_rows, size_t max_child_entries, size_t max_batch_bytes,
 	struct reffs_v4_store_obligation *out, size_t capacity, size_t *count);
 
 struct reffs_v4_store_cold_limits {
@@ -159,9 +155,8 @@ struct reffs_v4_store_cold_limits {
  * scans. Either refusal leaves both arrays and counts unchanged. Success
  * assigns no repair, discharge, return ACK, or live admission authority. */
 int reffs_v4_store_cold_inventory(
-	const struct reffs_v4_native_root_owner *root,
-	const char *backend_path, const char *state_path,
-	const struct reffs_v4_store_cold_limits *limits,
+	const struct reffs_v4_native_root_owner *root, const char *backend_path,
+	const char *state_path, const struct reffs_v4_store_cold_limits *limits,
 	struct reffs_v4_retained_file_identity *files, size_t file_capacity,
 	size_t *file_count, struct reffs_v4_store_obligation *obligations,
 	size_t obligation_capacity, size_t *obligation_count);
@@ -178,11 +173,10 @@ struct reffs_v4_store_grant {
  * refusal leaves outputs, body slots, and *count unchanged. A retained grant
  * is not proof that its LAYOUTGET reply reached a client. */
 int reffs_v4_store_grants_cold_inventory(
-	const struct reffs_v4_native_root_owner *root,
-	const char *backend_path, const char *state_path,
-	const struct reffs_v4_store_cold_limits *limits,
-	struct reffs_v4_store_grant *out, size_t capacity,
-	uint8_t *body_slots, size_t body_bytes, size_t *count);
+	const struct reffs_v4_native_root_owner *root, const char *backend_path,
+	const char *state_path, const struct reffs_v4_store_cold_limits *limits,
+	struct reffs_v4_store_grant *out, size_t capacity, uint8_t *body_slots,
+	size_t body_bytes, size_t *count);
 
 /* One offline caller-serialized checkpoint of complete file roots, accepted
  * return obligations, and all issued grants. Arrays and distinct counts are
@@ -190,9 +184,8 @@ int reffs_v4_store_grants_cold_inventory(
  * The three output arrays and body slots must be disjoint. A successful
  * checkpoint does not establish client receipt, repair, or live admission. */
 int reffs_v4_store_cold_snapshot(
-	const struct reffs_v4_native_root_owner *root,
-	const char *backend_path, const char *state_path,
-	const struct reffs_v4_store_cold_limits *limits,
+	const struct reffs_v4_native_root_owner *root, const char *backend_path,
+	const char *state_path, const struct reffs_v4_store_cold_limits *limits,
 	struct reffs_v4_retained_file_identity *files, size_t file_capacity,
 	size_t *file_count, struct reffs_v4_store_obligation *obligations,
 	size_t obligation_capacity, size_t *obligation_count,
@@ -216,9 +209,8 @@ int reffs_v4_return_directory_publish_scope(
  * serializes the store and children; a post-link failure keeps *linked true.
  * This does not authorize live grant issuance. */
 int reffs_v4_return_directory_publish_scope_file_offline(
-	const struct reffs_v4_native_root_owner *root,
-	const char *backend_path, const char *state_path,
-	const struct reffs_v4_retained_file_child *file,
+	const struct reffs_v4_native_root_owner *root, const char *backend_path,
+	const char *state_path, const struct reffs_v4_retained_file_child *file,
 	const struct reffs_v4_return_directory *directory,
 	const char *temp_name, bool *linked);
 
@@ -228,8 +220,8 @@ int reffs_v4_return_directory_publish_scope_file_offline(
  * serializes both directories throughout and preserves any post-link failure
  * for recovery. Success does not authorize a live LAYOUTGET grant. */
 int reffs_v4_return_directory_publish_grant_offline(
-	const struct reffs_v4_retained_owner *owner,
-	const char *backend_path, const char *state_path,
+	const struct reffs_v4_retained_owner *owner, const char *backend_path,
+	const char *state_path,
 	const struct reffs_v4_return_directory *directory,
 	const char *temp_name, const struct reffs_v4_issued_layout *grant,
 	size_t max_entries, bool *linked);
@@ -238,9 +230,8 @@ int reffs_v4_return_directory_publish_grant_offline(
  * visible grant after a later failure remains uncertain for cold recovery;
  * *linked reports that visibility. Success does not enable LAYOUTGET. */
 int reffs_v4_return_directory_publish_grant_joined_offline(
-	const struct reffs_v4_native_root_owner *root,
-	const char *backend_path, const char *state_path,
-	const struct reffs_v4_retained_file_child *file,
+	const struct reffs_v4_native_root_owner *root, const char *backend_path,
+	const char *state_path, const struct reffs_v4_retained_file_child *file,
 	const struct reffs_v4_return_child *discovered,
 	const struct reffs_v4_return_directory *directory,
 	const char *temp_name, const struct reffs_v4_issued_layout *grant,
@@ -251,13 +242,11 @@ int reffs_v4_return_directory_publish_grant_joined_offline(
  * the child through later publication. Refusal leaves *next_serial unchanged;
  * success does not allocate a serial or authorize a live LAYOUTGET. */
 int reffs_v4_return_directory_next_grant_serial_joined(
-	const struct reffs_v4_native_root_owner *root,
-	const char *backend_path, const char *state_path,
-	const struct reffs_v4_retained_file_child *file,
+	const struct reffs_v4_native_root_owner *root, const char *backend_path,
+	const char *state_path, const struct reffs_v4_retained_file_child *file,
 	const struct reffs_v4_return_child *discovered,
-	const struct reffs_v4_return_directory *directory,
-	size_t max_entries, size_t max_batch_bytes, size_t max_grants,
-	uint64_t *next_serial);
+	const struct reffs_v4_return_directory *directory, size_t max_entries,
+	size_t max_batch_bytes, size_t max_grants, uint64_t *next_serial);
 
 struct reffs_v4_return_acceptance {
 	char batch_name[REFFS_V4_IOERR_BATCH_NAME_LEN];
@@ -275,32 +264,29 @@ struct reffs_v4_return_acceptance {
  * written. Preserve all failed artifacts for explicit recovery disposition.
  * The caller retains the owner and directory and serializes both throughout. */
 int reffs_v4_return_directory_accept_offline(
-	const struct reffs_v4_retained_owner *owner,
-	const char *backend_path, const char *state_path,
+	const struct reffs_v4_retained_owner *owner, const char *backend_path,
+	const char *state_path,
 	const struct reffs_v4_return_directory *directory,
 	const char *temp_prefix, const char *outcome_temp_name,
-	const struct reffs_v4_ioerr_batch *proposed,
-	const uint8_t *raw_body, size_t raw_body_len,
-	size_t max_entries, size_t max_grants,
-	struct reffs_v4_return_acceptance *acceptance,
-	bool *batch_linked, bool *outcome_linked);
+	const struct reffs_v4_ioerr_batch *proposed, const uint8_t *raw_body,
+	size_t raw_body_len, size_t max_entries, size_t max_grants,
+	struct reffs_v4_return_acceptance *acceptance, bool *batch_linked,
+	bool *outcome_linked);
 
 /* Offline acceptance through a complete held per-file root and its exact
  * scoped return child. Both child identities are rechecked around the
  * existing stage. Link flags still expose uncertain visible publication;
  * *acceptance changes only after the final join. No live MDS ACK follows. */
 int reffs_v4_return_directory_accept_joined_offline(
-	const struct reffs_v4_native_root_owner *root,
-	const char *backend_path, const char *state_path,
-	const struct reffs_v4_retained_file_child *file,
+	const struct reffs_v4_native_root_owner *root, const char *backend_path,
+	const char *state_path, const struct reffs_v4_retained_file_child *file,
 	const struct reffs_v4_return_child *discovered,
 	const struct reffs_v4_return_directory *directory,
 	const char *temp_prefix, const char *outcome_temp_name,
-	const struct reffs_v4_ioerr_batch *proposed,
-	const uint8_t *raw_body, size_t raw_body_len,
-	size_t max_entries, size_t max_grants,
-	struct reffs_v4_return_acceptance *acceptance,
-	bool *batch_linked, bool *outcome_linked);
+	const struct reffs_v4_ioerr_batch *proposed, const uint8_t *raw_body,
+	size_t raw_body_len, size_t max_entries, size_t max_grants,
+	struct reffs_v4_return_acceptance *acceptance, bool *batch_linked,
+	bool *outcome_linked);
 
 /* Offline fixture fault seam. Normal definition calls fsync(2). */
 int reffs_v4_return_directory_sync_dir(int dirfd);

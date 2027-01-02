@@ -215,9 +215,9 @@ uint32_t nfs4_op_trust_stateid(struct compound *compound)
 				     0;
 
 	int ret = trust_stateid_register_fh(
-		&args->tsa_stateid, compound->c_curr_nfh.nfh_sb, ino,
-		clientid, args->tsa_pnfs_clientid, args->tsa_client_id,
-		args->tsa_iomode, expire_mono_ns, principal);
+		&args->tsa_stateid, compound->c_curr_nfh.nfh_sb, ino, clientid,
+		args->tsa_pnfs_clientid, args->tsa_client_id, args->tsa_iomode,
+		expire_mono_ns, principal);
 	if (ret == -EINVAL)
 		*status = NFS4ERR_INVAL;
 	else if (ret == -ESTALE)

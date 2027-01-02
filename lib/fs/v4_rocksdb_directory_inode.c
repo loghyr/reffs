@@ -16,15 +16,12 @@
 
 #include "reffs/v4_rocksdb_root_inode_v2.h"
 
-static const uint8_t dir_magic[8] = {
-	'R', '4', 'D', 'I', 'R', 'I', '1', 0
-};
+static const uint8_t dir_magic[8] = { 'R', '4', 'D', 'I', 'R', 'I', '1', 0 };
 static const uint8_t dir_domain[] = "REFFS-V4-ROCKSDB-DIRECTORY-INODE";
 static const uint8_t root_v2_magic[8] = {
 	'R', '4', 'R', 'O', 'O', 'T', 'I', '2'
 };
-static const uint8_t root_v2_domain[] =
-	"REFFS-V4-ROCKSDB-ROOT-INODE-V2";
+static const uint8_t root_v2_domain[] = "REFFS-V4-ROCKSDB-ROOT-INODE-V2";
 
 static void put_u16(uint8_t *out, uint16_t value)
 {
@@ -83,17 +80,17 @@ static bool nonzero_id(const uint8_t id[16])
 	return any != 0;
 }
 
-static bool valid_directory_kind(
-	const struct reffs_v4_rocksdb_directory_inode *record, bool root)
+static bool
+valid_directory_kind(const struct reffs_v4_rocksdb_directory_inode *record,
+		     bool root)
 {
 	const struct reffs_v4_inode_metadata *m;
 
 	if (!record || !nonzero_id(record->store_id) ||
 	    !nonzero_id(record->sb_uuid) || !nonzero_id(record->birth_id) ||
 	    !nonzero_id(record->parent_birth_id) ||
-	    (root ? memcmp(record->birth_id,
-		record->parent_birth_id, 16) :
-		!memcmp(record->birth_id, record->parent_birth_id, 16)) ||
+	    (root ? memcmp(record->birth_id, record->parent_birth_id, 16) :
+		    !memcmp(record->birth_id, record->parent_birth_id, 16)) ||
 	    !record->inode_no || !record->revision ||
 	    (record->phase != REFFS_V4_ROCKSDB_DIR_PREPARING &&
 	     record->phase != REFFS_V4_ROCKSDB_DIR_ENABLED))
@@ -102,9 +99,9 @@ static bool valid_directory_kind(
 	if (m->mode > UINT16_MAX || (m->mode & S_IFMT) != S_IFDIR ||
 	    m->nlink < 2 || m->size < 0 || !m->parent_ino ||
 	    (root ? m->parent_ino != record->inode_no :
-		m->parent_ino == record->inode_no) ||
-	    m->sec_label_len > REFFS_V4_INODE_MAX_LABEL ||
-	    m->dev_major || m->dev_minor)
+		    m->parent_ino == record->inode_no) ||
+	    m->sec_label_len > REFFS_V4_INODE_MAX_LABEL || m->dev_major ||
+	    m->dev_minor)
 		return false;
 	for (unsigned int i = 0; i < 4; i++)
 		if (m->times[i].nanoseconds >= 1000000000U)
@@ -113,11 +110,11 @@ static bool valid_directory_kind(
 }
 
 static int dir_digest(const uint8_t *domain, size_t domain_len,
-	const uint8_t *bytes, size_t prefix_len,
-	uint8_t digest[SHA256_DIGEST_LENGTH])
+		      const uint8_t *bytes, size_t prefix_len,
+		      uint8_t digest[SHA256_DIGEST_LENGTH])
 {
 	uint8_t input[sizeof(dir_domain) + REFFS_V4_ROCKSDB_DIR_INODE_MAX_LEN -
-		SHA256_DIGEST_LENGTH];
+		      SHA256_DIGEST_LENGTH];
 
 	if (domain_len > sizeof(dir_domain))
 		return -EINVAL;
@@ -127,8 +124,8 @@ static int dir_digest(const uint8_t *domain, size_t domain_len,
 }
 
 static int directory_inode_encode_kind(
-	const struct reffs_v4_rocksdb_directory_inode *record,
-	bool root, uint8_t *out, size_t capacity, size_t *written)
+	const struct reffs_v4_rocksdb_directory_inode *record, bool root,
+	uint8_t *out, size_t capacity, size_t *written)
 {
 	uint8_t bytes[REFFS_V4_ROCKSDB_DIR_INODE_MAX_LEN] = { 0 };
 	const struct reffs_v4_inode_metadata *m;
@@ -141,8 +138,7 @@ static int directory_inode_encode_kind(
 	total = REFFS_V4_ROCKSDB_DIR_INODE_MIN_LEN + m->sec_label_len;
 	if (capacity < total)
 		return -ENOSPC;
-	memcpy(bytes, root ? root_v2_magic : dir_magic,
-		sizeof(dir_magic));
+	memcpy(bytes, root ? root_v2_magic : dir_magic, sizeof(dir_magic));
 	put_u16(bytes + 8, 4);
 	put_u16(bytes + 10, record->phase);
 	put_u32(bytes + 12, (uint32_t)total);
@@ -171,9 +167,9 @@ static int directory_inode_encode_kind(
 	put_u16(bytes + 216, m->sec_label_len);
 	memcpy(bytes + 224, m->sec_label, m->sec_label_len);
 	ret = dir_digest(root ? root_v2_domain : dir_domain,
-		root ? sizeof(root_v2_domain) : sizeof(dir_domain),
-		bytes, total - SHA256_DIGEST_LENGTH,
-		bytes + total - SHA256_DIGEST_LENGTH);
+			 root ? sizeof(root_v2_domain) : sizeof(dir_domain),
+			 bytes, total - SHA256_DIGEST_LENGTH,
+			 bytes + total - SHA256_DIGEST_LENGTH);
 	if (ret)
 		return ret;
 	memcpy(out, bytes, total);
@@ -181,9 +177,9 @@ static int directory_inode_encode_kind(
 	return 0;
 }
 
-static int directory_inode_decode_kind(const uint8_t *bytes,
-	size_t length, bool root,
-	struct reffs_v4_rocksdb_directory_inode *record)
+static int
+directory_inode_decode_kind(const uint8_t *bytes, size_t length, bool root,
+			    struct reffs_v4_rocksdb_directory_inode *record)
 {
 	struct reffs_v4_rocksdb_directory_inode staged = { 0 };
 	struct reffs_v4_inode_metadata *m = &staged.metadata;
@@ -196,7 +192,7 @@ static int directory_inode_decode_kind(const uint8_t *bytes,
 	    length > REFFS_V4_ROCKSDB_DIR_INODE_MAX_LEN)
 		return -EINVAL;
 	if (memcmp(bytes, root ? root_v2_magic : dir_magic,
-	    sizeof(dir_magic)) ||
+		   sizeof(dir_magic)) ||
 	    get_u16(bytes + 8) != 4 || get_u32(bytes + 12) != length)
 		return -EBADMSG;
 	label_len = get_u16(bytes + 216);
@@ -208,8 +204,8 @@ static int directory_inode_decode_kind(const uint8_t *bytes,
 	if (reserved)
 		return -EBADMSG;
 	ret = dir_digest(root ? root_v2_domain : dir_domain,
-		root ? sizeof(root_v2_domain) : sizeof(dir_domain),
-		bytes, length - SHA256_DIGEST_LENGTH, digest);
+			 root ? sizeof(root_v2_domain) : sizeof(dir_domain),
+			 bytes, length - SHA256_DIGEST_LENGTH, digest);
 	if (ret)
 		return ret;
 	if (CRYPTO_memcmp(digest, bytes + length - SHA256_DIGEST_LENGTH,
@@ -247,41 +243,42 @@ static int directory_inode_decode_kind(const uint8_t *bytes,
 }
 
 int reffs_v4_rocksdb_directory_inode_encode(
-	const struct reffs_v4_rocksdb_directory_inode *record,
-	uint8_t *out, size_t capacity, size_t *written)
+	const struct reffs_v4_rocksdb_directory_inode *record, uint8_t *out,
+	size_t capacity, size_t *written)
 {
 	return directory_inode_encode_kind(record, false, out, capacity,
-		written);
+					   written);
 }
 
-int reffs_v4_rocksdb_directory_inode_decode(const uint8_t *bytes,
-	size_t length, struct reffs_v4_rocksdb_directory_inode *record)
+int reffs_v4_rocksdb_directory_inode_decode(
+	const uint8_t *bytes, size_t length,
+	struct reffs_v4_rocksdb_directory_inode *record)
 {
 	return directory_inode_decode_kind(bytes, length, false, record);
 }
 
 int reffs_v4_rocksdb_root_inode_v2_encode(
-	const struct reffs_v4_rocksdb_root_inode_v2 *root,
-	uint8_t *out, size_t capacity, size_t *written)
+	const struct reffs_v4_rocksdb_root_inode_v2 *root, uint8_t *out,
+	size_t capacity, size_t *written)
 {
-	return directory_inode_encode_kind(root ? &root->inode : NULL,
-		true, out, capacity, written);
+	return directory_inode_encode_kind(root ? &root->inode : NULL, true,
+					   out, capacity, written);
 }
 
-int reffs_v4_rocksdb_root_inode_v2_decode(const uint8_t *bytes,
-	size_t length, struct reffs_v4_rocksdb_root_inode_v2 *root)
+int reffs_v4_rocksdb_root_inode_v2_decode(
+	const uint8_t *bytes, size_t length,
+	struct reffs_v4_rocksdb_root_inode_v2 *root)
 {
 	if (!root)
 		return -EINVAL;
-	return directory_inode_decode_kind(bytes, length, true,
-		&root->inode);
+	return directory_inode_decode_kind(bytes, length, true, &root->inode);
 }
 
 static bool root_time_before(const struct reffs_v4_inode_time *a,
-	const struct reffs_v4_inode_time *b)
+			     const struct reffs_v4_inode_time *b)
 {
 	return a->seconds < b->seconds ||
-		(a->seconds == b->seconds && a->nanoseconds < b->nanoseconds);
+	       (a->seconds == b->seconds && a->nanoseconds < b->nanoseconds);
 }
 
 int reffs_v4_rocksdb_root_inode_v2_directory_transition(
@@ -297,12 +294,12 @@ int reffs_v4_rocksdb_root_inode_v2_directory_transition(
 
 	if (!before || !after)
 		return -EINVAL;
-	ret = reffs_v4_rocksdb_root_inode_v2_encode(before, before_bytes,
-		sizeof(before_bytes), &before_len);
+	ret = reffs_v4_rocksdb_root_inode_v2_encode(
+		before, before_bytes, sizeof(before_bytes), &before_len);
 	if (ret)
 		return ret;
-	ret = reffs_v4_rocksdb_root_inode_v2_encode(after, after_bytes,
-		sizeof(after_bytes), &after_len);
+	ret = reffs_v4_rocksdb_root_inode_v2_encode(
+		after, after_bytes, sizeof(after_bytes), &after_len);
 	if (ret)
 		return ret;
 	if (before->inode.phase != REFFS_V4_ROCKSDB_DIR_ENABLED ||
@@ -311,9 +308,9 @@ int reffs_v4_rocksdb_root_inode_v2_directory_transition(
 	    before->inode.metadata.changeid == UINT64_MAX ||
 	    before->inode.metadata.nlink == UINT32_MAX ||
 	    root_time_before(&after->inode.metadata.times[2],
-		&before->inode.metadata.times[2]) ||
+			     &before->inode.metadata.times[2]) ||
 	    root_time_before(&after->inode.metadata.times[3],
-		&before->inode.metadata.times[3]))
+			     &before->inode.metadata.times[3]))
 		return -EBADMSG;
 	expected = *before;
 	expected.inode.revision++;
@@ -321,12 +318,15 @@ int reffs_v4_rocksdb_root_inode_v2_directory_transition(
 	expected.inode.metadata.changeid++;
 	expected.inode.metadata.times[2] = after->inode.metadata.times[2];
 	expected.inode.metadata.times[3] = after->inode.metadata.times[3];
-	ret = reffs_v4_rocksdb_root_inode_v2_encode(&expected,
-		expected_bytes, sizeof(expected_bytes), &expected_len);
+	ret = reffs_v4_rocksdb_root_inode_v2_encode(&expected, expected_bytes,
+						    sizeof(expected_bytes),
+						    &expected_len);
 	if (ret)
 		return ret;
 	return expected_len == after_len &&
-		!memcmp(expected_bytes, after_bytes, after_len) ? 0 : -EBADMSG;
+			       !memcmp(expected_bytes, after_bytes, after_len) ?
+		       0 :
+		       -EBADMSG;
 }
 
 int reffs_v4_rocksdb_root_inode_v2_join(
@@ -341,12 +341,12 @@ int reffs_v4_rocksdb_root_inode_v2_join(
 
 	if (!namespace_record || !sb_record || !root_index || !root)
 		return -EINVAL;
-	ret = reffs_v4_rocksdb_birth_index_encode(root_index,
-		encoded_index);
+	ret = reffs_v4_rocksdb_birth_index_encode(root_index, encoded_index);
 	if (ret)
 		return ret;
-	ret = reffs_v4_rocksdb_sb_binding_join(namespace_record,
-		sb_record, root_index->sb_id, root_index->sb_uuid);
+	ret = reffs_v4_rocksdb_sb_binding_join(namespace_record, sb_record,
+					       root_index->sb_id,
+					       root_index->sb_uuid);
 	if (ret)
 		return ret;
 	inode = &root->inode;
@@ -384,9 +384,9 @@ int reffs_v4_rocksdb_directory_inode_join(
 	ret = reffs_v4_rocksdb_birth_index_encode(child, encoded);
 	if (ret)
 		return ret;
-	ret = reffs_v4_rocksdb_edge_identity_join(namespace_record,
-		sb_record, parent->sb_id, parent->sb_uuid, parent->inode_no,
-		parent->birth_id, child, edge_key,
+	ret = reffs_v4_rocksdb_edge_identity_join(
+		namespace_record, sb_record, parent->sb_id, parent->sb_uuid,
+		parent->inode_no, parent->birth_id, child, edge_key,
 		REFFS_V4_ROCKSDB_EDGE_KEY_LEN, edge);
 	if (ret)
 		return ret;
@@ -405,9 +405,9 @@ int reffs_v4_rocksdb_directory_inode_join(
 	    directory->inode_no != child->inode_no ||
 	    directory->metadata.parent_ino != parent->inode_no ||
 	    directory->phase !=
-		(edge->phase == REFFS_V4_ROCKSDB_EDGE_PREPARING ?
-		 REFFS_V4_ROCKSDB_DIR_PREPARING :
-		 REFFS_V4_ROCKSDB_DIR_ENABLED))
+		    (edge->phase == REFFS_V4_ROCKSDB_EDGE_PREPARING ?
+			     REFFS_V4_ROCKSDB_DIR_PREPARING :
+			     REFFS_V4_ROCKSDB_DIR_ENABLED))
 		return -EBADMSG;
 	return 0;
 }

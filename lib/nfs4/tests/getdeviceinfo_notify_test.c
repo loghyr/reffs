@@ -43,11 +43,11 @@
 #define CHANGE_BIT (1u << NOTIFY_DEVICEID4_CHANGE)
 #define DELETE_BIT (1u << NOTIFY_DEVICEID4_DELETE)
 
-nfsstat4 nfs4_getdeviceinfo_limit(GETDEVICEINFO4resok *resok,
-				  count4 maxcount, count4 *mincount);
-void nfs4_getdeviceinfo_proxy_result(
-	GETDEVICEINFO4res *res, struct ps_proxy_getdeviceinfo_reply *reply,
-	count4 maxcount);
+nfsstat4 nfs4_getdeviceinfo_limit(GETDEVICEINFO4resok *resok, count4 maxcount,
+				  count4 *mincount);
+void nfs4_getdeviceinfo_proxy_result(GETDEVICEINFO4res *res,
+				     struct ps_proxy_getdeviceinfo_reply *reply,
+				     count4 maxcount);
 
 static struct nfs4_client *alloc_client(uint32_t ip, clientid4 clid)
 {
@@ -341,18 +341,20 @@ START_TEST(test_getdeviceinfo_full_resok_budget)
 
 	resok.gdir_device_addr.da_layout_type = LAYOUT4_FLEX_FILES_V2;
 	resok.gdir_device_addr.da_addr_body.da_addr_body_len = 5;
-	resok.gdir_device_addr.da_addr_body.da_addr_body_val =
-		strdup("addr!");
-	ck_assert_ptr_nonnull(resok.gdir_device_addr.da_addr_body.da_addr_body_val);
+	resok.gdir_device_addr.da_addr_body.da_addr_body_val = strdup("addr!");
+	ck_assert_ptr_nonnull(
+		resok.gdir_device_addr.da_addr_body.da_addr_body_val);
 	resok.gdir_notification.bitmap4_len = 1;
 	resok.gdir_notification.bitmap4_val = &notification;
 	needed = xdr_sizeof((xdrproc_t)xdr_GETDEVICEINFO4resok, &resok);
-	ck_assert(needed > resok.gdir_device_addr.da_addr_body.da_addr_body_len);
+	ck_assert(needed >
+		  resok.gdir_device_addr.da_addr_body.da_addr_body_len);
 	ck_assert_int_eq(nfs4_getdeviceinfo_limit(&resok, needed - 1,
-						    &mincount), NFS4ERR_TOOSMALL);
+						  &mincount),
+			 NFS4ERR_TOOSMALL);
 	ck_assert_uint_eq(mincount, needed);
-	ck_assert_int_eq(nfs4_getdeviceinfo_limit(&resok, needed,
-						    &mincount), NFS4_OK);
+	ck_assert_int_eq(nfs4_getdeviceinfo_limit(&resok, needed, &mincount),
+			 NFS4_OK);
 	free(resok.gdir_device_addr.da_addr_body.da_addr_body_val);
 }
 END_TEST
@@ -366,13 +368,16 @@ START_TEST(test_getdeviceinfo_zero_budget_is_notification_only)
 	resok.gdir_device_addr.da_layout_type = LAYOUT4_FLEX_FILES_V2;
 	resok.gdir_device_addr.da_addr_body.da_addr_body_len = 6;
 	resok.gdir_device_addr.da_addr_body.da_addr_body_val = strdup("device");
-	ck_assert_ptr_nonnull(resok.gdir_device_addr.da_addr_body.da_addr_body_val);
+	ck_assert_ptr_nonnull(
+		resok.gdir_device_addr.da_addr_body.da_addr_body_val);
 	resok.gdir_notification.bitmap4_len = 1;
 	resok.gdir_notification.bitmap4_val = &notification;
 	ck_assert_int_eq(nfs4_getdeviceinfo_limit(&resok, 0, &mincount),
 			 NFS4_OK);
-	ck_assert_ptr_null(resok.gdir_device_addr.da_addr_body.da_addr_body_val);
-	ck_assert_uint_eq(resok.gdir_device_addr.da_addr_body.da_addr_body_len, 0);
+	ck_assert_ptr_null(
+		resok.gdir_device_addr.da_addr_body.da_addr_body_val);
+	ck_assert_uint_eq(resok.gdir_device_addr.da_addr_body.da_addr_body_len,
+			  0);
 	ck_assert_uint_eq(resok.gdir_notification.bitmap4_len, 1);
 	ck_assert_uint_eq(notification, DELETE_BIT);
 	ck_assert_uint_eq(mincount, 77);
@@ -430,13 +435,16 @@ START_TEST(test_proxy_getdeviceinfo_fitting_reply)
 	nfs4_getdeviceinfo_proxy_result(&res, &reply, needed);
 	ck_assert_int_eq(res.gdir_status, NFS4_OK);
 	ck_assert_ptr_null(reply.da_addr_body);
-	ck_assert_uint_eq(res.GETDEVICEINFO4res_u.gdir_resok4
-			.gdir_device_addr.da_addr_body.da_addr_body_len, 5);
-	ck_assert_int_eq(memcmp(res.GETDEVICEINFO4res_u.gdir_resok4
-			.gdir_device_addr.da_addr_body.da_addr_body_val,
-			"addr!", 5), 0);
-	free(res.GETDEVICEINFO4res_u.gdir_resok4.gdir_device_addr
-			.da_addr_body.da_addr_body_val);
+	ck_assert_uint_eq(res.GETDEVICEINFO4res_u.gdir_resok4.gdir_device_addr
+				  .da_addr_body.da_addr_body_len,
+			  5);
+	ck_assert_int_eq(
+		memcmp(res.GETDEVICEINFO4res_u.gdir_resok4.gdir_device_addr
+			       .da_addr_body.da_addr_body_val,
+		       "addr!", 5),
+		0);
+	free(res.GETDEVICEINFO4res_u.gdir_resok4.gdir_device_addr.da_addr_body
+		     .da_addr_body_val);
 }
 END_TEST
 
@@ -467,10 +475,11 @@ START_TEST(test_proxy_getdeviceinfo_zero_budget)
 	nfs4_getdeviceinfo_proxy_result(&res, &reply, 0);
 	ck_assert_int_eq(res.gdir_status, NFS4_OK);
 	ck_assert_ptr_null(reply.da_addr_body);
-	ck_assert_ptr_null(res.GETDEVICEINFO4res_u.gdir_resok4
-			.gdir_device_addr.da_addr_body.da_addr_body_val);
-	ck_assert_uint_eq(res.GETDEVICEINFO4res_u.gdir_resok4
-			.gdir_device_addr.da_addr_body.da_addr_body_len, 0);
+	ck_assert_ptr_null(res.GETDEVICEINFO4res_u.gdir_resok4.gdir_device_addr
+				   .da_addr_body.da_addr_body_val);
+	ck_assert_uint_eq(res.GETDEVICEINFO4res_u.gdir_resok4.gdir_device_addr
+				  .da_addr_body.da_addr_body_len,
+			  0);
 }
 END_TEST
 
@@ -514,7 +523,8 @@ static Suite *notify_suite(void)
 	tcase_add_test(tc_addr, test_ffv2_device_addr_roundtrip);
 	tcase_add_test(tc_addr, test_ffv2_device_addr_no_coupling_bits);
 	tcase_add_test(tc_addr, test_getdeviceinfo_full_resok_budget);
-	tcase_add_test(tc_addr, test_getdeviceinfo_zero_budget_is_notification_only);
+	tcase_add_test(tc_addr,
+		       test_getdeviceinfo_zero_budget_is_notification_only);
 	tcase_add_test(tc_addr, test_getdeviceinfo_toosmall_error_arm);
 	tcase_add_test(tc_addr, test_proxy_getdeviceinfo_fitting_reply);
 	tcase_add_test(tc_addr, test_proxy_getdeviceinfo_local_toosmall);

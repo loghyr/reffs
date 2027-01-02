@@ -162,8 +162,7 @@ int reffs_v4_rocksdb_root_sibling_inventory_disposable(
 	struct reffs_v4_rocksdb_reservation_owner *owner,
 	const struct reffs_v4_rocksdb_sb_binding *expected_sb,
 	const struct reffs_v4_rocksdb_birth_index *expected_parent,
-	const struct reffs_v4_rocksdb_edge_member *members,
-	size_t member_count,
+	const struct reffs_v4_rocksdb_edge_member *members, size_t member_count,
 	const uint8_t *expected_root_inode, size_t expected_root_inode_len,
 	struct reffs_v4_inode_record *result);
 
@@ -408,8 +407,8 @@ int reffs_v4_rocksdb_directory_v2_prepare_disposable(
 	const struct reffs_v4_rocksdb_birth_index *root,
 	const struct reffs_v4_rocksdb_birth_index *child,
 	const struct reffs_v4_rocksdb_directory_inode *prepared,
-	const struct reffs_v4_rocksdb_edge *edge,
-	const uint8_t *root_bytes, size_t root_len,
+	const struct reffs_v4_rocksdb_edge *edge, const uint8_t *root_bytes,
+	size_t root_len,
 	enum reffs_v4_rocksdb_directory_v2_prepare_fault fault);
 
 enum reffs_v4_rocksdb_directory_v2_enable_fault {

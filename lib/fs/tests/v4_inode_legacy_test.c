@@ -247,7 +247,8 @@ START_TEST(test_bound_preview_requires_v2_pair_and_native_directory)
 			 0);
 	ck_assert_uint_eq(version, REFFS_DISK_VERSION_2);
 	ck_assert_int_eq(reffs_root_identity_hold_v2_offline(
-				 backend, backend_id, root_id, &held_fd), 0);
+				 backend, backend_id, root_id, &held_fd),
+			 0);
 	ck_assert_int_ge(held_fd, 0);
 	ck_assert_int_eq(reffs_v4_inode_legacy_preview_bound_at(
 				 backend, root_fd, 17, file_id, &record),

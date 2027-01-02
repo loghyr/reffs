@@ -103,15 +103,14 @@ START_TEST(test_linux_layoutreturn_literal_body)
 {
 	/* The leading opaque length is outside ffv2_layoutreturn4. */
 	static const uint8_t wire[] = {
-		0x00, 0x00, 0x00, 0x44, 0x00, 0x00, 0x00, 0x01,
-		0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08,
-		0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18,
-		0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27,
-		0x28, 0x29, 0x2a, 0x2b, 0x2c, 0x2d, 0x2e, 0x2f,
-		0x00, 0x00, 0x00, 0x01, 0x40, 0x41, 0x42, 0x43,
-		0x44, 0x45, 0x46, 0x47, 0x48, 0x49, 0x4a, 0x4b,
-		0x4c, 0x4d, 0x4e, 0x4f, 0x00, 0x00, 0x00, 0x05,
-		0x00, 0x00, 0x00, 0x53, 0x00, 0x00, 0x00, 0x00,
+		0x00, 0x00, 0x00, 0x44, 0x00, 0x00, 0x00, 0x01, 0x01,
+		0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x11, 0x12,
+		0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x20, 0x21, 0x22,
+		0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x29, 0x2a, 0x2b,
+		0x2c, 0x2d, 0x2e, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x40,
+		0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48, 0x49,
+		0x4a, 0x4b, 0x4c, 0x4d, 0x4e, 0x4f, 0x00, 0x00, 0x00,
+		0x05, 0x00, 0x00, 0x00, 0x53, 0x00, 0x00, 0x00, 0x00,
 	};
 	ffv2_layoutreturn4 returned = { 0 };
 	struct reffs_v4_ioerr_batch batch = { 0 };
@@ -129,8 +128,8 @@ START_TEST(test_linux_layoutreturn_literal_body)
 	xdr_destroy(&xdr);
 	ck_assert_int_eq(returned.ffv2lr_ioerr_report.ffv2lr_ioerr_report_len,
 			 1);
-	ck_assert_int_eq(returned.ffv2lr_iostats_report.ffv2lr_iostats_report_len,
-			 0);
+	ck_assert_int_eq(
+		returned.ffv2lr_iostats_report.ffv2lr_iostats_report_len, 0);
 	error = &returned.ffv2lr_ioerr_report.ffv2lr_ioerr_report_val[0];
 	ck_assert(error->ffv2ie_offset == UINT64_C(0x0102030405060708));
 	ck_assert(error->ffv2ie_length == UINT64_C(0x1112131415161718));
@@ -152,8 +151,9 @@ START_TEST(test_linux_layoutreturn_literal_body)
 	batch.inode_no = 4;
 	batch.length = UINT64_MAX;
 	ck_assert_int_eq(reffs_v4_grant_return_collect(
-		wire + 4, sizeof(wire) - 4, &batch, &receipt, 1,
-		seal, sizeof(seal)), 0);
+				 wire + 4, sizeof(wire) - 4, &batch, &receipt,
+				 1, seal, sizeof(seal)),
+			 0);
 	ck_assert_uint_eq(batch.receipt_count, 1);
 	ck_assert_ptr_eq(batch.receipt_seals, seal);
 	ck_assert(receipt.offset == UINT64_C(0x0102030405060708));
@@ -331,7 +331,8 @@ static uint8_t *fixture_trusted_other(struct fixture *f, uint8_t fill)
 START_TEST(test_trusted_token_cursor_plan_is_monotonic_and_atomic)
 {
 	struct reffs_v4_trusted_token_cursor current = {
-		.issuer_id = { 7 }, .next_other = { [11] = 1 },
+		.issuer_id = { 7 },
+		.next_other = { [11] = 1 },
 	};
 	struct reffs_v4_trusted_token_cursor next, prior;
 	uint8_t common[16] = { [4] = 0x10 };
@@ -339,16 +340,18 @@ START_TEST(test_trusted_token_cursor_plan_is_monotonic_and_atomic)
 
 	memset(&next, 0xa5, sizeof(next));
 	memset(token, 0xa5, sizeof(token));
-	ck_assert_int_eq(reffs_v4_trusted_token_next_plan(
-		&current, common, &next, token), 0);
+	ck_assert_int_eq(reffs_v4_trusted_token_next_plan(&current, common,
+							  &next, token),
+			 0);
 	ck_assert_uint_eq(current.next_other[11], 1);
 	ck_assert_uint_eq(next.issuer_id[0], 7);
 	ck_assert_uint_eq(next.next_other[11], 2);
 	for (size_t i = 0; i < 4; i++)
 		ck_assert_uint_eq(token[i], 0);
 	ck_assert_uint_eq(token[15], 1);
-	ck_assert_int_eq(reffs_v4_trusted_token_next_plan(
-		&next, common, &next, token), 0);
+	ck_assert_int_eq(reffs_v4_trusted_token_next_plan(&next, common, &next,
+							  token),
+			 0);
 	ck_assert_uint_eq(token[15], 2);
 	ck_assert_uint_eq(next.next_other[11], 3);
 
@@ -357,8 +360,9 @@ START_TEST(test_trusted_token_cursor_plan_is_monotonic_and_atomic)
 	current.next_other[11] = 0xff;
 	memset(common + 4, 0, 12);
 	common[15] = 0xff;
-	ck_assert_int_eq(reffs_v4_trusted_token_next_plan(
-		&current, common, &next, token), 0);
+	ck_assert_int_eq(reffs_v4_trusted_token_next_plan(&current, common,
+							  &next, token),
+			 0);
 	ck_assert_uint_eq(token[14], 1);
 	ck_assert_uint_eq(token[15], 0);
 	ck_assert_uint_eq(next.next_other[10], 1);
@@ -368,12 +372,14 @@ START_TEST(test_trusted_token_cursor_plan_is_monotonic_and_atomic)
 	memset(token, 0xa5, sizeof(token));
 	prior = next;
 	memcpy(token_before, token, sizeof(token));
-#define REFUSE_CURSOR(error) do { \
-	ck_assert_int_eq(reffs_v4_trusted_token_next_plan( \
-		&current, common, &next, token), (error)); \
-	ck_assert_mem_eq(&next, &prior, sizeof(next)); \
-	ck_assert_mem_eq(token, token_before, sizeof(token)); \
-} while (0)
+#define REFUSE_CURSOR(error)                                              \
+	do {                                                              \
+		ck_assert_int_eq(reffs_v4_trusted_token_next_plan(        \
+					 &current, common, &next, token), \
+				 (error));                                \
+		ck_assert_mem_eq(&next, &prior, sizeof(next));            \
+		ck_assert_mem_eq(token, token_before, sizeof(token));     \
+	} while (0)
 	memset(current.issuer_id, 0, sizeof(current.issuer_id));
 	REFUSE_CURSOR(-EINVAL);
 	current.issuer_id[0] = 7;
@@ -384,8 +390,9 @@ START_TEST(test_trusted_token_cursor_plan_is_monotonic_and_atomic)
 	current.next_other[11] = 0xfe;
 	memset(common + 4, 0, 12);
 	common[4] = 0x10;
-	ck_assert_int_eq(reffs_v4_trusted_token_next_plan(
-		&current, common, &next, token), 0);
+	ck_assert_int_eq(reffs_v4_trusted_token_next_plan(&current, common,
+							  &next, token),
+			 0);
 	ck_assert_uint_eq(token[15], 0xfe);
 	ck_assert_uint_eq(next.next_other[11], 0xff);
 	current = next;
@@ -406,14 +413,18 @@ START_TEST(test_trusted_token_cursor_plan_is_monotonic_and_atomic)
 	current.next_other[11] = 1;
 	memset(common + 4, 0, 12);
 	common[4] = 0x10;
-	ck_assert_int_eq(reffs_v4_trusted_token_next_plan(
-		NULL, common, &next, token), -EINVAL);
-	ck_assert_int_eq(reffs_v4_trusted_token_next_plan(
-		&current, NULL, &next, token), -EINVAL);
-	ck_assert_int_eq(reffs_v4_trusted_token_next_plan(
-		&current, common, NULL, token), -EINVAL);
-	ck_assert_int_eq(reffs_v4_trusted_token_next_plan(
-		&current, common, &next, NULL), -EINVAL);
+	ck_assert_int_eq(reffs_v4_trusted_token_next_plan(NULL, common, &next,
+							  token),
+			 -EINVAL);
+	ck_assert_int_eq(reffs_v4_trusted_token_next_plan(&current, NULL, &next,
+							  token),
+			 -EINVAL);
+	ck_assert_int_eq(reffs_v4_trusted_token_next_plan(&current, common,
+							  NULL, token),
+			 -EINVAL);
+	ck_assert_int_eq(reffs_v4_trusted_token_next_plan(&current, common,
+							  &next, NULL),
+			 -EINVAL);
 }
 END_TEST
 
@@ -427,7 +438,8 @@ START_TEST(test_trusted_cursor_record_exact_codec)
 	};
 	struct reffs_v4_trusted_cursor_record input = {
 		.cursor = { .issuer_id = { 1 }, .next_other = { [11] = 1 } },
-		.store_id = { 2 }, .super_id = { 3 },
+		.store_id = { 2 },
+		.super_id = { 3 },
 	};
 	struct reffs_v4_trusted_cursor_record actual, before;
 	uint8_t bytes[REFFS_V4_TRUSTED_CURSOR_RECORD_LEN], saved[sizeof(bytes)];
@@ -437,39 +449,46 @@ START_TEST(test_trusted_cursor_record_exact_codec)
 	memset(bytes, 0xa5, sizeof(bytes));
 	memcpy(saved, bytes, sizeof(saved));
 	ck_assert_int_eq(reffs_v4_trusted_cursor_encode(
-		&input, bytes, sizeof(bytes) - 1, &written), -ENOSPC);
+				 &input, bytes, sizeof(bytes) - 1, &written),
+			 -ENOSPC);
 	ck_assert_uint_eq(written, 99);
 	ck_assert_mem_eq(bytes, saved, sizeof(bytes));
 	ck_assert_int_eq(reffs_v4_trusted_cursor_encode(
-		&input, bytes, sizeof(bytes), &written), 0);
+				 &input, bytes, sizeof(bytes), &written),
+			 0);
 	ck_assert_uint_eq(written, sizeof(bytes));
 	ck_assert_mem_eq(bytes, "FFV2TOK1", 8);
 	ck_assert_uint_eq(bytes[11], 1);
 	ck_assert_uint_eq(bytes[15], sizeof(bytes));
-	ck_assert_mem_eq(bytes + REFFS_V4_TRUSTED_CURSOR_BODY_LEN,
-			 seal, sizeof(seal));
+	ck_assert_mem_eq(bytes + REFFS_V4_TRUSTED_CURSOR_BODY_LEN, seal,
+			 sizeof(seal));
 	memcpy(valid, bytes, sizeof(valid));
 	memset(&actual, 0xa5, sizeof(actual));
-	ck_assert_int_eq(reffs_v4_trusted_cursor_decode(
-		bytes, sizeof(bytes), &actual), 0);
+	ck_assert_int_eq(reffs_v4_trusted_cursor_decode(bytes, sizeof(bytes),
+							&actual),
+			 0);
 	ck_assert_mem_eq(&actual, &input, sizeof(input));
 	before = actual;
 	ck_assert_int_eq(reffs_v4_trusted_cursor_decode(
-		bytes, sizeof(bytes) - 1, &actual), -EINVAL);
+				 bytes, sizeof(bytes) - 1, &actual),
+			 -EINVAL);
 	ck_assert_mem_eq(&actual, &before, sizeof(actual));
 	bytes[11] = 2;
-	ck_assert_int_eq(reffs_v4_trusted_cursor_decode(
-		bytes, sizeof(bytes), &actual), -EBADMSG);
+	ck_assert_int_eq(reffs_v4_trusted_cursor_decode(bytes, sizeof(bytes),
+							&actual),
+			 -EBADMSG);
 	ck_assert_mem_eq(&actual, &before, sizeof(actual));
 	bytes[11] = 1;
 	bytes[15] = 0;
-	ck_assert_int_eq(reffs_v4_trusted_cursor_decode(
-		bytes, sizeof(bytes), &actual), -EBADMSG);
+	ck_assert_int_eq(reffs_v4_trusted_cursor_decode(bytes, sizeof(bytes),
+							&actual),
+			 -EBADMSG);
 	ck_assert_mem_eq(&actual, &before, sizeof(actual));
 	bytes[15] = sizeof(bytes);
 	bytes[64]++;
-	ck_assert_int_eq(reffs_v4_trusted_cursor_decode(
-		bytes, sizeof(bytes), &actual), -EBADMSG);
+	ck_assert_int_eq(reffs_v4_trusted_cursor_decode(bytes, sizeof(bytes),
+							&actual),
+			 -EBADMSG);
 	ck_assert_mem_eq(&actual, &before, sizeof(actual));
 	for (size_t i = 0; i < 3; i++) {
 		const size_t offset = i == 0 ? 32 : i == 1 ? 48 : 64;
@@ -477,48 +496,55 @@ START_TEST(test_trusted_cursor_record_exact_codec)
 
 		memcpy(bytes, valid, sizeof(bytes));
 		memset(bytes + offset, 0, length);
-		ck_assert_ptr_nonnull(SHA256(bytes,
-			REFFS_V4_TRUSTED_CURSOR_BODY_LEN,
-			bytes + REFFS_V4_TRUSTED_CURSOR_BODY_LEN));
+		ck_assert_ptr_nonnull(
+			SHA256(bytes, REFFS_V4_TRUSTED_CURSOR_BODY_LEN,
+			       bytes + REFFS_V4_TRUSTED_CURSOR_BODY_LEN));
 		ck_assert_int_eq(reffs_v4_trusted_cursor_decode(
-			bytes, sizeof(bytes), &actual), -EBADMSG);
+					 bytes, sizeof(bytes), &actual),
+				 -EBADMSG);
 		ck_assert_mem_eq(&actual, &before, sizeof(actual));
 	}
 	memcpy(bytes, valid, sizeof(bytes));
 	memset(bytes + 16, 0, 16);
-	ck_assert_ptr_nonnull(SHA256(bytes,
-		REFFS_V4_TRUSTED_CURSOR_BODY_LEN,
-		bytes + REFFS_V4_TRUSTED_CURSOR_BODY_LEN));
-	ck_assert_int_eq(reffs_v4_trusted_cursor_decode(
-		bytes, sizeof(bytes), &actual), -EBADMSG);
+	ck_assert_ptr_nonnull(SHA256(bytes, REFFS_V4_TRUSTED_CURSOR_BODY_LEN,
+				     bytes + REFFS_V4_TRUSTED_CURSOR_BODY_LEN));
+	ck_assert_int_eq(reffs_v4_trusted_cursor_decode(bytes, sizeof(bytes),
+							&actual),
+			 -EBADMSG);
 	ck_assert_mem_eq(&actual, &before, sizeof(actual));
 
 	memset(bytes, 0xa5, sizeof(bytes));
 	memcpy(saved, bytes, sizeof(saved));
 	memset(input.cursor.issuer_id, 0, 16);
 	ck_assert_int_eq(reffs_v4_trusted_cursor_encode(
-		&input, bytes, sizeof(bytes), &written), -EINVAL);
+				 &input, bytes, sizeof(bytes), &written),
+			 -EINVAL);
 	ck_assert_uint_eq(written, sizeof(bytes));
 	ck_assert_mem_eq(bytes, saved, sizeof(bytes));
 	input.cursor.issuer_id[0] = 1;
 	memset(input.store_id, 0, 16);
 	ck_assert_int_eq(reffs_v4_trusted_cursor_encode(
-		&input, bytes, sizeof(bytes), &written), -EINVAL);
+				 &input, bytes, sizeof(bytes), &written),
+			 -EINVAL);
 	input.store_id[0] = 2;
 	memset(input.super_id, 0, 16);
 	ck_assert_int_eq(reffs_v4_trusted_cursor_encode(
-		&input, bytes, sizeof(bytes), &written), -EINVAL);
+				 &input, bytes, sizeof(bytes), &written),
+			 -EINVAL);
 	input.super_id[0] = 3;
 	memset(input.cursor.next_other, 0, 12);
 	ck_assert_int_eq(reffs_v4_trusted_cursor_encode(
-		&input, bytes, sizeof(bytes), &written), -EINVAL);
+				 &input, bytes, sizeof(bytes), &written),
+			 -EINVAL);
 	ck_assert_uint_eq(written, sizeof(bytes));
 	ck_assert_mem_eq(bytes, saved, sizeof(bytes));
 	memset(input.cursor.next_other, 0xff, 12);
 	ck_assert_int_eq(reffs_v4_trusted_cursor_encode(
-		&input, bytes, sizeof(bytes), &written), 0);
-	ck_assert_int_eq(reffs_v4_trusted_cursor_decode(
-		bytes, sizeof(bytes), &actual), 0);
+				 &input, bytes, sizeof(bytes), &written),
+			 0);
+	ck_assert_int_eq(reffs_v4_trusted_cursor_decode(bytes, sizeof(bytes),
+							&actual),
+			 0);
 	ck_assert_mem_eq(&actual, &input, sizeof(input));
 }
 END_TEST
@@ -527,57 +553,65 @@ START_TEST(test_trusted_cursor_recovery_scope_and_floor)
 {
 	struct reffs_v4_trusted_cursor_record record = {
 		.cursor = { .issuer_id = { 1 }, .next_other = { [11] = 1 } },
-		.store_id = { 2 }, .super_id = { 3 },
+		.store_id = { 2 },
+		.super_id = { 3 },
 	};
 	struct reffs_v4_trusted_cursor_scope scope = {
-		.issuer_id = { 1 }, .store_id = { 2 }, .super_id = { 3 },
+		.issuer_id = { 1 },
+		.store_id = { 2 },
+		.super_id = { 3 },
 	};
 	struct reffs_v4_trusted_cursor_record saved_record = record;
 	struct reffs_v4_trusted_cursor_scope saved_scope;
 
-	ck_assert_int_eq(reffs_v4_trusted_cursor_recovery_check(
-		&record, &scope), 0);
+	ck_assert_int_eq(
+		reffs_v4_trusted_cursor_recovery_check(&record, &scope), 0);
 	scope.minimum_next_other[11] = 1;
-	ck_assert_int_eq(reffs_v4_trusted_cursor_recovery_check(
-		&record, &scope), 0);
+	ck_assert_int_eq(
+		reffs_v4_trusted_cursor_recovery_check(&record, &scope), 0);
 	scope.minimum_next_other[11] = 2;
 	saved_scope = scope;
-	ck_assert_int_eq(reffs_v4_trusted_cursor_recovery_check(
-		&record, &scope), -ESTALE);
+	ck_assert_int_eq(reffs_v4_trusted_cursor_recovery_check(&record,
+								&scope),
+			 -ESTALE);
 	ck_assert_mem_eq(&record, &saved_record, sizeof(record));
 	ck_assert_mem_eq(&scope, &saved_scope, sizeof(scope));
 	record.cursor.next_other[11] = 2;
-	ck_assert_int_eq(reffs_v4_trusted_cursor_recovery_check(
-		&record, &scope), 0);
+	ck_assert_int_eq(
+		reffs_v4_trusted_cursor_recovery_check(&record, &scope), 0);
 	record.cursor.next_other[11] = 1;
 	scope.minimum_next_other[11] = 0;
 
 	scope.issuer_id[0] = 4;
-	ck_assert_int_eq(reffs_v4_trusted_cursor_recovery_check(
-		&record, &scope), -EXDEV);
+	ck_assert_int_eq(reffs_v4_trusted_cursor_recovery_check(&record,
+								&scope),
+			 -EXDEV);
 	scope.issuer_id[0] = 1;
 	scope.store_id[0] = 4;
-	ck_assert_int_eq(reffs_v4_trusted_cursor_recovery_check(
-		&record, &scope), -EXDEV);
+	ck_assert_int_eq(reffs_v4_trusted_cursor_recovery_check(&record,
+								&scope),
+			 -EXDEV);
 	scope.store_id[0] = 2;
 	scope.super_id[0] = 4;
-	ck_assert_int_eq(reffs_v4_trusted_cursor_recovery_check(
-		&record, &scope), -EXDEV);
+	ck_assert_int_eq(reffs_v4_trusted_cursor_recovery_check(&record,
+								&scope),
+			 -EXDEV);
 	scope.super_id[0] = 3;
 	ck_assert_mem_eq(&record, &saved_record, sizeof(record));
 
 	memset(scope.issuer_id, 0, sizeof(scope.issuer_id));
-	ck_assert_int_eq(reffs_v4_trusted_cursor_recovery_check(
-		&record, &scope), -EINVAL);
+	ck_assert_int_eq(reffs_v4_trusted_cursor_recovery_check(&record,
+								&scope),
+			 -EINVAL);
 	scope.issuer_id[0] = 1;
-	memset(record.cursor.next_other, 0,
-	       sizeof(record.cursor.next_other));
-	ck_assert_int_eq(reffs_v4_trusted_cursor_recovery_check(
-		&record, &scope), -EINVAL);
-	ck_assert_int_eq(reffs_v4_trusted_cursor_recovery_check(
-		NULL, &scope), -EINVAL);
-	ck_assert_int_eq(reffs_v4_trusted_cursor_recovery_check(
-		&record, NULL), -EINVAL);
+	memset(record.cursor.next_other, 0, sizeof(record.cursor.next_other));
+	ck_assert_int_eq(reffs_v4_trusted_cursor_recovery_check(&record,
+								&scope),
+			 -EINVAL);
+	ck_assert_int_eq(reffs_v4_trusted_cursor_recovery_check(NULL, &scope),
+			 -EINVAL);
+	ck_assert_int_eq(reffs_v4_trusted_cursor_recovery_check(&record, NULL),
+			 -EINVAL);
 }
 END_TEST
 
@@ -632,20 +666,22 @@ START_TEST(test_trusted_grant_plan_extracts_exact_members_atomically)
 	fixture_init(&f, 2);
 	memset(entries, 0xa5, sizeof(entries));
 	memcpy(before, entries, sizeof(before));
-	ck_assert_int_eq(reffs_v4_trusted_grant_plan(NULL, entries, 2,
-						    &count), -EINVAL);
-	ck_assert_int_eq(reffs_v4_trusted_grant_plan(&f.grant, NULL, 2,
-						    &count), -EINVAL);
+	ck_assert_int_eq(reffs_v4_trusted_grant_plan(NULL, entries, 2, &count),
+			 -EINVAL);
+	ck_assert_int_eq(reffs_v4_trusted_grant_plan(&f.grant, NULL, 2, &count),
+			 -EINVAL);
 	ck_assert_int_eq(reffs_v4_trusted_grant_plan(&f.grant, entries, 2,
-						    NULL), -EINVAL);
+						     NULL),
+			 -EINVAL);
 	ck_assert_uint_eq(count, 99);
 	ck_assert_mem_eq(entries, before, sizeof(entries));
 	ck_assert_int_eq(reffs_v4_trusted_grant_plan(&f.grant, entries, 1,
-						    &count), -ENOSPC);
+						     &count),
+			 -ENOSPC);
 	ck_assert_uint_eq(count, 99);
 	ck_assert_mem_eq(entries, before, sizeof(entries));
-	ck_assert_int_eq(reffs_v4_trusted_grant_plan(&f.grant, entries, 2,
-						    &count), 0);
+	ck_assert_int_eq(
+		reffs_v4_trusted_grant_plan(&f.grant, entries, 2, &count), 0);
 	ck_assert_uint_eq(count, 2);
 	for (size_t i = 0; i < count; i++) {
 		ck_assert_uint_eq(entries[i].deviceid[0], 0x20 + i);
@@ -655,14 +691,14 @@ START_TEST(test_trusted_grant_plan_extracts_exact_members_atomically)
 		ck_assert_uint_eq(entries[i].filehandle_len, 1);
 		ck_assert_uint_eq(entries[i].filehandle[0], i + 1);
 	}
-	ck_assert_mem_ne(entries[0].stateid + 4, entries[1].stateid + 4,
-			 12);
+	ck_assert_mem_ne(entries[0].stateid + 4, entries[1].stateid + 4, 12);
 
 	memset(entries, 0xa5, sizeof(entries));
 	count = 99;
 	f.grant.body_len--;
 	ck_assert_int_eq(reffs_v4_trusted_grant_plan(&f.grant, entries, 2,
-						    &count), -EBADMSG);
+						     &count),
+			 -EBADMSG);
 	ck_assert_uint_eq(count, 99);
 	ck_assert_mem_eq(entries, before, sizeof(entries));
 
@@ -672,27 +708,31 @@ START_TEST(test_trusted_grant_plan_extracts_exact_members_atomically)
 	ck_assert_uint_eq(f.issued_body[27], 1);
 	memset(f.issued_body + 24, 0xff, 4);
 	ck_assert_int_eq(reffs_v4_trusted_grant_plan(&f.grant, entries, 2,
-						    &count), -EBADMSG);
+						     &count),
+			 -EBADMSG);
 	ck_assert_uint_eq(count, 99);
 	ck_assert_mem_eq(entries, before, sizeof(entries));
 
 	fixture_init(&f, 2);
 	memset(fixture_trusted_other(&f, 0x31), 0x30, 12);
 	ck_assert_int_eq(reffs_v4_trusted_grant_plan(&f.grant, entries, 2,
-						    &count), -EBADMSG);
+						     &count),
+			 -EBADMSG);
 	ck_assert_uint_eq(count, 99);
 	ck_assert_mem_eq(entries, before, sizeof(entries));
 
 	fixture_init(&f, 2);
 	memset(f.grant.stateid + 4, 0, 12);
 	ck_assert_int_eq(reffs_v4_trusted_grant_plan(&f.grant, entries, 2,
-						    &count), -EBADMSG);
+						     &count),
+			 -EBADMSG);
 	ck_assert_uint_eq(count, 99);
 	ck_assert_mem_eq(entries, before, sizeof(entries));
 
 	fixture_init_coding(&f, 2, FFV2_ENCODING_PASSTHROUGH);
 	ck_assert_int_eq(reffs_v4_trusted_grant_plan(&f.grant, entries, 2,
-						    &count), -EOPNOTSUPP);
+						     &count),
+			 -EOPNOTSUPP);
 	ck_assert_uint_eq(count, 99);
 	ck_assert_mem_eq(entries, before, sizeof(entries));
 }
@@ -711,8 +751,8 @@ START_TEST(test_trusted_grant_plan_preserves_exact_handle_and_padding)
 	ck_assert_uint_eq(other[15], 1);
 	other[15] = 2;
 	other[17] = 0x7b; /* second handle byte, formerly padding */
-	ck_assert_int_eq(reffs_v4_trusted_grant_plan(&f.grant, entries, 2,
-						    &count), 0);
+	ck_assert_int_eq(
+		reffs_v4_trusted_grant_plan(&f.grant, entries, 2, &count), 0);
 	ck_assert_uint_eq(count, 2);
 	ck_assert_uint_eq(entries[0].filehandle_len, 2);
 	ck_assert_uint_eq(entries[0].filehandle[0], 1);
@@ -720,7 +760,8 @@ START_TEST(test_trusted_grant_plan_preserves_exact_handle_and_padding)
 	memcpy(prior, entries, sizeof(prior));
 	other[18] = 1; /* nonzero XDR padding is not a handle byte */
 	ck_assert_int_eq(reffs_v4_trusted_grant_plan(&f.grant, entries, 2,
-						    &count), -EBADMSG);
+						     &count),
+			 -EBADMSG);
 	ck_assert_uint_eq(count, 2);
 	ck_assert_mem_eq(entries, prior, sizeof(prior));
 }
@@ -737,10 +778,11 @@ static int select_fixture(const struct fixture *f,
 			  const struct reffs_v4_issued_layout *grants,
 			  size_t grant_count, uint64_t *serial)
 {
-	return reffs_v4_grant_return_select(
-		grants, grant_count, &f->batch, f->raw_body, f->raw_length,
-		f->receipts, f->batch.receipt_count,
-		f->batch.receipt_count * 32, serial);
+	return reffs_v4_grant_return_select(grants, grant_count, &f->batch,
+					    f->raw_body, f->raw_length,
+					    f->receipts, f->batch.receipt_count,
+					    f->batch.receipt_count * 32,
+					    serial);
 }
 
 START_TEST(test_collect_raw_return_receipts_bind)
@@ -761,28 +803,32 @@ START_TEST(test_collect_raw_return_receipts_bind)
 		memset(receipts, 0, sizeof(receipts));
 		memset(seals, 0, sizeof(seals));
 		ck_assert_int_eq(reffs_v4_grant_return_collect(
-			f.raw_body, f.raw_length, &batch, receipts,
-			32, seals, sizeof(seals)), 0);
+					 f.raw_body, f.raw_length, &batch,
+					 receipts, 32, seals, sizeof(seals)),
+				 0);
 		ck_assert_uint_eq(batch.receipt_count, count);
 		ck_assert_ptr_eq(batch.receipt_seals, seals);
 		ck_assert_int_eq(memcmp(batch.raw_body_digest,
-					f.batch.raw_body_digest, 32), 0);
+					f.batch.raw_body_digest, 32),
+				 0);
 		ck_assert_int_eq(memcmp(seals, f.seals, count * 32), 0);
 		for (unsigned int i = 0; i < count; i++)
 			ck_assert_int_eq(memcmp(&receipts[i], &f.receipts[i],
-						    sizeof(receipts[i])), 0);
-		ck_assert_int_eq(reffs_v4_grant_return_bind(
-			&f.grant, &batch, f.raw_body, f.raw_length,
-			receipts, count, count * 32), 0);
+						sizeof(receipts[i])),
+					 0);
+		ck_assert_int_eq(
+			reffs_v4_grant_return_bind(&f.grant, &batch, f.raw_body,
+						   f.raw_length, receipts,
+						   count, count * 32),
+			0);
 	}
 }
 END_TEST
 
 static void assert_collect_refusal_unchanged(struct fixture *f,
-					      size_t raw_length,
-					      size_t receipt_capacity,
-					      size_t seal_capacity,
-					      int expected)
+					     size_t raw_length,
+					     size_t receipt_capacity,
+					     size_t seal_capacity, int expected)
 {
 	struct reffs_v4_ioerr_batch batch = f->batch;
 	struct reffs_v4_ioerr_batch before;
@@ -799,11 +845,11 @@ static void assert_collect_refusal_unchanged(struct fixture *f,
 	memcpy(receipt_bytes, receipts, sizeof(receipts));
 	memcpy(seal_bytes, seals, sizeof(seals));
 	ck_assert_int_eq(reffs_v4_grant_return_collect(
-		f->raw_body, raw_length, &batch, receipts,
-		receipt_capacity, seals, seal_capacity), expected);
+				 f->raw_body, raw_length, &batch, receipts,
+				 receipt_capacity, seals, seal_capacity),
+			 expected);
 	ck_assert_int_eq(memcmp(&batch, &before, sizeof(batch)), 0);
-	ck_assert_int_eq(memcmp(receipts, receipt_bytes,
-				    sizeof(receipts)), 0);
+	ck_assert_int_eq(memcmp(receipts, receipt_bytes, sizeof(receipts)), 0);
 	ck_assert_int_eq(memcmp(seals, seal_bytes, sizeof(seals)), 0);
 }
 
@@ -815,32 +861,31 @@ START_TEST(test_collect_refusals_preserve_outputs)
 	fixture_init(&f, 2);
 	assert_collect_refusal_unchanged(&f, f.raw_length - 1, 32,
 					 sizeof(f.seals), -EBADMSG);
-	assert_collect_refusal_unchanged(&f, f.raw_length, 1,
-					 sizeof(f.seals), -ENOSPC);
-	assert_collect_refusal_unchanged(&f, f.raw_length, 32, 32,
+	assert_collect_refusal_unchanged(&f, f.raw_length, 1, sizeof(f.seals),
 					 -ENOSPC);
+	assert_collect_refusal_unchanged(&f, f.raw_length, 32, 32, -ENOSPC);
 	f.raw_body[f.raw_length] = 0;
 	assert_collect_refusal_unchanged(&f, f.raw_length + 1, 32,
 					 sizeof(f.seals), -EBADMSG);
 	saved = f.raw_body[3];
 	f.raw_body[3] = 0;
-	assert_collect_refusal_unchanged(&f, f.raw_length, 32,
-					 sizeof(f.seals), -EBADMSG);
+	assert_collect_refusal_unchanged(&f, f.raw_length, 32, sizeof(f.seals),
+					 -EBADMSG);
 	f.raw_body[3] = saved;
 	saved = f.raw_body[39];
 	f.raw_body[39] = 33; /* first error's device count exceeds the bound */
-	assert_collect_refusal_unchanged(&f, f.raw_length, 32,
-					 sizeof(f.seals), -EBADMSG);
+	assert_collect_refusal_unchanged(&f, f.raw_length, 32, sizeof(f.seals),
+					 -EBADMSG);
 	f.raw_body[39] = saved;
 	saved = f.raw_body[59];
 	f.raw_body[59] = 0; /* first device status, now NFS4_OK */
-	assert_collect_refusal_unchanged(&f, f.raw_length, 32,
-					 sizeof(f.seals), -EBADMSG);
+	assert_collect_refusal_unchanged(&f, f.raw_length, 32, sizeof(f.seals),
+					 -EBADMSG);
 	f.raw_body[59] = saved;
 	saved = f.raw_body[f.raw_length - 1];
 	f.raw_body[f.raw_length - 1] = 1; /* unsupported stats array */
-	assert_collect_refusal_unchanged(&f, f.raw_length, 32,
-					 sizeof(f.seals), -EOPNOTSUPP);
+	assert_collect_refusal_unchanged(&f, f.raw_length, 32, sizeof(f.seals),
+					 -EOPNOTSUPP);
 	f.raw_body[f.raw_length - 1] = saved;
 }
 END_TEST
@@ -948,7 +993,8 @@ START_TEST(test_select_unique_return_identity)
 	uint64_t serial = 99;
 
 	fixture_init(&f, 2);
-	f.batch.grant_serial = 0; /* This field is absent from the wire return. */
+	f.batch.grant_serial =
+		0; /* This field is absent from the wire return. */
 	grants[0] = f.grant;
 	grants[0].clientid++;
 	grants[0].grant_serial = 7;
@@ -1186,9 +1232,11 @@ START_TEST(test_select_from_sealed_grant_inventory)
 	publish_grant(&f);
 	f.batch.grant_serial = 0;
 	ck_assert_int_eq(reffs_v4_issued_layout_scan_at(
-			 stage_dirfd, f.grant.store_id, f.grant.super_id,
-			 f.grant.file_id, f.grant.inode_no, grants, 2, bodies,
-			 sizeof(bodies), &count), 0);
+				 stage_dirfd, f.grant.store_id,
+				 f.grant.super_id, f.grant.file_id,
+				 f.grant.inode_no, grants, 2, bodies,
+				 sizeof(bodies), &count),
+			 0);
 	ck_assert_uint_eq(count, 2);
 	ck_assert_int_eq(select_fixture(&f, grants, count, &serial), 0);
 	ck_assert_uint_eq(serial, f.grant.grant_serial);
@@ -1838,9 +1886,11 @@ START_TEST(test_cold_mixed_return_inventory)
 			 0);
 	memcpy(accepted_batch, expected[0], sizeof(accepted_batch));
 	ck_assert_int_eq(reffs_v4_return_outcome_publish_at(
-		stage_dirfd, "inventory-accept-first", accepted_batch,
-		f.batch.store_id, f.batch.super_id, f.batch.file_id,
-		f.batch.inode_no, 4096, &linked), 0);
+				 stage_dirfd, "inventory-accept-first",
+				 accepted_batch, f.batch.store_id,
+				 f.batch.super_id, f.batch.file_id,
+				 f.batch.inode_no, 4096, &linked),
+			 0);
 	ck_assert(linked);
 	ck_assert_int_eq(reffs_v4_grant_return_scan_at(
 				 stage_dirfd, f.batch.store_id,
@@ -1859,9 +1909,11 @@ START_TEST(test_cold_mixed_return_inventory)
 	ck_assert_str_eq(names[1], expected[1]);
 	count = 77;
 	ck_assert_int_eq(reffs_v4_grant_return_scan_with_outcomes_at(
-		stage_dirfd, f.batch.store_id, f.batch.super_id,
-		f.batch.file_id, f.batch.inode_no, 100, 4096,
-		names, accepted, 2, &count), 0);
+				 stage_dirfd, f.batch.store_id,
+				 f.batch.super_id, f.batch.file_id,
+				 f.batch.inode_no, 100, 4096, names, accepted,
+				 2, &count),
+			 0);
 	ck_assert_uint_eq(count, 2);
 	ck_assert_int_eq(accepted[0], !strcmp(names[0], accepted_batch));
 	ck_assert_int_eq(accepted[1], !strcmp(names[1], accepted_batch));
@@ -1977,8 +2029,8 @@ START_TEST(test_return_outcome_codec_requires_exact_seal)
 	memset(input.batch_name + 6, 'a', 64);
 	memcpy(input.batch_name + 70, ".rec", 5);
 	memset(input.batch_seal, 0x33, sizeof(input.batch_seal));
-	ck_assert_int_eq(reffs_v4_return_outcome_name(input.batch_name,
-							name), 0);
+	ck_assert_int_eq(reffs_v4_return_outcome_name(input.batch_name, name),
+			 0);
 	ck_assert_int_eq(strncmp(name, "accept-", 7), 0);
 	ck_assert_int_eq(reffs_v4_return_outcome_encode(&input, bytes), 0);
 	ck_assert_mem_eq(bytes, "RFACCV04", 8);
@@ -1986,34 +2038,42 @@ START_TEST(test_return_outcome_codec_requires_exact_seal)
 	ck_assert_mem_eq(bytes + 92, input.batch_seal, 32);
 	ck_assert_mem_eq(bytes + 124, expected_seal, sizeof(expected_seal));
 	memset(&output, 0xa5, sizeof(output));
-	ck_assert_int_eq(reffs_v4_return_outcome_decode(
-		bytes, sizeof(bytes), &output), 0);
+	ck_assert_int_eq(reffs_v4_return_outcome_decode(bytes, sizeof(bytes),
+							&output),
+			 0);
 	ck_assert_mem_eq(&output, &input, sizeof(input));
 	before = output;
 	ck_assert_int_ne(reffs_v4_return_outcome_decode(
-		bytes, sizeof(bytes) - 1, &output), 0);
+				 bytes, sizeof(bytes) - 1, &output),
+			 0);
 	ck_assert_mem_eq(&output, &before, sizeof(output));
 	bytes[92] ^= 1;
-	ck_assert_int_eq(reffs_v4_return_outcome_decode(
-		bytes, sizeof(bytes), &output), -EBADMSG);
+	ck_assert_int_eq(reffs_v4_return_outcome_decode(bytes, sizeof(bytes),
+							&output),
+			 -EBADMSG);
 	ck_assert_mem_eq(&output, &before, sizeof(output));
 }
 END_TEST
 
-static void stage_outcome_fixture(struct fixture *f, unsigned int count,
-	char batch_name[REFFS_V4_IOERR_BATCH_NAME_LEN],
-	char outcome_name[REFFS_V4_RETURN_OUTCOME_NAME_LEN])
+static void
+stage_outcome_fixture(struct fixture *f, unsigned int count,
+		      char batch_name[REFFS_V4_IOERR_BATCH_NAME_LEN],
+		      char outcome_name[REFFS_V4_RETURN_OUTCOME_NAME_LEN])
 {
 	bool linked = false;
 
 	fixture_init(f, count);
 	publish_grant(f);
 	ck_assert_int_eq(reffs_v4_grant_return_stage_at(
-		stage_dirfd, "stage-outcome-batch", &f->batch,
-		f->raw_body, f->raw_length, f->receipts, count, &linked), 0);
+				 stage_dirfd, "stage-outcome-batch", &f->batch,
+				 f->raw_body, f->raw_length, f->receipts, count,
+				 &linked),
+			 0);
 	ck_assert(linked);
-	ck_assert_int_eq(reffs_v4_ioerr_batch_name(&f->batch, batch_name,
-					    REFFS_V4_IOERR_BATCH_NAME_LEN), 0);
+	ck_assert_int_eq(
+		reffs_v4_ioerr_batch_name(&f->batch, batch_name,
+					  REFFS_V4_IOERR_BATCH_NAME_LEN),
+		0);
 	ck_assert_int_eq(reffs_v4_return_outcome_name(batch_name, outcome_name),
 			 0);
 }
@@ -2031,30 +2091,37 @@ START_TEST(test_return_outcome_cold_inventory)
 
 	stage_outcome_fixture(&f, 1, batch_name, outcome_name);
 	ck_assert_int_eq(reffs_v4_grant_return_scan_with_outcomes_at(
-		stage_dirfd, f.batch.store_id, f.batch.super_id,
-		f.batch.file_id, f.batch.inode_no, 4, 4096,
-		names, accepted, 1, &count), 0);
+				 stage_dirfd, f.batch.store_id,
+				 f.batch.super_id, f.batch.file_id,
+				 f.batch.inode_no, 4, 4096, names, accepted, 1,
+				 &count),
+			 0);
 	ck_assert_uint_eq(count, 1);
 	ck_assert_str_eq(names[0], batch_name);
 	ck_assert(!accepted[0]);
 	ck_assert_int_eq(reffs_v4_return_outcome_publish_at(
-		stage_dirfd, "inventory-outcome", batch_name,
-		f.batch.store_id, f.batch.super_id, f.batch.file_id,
-		f.batch.inode_no, 4096, &linked), 0);
+				 stage_dirfd, "inventory-outcome", batch_name,
+				 f.batch.store_id, f.batch.super_id,
+				 f.batch.file_id, f.batch.inode_no, 4096,
+				 &linked),
+			 0);
 	ck_assert(linked);
 	count = 77;
 	ck_assert_int_eq(reffs_v4_grant_return_scan_at(
-		stage_dirfd, f.batch.store_id, f.batch.super_id,
-		f.batch.file_id, f.batch.inode_no, 5, 4096,
-		names, 1, &count), 0);
+				 stage_dirfd, f.batch.store_id,
+				 f.batch.super_id, f.batch.file_id,
+				 f.batch.inode_no, 5, 4096, names, 1, &count),
+			 0);
 	ck_assert_uint_eq(count, 1);
 	ck_assert_str_eq(names[0], batch_name);
 	accepted[0] = false;
 	count = 77;
 	ck_assert_int_eq(reffs_v4_grant_return_scan_with_outcomes_at(
-		stage_dirfd, f.batch.store_id, f.batch.super_id,
-		f.batch.file_id, f.batch.inode_no, 5, 4096,
-		names, accepted, 1, &count), 0);
+				 stage_dirfd, f.batch.store_id,
+				 f.batch.super_id, f.batch.file_id,
+				 f.batch.inode_no, 5, 4096, names, accepted, 1,
+				 &count),
+			 0);
 	ck_assert_uint_eq(count, 1);
 	ck_assert(accepted[0]);
 	fd = openat(stage_dirfd, outcome_name,
@@ -2066,9 +2133,11 @@ START_TEST(test_return_outcome_cold_inventory)
 	accepted[0] = false;
 	count = 77;
 	ck_assert_int_ne(reffs_v4_grant_return_scan_with_outcomes_at(
-		stage_dirfd, f.batch.store_id, f.batch.super_id,
-		f.batch.file_id, f.batch.inode_no, 5, 4096,
-		names, accepted, 1, &count), 0);
+				 stage_dirfd, f.batch.store_id,
+				 f.batch.super_id, f.batch.file_id,
+				 f.batch.inode_no, 5, 4096, names, accepted, 1,
+				 &count),
+			 0);
 	ck_assert_uint_eq(count, 77);
 	ck_assert(!accepted[0]);
 	for (size_t i = 0; i < sizeof(names); i++)
@@ -2090,28 +2159,36 @@ START_TEST(test_return_outcome_cold_join_and_retry)
 	memset(&recovered, 0xa5, sizeof(recovered));
 	before = recovered;
 	ck_assert_int_eq(reffs_v4_return_outcome_read_at(
-		stage_dirfd, outcome_name, f.batch.store_id,
-		f.batch.super_id, f.batch.file_id, f.batch.inode_no,
-		4096, &recovered, seals, sizeof(seals), receipts, 32), -ENOENT);
+				 stage_dirfd, outcome_name, f.batch.store_id,
+				 f.batch.super_id, f.batch.file_id,
+				 f.batch.inode_no, 4096, &recovered, seals,
+				 sizeof(seals), receipts, 32),
+			 -ENOENT);
 	ck_assert_mem_eq(&recovered, &before, sizeof(recovered));
 	ck_assert_int_eq(reffs_v4_return_outcome_publish_at(
-		stage_dirfd, "stage-outcome", batch_name, f.batch.store_id,
-		f.batch.super_id, f.batch.file_id, f.batch.inode_no,
-		4096, &linked), 0);
+				 stage_dirfd, "stage-outcome", batch_name,
+				 f.batch.store_id, f.batch.super_id,
+				 f.batch.file_id, f.batch.inode_no, 4096,
+				 &linked),
+			 0);
 	ck_assert(linked);
 	ck_assert_int_eq(reffs_v4_return_outcome_read_at(
-		stage_dirfd, outcome_name, f.batch.store_id,
-		f.batch.super_id, f.batch.file_id, f.batch.inode_no,
-		4096, &recovered, seals, sizeof(seals), receipts, 32), 0);
+				 stage_dirfd, outcome_name, f.batch.store_id,
+				 f.batch.super_id, f.batch.file_id,
+				 f.batch.inode_no, 4096, &recovered, seals,
+				 sizeof(seals), receipts, 32),
+			 0);
 	ck_assert_uint_eq(recovered.receipt_count, 32);
-	ck_assert_mem_eq(recovered.raw_body_digest,
-			 f.batch.raw_body_digest, 32);
+	ck_assert_mem_eq(recovered.raw_body_digest, f.batch.raw_body_digest,
+			 32);
 	ck_assert_mem_eq(receipts, f.receipts, sizeof(receipts));
 	linked = true;
 	ck_assert_int_eq(reffs_v4_return_outcome_publish_at(
-		stage_dirfd, "retry-outcome", batch_name, f.batch.store_id,
-		f.batch.super_id, f.batch.file_id, f.batch.inode_no,
-		4096, &linked), 0);
+				 stage_dirfd, "retry-outcome", batch_name,
+				 f.batch.store_id, f.batch.super_id,
+				 f.batch.file_id, f.batch.inode_no, 4096,
+				 &linked),
+			 0);
 	ck_assert(!linked);
 }
 END_TEST
@@ -2130,43 +2207,56 @@ START_TEST(test_return_outcome_requires_batch_and_reports_uncertainty)
 	fixture_init(&f, 1);
 	publish_grant(&f);
 	ck_assert_int_eq(reffs_v4_ioerr_batch_name(&f.batch, batch_name,
-						 sizeof(batch_name)), 0);
-	ck_assert_int_eq(reffs_v4_return_outcome_name(batch_name,
-							outcome_name), 0);
+						   sizeof(batch_name)),
+			 0);
+	ck_assert_int_eq(reffs_v4_return_outcome_name(batch_name, outcome_name),
+			 0);
 	ck_assert_int_eq(reffs_v4_return_outcome_publish_at(
-		stage_dirfd, "missing-batch", batch_name, f.batch.store_id,
-		f.batch.super_id, f.batch.file_id, f.batch.inode_no,
-		4096, &linked), -ENOENT);
+				 stage_dirfd, "missing-batch", batch_name,
+				 f.batch.store_id, f.batch.super_id,
+				 f.batch.file_id, f.batch.inode_no, 4096,
+				 &linked),
+			 -ENOENT);
 	ck_assert(!linked);
 	ck_assert_int_eq(faccessat(stage_dirfd, outcome_name, F_OK, 0), -1);
 	ck_assert_int_eq(reffs_v4_grant_return_stage_at(
-		stage_dirfd, "stage-batch", &f.batch, f.raw_body,
-		f.raw_length, f.receipts, 1, &linked), 0);
+				 stage_dirfd, "stage-batch", &f.batch,
+				 f.raw_body, f.raw_length, f.receipts, 1,
+				 &linked),
+			 0);
 	fail_outcome_directory_sync = true;
 	ck_assert_int_eq(reffs_v4_return_outcome_publish_at(
-		stage_dirfd, "uncertain-outcome", batch_name,
-		f.batch.store_id, f.batch.super_id, f.batch.file_id,
-		f.batch.inode_no, 4096, &linked), -EIO);
+				 stage_dirfd, "uncertain-outcome", batch_name,
+				 f.batch.store_id, f.batch.super_id,
+				 f.batch.file_id, f.batch.inode_no, 4096,
+				 &linked),
+			 -EIO);
 	ck_assert(linked);
 	fail_outcome_directory_sync = false;
 	ck_assert_int_eq(reffs_v4_return_outcome_read_at(
-		stage_dirfd, outcome_name, f.batch.store_id,
-		f.batch.super_id, f.batch.file_id, f.batch.inode_no,
-		4096, &recovered, seals, sizeof(seals), &receipt, 1), 0);
+				 stage_dirfd, outcome_name, f.batch.store_id,
+				 f.batch.super_id, f.batch.file_id,
+				 f.batch.inode_no, 4096, &recovered, seals,
+				 sizeof(seals), &receipt, 1),
+			 0);
 	linked = true;
 	ck_assert_int_eq(reffs_v4_return_outcome_publish_at(
-		stage_dirfd, "retry-uncertain", batch_name,
-		f.batch.store_id, f.batch.super_id, f.batch.file_id,
-		f.batch.inode_no, 4096, &linked), 0);
+				 stage_dirfd, "retry-uncertain", batch_name,
+				 f.batch.store_id, f.batch.super_id,
+				 f.batch.file_id, f.batch.inode_no, 4096,
+				 &linked),
+			 0);
 	ck_assert(!linked);
 	fd = openat(stage_dirfd, batch_name, O_WRONLY | O_CLOEXEC | O_NOFOLLOW);
 	ck_assert_int_ge(fd, 0);
 	ck_assert_int_eq(pwrite(fd, "X", 1, 0), 1);
 	ck_assert_int_eq(close(fd), 0);
 	ck_assert_int_ne(reffs_v4_return_outcome_read_at(
-		stage_dirfd, outcome_name, f.batch.store_id,
-		f.batch.super_id, f.batch.file_id, f.batch.inode_no,
-		4096, &recovered, seals, sizeof(seals), &receipt, 1), 0);
+				 stage_dirfd, outcome_name, f.batch.store_id,
+				 f.batch.super_id, f.batch.file_id,
+				 f.batch.inode_no, 4096, &recovered, seals,
+				 sizeof(seals), &receipt, 1),
+			 0);
 }
 END_TEST
 
@@ -2180,9 +2270,11 @@ START_TEST(test_return_outcome_conflicting_final_refuses_retry)
 
 	stage_outcome_fixture(&f, 1, batch_name, outcome_name);
 	ck_assert_int_eq(reffs_v4_return_outcome_publish_at(
-		stage_dirfd, "first-outcome", batch_name, f.batch.store_id,
-		f.batch.super_id, f.batch.file_id, f.batch.inode_no,
-		4096, &linked), 0);
+				 stage_dirfd, "first-outcome", batch_name,
+				 f.batch.store_id, f.batch.super_id,
+				 f.batch.file_id, f.batch.inode_no, 4096,
+				 &linked),
+			 0);
 	ck_assert(linked);
 	fd = openat(stage_dirfd, outcome_name,
 		    O_WRONLY | O_CLOEXEC | O_NOFOLLOW);
@@ -2191,9 +2283,11 @@ START_TEST(test_return_outcome_conflicting_final_refuses_retry)
 	ck_assert_int_eq(close(fd), 0);
 	linked = true;
 	ck_assert_int_eq(reffs_v4_return_outcome_publish_at(
-		stage_dirfd, "conflict-outcome", batch_name, f.batch.store_id,
-		f.batch.super_id, f.batch.file_id, f.batch.inode_no,
-		4096, &linked), -EBADMSG);
+				 stage_dirfd, "conflict-outcome", batch_name,
+				 f.batch.store_id, f.batch.super_id,
+				 f.batch.file_id, f.batch.inode_no, 4096,
+				 &linked),
+			 -EBADMSG);
 	ck_assert(!linked);
 	ck_assert_int_eq(faccessat(stage_dirfd, "conflict-outcome", F_OK, 0),
 			 -1);
@@ -2210,22 +2304,27 @@ int main(void)
 	int failed;
 
 	tcase_add_test(cases, test_exact_one_and_two_member_returns);
-	tcase_add_test(cases, test_trusted_token_cursor_plan_is_monotonic_and_atomic);
+	tcase_add_test(cases,
+		       test_trusted_token_cursor_plan_is_monotonic_and_atomic);
 	tcase_add_test(cases, test_trusted_cursor_record_exact_codec);
 	tcase_add_test(cases, test_trusted_cursor_recovery_scope_and_floor);
-	tcase_add_test(cases,
-		       test_trusted_issued_members_have_distinct_non_special_tokens);
-	tcase_add_test(cases,
-		       test_trusted_grant_plan_extracts_exact_members_atomically);
-	tcase_add_test(cases,
-		       test_trusted_grant_plan_preserves_exact_handle_and_padding);
+	tcase_add_test(
+		cases,
+		test_trusted_issued_members_have_distinct_non_special_tokens);
+	tcase_add_test(
+		cases,
+		test_trusted_grant_plan_extracts_exact_members_atomically);
+	tcase_add_test(
+		cases,
+		test_trusted_grant_plan_preserves_exact_handle_and_padding);
 	tcase_add_test(cases, test_select_unique_return_identity);
 	tcase_add_test(cases, test_collect_raw_return_receipts_bind);
 	tcase_add_test(cases, test_collect_refusals_preserve_outputs);
 	tcase_add_test(cases, test_prepare_collects_and_selects_atomically);
 	tcase_add_test(cases,
 		       test_prepare_refuses_ambiguous_bad_body_and_capacity);
-	tcase_add_test(cases, test_select_refuses_missing_ambiguous_and_bad_body);
+	tcase_add_test(cases,
+		       test_select_refuses_missing_ambiguous_and_bad_body);
 	tcase_add_test(cases, test_linux_layoutreturn_literal_body);
 	tcase_add_test(cases, test_return_outcome_codec_requires_exact_seal);
 	tcase_add_test(cases, test_cold_codec_records_bind);
@@ -2255,8 +2354,9 @@ int main(void)
 	tcase_add_checked_fixture(outcome, stage_setup, stage_teardown);
 	tcase_add_test(outcome, test_return_outcome_cold_inventory);
 	tcase_add_test(outcome, test_return_outcome_cold_join_and_retry);
-	tcase_add_test(outcome,
-		       test_return_outcome_requires_batch_and_reports_uncertainty);
+	tcase_add_test(
+		outcome,
+		test_return_outcome_requires_batch_and_reports_uncertainty);
 	tcase_add_test(outcome,
 		       test_return_outcome_conflicting_final_refuses_retry);
 	suite_add_tcase(suite, outcome);

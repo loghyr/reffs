@@ -87,16 +87,15 @@ START_TEST(test_registration_requires_proxy_session_role)
 		0,
 		EXCHGID4_FLAG_USE_NON_PNFS,
 		EXCHGID4_FLAG_USE_PNFS_MDS,
-		EXCHGID4_FLAG_USE_PROXY_SERVER |
-			EXCHGID4_FLAG_USE_NON_PNFS,
-		EXCHGID4_FLAG_USE_PROXY_SERVER |
-			EXCHGID4_FLAG_USE_PNFS_DS,
+		EXCHGID4_FLAG_USE_PROXY_SERVER | EXCHGID4_FLAG_USE_NON_PNFS,
+		EXCHGID4_FLAG_USE_PROXY_SERVER | EXCHGID4_FLAG_USE_PNFS_DS,
 	};
 
 	for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); i++) {
 		memset(&ms, 0, sizeof(ms));
 		ms.ms_exchgid_flags = invalid[i];
-		ck_assert_int_eq(mds_session_send_proxy_registration(&ms, NULL, 0),
+		ck_assert_int_eq(mds_session_send_proxy_registration(&ms, NULL,
+								     0),
 				 -EPERM);
 	}
 }

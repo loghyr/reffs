@@ -41,8 +41,8 @@ static const uint8_t trusted_cursor_magic[8] = {
 };
 
 int reffs_v4_trusted_cursor_encode(
-	const struct reffs_v4_trusted_cursor_record *record,
-	uint8_t *bytes, size_t capacity, size_t *written)
+	const struct reffs_v4_trusted_cursor_record *record, uint8_t *bytes,
+	size_t capacity, size_t *written)
 {
 	uint8_t staged[REFFS_V4_TRUSTED_CURSOR_RECORD_LEN] = { 0 };
 
@@ -72,15 +72,17 @@ int reffs_v4_trusted_cursor_encode(
 	return 0;
 }
 
-int reffs_v4_trusted_cursor_decode(
-	const uint8_t *bytes, size_t length,
-	struct reffs_v4_trusted_cursor_record *record)
+int reffs_v4_trusted_cursor_decode(const uint8_t *bytes, size_t length,
+				   struct reffs_v4_trusted_cursor_record *record)
 {
 	struct reffs_v4_trusted_cursor_record staged = { 0 };
 	uint8_t digest[SHA256_DIGEST_LENGTH];
 	static const uint8_t version[4] = { 0, 0, 0, 1 };
 	static const uint8_t encoded_length[4] = {
-		0, 0, 0, REFFS_V4_TRUSTED_CURSOR_RECORD_LEN,
+		0,
+		0,
+		0,
+		REFFS_V4_TRUSTED_CURSOR_RECORD_LEN,
 	};
 
 	if (!bytes || !record || length != REFFS_V4_TRUSTED_CURSOR_RECORD_LEN)
@@ -91,8 +93,7 @@ int reffs_v4_trusted_cursor_decode(
 	    !nonzero(bytes + 16, 16) || !nonzero(bytes + 32, 16) ||
 	    !nonzero(bytes + 48, 16) || !nonzero(bytes + 64, 12) ||
 	    !SHA256(bytes, REFFS_V4_TRUSTED_CURSOR_BODY_LEN, digest) ||
-	    CRYPTO_memcmp(digest,
-			  bytes + REFFS_V4_TRUSTED_CURSOR_BODY_LEN,
+	    CRYPTO_memcmp(digest, bytes + REFFS_V4_TRUSTED_CURSOR_BODY_LEN,
 			  sizeof(digest)))
 		return -EBADMSG;
 	memcpy(staged.cursor.issuer_id, bytes + 16, 16);
@@ -122,8 +123,7 @@ int reffs_v4_trusted_cursor_recovery_check(
 		   sizeof(scope->issuer_id)) ||
 	    memcmp(record->store_id, scope->store_id,
 		   sizeof(scope->store_id)) ||
-	    memcmp(record->super_id, scope->super_id,
-		   sizeof(scope->super_id)))
+	    memcmp(record->super_id, scope->super_id, sizeof(scope->super_id)))
 		return -EXDEV;
 	if (memcmp(record->cursor.next_other, scope->minimum_next_other,
 		   sizeof(scope->minimum_next_other)) < 0)
@@ -173,8 +173,7 @@ int reffs_v4_trusted_token_next_plan(
 		    special_trusted_other(staged.next_other))
 			return -ENOSPC;
 	}
-	memcpy(stateid + 4, staged.next_other,
-	       REFFS_V4_TRUSTED_OTHER_LEN);
+	memcpy(stateid + 4, staged.next_other, REFFS_V4_TRUSTED_OTHER_LEN);
 	if (!increment_other(staged.next_other))
 		return -ENOSPC;
 	*next_cursor = staged;
@@ -299,8 +298,9 @@ static int issued_members(const struct reffs_v4_issued_layout *grant,
 		    striping != FFV2_STRIPING_DENSE || unit < 64 ||
 		    !client_id ||
 		    (coding == FFV2_ENCODING_REPLICATED &&
-		     client_id == UINT32_MAX) || !checksum ||
-		    chunk_checksum_expected_len(checksum) < 0 || servers != 1 ||
+		     client_id == UINT32_MAX) ||
+		    !checksum || chunk_checksum_expected_len(checksum) < 0 ||
+		    servers != 1 ||
 		    (coding == FFV2_ENCODING_PASSTHROUGH &&
 		     (data != 1 || parity != mirrors - 1)) ||
 		    (coding == FFV2_ENCODING_REPLICATED &&
@@ -313,8 +313,8 @@ static int issued_members(const struct reffs_v4_issued_layout *grant,
 				return -EBADMSG;
 			stateid = take(&cursor, 16);
 			if (!stateid ||
-			    !take_opaque(&cursor, 1, MAX_ISSUED_FH,
-					 &filehandle, &filehandle_len) ||
+			    !take_opaque(&cursor, 1, MAX_ISSUED_FH, &filehandle,
+					 &filehandle_len) ||
 			    !skip_opaque(&cursor, 0, MAX_ISSUED_NAME) ||
 			    !skip_opaque(&cursor, 0, MAX_ISSUED_NAME) ||
 			    !read_u32(&cursor, &value))
@@ -326,10 +326,11 @@ static int issued_members(const struct reffs_v4_issued_layout *grant,
 				return -EBADMSG;
 			for (size_t i = 0; i < count; i++) {
 				if (coding == FFV2_ENCODING_REPLICATED &&
-				    !memcmp(members[i].stateid + 4,
-					    stateid + 4, 12))
+				    !memcmp(members[i].stateid + 4, stateid + 4,
+					    12))
 					return -EBADMSG;
-				if (!memcmp(members[i].deviceid, deviceid, 16) &&
+				if (!memcmp(members[i].deviceid, deviceid,
+					    16) &&
 				    !memcmp(members[i].stateid, stateid, 16))
 					return -EBADMSG;
 			}
@@ -360,10 +361,9 @@ int reffs_v4_issued_layout_body_supported(
 	return issued_members(grant, members, &member_count);
 }
 
-int reffs_v4_trusted_grant_plan(
-	const struct reffs_v4_issued_layout *grant,
-	struct reffs_v4_trusted_grant_entry *entries, size_t capacity,
-	size_t *entry_count)
+int reffs_v4_trusted_grant_plan(const struct reffs_v4_issued_layout *grant,
+				struct reffs_v4_trusted_grant_entry *entries,
+				size_t capacity, size_t *entry_count)
 {
 	struct member members[MAX_ISSUED_MEMBERS] = { 0 };
 	size_t count;
@@ -373,15 +373,13 @@ int reffs_v4_trusted_grant_plan(
 		return -EINVAL;
 	if (grant->encoding != FFV2_ENCODING_REPLICATED)
 		return -EOPNOTSUPP;
-	if (!nonzero(grant->store_id, 16) ||
-	    !nonzero(grant->super_id, 16) ||
-	    !nonzero(grant->file_id, 16) ||
-	    !grant->inode_no || !grant->grant_serial || !grant->clientid ||
+	if (!nonzero(grant->store_id, 16) || !nonzero(grant->super_id, 16) ||
+	    !nonzero(grant->file_id, 16) || !grant->inode_no ||
+	    !grant->grant_serial || !grant->clientid ||
 	    special_trusted_other(grant->stateid + 4) ||
 	    (grant->iomode != LAYOUTIOMODE4_READ &&
 	     grant->iomode != LAYOUTIOMODE4_RW) ||
-	    !grant->length ||
-	    (grant->length == UINT64_MAX && grant->offset) ||
+	    !grant->length || (grant->length == UINT64_MAX && grant->offset) ||
 	    (grant->length != UINT64_MAX &&
 	     grant->offset > UINT64_MAX - grant->length))
 		return -EBADMSG;
@@ -555,11 +553,11 @@ int reffs_v4_grant_return_bind(const struct reffs_v4_issued_layout *grant,
 	return cursor.left ? -EBADMSG : 0;
 }
 
-int reffs_v4_grant_return_collect(
-	const uint8_t *raw_body, size_t raw_body_len,
-	struct reffs_v4_ioerr_batch *batch,
-	struct reffs_v4_ioerr_receipt *receipts_out, size_t receipt_capacity,
-	uint8_t *seals_out, size_t seal_capacity)
+int reffs_v4_grant_return_collect(const uint8_t *raw_body, size_t raw_body_len,
+				  struct reffs_v4_ioerr_batch *batch,
+				  struct reffs_v4_ioerr_receipt *receipts_out,
+				  size_t receipt_capacity, uint8_t *seals_out,
+				  size_t seal_capacity)
 {
 	struct reffs_v4_ioerr_receipt receipts[MAX_ISSUED_MEMBERS] = { 0 };
 	uint8_t seals[MAX_ISSUED_MEMBERS * SHA256_DIGEST_LENGTH];
@@ -571,8 +569,7 @@ int reffs_v4_grant_return_collect(
 	const uint8_t *stateid, *deviceid;
 	size_t count = 0;
 
-	if (!raw_body || !raw_body_len || !batch || !receipts_out ||
-	    !seals_out)
+	if (!raw_body || !raw_body_len || !batch || !receipts_out || !seals_out)
 		return -EINVAL;
 	if (!read_u32(&cursor, &errors) || !errors ||
 	    errors > MAX_ISSUED_MEMBERS)
@@ -606,11 +603,12 @@ int reffs_v4_grant_return_collect(
 			receipt->status = status;
 			receipt->opnum = opnum;
 			if (reffs_v4_ioerr_receipt_encode(receipt, encoded,
-						     sizeof(encoded)))
+							  sizeof(encoded)))
 				return -EBADMSG;
 			memcpy(seals + count * SHA256_DIGEST_LENGTH,
 			       encoded + REFFS_V4_IOERR_RECEIPT_LEN -
-			       SHA256_DIGEST_LENGTH, SHA256_DIGEST_LENGTH);
+				       SHA256_DIGEST_LENGTH,
+			       SHA256_DIGEST_LENGTH);
 			count++;
 		}
 	}
@@ -633,13 +631,14 @@ int reffs_v4_grant_return_collect(
 	return 0;
 }
 
-int reffs_v4_grant_return_select(
-	const struct reffs_v4_issued_layout *grants, size_t grant_count,
-	const struct reffs_v4_ioerr_batch *batch,
-	const uint8_t *raw_body, size_t raw_body_len,
-	const struct reffs_v4_ioerr_receipt *receipts,
-	size_t receipt_count, size_t receipt_seal_bytes,
-	uint64_t *selected_serial)
+int reffs_v4_grant_return_select(const struct reffs_v4_issued_layout *grants,
+				 size_t grant_count,
+				 const struct reffs_v4_ioerr_batch *batch,
+				 const uint8_t *raw_body, size_t raw_body_len,
+				 const struct reffs_v4_ioerr_receipt *receipts,
+				 size_t receipt_count,
+				 size_t receipt_seal_bytes,
+				 uint64_t *selected_serial)
 {
 	struct reffs_v4_ioerr_batch candidate;
 	const struct reffs_v4_issued_layout *selected = NULL;

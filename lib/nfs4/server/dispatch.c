@@ -275,8 +275,7 @@ static bool nfs4_is_chunk_op(uint32_t op)
  */
 static bool chunk_gate_rejects(const struct compound *compound, uint32_t op)
 {
-	return compound->c_inode &&
-	       !op_allowed_on_chunked_data_file(op) &&
+	return compound->c_inode && !op_allowed_on_chunked_data_file(op) &&
 	       !compound_on_control_session(compound) &&
 	       inode_chunked_state_snapshot(compound->c_inode) ==
 		       INODE_CHUNKED_YES;
@@ -288,11 +287,11 @@ static bool chunk_gate_rejects(const struct compound *compound, uint32_t op)
  * that were admitted before the checkpoint; the full admission serializer is
  * tracked separately from this resident-inode hold. */
 static bool chunk_class_quarantine_rejects(const struct compound *compound,
-					    uint32_t op)
+					   uint32_t op)
 {
 	if (!compound->c_inode ||
 	    inode_chunked_state_snapshot(compound->c_inode) !=
-		INODE_CHUNKED_QUARANTINED)
+		    INODE_CHUNKED_QUARANTINED)
 		return false;
 
 	switch (op) {
@@ -467,7 +466,8 @@ bool dispatch_compound(struct compound *compound)
 				resop->nfs_resop4_u.opillegal.status =
 					NFS4ERR_REP_TOO_BIG;
 				res->status = NFS4ERR_REP_TOO_BIG;
-				res->resarray.resarray_len = compound->c_curr_op + 1;
+				res->resarray.resarray_len =
+					compound->c_curr_op + 1;
 				return false;
 			}
 		}
@@ -475,8 +475,9 @@ bool dispatch_compound(struct compound *compound)
 		if (argop->argop < OP_MAX && op_table[argop->argop]) {
 			compound->c_op_start_ns = reffs_now_ns();
 			if (chunk_class_quarantine_rejects(compound,
-						     argop->argop)) {
-				resop->nfs_resop4_u.opillegal.status = NFS4ERR_IO;
+							   argop->argop)) {
+				resop->nfs_resop4_u.opillegal.status =
+					NFS4ERR_IO;
 				RECORD_OP_STATS(resop);
 				res->status = NFS4ERR_IO;
 				res->resarray.resarray_len =
@@ -513,13 +514,14 @@ bool dispatch_compound(struct compound *compound)
 				if (!inode ||
 				    !inode_class_admission_acquire(inode)) {
 					resop->nfs_resop4_u.opillegal.status =
-						inode &&
-						inode_chunk_class_quarantined(inode) ?
-							NFS4ERR_IO : NFS4ERR_DELAY;
+						inode && inode_chunk_class_quarantined(
+								 inode) ?
+							NFS4ERR_IO :
+							NFS4ERR_DELAY;
 					inode_active_put(inode);
 					RECORD_OP_STATS(resop);
-					res->status =
-						resop->nfs_resop4_u.opillegal.status;
+					res->status = resop->nfs_resop4_u
+							      .opillegal.status;
 					res->resarray.resarray_len =
 						compound->c_curr_op + 1;
 					return false;
@@ -586,8 +588,10 @@ bool dispatch_compound(struct compound *compound)
 
 			uint32_t body_limit =
 				nfs4_compound_response_body_limit(compound);
-			if (resp_sz > (body_limit ? body_limit :
-				       compound->c_session->ns_maxresponsesize)) {
+			if (resp_sz >
+			    (body_limit ?
+				     body_limit :
+				     compound->c_session->ns_maxresponsesize)) {
 				resop->nfs_resop4_u.opillegal.status =
 					NFS4ERR_REP_TOO_BIG;
 				res->status = NFS4ERR_REP_TOO_BIG;

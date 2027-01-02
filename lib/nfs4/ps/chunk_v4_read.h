@@ -25,10 +25,10 @@ struct ps_v4_read_prefix {
  * output unchanged. Per-entry errors are left to a caller's recovery policy;
  * this helper refuses to publish any part of such a prefix. A short or empty
  * success with eof false requires bounded caller continuation. */
-int ps_v4_read_prefix_materialize(const CHUNK_READ4res *response,
-	uint32_t requested_count, uint32_t nominal_stride,
-	const uint32_t *expected_lengths, uint32_t algorithm,
-	uint8_t *payload_out, size_t payload_capacity,
+int ps_v4_read_prefix_materialize(
+	const CHUNK_READ4res *response, uint32_t requested_count,
+	uint32_t nominal_stride, const uint32_t *expected_lengths,
+	uint32_t algorithm, uint8_t *payload_out, size_t payload_capacity,
 	chunk_owner4 *owners_out, size_t owner_capacity,
 	chunk_guard4 *guards_out, size_t guard_capacity,
 	struct ps_v4_read_prefix *result);
@@ -51,6 +51,7 @@ struct ps_v4_read_next {
  * data server; reconciliation against a current file-size view belongs to
  * the caller. On refusal, *next is unchanged. */
 int ps_v4_read_next_plan(uint64_t request_offset, uint32_t requested_count,
-	const struct ps_v4_read_prefix *prefix, struct ps_v4_read_next *next);
+			 const struct ps_v4_read_prefix *prefix,
+			 struct ps_v4_read_next *next);
 
 #endif

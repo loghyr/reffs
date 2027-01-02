@@ -92,8 +92,8 @@ static int mojette_sys_encode(struct ec_encoding *encoding, uint8_t **data,
 		proj_ptrs[i] = &projs[i];
 	}
 
-	moj_forward_rows(rows, P, k,
-			 mcp->mcp_dirs + mcp->mcp_parity_base, m, proj_ptrs);
+	moj_forward_rows(rows, P, k, mcp->mcp_dirs + mcp->mcp_parity_base, m,
+			 proj_ptrs);
 	return 0;
 }
 
@@ -384,7 +384,8 @@ static size_t mojette_shard_size(struct ec_encoding *encoding, int shard_idx,
 	int k = encoding->ec_k;
 	int P = grid_P(data_shard_len);
 	int dir_idx = mcp->mcp_systematic ?
-		mcp->mcp_parity_base + shard_idx - k : shard_idx;
+			      mcp->mcp_parity_base + shard_idx - k :
+			      shard_idx;
 
 	if (mcp->mcp_systematic && shard_idx < k)
 		return data_shard_len;
@@ -414,7 +415,7 @@ static void mojette_destroy(struct ec_encoding *encoding)
 /* ------------------------------------------------------------------ */
 
 static struct ec_encoding *mojette_create(int k, int m, bool systematic,
-					 bool split_systematic)
+					  bool split_systematic)
 {
 	struct ec_encoding *encoding = NULL;
 	struct moj_encoding_private *mcp = NULL;
@@ -450,8 +451,10 @@ static struct ec_encoding *mojette_create(int k, int m, bool systematic,
 
 	mcp->mcp_systematic = systematic;
 
-	encoding->ec_name = split_systematic ? "mojette-systematic-split" :
-		(systematic ? "mojette-systematic" : "mojette-non-systematic");
+	encoding->ec_name = split_systematic ?
+				    "mojette-systematic-split" :
+				    (systematic ? "mojette-systematic" :
+						  "mojette-non-systematic");
 	encoding->ec_k = k;
 	encoding->ec_m = m;
 	encoding->ec_encode = systematic ? mojette_sys_encode :

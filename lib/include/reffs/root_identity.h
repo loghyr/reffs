@@ -34,8 +34,7 @@ int reffs_root_identity_probe(const char *backend_path, uuid_t backend_uuid,
  * checked. This does not select V4, migrate a store, or admit service I/O.
  * The production load_or_create path intentionally remains V1-only. */
 int reffs_root_identity_probe_version(const char *backend_path,
-				      uuid_t backend_uuid,
-				      uuid_t root_uuid,
+				      uuid_t backend_uuid, uuid_t root_uuid,
 				      uint32_t *version);
 
 /* Read an exact V2 pair through a caller-owned sb_1 directory fd. The caller
@@ -50,9 +49,8 @@ int reffs_root_identity_read_v2_at(int sb_dirfd, uuid_t backend_uuid,
  * excludes cooperating code, not older processes that ignore it. This does
  * not sync an uncertain root or authorize service I/O. */
 int reffs_root_identity_hold_v2_offline(const char *backend_path,
-					  uuid_t backend_uuid,
-					  uuid_t root_uuid,
-					  int *held_dirfd);
+					uuid_t backend_uuid, uuid_t root_uuid,
+					int *held_dirfd);
 
 /* Offline inventory of an externally serialized, backend-first V1-to-V2
  * transition. The staged phase is not service admission; the production
@@ -77,8 +75,8 @@ struct reffs_root_identity_v2_plan {
 	unsigned char root[REFFS_ROOT_IDENTITY_RECORD_SIZE];
 };
 
-int reffs_root_identity_plan_v2(
-	const char *backend_path, struct reffs_root_identity_v2_plan *plan);
+int reffs_root_identity_plan_v2(const char *backend_path,
+				struct reffs_root_identity_v2_plan *plan);
 
 /* Offline-only publication for a disposable, externally quiesced native
  * POSIX backend. The caller must exclude every service instance for the
@@ -88,13 +86,13 @@ int reffs_root_identity_plan_v2(
  * Any error after a replacement is an uncertain transition: inspect it with
  * probe_transition and do not blindly retry or roll back. */
 int reffs_root_identity_publish_v2_offline(
-	const char *backend_path, const struct reffs_root_identity_v2_plan *plan);
+	const char *backend_path,
+	const struct reffs_root_identity_v2_plan *plan);
 
 /* Internal identity-directory sync boundary; overridden by its fault test. */
 int reffs_root_identity_sync_directory(int dirfd);
 int reffs_root_identity_sync_v2_file(int fd);
-int reffs_root_identity_replace_v2_record(int dirfd,
-					  const char *temporary,
+int reffs_root_identity_replace_v2_record(int dirfd, const char *temporary,
 					  const char *name);
 
 #endif

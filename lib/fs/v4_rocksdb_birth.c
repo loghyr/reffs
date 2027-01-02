@@ -17,9 +17,8 @@
 
 static const uint8_t birth_magic[8] = { 'R', '4', 'B', 'I', 'R', 'T', 'H', '1' };
 static const uint8_t birth_domain[] = "REFFS-V4-ROCKSDB-BIRTH";
-static const uint8_t birth_key_prefix[8] = {
-	'v', '4', 'b', 'i', 'r', 't', 'h', ':'
-};
+static const uint8_t birth_key_prefix[8] = { 'v', '4', 'b', 'i',
+					     'r', 't', 'h', ':' };
 
 static bool nonzero_id(const uint8_t id[16])
 {
@@ -64,7 +63,7 @@ static int birth_digest(const uint8_t bytes[96], uint8_t digest[32])
 }
 
 int reffs_v4_rocksdb_birth_encode(const struct reffs_v4_rocksdb_birth *record,
-	uint8_t out[REFFS_V4_ROCKSDB_BIRTH_LEN])
+				  uint8_t out[REFFS_V4_ROCKSDB_BIRTH_LEN])
 {
 	uint8_t bytes[REFFS_V4_ROCKSDB_BIRTH_LEN] = { 0 };
 	int ret;
@@ -89,7 +88,7 @@ int reffs_v4_rocksdb_birth_encode(const struct reffs_v4_rocksdb_birth *record,
 }
 
 int reffs_v4_rocksdb_birth_decode(const uint8_t *bytes, size_t length,
-	struct reffs_v4_rocksdb_birth *record)
+				  struct reffs_v4_rocksdb_birth *record)
 {
 	struct reffs_v4_rocksdb_birth staged = { 0 };
 	uint8_t digest[SHA256_DIGEST_LENGTH];
@@ -98,9 +97,8 @@ int reffs_v4_rocksdb_birth_decode(const uint8_t *bytes, size_t length,
 
 	if (!bytes || !record || length != REFFS_V4_ROCKSDB_BIRTH_LEN)
 		return -EINVAL;
-	if (memcmp(bytes, birth_magic, sizeof(birth_magic)) ||
-	    bytes[8] || bytes[9] != 4 || bytes[10] ||
-	    bytes[12] || bytes[13] || bytes[14] ||
+	if (memcmp(bytes, birth_magic, sizeof(birth_magic)) || bytes[8] ||
+	    bytes[9] != 4 || bytes[10] || bytes[12] || bytes[13] || bytes[14] ||
 	    bytes[15] != REFFS_V4_ROCKSDB_BIRTH_LEN)
 		return -EBADMSG;
 	for (unsigned int i = 88; i < 96; i++)
@@ -125,8 +123,8 @@ int reffs_v4_rocksdb_birth_decode(const uint8_t *bytes, size_t length,
 	return 0;
 }
 
-int reffs_v4_rocksdb_birth_key_encode(uint64_t inode_no,
-	uint8_t out[REFFS_V4_ROCKSDB_BIRTH_KEY_LEN])
+int reffs_v4_rocksdb_birth_key_encode(
+	uint64_t inode_no, uint8_t out[REFFS_V4_ROCKSDB_BIRTH_KEY_LEN])
 {
 	uint8_t key[REFFS_V4_ROCKSDB_BIRTH_KEY_LEN];
 
@@ -139,7 +137,7 @@ int reffs_v4_rocksdb_birth_key_encode(uint64_t inode_no,
 }
 
 int reffs_v4_rocksdb_birth_key_decode(const uint8_t *key, size_t length,
-	uint64_t *inode_no)
+				      uint64_t *inode_no)
 {
 	uint64_t staged;
 
@@ -166,8 +164,8 @@ int reffs_v4_rocksdb_birth_join(
 	if (!birth || !expected_inode_no || !expected_birth_id ||
 	    !nonzero_id(expected_birth_id))
 		return -EINVAL;
-	ret = reffs_v4_rocksdb_sb_binding_join(namespace_record, sb_record,
-		expected_sb_id, expected_sb_uuid);
+	ret = reffs_v4_rocksdb_sb_binding_join(
+		namespace_record, sb_record, expected_sb_id, expected_sb_uuid);
 	if (ret)
 		return ret;
 	if (!birth_valid(birth) ||
@@ -191,12 +189,13 @@ int reffs_v4_rocksdb_birth_regular_file_join(
 	int ret;
 
 	ret = reffs_v4_rocksdb_birth_join(namespace_record, sb_record,
-		expected_sb_id, expected_sb_uuid, expected_inode_no,
-		expected_birth_id, birth);
+					  expected_sb_id, expected_sb_uuid,
+					  expected_inode_no, expected_birth_id,
+					  birth);
 	if (ret)
 		return ret;
-	return reffs_v4_rocksdb_inode_identity_check(namespace_record,
-		sb_record, expected_sb_id, expected_sb_uuid,
+	return reffs_v4_rocksdb_inode_identity_check(
+		namespace_record, sb_record, expected_sb_id, expected_sb_uuid,
 		expected_inode_no, expected_birth_id, inode);
 }
 
@@ -227,15 +226,16 @@ int reffs_v4_rocksdb_birth_snapshot_check(
 		return -E2BIG;
 	if (expected_count != observed_count)
 		return -EBADMSG;
-	ret = reffs_v4_rocksdb_sb_binding_join(namespace_record,
-		sb_record, expected_sb_id, expected_sb_uuid);
+	ret = reffs_v4_rocksdb_sb_binding_join(
+		namespace_record, sb_record, expected_sb_id, expected_sb_uuid);
 	if (ret)
 		return ret;
 	ids = malloc(expected_count * sizeof(*ids));
 	if (!ids)
 		return -ENOMEM;
 	for (size_t i = 0; i < expected_count; i++) {
-		if (!expected[i].inode_no || !nonzero_id(expected[i].birth_id) ||
+		if (!expected[i].inode_no ||
+		    !nonzero_id(expected[i].birth_id) ||
 		    (i && expected[i].inode_no <= expected[i - 1].inode_no)) {
 			ret = -EINVAL;
 			goto out;
@@ -259,8 +259,8 @@ int reffs_v4_rocksdb_birth_snapshot_check(
 		struct reffs_v4_rocksdb_birth birth;
 		uint64_t key_inode_no;
 
-		ret = reffs_v4_rocksdb_birth_key_decode(observed[i].key,
-			observed[i].key_length, &key_inode_no);
+		ret = reffs_v4_rocksdb_birth_key_decode(
+			observed[i].key, observed[i].key_length, &key_inode_no);
 		if (ret) {
 			ret = -EBADMSG;
 			goto out;
@@ -269,16 +269,18 @@ int reffs_v4_rocksdb_birth_snapshot_check(
 			ret = -EBADMSG;
 			goto out;
 		}
-		ret = reffs_v4_rocksdb_birth_decode(observed[i].value,
-			observed[i].value_length, &birth);
+		ret = reffs_v4_rocksdb_birth_decode(
+			observed[i].value, observed[i].value_length, &birth);
 		if (ret) {
 			if (ret == -EINVAL)
 				ret = -EBADMSG;
 			goto out;
 		}
-		ret = reffs_v4_rocksdb_birth_join(namespace_record,
-			sb_record, expected_sb_id, expected_sb_uuid,
-			expected[i].inode_no, expected[i].birth_id, &birth);
+		ret = reffs_v4_rocksdb_birth_join(namespace_record, sb_record,
+						  expected_sb_id,
+						  expected_sb_uuid,
+						  expected[i].inode_no,
+						  expected[i].birth_id, &birth);
 		if (ret)
 			goto out;
 	}

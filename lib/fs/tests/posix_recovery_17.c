@@ -24,8 +24,8 @@ static void write_layout(struct test_context *ctx, uint64_t ino,
 			 bool short_record)
 {
 	char path[PATH_MAX];
-	int n = snprintf(path, sizeof(path), "%s/sb_1/ino_%" PRIu64
-			 ".layouts", ctx->backend_path, ino);
+	int n = snprintf(path, sizeof(path), "%s/sb_1/ino_%" PRIu64 ".layouts",
+			 ctx->backend_path, ino);
 	ck_assert(n > 0 && (size_t)n < sizeof(path));
 	int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
 	ck_assert_int_ge(fd, 0);
@@ -41,7 +41,8 @@ static void write_layout(struct test_context *ctx, uint64_t ino,
 	}
 	if (trailing) {
 		uint8_t extra = 0x5a;
-		ck_assert_int_eq(write(fd, &extra, sizeof(extra)), sizeof(extra));
+		ck_assert_int_eq(write(fd, &extra, sizeof(extra)),
+				 sizeof(extra));
 	}
 	ck_assert_int_eq(close(fd), 0);
 }
@@ -85,21 +86,20 @@ START_TEST(test_root_create_error_clears_dirent)
 	ck_assert_int_eq(test_setup(&ctx), 0);
 	write_root_meta(&ctx);
 	write_layout(&ctx, 1, REFFS_DISK_VERSION_1, 0, false, true);
-	struct super_block *fresh = super_block_alloc(
-		SUPER_BLOCK_ROOT_ID, "/", REFFS_STORAGE_POSIX,
-		ctx.backend_path);
+	struct super_block *fresh = super_block_alloc(SUPER_BLOCK_ROOT_ID, "/",
+						      REFFS_STORAGE_POSIX,
+						      ctx.backend_path);
 	ck_assert_ptr_nonnull(fresh);
-	ck_assert_int_lt(super_block_dirent_create(
-		fresh, NULL, reffs_life_action_birth), 0);
+	ck_assert_int_lt(super_block_dirent_create(fresh, NULL,
+						   reffs_life_action_birth),
+			 0);
 	ck_assert_ptr_null(fresh->sb_dirent);
 	super_block_put(fresh);
 	rcu_barrier();
 	char path[PATH_MAX];
-	snprintf(path, sizeof(path), "%s/sb_1/ino_1.layouts",
-		 ctx.backend_path);
+	snprintf(path, sizeof(path), "%s/sb_1/ino_1.layouts", ctx.backend_path);
 	ck_assert_int_eq(access(path, F_OK), 0);
-	snprintf(path, sizeof(path), "%s/sb_1/ino_1.meta",
-		 ctx.backend_path);
+	snprintf(path, sizeof(path), "%s/sb_1/ino_1.meta", ctx.backend_path);
 	ck_assert_int_eq(access(path, F_OK), 0);
 	test_teardown(&ctx);
 }
@@ -111,8 +111,7 @@ START_TEST(test_unsupported_layout_version_reaches_recovery)
 	ck_assert_int_eq(test_setup(&ctx), 0);
 	write_root_meta(&ctx);
 	/* V2 is now supported; use a value outside both known formats. */
-	write_layout(&ctx, 1, UINT32_MAX, 0, false,
-		     false);
+	write_layout(&ctx, 1, UINT32_MAX, 0, false, false);
 	ck_assert_int_eq(reffs_fs_recover(ctx.sb), -EOPNOTSUPP);
 	test_teardown(&ctx);
 }
@@ -216,8 +215,7 @@ START_TEST(test_descendant_layout_error_reaches_recovery)
 	ck_assert_int_eq(test_write_dir_header(&ctx, 1, 3, &fd), 0);
 	ck_assert_int_eq(test_write_dir_entry(fd, 2, 2, "child"), 0);
 	ck_assert_int_eq(close(fd), 0);
-	write_layout(&ctx, 2, REFFS_DISK_VERSION_1, UINT32_MAX, false,
-		     false);
+	write_layout(&ctx, 2, REFFS_DISK_VERSION_1, UINT32_MAX, false, false);
 	ck_assert_int_lt(reffs_fs_recover(ctx.sb), 0);
 	test_teardown(&ctx);
 }

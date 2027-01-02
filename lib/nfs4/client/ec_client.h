@@ -193,34 +193,35 @@ struct mds_session {
 	const char *ms_source_ip;
 };
 
-static inline bool mds_session_trusted_control_ready(const struct mds_session *ms)
+static inline bool
+mds_session_trusted_control_ready(const struct mds_session *ms)
 {
 	const uint32_t required = EXCHGID4_FLAG_USE_PNFS_DS |
-		EXCHGID4_FLAG_USE_PNFS_CONTROL |
-		EXCHGID4_FLAG_USE_TRUST_STATEID;
+				  EXCHGID4_FLAG_USE_PNFS_CONTROL |
+				  EXCHGID4_FLAG_USE_TRUST_STATEID;
 
 	return ms && (ms->ms_exchgid_flags & required) == required &&
-		(ms->ms_exchgid_ack_flags & required) == required;
+	       (ms->ms_exchgid_ack_flags & required) == required;
 }
 
 /* Optional trust/control reply bits are ACKs, not unsolicited capabilities. */
 static inline bool mds_session_exchange_features_valid(uint32_t requested,
-					       uint32_t acknowledged)
+						       uint32_t acknowledged)
 {
 	const uint32_t optional = EXCHGID4_FLAG_USE_TRUST_STATEID |
-		EXCHGID4_FLAG_USE_PNFS_CONTROL;
+				  EXCHGID4_FLAG_USE_PNFS_CONTROL;
 
 	return !(acknowledged & optional & ~requested);
 }
 
 static inline bool mds_session_trusted_data_ready(const struct mds_session *ms,
-						   uint32_t required_role)
+						  uint32_t required_role)
 {
 	const uint32_t required = required_role |
-		EXCHGID4_FLAG_USE_TRUST_STATEID;
+				  EXCHGID4_FLAG_USE_TRUST_STATEID;
 
 	return ms && (ms->ms_exchgid_flags & required) == required &&
-		(ms->ms_exchgid_ack_flags & required) == required;
+	       (ms->ms_exchgid_ack_flags & required) == required;
 }
 
 /*
@@ -727,7 +728,7 @@ int ec_layout_decode_ffv2(const ffv2_layout4 *wire, struct ec_layout *layout);
 /* Accept exactly one body within LAYOUTGET maxcount.  On failure *decoded
  * is unchanged; on success the caller owns its nested XDR allocations. */
 int ec_layout_decode_ffv2_body(const void *body, size_t length,
-				ffv2_layout4 *decoded);
+			       ffv2_layout4 *decoded);
 
 /*
  * mds_layout_error -- report a DS I/O error to the MDS.
@@ -789,8 +790,8 @@ int ds_read(struct ds_conn *dc, const uint8_t *fh, uint32_t fh_len,
  * select mirrors, retry, or activate the plain demo path. */
 int ds_v42_plain_write_once(struct mds_session *ds, const uint8_t *fh,
 			    uint32_t fh_len, const stateid4 *stateid,
-			    uint64_t offset, const uint8_t *data,
-			    uint32_t len, const struct authunix_parms *creds);
+			    uint64_t offset, const uint8_t *data, uint32_t len,
+			    const struct authunix_parms *creds);
 int ds_v42_plain_read_once(struct mds_session *ds, const uint8_t *fh,
 			   uint32_t fh_len, const stateid4 *stateid,
 			   uint64_t offset, uint8_t *data, uint32_t len,
@@ -824,13 +825,12 @@ int ds_chunk_write_plan(uint64_t block_offset, uint32_t chunk_size,
 struct ps_chunk_write_observation;
 
 int ds_chunk_write_observed(struct mds_session *ds, const uint8_t *fh,
-			    uint32_t fh_len,
-			    uint64_t block_offset, uint32_t chunk_size,
-			    const uint8_t *data, uint32_t data_len,
-			    uint64_t cohort_id, uint32_t owner_id,
-			    uint32_t layout_client_id,
-			    uint32_t checksum_algorithm, const stateid4 *stateid,
-			    const chunk_guard4 *guard,
+			    uint32_t fh_len, uint64_t block_offset,
+			    uint32_t chunk_size, const uint8_t *data,
+			    uint32_t data_len, uint64_t cohort_id,
+			    uint32_t owner_id, uint32_t layout_client_id,
+			    uint32_t checksum_algorithm,
+			    const stateid4 *stateid, const chunk_guard4 *guard,
 			    const struct authunix_parms *creds,
 			    struct ps_chunk_write_observation *observation);
 
@@ -921,9 +921,8 @@ int ds_chunk_read(struct mds_session *ds, const uint8_t *fh, uint32_t fh_len,
 		  uint64_t block_offset, uint32_t count, uint8_t *out_data,
 		  uint32_t chunk_size, uint32_t checksum_algorithm,
 		  uint32_t expected_bytes, uint32_t *nread,
-		  const stateid4 *stateid,
-		  chunk_owner4 *out_owners, chunk_guard4 *out_guards,
-		  const struct authunix_parms *creds);
+		  const stateid4 *stateid, chunk_owner4 *out_owners,
+		  chunk_guard4 *out_guards, const struct authunix_parms *creds);
 
 /*
  * ds_chunk_finalize -- CHUNK_FINALIZE on a data server.
@@ -948,8 +947,7 @@ int ds_chunk_finalize(struct mds_session *ds, const uint8_t *fh,
 int ds_chunk_commit(struct mds_session *ds, const uint8_t *fh, uint32_t fh_len,
 		    uint64_t block_offset, uint32_t count, uint64_t cohort_id,
 		    uint32_t layout_client_id, uint32_t owner_id,
-		    const stateid4 *stateid,
-		    uint8_t writeverf_out[8],
+		    const stateid4 *stateid, uint8_t writeverf_out[8],
 		    const struct authunix_parms *creds);
 
 /* Roll back only the accepted indices from a validated CHUNK_WRITE
@@ -958,7 +956,8 @@ int ds_chunk_commit(struct mds_session *ds, const uint8_t *fh, uint32_t fh_len,
 int ds_chunk_rollback_accepted(struct mds_session *ds, const uint8_t *fh,
 			       uint32_t fh_len, uint64_t block_offset,
 			       uint32_t requested_count, uint64_t cohort_id,
-			       uint32_t layout_client_id, uint32_t first_owner_id,
+			       uint32_t layout_client_id,
+			       uint32_t first_owner_id,
 			       const uint32_t *accepted_indices,
 			       uint32_t accepted_count, const stateid4 *stateid,
 			       const struct authunix_parms *creds);
@@ -1179,7 +1178,7 @@ int ec_write_stripe_with_file(struct mds_session *ms, struct mds_file *mf,
  * the stripe pointer. A complete FFv2 read-time guard set is required before
  * any write. The caller owns the file tuple and callback argument. */
 typedef int (*ec_stripe_overlay_fn)(uint8_t *stripe, size_t stripe_len,
-				     void *arg);
+				    void *arg);
 int ec_rmw_stripe_with_file(struct mds_session *ms, struct mds_file *mf,
 			    uint64_t stripe_no, size_t stripe_len, int k, int m,
 			    enum ec_encoding_type encoding_type,

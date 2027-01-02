@@ -47,8 +47,9 @@ int ps_session_prepare_upstream_identity(struct mds_session *ms,
 
 	if (!ms || !listener_id)
 		return -EINVAL;
-	n = snprintf(label, sizeof(label), ffv2_trust ?
-		     "reffs-ps-%u-ffv2-trust" : "reffs-ps-%u", listener_id);
+	n = snprintf(label, sizeof(label),
+		     ffv2_trust ? "reffs-ps-%u-ffv2-trust" : "reffs-ps-%u",
+		     listener_id);
 	if (n < 0 || (size_t)n >= sizeof(label))
 		return -ENAMETOOLONG;
 
@@ -56,10 +57,9 @@ int ps_session_prepare_upstream_identity(struct mds_session *ms,
 	owner_len = strlen(ms->ms_owner);
 	label_len = strlen(label);
 	/* The opt-in owner must never fall back to a legacy-shaped identity. */
-	if (ffv2_trust &&
-	    (owner_len < label_len + 1 ||
-	     ms->ms_owner[owner_len - label_len - 1] != ':' ||
-	     strcmp(ms->ms_owner + owner_len - label_len, label)))
+	if (ffv2_trust && (owner_len < label_len + 1 ||
+			   ms->ms_owner[owner_len - label_len - 1] != ':' ||
+			   strcmp(ms->ms_owner + owner_len - label_len, label)))
 		return -ENAMETOOLONG;
 
 	ms->ms_exchgid_flags = EXCHGID4_FLAG_USE_PROXY_SERVER;

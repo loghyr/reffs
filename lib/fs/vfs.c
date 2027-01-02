@@ -254,8 +254,7 @@ out:
 static int vfs_create_common_locked(struct inode *dir, const char *name,
 				    mode_t mode, struct authunix_parms *ap,
 				    dev_t rdev, uint32_t type,
-				    struct inode **new_inode,
-				    bool admit_class)
+				    struct inode **new_inode, bool admit_class)
 {
 	struct reffs_dirent *rd = NULL;
 	struct inode *inode = NULL;
@@ -406,21 +405,21 @@ static int vfs_rename_locked(struct inode *old_dir, const char *old_name,
 	}
 	if (!inode_class_admission_acquire(inode_src_file)) {
 		ret = inode_chunk_class_quarantined(inode_src_file) ? -EIO :
-									-EAGAIN;
+								      -EAGAIN;
 		goto out;
 	}
 	src_admitted = true;
 	if (inode_dst_file) {
 		if (!inode_class_admission_acquire(inode_dst_file)) {
 			ret = inode_chunk_class_quarantined(inode_dst_file) ?
-				-EIO : -EAGAIN;
+				      -EIO :
+				      -EAGAIN;
 			goto out;
 		}
 		dst_admitted = true;
 	}
 	if (inode_chunk_class_quarantined(inode_src_file) ||
-	    (inode_dst_file &&
-	     inode_chunk_class_quarantined(inode_dst_file))) {
+	    (inode_dst_file && inode_chunk_class_quarantined(inode_dst_file))) {
 		ret = -EIO;
 		goto out;
 	}

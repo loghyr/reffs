@@ -67,10 +67,11 @@ static void fixture_init(struct fixture *f)
 	f->record.rules[0].flags = SRCR_RW;
 	f->record.rules[0].nflavors = 1;
 	f->record.rules[0].flavors[0] = REFFS_AUTH_SYS;
-	ck_assert_int_eq(reffs_v2_policy_name(&f->record, f->name,
-					   sizeof(f->name)), 0);
+	ck_assert_int_eq(
+		reffs_v2_policy_name(&f->record, f->name, sizeof(f->name)), 0);
 	ck_assert_int_eq(reffs_v2_policy_encode(&f->record, bytes,
-						sizeof(bytes), &written), 0);
+						sizeof(bytes), &written),
+			 0);
 	memcpy(f->digest, bytes + written - sizeof(f->digest),
 	       sizeof(f->digest));
 }
@@ -102,7 +103,8 @@ START_TEST(test_publish_read_and_identical_retry)
 
 	fixture_init(&f);
 	ck_assert_int_eq(reffs_v2_policy_publish_at(f.dirfd, "stage-a",
-						&f.record, &linked), 0);
+						    &f.record, &linked),
+			 0);
 	ck_assert(linked);
 	ck_assert_int_eq(read_bound(&f, &readback), 0);
 	ck_assert_uint_eq(readback.sb_id, f.record.sb_id);
@@ -110,12 +112,14 @@ START_TEST(test_publish_read_and_identical_retry)
 	ck_assert_uint_eq(readback.rules[0].flags, SRCR_RW);
 	linked = true;
 	ck_assert_int_eq(reffs_v2_policy_publish_at(f.dirfd, "stage-a",
-						&f.record, &linked), 0);
+						    &f.record, &linked),
+			 0);
 	ck_assert(!linked);
 	changed = f.record;
 	changed.rules[0].flags = 0;
 	ck_assert_int_eq(reffs_v2_policy_publish_at(f.dirfd, "stage-b",
-						&changed, &linked), -EBADMSG);
+						    &changed, &linked),
+			 -EBADMSG);
 	ck_assert(!linked);
 	ck_assert_int_eq(read_bound(&f, &readback), 0);
 	ck_assert_uint_eq(readback.rules[0].flags, SRCR_RW);
@@ -134,19 +138,24 @@ START_TEST(test_read_refuses_changed_identity_and_bytes)
 
 	fixture_init(&f);
 	ck_assert_int_eq(reffs_v2_policy_publish_at(f.dirfd, "stage-a",
-						&f.record, &linked), 0);
+						    &f.record, &linked),
+			 0);
 	memset(&output, 0xa5, sizeof(output));
 	memcpy(wrong_digest, f.digest, sizeof(wrong_digest));
 	wrong_digest[0] ^= 1;
-	ck_assert_int_eq(reffs_v2_policy_read_at(f.dirfd, f.name,
-			f.record.sb_id, f.record.super_id,
-			f.record.generation_id, wrong_digest, &output), -EBADMSG);
+	ck_assert_int_eq(reffs_v2_policy_read_at(
+				 f.dirfd, f.name, f.record.sb_id,
+				 f.record.super_id, f.record.generation_id,
+				 wrong_digest, &output),
+			 -EBADMSG);
 	memcpy(wrong_generation, f.record.generation_id,
 	       sizeof(wrong_generation));
 	wrong_generation[0] ^= 1;
-	ck_assert_int_eq(reffs_v2_policy_read_at(f.dirfd, f.name,
-			f.record.sb_id, f.record.super_id,
-			wrong_generation, f.digest, &output), -EBADMSG);
+	ck_assert_int_eq(
+		reffs_v2_policy_read_at(f.dirfd, f.name, f.record.sb_id,
+					f.record.super_id, wrong_generation,
+					f.digest, &output),
+		-EBADMSG);
 	fd = openat(f.dirfd, f.name, O_WRONLY | O_CLOEXEC | O_NOFOLLOW);
 	ck_assert_int_ge(fd, 0);
 	ck_assert_int_eq(pwrite(fd, &corrupt, 1, 56), 1);
@@ -171,19 +180,22 @@ START_TEST(test_sync_failure_preserves_uncertain_artifacts)
 	fixture_init(&f);
 	fail_file_sync = true;
 	ck_assert_int_eq(reffs_v2_policy_publish_at(f.dirfd, "stage-a",
-						&f.record, &linked), -EIO);
+						    &f.record, &linked),
+			 -EIO);
 	ck_assert(!linked);
 	ck_assert_int_eq(faccessat(f.dirfd, "stage-a", F_OK, 0), 0);
 	ck_assert_int_eq(faccessat(f.dirfd, f.name, F_OK, 0), -1);
 	ck_assert_int_eq(errno, ENOENT);
 	fail_directory_sync = true;
 	ck_assert_int_eq(reffs_v2_policy_publish_at(f.dirfd, "stage-b",
-						&f.record, &linked), -EIO);
+						    &f.record, &linked),
+			 -EIO);
 	ck_assert(linked);
 	ck_assert_int_eq(read_bound(&f, &readback), 0);
 	linked = true;
 	ck_assert_int_eq(reffs_v2_policy_publish_at(f.dirfd, "stage-b",
-						&f.record, &linked), 0);
+						    &f.record, &linked),
+			 0);
 	ck_assert(!linked);
 	fixture_done(&f);
 }

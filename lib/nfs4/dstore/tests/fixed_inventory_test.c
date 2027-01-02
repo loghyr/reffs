@@ -117,34 +117,34 @@ START_TEST(test_v1_record_stays_v1_and_v2_pins_encoding)
 
 	fill_record(&record);
 	record.disk_version = 1;
-	ck_assert_int_eq(ffv2_fixed_inventory_encode(&record, &old,
-						      &old_len), 0);
+	ck_assert_int_eq(ffv2_fixed_inventory_encode(&record, &old, &old_len),
+			 0);
 	capture_record("REFFS_FIXED_V1_CAPTURE", old, old_len);
-	ck_assert_int_eq(ffv2_fixed_inventory_decode(old, old_len,
-						      &decoded), 0);
+	ck_assert_int_eq(ffv2_fixed_inventory_decode(old, old_len, &decoded),
+			 0);
 	ck_assert_uint_eq(decoded.disk_version, 1);
 	ck_assert_uint_eq(decoded.segment_encoding_type, 0);
-	ck_assert_int_eq(ffv2_fixed_inventory_encode(&decoded, &again,
-						      &again_len), 0);
+	ck_assert_int_eq(
+		ffv2_fixed_inventory_encode(&decoded, &again, &again_len), 0);
 	ck_assert_uint_eq(again_len, old_len);
 	ck_assert_int_eq(memcmp(again, old, old_len), 0);
 	decoded.segment_encoding_type = REFFS_ENCODING_RS_VANDERMONDE;
 	ck_assert_int_eq(ffv2_fixed_inventory_encode(&decoded, &new_bytes,
-						      &new_len), -EINVAL);
+						     &new_len),
+			 -EINVAL);
 	ck_assert_ptr_null(new_bytes);
 	free(again);
 	free(old);
 
 	record.disk_version = FFV2_FIXED_INVENTORY_VERSION;
 	record.segment_encoding_type = REFFS_ENCODING_RS_VANDERMONDE;
-	ck_assert_int_eq(ffv2_fixed_inventory_encode(&record, &new_bytes,
-						      &new_len), 0);
+	ck_assert_int_eq(
+		ffv2_fixed_inventory_encode(&record, &new_bytes, &new_len), 0);
 	capture_record("REFFS_FIXED_V2_CAPTURE", new_bytes, new_len);
 	ck_assert_uint_eq(new_len, old_len + sizeof(uint32_t));
-	ck_assert_int_eq(ffv2_fixed_inventory_decode(new_bytes, new_len,
-						      &decoded), 0);
-	ck_assert_uint_eq(decoded.disk_version,
-			  FFV2_FIXED_INVENTORY_VERSION);
+	ck_assert_int_eq(
+		ffv2_fixed_inventory_decode(new_bytes, new_len, &decoded), 0);
+	ck_assert_uint_eq(decoded.disk_version, FFV2_FIXED_INVENTORY_VERSION);
 	ck_assert_uint_eq(decoded.segment_encoding_type,
 			  REFFS_ENCODING_RS_VANDERMONDE);
 	free(new_bytes);

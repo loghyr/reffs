@@ -91,11 +91,11 @@ int reffs_v4_retained_root_join(const struct reffs_v4_inode_record *inode,
  * unchanged. This does not inspect referenced generation objects, authorize
  * row transitions, or publish bytes; those are separate caller obligations. */
 int reffs_v4_retained_successor_current_plan(
-	const struct reffs_v4_inode_record *inode,
-	const uint8_t *old_current, size_t old_current_len,
-	const uint8_t *old_manifest, size_t old_manifest_len,
-	const uint8_t *successor_manifest, size_t successor_manifest_len,
-	uint32_t max_rows, uint8_t out[REFFS_V4_RETAINED_CURRENT_LEN]);
+	const struct reffs_v4_inode_record *inode, const uint8_t *old_current,
+	size_t old_current_len, const uint8_t *old_manifest,
+	size_t old_manifest_len, const uint8_t *successor_manifest,
+	size_t successor_manifest_len, uint32_t max_rows,
+	uint8_t out[REFFS_V4_RETAINED_CURRENT_LEN]);
 
 /* Offline WRITE-overlay check for two fully allocated manifests. The caller
  * supplies the exact, strictly increasing set of changed chunk indices.
@@ -130,12 +130,11 @@ int reffs_v4_retained_lifecycle_delta_validate(
  * an offline planner, not a file publisher or a
  * lifecycle/authority validator. On refusal out remains unchanged. */
 int reffs_v4_retained_write_current_plan(
-	const struct reffs_v4_inode_record *inode,
-	const uint8_t *old_current, size_t old_current_len,
-	const uint8_t *old_manifest, size_t old_manifest_len,
-	const uint8_t *successor_manifest, size_t successor_manifest_len,
-	uint32_t max_rows, const uint64_t *changed_indices,
-	uint32_t changed_count,
+	const struct reffs_v4_inode_record *inode, const uint8_t *old_current,
+	size_t old_current_len, const uint8_t *old_manifest,
+	size_t old_manifest_len, const uint8_t *successor_manifest,
+	size_t successor_manifest_len, uint32_t max_rows,
+	const uint64_t *changed_indices, uint32_t changed_count,
 	uint8_t out[REFFS_V4_RETAINED_CURRENT_LEN]);
 
 /* Compose the sealed successor-CURRENT plan and exact lifecycle row delta;

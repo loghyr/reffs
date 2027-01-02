@@ -1131,12 +1131,11 @@ START_TEST(test_fixed_layout_claim_retry_and_exhaustion)
 
 	fixed_inode_sync_calls = 0;
 	fixed_inode_sync_error = -EIO;
-	ck_assert_int_eq(
-		ffv2_fixed_layout_assign(&first, LAYOUT4_FLEX_FILES_V2, 17),
-		-EIO);
+	ck_assert_int_eq(ffv2_fixed_layout_assign(&first, LAYOUT4_FLEX_FILES_V2,
+						  17),
+			 -EIO);
 	ck_assert_uint_eq(fixed_inode_sync_calls, 1);
-	ck_assert_int_eq(ds->ds_fixed_inventory->state,
-			 FFV2_INVENTORY_CLAIMED);
+	ck_assert_int_eq(ds->ds_fixed_inventory->state, FFV2_INVENTORY_CLAIMED);
 	ck_assert_uint_eq(first.i_layout_segments->lss_disk_version, 0);
 
 	fixed_inode_sync_calls = 0;
@@ -1152,14 +1151,15 @@ START_TEST(test_fixed_layout_claim_retry_and_exhaustion)
 	/* The fixed record pins the chosen tag before assignment publishes. */
 	uint32_t grant_encoding = 0xdeadbeef;
 
-	ck_assert_int_eq(layout_segments_ffv2_grant_ready(
-					  &first, &grant_encoding), 0);
+	ck_assert_int_eq(
+		layout_segments_ffv2_grant_ready(&first, &grant_encoding), 0);
 	ck_assert_uint_eq(grant_encoding, REFFS_ENCODING_RS_VANDERMONDE);
 	ck_assert(!nfs4_layout_remove_lock(&first));
 	uint64_t assigned_generation = ds->ds_fixed_inventory->generation;
 
 	/* Once claimed, a policy change cannot relabel this file. */
-	sb.sb_default_coding.cs_encoding_type = REFFS_ENCODING_MOJETTE_SYSTEMATIC;
+	sb.sb_default_coding.cs_encoding_type =
+		REFFS_ENCODING_MOJETTE_SYSTEMATIC;
 	fixed_inode_sync_calls = 0;
 	ck_assert_int_eq(
 		ffv2_fixed_layout_assign(&first, LAYOUT4_FLEX_FILES_V2, 17), 1);
@@ -1167,8 +1167,8 @@ START_TEST(test_fixed_layout_claim_retry_and_exhaustion)
 	ck_assert_uint_eq(ds->ds_fixed_inventory->generation,
 			  assigned_generation);
 	grant_encoding = LAYOUT_ENCODING_UNKNOWN;
-	ck_assert_int_eq(layout_segments_ffv2_grant_ready(
-					  &first, &grant_encoding), 0);
+	ck_assert_int_eq(
+		layout_segments_ffv2_grant_ready(&first, &grant_encoding), 0);
 	ck_assert_uint_eq(grant_encoding, REFFS_ENCODING_RS_VANDERMONDE);
 	stateid4 layout_stateid = { .seqid = 3 };
 	sessionid4 sessionid = { 0 };
@@ -1363,9 +1363,8 @@ static int remove_fixture_entry(const char *path,
 	return remove(path);
 }
 
-static void fixed_backing_reload_preserves_encoding(char *directory,
-					    enum reffs_storage_type backend,
-					    uint64_t sb_id)
+static void fixed_backing_reload_preserves_encoding(
+	char *directory, enum reffs_storage_type backend, uint64_t sb_id)
 {
 	char path[PATH_MAX];
 	struct dstore *ds = make_dstore();
@@ -1385,11 +1384,14 @@ static void fixed_backing_reload_preserves_encoding(char *directory,
 	ck_assert_int_eq(ffv2_fixed_inventory_identity_init(
 				 &ds->ds_fixed_inventory->identity, ds->ds_id,
 				 ds->ds_address, ds->ds_path,
-				 &ds->ds_prototype_config), 0);
+				 &ds->ds_prototype_config),
+			 0);
 	ck_assert_int_eq(ffv2_fixed_inventory_save(ds->ds_state_dir,
-						   ds->ds_fixed_inventory), 0);
-	ck_assert_int_eq(ffv2_prototype_snapshot_replace(
-				 ds, make_snapshot(10, 0x60)), 0);
+						   ds->ds_fixed_inventory),
+			 0);
+	ck_assert_int_eq(
+		ffv2_prototype_snapshot_replace(ds, make_snapshot(10, 0x60)),
+		0);
 
 	sb = super_block_alloc(sb_id, "/fixed-backend", backend, directory);
 	ck_assert_ptr_nonnull(sb);
@@ -1420,9 +1422,9 @@ static void fixed_backing_reload_preserves_encoding(char *directory,
 	ck_assert_int_eq(sb->sb_ops->inode_alloc(owner), 0);
 	ck_assert_uint_eq(owner->i_layout_segments->lss_disk_version,
 			  REFFS_DISK_VERSION_2);
-	ck_assert_uint_eq(owner->i_layout_segments->lss_segs[0]
-					.ls_encoding_type,
-			  REFFS_ENCODING_RS_VANDERMONDE);
+	ck_assert_uint_eq(
+		owner->i_layout_segments->lss_segs[0].ls_encoding_type,
+		REFFS_ENCODING_RS_VANDERMONDE);
 	const struct layout_segment *loaded =
 		&owner->i_layout_segments->lss_segs[0];
 
@@ -1432,19 +1434,20 @@ static void fixed_backing_reload_preserves_encoding(char *directory,
 		const struct reffs_prototype_object_config *object =
 			&ds->ds_prototype_config.objects[i];
 
-		ck_assert_uint_eq(loaded->ls_files[i].ldf_dstore_id,
-				  ds->ds_id);
+		ck_assert_uint_eq(loaded->ls_files[i].ldf_dstore_id, ds->ds_id);
 		ck_assert_uint_eq(loaded->ls_files[i].ldf_fh_len,
 				  object->ordinary_handle_len);
 		ck_assert_int_eq(memcmp(loaded->ls_files[i].ldf_fh,
 					object->ordinary_handle,
-					object->ordinary_handle_len), 0);
+					object->ordinary_handle_len),
+				 0);
 	}
 	free(ds->ds_fixed_inventory);
 	ds->ds_fixed_inventory = calloc(1, sizeof(*ds->ds_fixed_inventory));
 	ck_assert_ptr_nonnull(ds->ds_fixed_inventory);
 	ck_assert_int_eq(ffv2_fixed_inventory_load(ds->ds_state_dir, ds->ds_id,
-						   ds->ds_fixed_inventory), 0);
+						   ds->ds_fixed_inventory),
+			 0);
 	ck_assert_uint_eq(ds->ds_fixed_inventory->disk_version,
 			  FFV2_FIXED_INVENTORY_VERSION);
 	ck_assert_uint_eq(ds->ds_fixed_inventory->segment_encoding_type,
@@ -1452,7 +1455,8 @@ static void fixed_backing_reload_preserves_encoding(char *directory,
 	owner->i_layout_barrier.active = false;
 	ck_assert_int_eq(dstore_fixed_inventory_recover(ds), 0);
 	ck_assert(owner->i_layout_barrier.active);
-	sb->sb_default_coding.cs_encoding_type = REFFS_ENCODING_MOJETTE_SYSTEMATIC;
+	sb->sb_default_coding.cs_encoding_type =
+		REFFS_ENCODING_MOJETTE_SYSTEMATIC;
 	ck_assert_int_eq(
 		ffv2_fixed_layout_assign(owner, LAYOUT4_FLEX_FILES_V2, 17), 1);
 	ck_assert_int_eq(layout_segments_ffv2_grant_ready(owner, &granted), 0);
@@ -1460,22 +1464,23 @@ static void fixed_backing_reload_preserves_encoding(char *directory,
 
 	/* An old record is read without relabeling; it cannot regrant. */
 	ds->ds_fixed_inventory->disk_version = 1;
-	ds->ds_fixed_inventory->segment_encoding_type =
-		LAYOUT_ENCODING_UNKNOWN;
+	ds->ds_fixed_inventory->segment_encoding_type = LAYOUT_ENCODING_UNKNOWN;
 	ck_assert_int_eq(ffv2_fixed_inventory_save(ds->ds_state_dir,
-						   ds->ds_fixed_inventory), 0);
+						   ds->ds_fixed_inventory),
+			 0);
 	free(ds->ds_fixed_inventory);
 	ds->ds_fixed_inventory = calloc(1, sizeof(*ds->ds_fixed_inventory));
 	ck_assert_ptr_nonnull(ds->ds_fixed_inventory);
 	ck_assert_int_eq(ffv2_fixed_inventory_load(ds->ds_state_dir, ds->ds_id,
-						   ds->ds_fixed_inventory), 0);
+						   ds->ds_fixed_inventory),
+			 0);
 	ck_assert_uint_eq(ds->ds_fixed_inventory->disk_version, 1);
 	owner->i_layout_barrier.active = false;
 	ck_assert_int_eq(dstore_fixed_inventory_recover(ds), -ESTALE);
 	ck_assert(!owner->i_layout_barrier.active);
-	ck_assert_int_eq(
-		ffv2_fixed_layout_assign(owner, LAYOUT4_FLEX_FILES_V2, 17),
-		-ESTALE);
+	ck_assert_int_eq(ffv2_fixed_layout_assign(owner, LAYOUT4_FLEX_FILES_V2,
+						  17),
+			 -ESTALE);
 	ck_assert_uint_eq(ds->ds_fixed_inventory->disk_version, 1);
 
 	inode_active_put(owner);
@@ -1487,7 +1492,8 @@ static void fixed_backing_reload_preserves_encoding(char *directory,
 	if (backend == REFFS_STORAGE_ROCKSDB) {
 		/* Only the private mkdtemp tree belongs to this fixture. */
 		ck_assert_int_eq(nftw(directory, remove_fixture_entry, 32,
-				      FTW_DEPTH | FTW_PHYS), 0);
+				      FTW_DEPTH | FTW_PHYS),
+				 0);
 		return;
 	}
 	ck_assert_int_lt(snprintf(path, sizeof(path),
@@ -1495,9 +1501,8 @@ static void fixed_backing_reload_preserves_encoding(char *directory,
 				  (unsigned long)sb_id),
 			 (int)sizeof(path));
 	ck_assert_int_eq(unlink(path), 0);
-	ck_assert_int_lt(snprintf(path, sizeof(path),
-				  "%s/sb_%lu/ino_101.meta", directory,
-				  (unsigned long)sb_id),
+	ck_assert_int_lt(snprintf(path, sizeof(path), "%s/sb_%lu/ino_101.meta",
+				  directory, (unsigned long)sb_id),
 			 (int)sizeof(path));
 	ck_assert_int_eq(unlink(path), 0);
 	ck_assert_int_lt(snprintf(path, sizeof(path), "%s/sb_%lu", directory,
@@ -1520,7 +1525,7 @@ START_TEST(test_fixed_posix_backing_reload_preserves_encoding)
 	char directory[] = "/tmp/reffs-fixed-posix-XXXXXX";
 
 	fixed_backing_reload_preserves_encoding(directory, REFFS_STORAGE_POSIX,
-						  902);
+						902);
 }
 END_TEST
 
@@ -1528,8 +1533,8 @@ START_TEST(test_fixed_rocksdb_backing_reload_preserves_encoding)
 {
 	char directory[] = "/tmp/reffs-fixed-rocksdb-XXXXXX";
 
-	fixed_backing_reload_preserves_encoding(directory, REFFS_STORAGE_ROCKSDB,
-						  903);
+	fixed_backing_reload_preserves_encoding(directory,
+						REFFS_STORAGE_ROCKSDB, 903);
 }
 END_TEST
 

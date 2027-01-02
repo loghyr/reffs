@@ -561,9 +561,10 @@ static nfsstat4 filehandle_xdr(XDR *xdrs, struct nfsv42_attr *nattr)
 
 static bool filehandle_equal(struct nfsv42_attr *a, struct nfsv42_attr *b)
 {
-	return reffs_filehandle_bytes_equal(
-		a->filehandle.nfs_fh4_val, a->filehandle.nfs_fh4_len,
-		b->filehandle.nfs_fh4_val, b->filehandle.nfs_fh4_len);
+	return reffs_filehandle_bytes_equal(a->filehandle.nfs_fh4_val,
+					    a->filehandle.nfs_fh4_len,
+					    b->filehandle.nfs_fh4_val,
+					    b->filehandle.nfs_fh4_len);
 }
 
 static count4 fileid_count(struct nfsv42_attr *nattr)
@@ -2714,7 +2715,8 @@ static nfsstat4 nattr_to_inode(struct nfsv42_attr *nattr, bitmap4 *attrmask,
 	if (set_chunked) {
 		if (!inode_class_admission_close(inode)) {
 			status = inode_chunk_class_quarantined(inode) ?
-				 NFS4ERR_IO : NFS4ERR_DELAY;
+					 NFS4ERR_IO :
+					 NFS4ERR_DELAY;
 			goto out;
 		}
 		class_closed = true;
@@ -3026,8 +3028,8 @@ nfs4_check_chunk_store_before_truncate(struct compound *compound,
 	struct chunk_store *cs = NULL;
 	int ret = 0;
 
-	if (!bitmap4_attribute_is_set(attrmask, FATTR4_SIZE) || nattr->size != 0 ||
-	    !state_dir)
+	if (!bitmap4_attribute_is_set(attrmask, FATTR4_SIZE) ||
+	    nattr->size != 0 || !state_dir)
 		return NFS4_OK;
 	pthread_mutex_lock(&inode->i_attr_mutex);
 	if (!inode->i_chunk_store) {
@@ -4877,14 +4879,14 @@ uint32_t nfs4_op_setattr(struct compound *compound)
 	if (*status)
 		goto out;
 	nattr_valid = true;
-	*status = nfs4_check_chunk_store_before_truncate(
-		compound, &nattr, &fattr->attrmask);
+	*status = nfs4_check_chunk_store_before_truncate(compound, &nattr,
+							 &fattr->attrmask);
 	if (*status)
 		goto out;
 	if (bitmap4_attribute_is_set(&fattr->attrmask,
 				     FATTR4_CHUNKED_DATA_FILE)) {
-		*status = nfs4_attr90_response_preflight(
-			compound, &fattr->attrmask);
+		*status = nfs4_attr90_response_preflight(compound,
+							 &fattr->attrmask);
 		if (*status != NFS4_OK)
 			goto out;
 	}

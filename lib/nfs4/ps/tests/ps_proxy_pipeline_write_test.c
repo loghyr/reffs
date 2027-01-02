@@ -183,8 +183,7 @@ START_TEST(test_write_buffer_appends_in_order)
 	buf = peek_buffer(sid, fh, sizeof(fh));
 	ck_assert_uint_eq(buf->pwb_high_water, sizeof(first) + sizeof(second));
 	ck_assert_mem_eq(buf->pwb_data, first, sizeof(first));
-	ck_assert_mem_eq(buf->pwb_data + sizeof(first), second,
-			 sizeof(second));
+	ck_assert_mem_eq(buf->pwb_data + sizeof(first), second, sizeof(second));
 }
 END_TEST
 
@@ -281,8 +280,9 @@ START_TEST(test_write_unrepresentable_range_keeps_buffer)
 	struct ps_write_buffer *buf;
 
 	ck_assert_int_eq(ps_proxy_pipeline_write(test_session(), fh, sizeof(fh),
-					    0, sid, 0, 0, &first, 1, NULL,
-					    &reply), 0);
+						 0, sid, 0, 0, &first, 1, NULL,
+						 &reply),
+			 0);
 	buf = peek_buffer(sid, fh, sizeof(fh));
 	ck_assert_ptr_nonnull(buf);
 	ck_assert_uint_eq(buf->pwb_high_water, 1);
@@ -290,8 +290,8 @@ START_TEST(test_write_unrepresentable_range_keeps_buffer)
 
 	memset(&reply, 0, sizeof(reply));
 	ck_assert_int_eq(ps_proxy_pipeline_write(test_session(), fh, sizeof(fh),
-					    0, sid, UINT64_MAX, 0, later,
-					    sizeof(later), NULL, &reply),
+						 0, sid, UINT64_MAX, 0, later,
+						 sizeof(later), NULL, &reply),
 			 -EAGAIN);
 	ck_assert_uint_eq(reply.count, 0);
 	ck_assert_uint_eq(buf->pwb_high_water, 1);
@@ -530,15 +530,19 @@ START_TEST(test_write_dirty_allocation_refusal_keeps_prior_bytes)
 
 	ck_assert_ptr_nonnull(later);
 	memset(later, 0xa5, 3 * TG_STRIPE);
-	ck_assert_int_eq(ps_proxy_pipeline_write(test_session(), fh,
-		sizeof(fh), 1, sid, 0, 0, &prior, 1, NULL, &reply), 0);
+	ck_assert_int_eq(ps_proxy_pipeline_write(test_session(), fh, sizeof(fh),
+						 1, sid, 0, 0, &prior, 1, NULL,
+						 &reply),
+			 0);
 	atomic_store_explicit(&ps_test_dirty_alloc_fail_after, 2,
 			      memory_order_relaxed);
-	ck_assert_int_eq(ps_proxy_pipeline_write(test_session(), fh,
-		sizeof(fh), 2, sid, 0, 0, later, 3 * TG_STRIPE,
-		NULL, &reply), -ENOMEM);
-	ck_assert_uint_eq(atomic_load_explicit(
-		&ps_test_dirty_alloc_fail_after, memory_order_relaxed), 0);
+	ck_assert_int_eq(ps_proxy_pipeline_write(test_session(), fh, sizeof(fh),
+						 2, sid, 0, 0, later,
+						 3 * TG_STRIPE, NULL, &reply),
+			 -ENOMEM);
+	ck_assert_uint_eq(atomic_load_explicit(&ps_test_dirty_alloc_fail_after,
+					       memory_order_relaxed),
+			  0);
 	buf = peek_buffer(sid, fh, sizeof(fh));
 	pthread_mutex_lock(&buf->pwb_mutex);
 	ck_assert_uint_eq(buf->pwb_high_water, 1);
@@ -557,9 +561,10 @@ START_TEST(test_write_dirty_allocation_refusal_keeps_prior_bytes)
 	ck_assert_ptr_null(ps_write_buffer_dirty_lookup(buf, 2));
 	pthread_mutex_unlock(&buf->pwb_mutex);
 	ck_assert_int_eq(g_send_call_count, 0);
-	ck_assert_int_eq(ps_proxy_pipeline_write(test_session(), fh,
-		sizeof(fh), 2, sid, 0, 0, later, 3 * TG_STRIPE,
-		NULL, &reply), 0);
+	ck_assert_int_eq(ps_proxy_pipeline_write(test_session(), fh, sizeof(fh),
+						 2, sid, 0, 0, later,
+						 3 * TG_STRIPE, NULL, &reply),
+			 0);
 	buf = peek_buffer(sid, fh, sizeof(fh));
 	pthread_mutex_lock(&buf->pwb_mutex);
 	ck_assert_uint_eq(buf->pwb_high_water, 3 * TG_STRIPE);
@@ -675,7 +680,8 @@ static Suite *ps_proxy_pipeline_write_suite(void)
 	tcase_add_test(tc, test_write_file_sync_flushes_inline);
 	tcase_add_test(tc, test_write_data_sync_flushes_inline);
 	tcase_add_test(tc, test_write_file_sync_failure_keeps_buffer);
-	tcase_add_test(tc, test_write_dirty_allocation_refusal_keeps_prior_bytes);
+	tcase_add_test(tc,
+		       test_write_dirty_allocation_refusal_keeps_prior_bytes);
 	tcase_add_test(tc, test_write_file_sync_other_buffer_unaffected);
 	tcase_add_test(tc, test_write_unknown_stable_rejected);
 

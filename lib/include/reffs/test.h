@@ -22,12 +22,12 @@
 #define assert_ptr(expr, ...) (__ASSERT_VOID_CAST(0))
 #define assert_status(expr, ...) (__ASSERT_VOID_CAST(0))
 #else
-#define assert_ptr(expr, ...)                                        \
-	do {                                                         \
-		if ((expr) == 0) {                                   \
-			reffs_fail("assert %s: " __VA_ARGS__, #expr, \
-				   ##__VA_ARGS__);                   \
-		}                                                    \
+#define assert_ptr(expr, ...)                                 \
+	do {                                                  \
+		if ((expr) == 0) {                            \
+			reffs_fail("assert %s: " __VA_ARGS__, \
+				   #expr, ##__VA_ARGS__);     \
+		}                                             \
 	} while (0)
 
 #define assert_status(expr, ...)                                              \

@@ -18,8 +18,9 @@
 
 #include "reffs/v1_policy_transition.h"
 
-#define V1_RULES_MAX_LEN (sizeof(uint32_t) + \
-	SB_MAX_CLIENT_RULES * sizeof(struct sb_registry_client_rule))
+#define V1_RULES_MAX_LEN    \
+	(sizeof(uint32_t) + \
+	 SB_MAX_CLIENT_RULES * sizeof(struct sb_registry_client_rule))
 
 static bool nonzero(const uint8_t *bytes, size_t length)
 {
@@ -56,8 +57,8 @@ static bool union_matches(const struct sb_registry_entry *entry,
 	       !memcmp(entry->sre_flavors, values, sizeof(values));
 }
 
-static int read_rules_at(int dirfd, const char *name,
-			 uint8_t **bytes_out, size_t *length_out)
+static int read_rules_at(int dirfd, const char *name, uint8_t **bytes_out,
+			 size_t *length_out)
 {
 	struct stat before, after;
 	uint8_t *bytes = NULL, extra;
@@ -65,7 +66,8 @@ static int read_rules_at(int dirfd, const char *name,
 	ssize_t n;
 	int fd, ret = 0;
 
-	fd = openat(dirfd, name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+	fd = openat(dirfd, name,
+		    O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
 	if (fd < 0)
 		return -errno;
 	if (fstat(fd, &before) < 0) {
@@ -121,11 +123,10 @@ out:
 	return 0;
 }
 
-int reffs_v1_policy_stage_at(
-	int dirfd, const struct sb_registry_entry *entry,
-	const uint8_t generation_id[16],
-	struct reffs_v2_policy_record *policy_out,
-	struct reffs_v2_registry_policy_ref *ref_out)
+int reffs_v1_policy_stage_at(int dirfd, const struct sb_registry_entry *entry,
+			     const uint8_t generation_id[16],
+			     struct reffs_v2_policy_record *policy_out,
+			     struct reffs_v2_registry_policy_ref *ref_out)
 {
 	struct reffs_v2_policy_record policy = { 0 };
 	struct reffs_v2_registry_policy_ref ref = { 0 };
@@ -159,7 +160,8 @@ int reffs_v1_policy_stage_at(
 	memcpy(&count, bytes, sizeof(count));
 	if (count > SB_MAX_CLIENT_RULES ||
 	    length != sizeof(count) +
-		      (size_t)count * sizeof(struct sb_registry_client_rule)) {
+			      (size_t)count *
+				      sizeof(struct sb_registry_client_rule)) {
 		ret = -EBADMSG;
 		goto out;
 	}
@@ -171,8 +173,8 @@ int reffs_v1_policy_stage_at(
 		struct sb_registry_client_rule old;
 		struct reffs_v2_policy_rule *rule = &policy.rules[i];
 
-		memcpy(&old, bytes + sizeof(count) +
-		       (size_t)i * sizeof(old), sizeof(old));
+		memcpy(&old, bytes + sizeof(count) + (size_t)i * sizeof(old),
+		       sizeof(old));
 		memcpy(rule->match, old.srcr_match, sizeof(rule->match));
 		rule->flags = old.srcr_flags;
 		rule->nflavors = old.srcr_nflavors;
@@ -180,11 +182,10 @@ int reffs_v1_policy_stage_at(
 			ret = -EBADMSG;
 			goto out;
 		}
-		memcpy(rule->flavors, old.srcr_flavors,
-		       sizeof(rule->flavors));
+		memcpy(rule->flavors, old.srcr_flavors, sizeof(rule->flavors));
 	}
-	ret = reffs_v2_policy_encode(&policy, encoded,
-				     sizeof(encoded), &written);
+	ret = reffs_v2_policy_encode(&policy, encoded, sizeof(encoded),
+				     &written);
 	if (ret) {
 		ret = ret == -EINVAL ? -EBADMSG : ret;
 		goto out;

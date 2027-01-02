@@ -31,7 +31,8 @@ __attribute__((weak)) int reffs_server_persist_sync_directory(int dirfd)
 }
 
 __attribute__((weak)) ssize_t reffs_server_persist_read_record(int fd,
-						      void *buf, size_t len)
+							       void *buf,
+							       size_t len)
 {
 	return read(fd, buf, len);
 }

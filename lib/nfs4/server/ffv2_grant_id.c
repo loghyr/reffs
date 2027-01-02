@@ -52,8 +52,7 @@ int ffv2_grant_stateid_next(const stateid4 *layout_stateid, stateid4 *out)
 		}
 		uint64_t serial = grant_counter++;
 		for (unsigned i = 0; i < 8; i++)
-			candidate.other[4 + i] =
-				(char)(serial >> (56 - 8 * i));
+			candidate.other[4 + i] = (char)(serial >> (56 - 8 * i));
 		if (!special_other(candidate.other) &&
 		    memcmp(candidate.other, layout_stateid->other,
 			   NFS4_OTHER_SIZE))

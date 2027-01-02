@@ -26,14 +26,12 @@ static void ids(uint8_t out[16], unsigned int base)
 		out[i] = base + i;
 }
 
-static void set_edge(struct fixture *f, size_t pos, size_t parent,
-	size_t child, uint64_t cookie, const char *name)
+static void set_edge(struct fixture *f, size_t pos, size_t parent, size_t child,
+		     uint64_t cookie, const char *name)
 {
 	struct reffs_v4_rocksdb_edge_member *m = &f->edges[pos];
-	const struct reffs_v4_rocksdb_birth_index *p =
-		&f->nodes[parent].index;
-	const struct reffs_v4_rocksdb_birth_index *c =
-		&f->nodes[child].index;
+	const struct reffs_v4_rocksdb_birth_index *p = &f->nodes[parent].index;
+	const struct reffs_v4_rocksdb_birth_index *c = &f->nodes[child].index;
 
 	memset(m, 0, sizeof(*m));
 	m->child = *c;
@@ -47,8 +45,9 @@ static void set_edge(struct fixture *f, size_t pos, size_t parent,
 	m->edge.phase = REFFS_V4_ROCKSDB_EDGE_ENABLED;
 	m->edge.name_len = strlen(name);
 	memcpy(m->edge.name, name, m->edge.name_len);
-	ck_assert_int_eq(reffs_v4_rocksdb_edge_key_encode(
-		p->birth_id, cookie, m->key), 0);
+	ck_assert_int_eq(reffs_v4_rocksdb_edge_key_encode(p->birth_id, cookie,
+							  m->key),
+			 0);
 }
 
 static void init(struct fixture *f)
@@ -85,8 +84,7 @@ static void init(struct fixture *f)
 	f->nodes[0].kind = REFFS_V4_ROCKSDB_COLD_ROOT;
 	memcpy(f->nodes[0].inode.root.store_id, f->ns.store_id, 16);
 	memcpy(f->nodes[0].inode.root.sb_uuid, f->sb.sb_uuid, 16);
-	memcpy(f->nodes[0].inode.root.birth_id,
-		f->nodes[0].index.birth_id, 16);
+	memcpy(f->nodes[0].inode.root.birth_id, f->nodes[0].index.birth_id, 16);
 	f->nodes[0].inode.root.inode_no = 7;
 	f->nodes[0].inode.root.revision = 1;
 	f->nodes[0].inode.root.mode = S_IFDIR | 0750;
@@ -95,10 +93,10 @@ static void init(struct fixture *f)
 	f->nodes[1].kind = REFFS_V4_ROCKSDB_COLD_DIRECTORY;
 	memcpy(f->nodes[1].inode.directory.store_id, f->ns.store_id, 16);
 	memcpy(f->nodes[1].inode.directory.sb_uuid, f->sb.sb_uuid, 16);
-	memcpy(f->nodes[1].inode.directory.birth_id,
-		f->nodes[1].index.birth_id, 16);
+	memcpy(f->nodes[1].inode.directory.birth_id, f->nodes[1].index.birth_id,
+	       16);
 	memcpy(f->nodes[1].inode.directory.parent_birth_id,
-		f->nodes[0].index.birth_id, 16);
+	       f->nodes[0].index.birth_id, 16);
 	f->nodes[1].inode.directory.inode_no = 9;
 	f->nodes[1].inode.directory.revision = 1;
 	f->nodes[1].inode.directory.phase = REFFS_V4_ROCKSDB_DIR_ENABLED;
@@ -108,8 +106,7 @@ static void init(struct fixture *f)
 	f->nodes[2].kind = REFFS_V4_ROCKSDB_COLD_FILE;
 	memcpy(f->nodes[2].inode.file.store_id, f->ns.store_id, 16);
 	memcpy(f->nodes[2].inode.file.super_id, f->sb.sb_uuid, 16);
-	memcpy(f->nodes[2].inode.file.file_id,
-		f->nodes[2].index.birth_id, 16);
+	memcpy(f->nodes[2].inode.file.file_id, f->nodes[2].index.birth_id, 16);
 	f->nodes[2].inode.file.inode_no = 11;
 	f->nodes[2].inode.file.revision = 1;
 	f->nodes[2].inode.file.phase = REFFS_V4_INODE_ENABLED;
@@ -124,8 +121,10 @@ static void refuses(struct fixture *f, size_t nodes, size_t edges)
 {
 	size_t checked = 0x1234;
 
-	ck_assert_int_ne(reffs_v4_rocksdb_cold_tree_join(&f->ns, &f->sb,
-		f->nodes, nodes, f->edges, edges, &checked), 0);
+	ck_assert_int_ne(
+		reffs_v4_rocksdb_cold_tree_join(&f->ns, &f->sb, f->nodes, nodes,
+						f->edges, edges, &checked),
+		0);
 	ck_assert_uint_eq(checked, 0x1234);
 }
 
@@ -135,12 +134,15 @@ START_TEST(test_nested_tree_and_root_only)
 	size_t checked = 0;
 
 	init(&f);
-	ck_assert_int_eq(reffs_v4_rocksdb_cold_tree_join(&f.ns, &f.sb,
-		f.nodes, 3, f.edges, 2, &checked), 0);
+	ck_assert_int_eq(reffs_v4_rocksdb_cold_tree_join(&f.ns, &f.sb, f.nodes,
+							 3, f.edges, 2,
+							 &checked),
+			 0);
 	ck_assert_uint_eq(checked, 3);
 	checked = 0;
-	ck_assert_int_eq(reffs_v4_rocksdb_cold_tree_join(&f.ns, &f.sb,
-		f.nodes, 1, NULL, 0, &checked), 0);
+	ck_assert_int_eq(reffs_v4_rocksdb_cold_tree_join(&f.ns, &f.sb, f.nodes,
+							 1, NULL, 0, &checked),
+			 0);
 	ck_assert_uint_eq(checked, 1);
 }
 END_TEST
@@ -197,25 +199,29 @@ START_TEST(test_cycle_and_sibling_conflicts)
 	d->metadata.nlink = 2;
 	d->metadata.parent_ino = 9;
 	memcpy(f.nodes[1].inode.directory.parent_birth_id,
-		f.nodes[2].index.birth_id, 16);
+	       f.nodes[2].index.birth_id, 16);
 	f.nodes[1].inode.directory.metadata.parent_ino = 11;
 	set_edge(&f, 0, 2, 1, 4, "back");
 	set_edge(&f, 1, 1, 2, 5, "forward");
-	ck_assert_int_eq(reffs_v4_rocksdb_directory_inode_join(&f.ns,
-		&f.sb, &f.nodes[2].index, &f.nodes[1].index,
-		f.edges[0].key, &f.edges[0].edge,
-		&f.nodes[1].inode.directory), 0);
-	ck_assert_int_eq(reffs_v4_rocksdb_directory_inode_join(&f.ns,
-		&f.sb, &f.nodes[1].index, &f.nodes[2].index,
-		f.edges[1].key, &f.edges[1].edge,
-		&f.nodes[2].inode.directory), 0);
+	ck_assert_int_eq(reffs_v4_rocksdb_directory_inode_join(
+				 &f.ns, &f.sb, &f.nodes[2].index,
+				 &f.nodes[1].index, f.edges[0].key,
+				 &f.edges[0].edge, &f.nodes[1].inode.directory),
+			 0);
+	ck_assert_int_eq(reffs_v4_rocksdb_directory_inode_join(
+				 &f.ns, &f.sb, &f.nodes[1].index,
+				 &f.nodes[2].index, f.edges[1].key,
+				 &f.edges[1].edge, &f.nodes[2].inode.directory),
+			 0);
 	refuses(&f, 3, 2);
 	/* Make two siblings of root, then duplicate their cookie and name. */
 	init(&f);
 	f.nodes[2].inode.file.metadata.parent_ino = 7;
 	set_edge(&f, 1, 0, 2, 5, "file");
-	ck_assert_int_eq(reffs_v4_rocksdb_cold_tree_join(&f.ns, &f.sb,
-		f.nodes, 3, f.edges, 2, &checked), 0);
+	ck_assert_int_eq(reffs_v4_rocksdb_cold_tree_join(&f.ns, &f.sb, f.nodes,
+							 3, f.edges, 2,
+							 &checked),
+			 0);
 	ck_assert_uint_eq(checked, 3);
 	set_edge(&f, 1, 0, 2, 4, "file");
 	refuses(&f, 3, 2);
@@ -245,8 +251,10 @@ START_TEST(test_root_v2_direct_directory_count)
 	root->metadata.nlink = 3;
 	root->metadata.parent_ino = root->inode_no;
 	root->metadata.changeid = 2;
-	ck_assert_int_eq(reffs_v4_rocksdb_cold_tree_join(&f.ns, &f.sb,
-		f.nodes, 3, f.edges, 2, &checked), 0);
+	ck_assert_int_eq(reffs_v4_rocksdb_cold_tree_join(&f.ns, &f.sb, f.nodes,
+							 3, f.edges, 2,
+							 &checked),
+			 0);
 	ck_assert_uint_eq(checked, 3);
 	root->metadata.nlink = 2;
 	refuses(&f, 3, 2);

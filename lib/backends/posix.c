@@ -276,10 +276,9 @@ static int posix_layout_sync_checked(struct inode *inode, bool *renamed)
 				      sizeof(lss->lss_count));
 	if (ret)
 		goto out_file;
-	gen_snapshot = atomic_load_explicit(&lss->lss_gen,
-					    memory_order_relaxed);
-	ret = posix_layout_write_full(fd, &gen_snapshot,
-				      sizeof(gen_snapshot));
+	gen_snapshot =
+		atomic_load_explicit(&lss->lss_gen, memory_order_relaxed);
+	ret = posix_layout_write_full(fd, &gen_snapshot, sizeof(gen_snapshot));
 	if (ret)
 		goto out_file;
 
@@ -305,8 +304,9 @@ static int posix_layout_sync_checked(struct inode *inode, bool *renamed)
 		if (ret)
 			goto out_file;
 		if (format == REFFS_DISK_VERSION_2) {
-			ret = posix_layout_write_full(fd, &seg->ls_encoding_type,
-					      LAYOUT_SEG_V2_TAG_SIZE);
+			ret = posix_layout_write_full(fd,
+						      &seg->ls_encoding_type,
+						      LAYOUT_SEG_V2_TAG_SIZE);
 			if (ret)
 				goto out_file;
 		}
@@ -728,9 +728,10 @@ static int inode_load_from_disk(struct inode *inode)
 				layout_error = -errno;
 				ok = false;
 			}
-			if (ok && (st.st_size < (off_t)(sizeof(hdr) +
-							 sizeof(count) + sizeof(uint64_t)) ||
-				!S_ISREG(st.st_mode)))
+			if (ok &&
+			    (st.st_size < (off_t)(sizeof(hdr) + sizeof(count) +
+						  sizeof(uint64_t)) ||
+			     !S_ISREG(st.st_mode)))
 				ok = false;
 
 			ok = ok && read(fd, &hdr, sizeof(hdr)) == sizeof(hdr);
@@ -749,12 +750,15 @@ static int inode_load_from_disk(struct inode *inode)
 			    count == 0)
 				ok = false;
 			/* Every segment needs at least its fixed-size header. */
-			if (ok && count >
-				    (uint64_t)(st.st_size - sizeof(hdr) -
-					       sizeof(count) - sizeof(gen_disk)) /
-				    (sizeof(struct layout_segment_disk) +
-				     (hdr.rdh_version == REFFS_DISK_VERSION_2 ?
-				      LAYOUT_SEG_V2_TAG_SIZE : 0)))
+			if (ok &&
+			    count > (uint64_t)(st.st_size - sizeof(hdr) -
+					       sizeof(count) -
+					       sizeof(gen_disk)) /
+					    (sizeof(struct layout_segment_disk) +
+					     (hdr.rdh_version ==
+							      REFFS_DISK_VERSION_2 ?
+						      LAYOUT_SEG_V2_TAG_SIZE :
+						      0)))
 				ok = false;
 
 			if (ok && count > 0) {
@@ -775,10 +779,12 @@ static int inode_load_from_disk(struct inode *inode)
 						     sizeof(lsd);
 						if (!ok)
 							break;
-						if (hdr.rdh_version == REFFS_DISK_VERSION_2) {
-							ok = read(fd, &encoding_type,
+						if (hdr.rdh_version ==
+						    REFFS_DISK_VERSION_2) {
+							ok = read(fd,
+								  &encoding_type,
 								  LAYOUT_SEG_V2_TAG_SIZE) ==
-								     LAYOUT_SEG_V2_TAG_SIZE;
+							     LAYOUT_SEG_V2_TAG_SIZE;
 							if (!ok)
 								break;
 						}
@@ -873,14 +879,18 @@ static int inode_load_from_disk(struct inode *inode)
 							};
 
 							if (hdr.rdh_version ==
-							    REFFS_DISK_VERSION_2 &&
-							    !layout_segment_encoding_valid(&seg)) {
+								    REFFS_DISK_VERSION_2 &&
+							    !layout_segment_encoding_valid(
+								    &seg)) {
 								free(files);
 								ok = false;
 							} else if (layout_segments_add(
-								    lss, &seg) != 0) {
+									   lss,
+									   &seg) !=
+								   0) {
 								free(files);
-								layout_error = -ENOMEM;
+								layout_error =
+									-ENOMEM;
 								ok = false;
 							}
 						} else {
@@ -888,7 +898,8 @@ static int inode_load_from_disk(struct inode *inode)
 						}
 					}
 
-					if (ok && lseek(fd, 0, SEEK_CUR) != st.st_size)
+					if (ok && lseek(fd, 0, SEEK_CUR) !=
+							  st.st_size)
 						ok = false;
 					if (ok) {
 						/*
@@ -1218,7 +1229,8 @@ static int posix_recover_directory_recursive(struct reffs_dirent *parent)
 			if (recovered) {
 				dirent_attach_inode(rd, recovered);
 				if (S_ISDIR(recovered->i_mode))
-					ret = posix_recover_directory_recursive(rd);
+					ret = posix_recover_directory_recursive(
+						rd);
 				inode_active_put(recovered);
 			} else {
 				ret = -EIO;

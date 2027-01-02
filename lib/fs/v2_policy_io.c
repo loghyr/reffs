@@ -81,7 +81,8 @@ static int read_regular_at(int dirfd, const char *name,
 	ssize_t n;
 	int fd, ret = 0;
 
-	fd = openat(dirfd, name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+	fd = openat(dirfd, name,
+		    O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
 	if (fd < 0)
 		return -errno;
 	if (fstat(fd, &before) < 0) {
@@ -89,8 +90,8 @@ static int read_regular_at(int dirfd, const char *name,
 		goto out;
 	}
 	if (!S_ISREG(before.st_mode) ||
-	    before.st_size < REFFS_V2_POLICY_HEADER_LEN +
-			     REFFS_V2_POLICY_SEAL_LEN ||
+	    before.st_size <
+		    REFFS_V2_POLICY_HEADER_LEN + REFFS_V2_POLICY_SEAL_LEN ||
 	    before.st_size > REFFS_V2_POLICY_MAX_LEN) {
 		ret = -EBADMSG;
 		goto out;
@@ -146,8 +147,8 @@ int reffs_v2_policy_read_at(int dirfd, const char *name, uint64_t sb_id,
 	size_t length;
 	int ret;
 
-	if (dirfd < 0 || !basename_valid(name) || !super_id ||
-	    !generation_id || !expected_digest || !record)
+	if (dirfd < 0 || !basename_valid(name) || !super_id || !generation_id ||
+	    !expected_digest || !record)
 		return -EINVAL;
 	name_from_ids(super_id, generation_id, expected);
 	if (strcmp(name, expected))
@@ -166,8 +167,8 @@ int reffs_v2_policy_read_at(int dirfd, const char *name, uint64_t sb_id,
 	return 0;
 }
 
-static int sync_existing(int dirfd, const char *name,
-			 const uint8_t *expected, size_t expected_len)
+static int sync_existing(int dirfd, const char *name, const uint8_t *expected,
+			 size_t expected_len)
 {
 	uint8_t bytes[REFFS_V2_POLICY_MAX_LEN];
 	size_t length;

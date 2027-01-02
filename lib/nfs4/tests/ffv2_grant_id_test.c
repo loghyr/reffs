@@ -35,12 +35,15 @@ START_TEST(test_distinct_monotonic_and_nonspecial)
 	stateid4 control = layout();
 	stateid4 current = { 0 }, prior = { 0 };
 	for (unsigned i = 0; i < 4096; i++) {
-		ck_assert_int_eq(ffv2_grant_stateid_next(&control, &current), 0);
+		ck_assert_int_eq(ffv2_grant_stateid_next(&control, &current),
+				 0);
 		ck_assert_uint_eq(current.seqid, 0);
 		ck_assert_int_ne(memcmp(current.other, control.other,
-					 sizeof(current.other)), 0);
+					sizeof(current.other)),
+				 0);
 		if (i) {
-			ck_assert_int_eq(memcmp(current.other, prior.other, 4), 0);
+			ck_assert_int_eq(memcmp(current.other, prior.other, 4),
+					 0);
 			ck_assert_uint_eq(serial(&current), serial(&prior) + 1);
 		}
 		prior = current;
@@ -58,8 +61,8 @@ START_TEST(test_control_collision_is_skipped)
 		control.other[4 + i] = (char)(skip >> (56 - 8 * i));
 	ck_assert_int_eq(ffv2_grant_stateid_next(&control, &next), 0);
 	ck_assert_uint_eq(serial(&next), skip + 1);
-	ck_assert_int_ne(memcmp(next.other, control.other,
-				 sizeof(next.other)), 0);
+	ck_assert_int_ne(memcmp(next.other, control.other, sizeof(next.other)),
+			 0);
 }
 END_TEST
 
@@ -111,8 +114,9 @@ START_TEST(test_parallel_allocations_are_distinct)
 	ck_assert_ptr_nonnull(results);
 	ck_assert_ptr_nonnull(ids);
 	for (unsigned i = 0; i < THREADS; i++)
-		ck_assert_int_eq(pthread_create(&threads[i], NULL, allocate_thread,
-						 &results[i]), 0);
+		ck_assert_int_eq(pthread_create(&threads[i], NULL,
+						allocate_thread, &results[i]),
+				 0);
 	for (unsigned i = 0; i < THREADS; i++) {
 		ck_assert_int_eq(pthread_join(threads[i], NULL), 0);
 		ck_assert_int_eq(results[i].error, 0);

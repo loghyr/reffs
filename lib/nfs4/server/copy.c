@@ -143,7 +143,8 @@ uint32_t nfs4_op_copy(struct compound *compound)
 	/* The compound gate owns the destination token, not this saved source. */
 	if (!inode_class_admission_acquire(src_inode)) {
 		*status = inode_chunk_class_quarantined(src_inode) ?
-				  NFS4ERR_IO : NFS4ERR_DELAY;
+				  NFS4ERR_IO :
+				  NFS4ERR_DELAY;
 		goto out;
 	}
 	src_admitted = true;
@@ -456,7 +457,8 @@ uint32_t nfs4_op_clone(struct compound *compound)
 	}
 	if (!inode_class_admission_acquire(src_inode)) {
 		*status = inode_chunk_class_quarantined(src_inode) ?
-				  NFS4ERR_IO : NFS4ERR_DELAY;
+				  NFS4ERR_IO :
+				  NFS4ERR_DELAY;
 		goto out;
 	}
 	src_admitted = true;
@@ -740,7 +742,8 @@ uint32_t nfs4_op_exchange_range(struct compound *compound)
 	}
 	if (!inode_class_admission_acquire(src_inode)) {
 		*status = inode_chunk_class_quarantined(src_inode) ?
-				  NFS4ERR_IO : NFS4ERR_DELAY;
+				  NFS4ERR_IO :
+				  NFS4ERR_DELAY;
 		goto out;
 	}
 	src_admitted = true;

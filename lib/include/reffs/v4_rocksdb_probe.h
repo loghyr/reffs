@@ -23,8 +23,7 @@
  * state directory nor proves no physical DB-file changes; use only under
  * external quiescence on a disposable copy. It never admits service I/O. */
 int reffs_v4_rocksdb_namespace_probe_offline(
-	const char *state_dir,
-	uint8_t out[REFFS_V4_ROCKSDB_BINDING_LEN]);
+	const char *state_dir, uint8_t out[REFFS_V4_ROCKSDB_BINDING_LEN]);
 
 /* Read one exact candidate reservation value from the existing namespace
  * V4 family. The caller must externally pin that DB and independently

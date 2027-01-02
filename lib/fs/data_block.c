@@ -40,8 +40,8 @@ static void data_block_release(struct urcu_ref *ref)
 }
 
 struct data_block *data_block_alloc_with_error(struct inode *inode,
-					const char *buffer, size_t size,
-					off_t offset, int *error)
+					       const char *buffer, size_t size,
+					       off_t offset, int *error)
 {
 	struct data_block *db;
 	struct super_block *sb = inode->i_sb;

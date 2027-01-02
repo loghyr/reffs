@@ -113,9 +113,10 @@ static int verify_exact_at(int dirfd, const char *name, const uint8_t *expected,
 	return verify_exact_mode_at(dirfd, name, expected, length, true);
 }
 
-int reffs_v4_retained_basis_check_at(int dirfd,
-	const uint8_t *old_current, size_t old_current_length,
-	const uint8_t *old_manifest, size_t old_manifest_length)
+int reffs_v4_retained_basis_check_at(int dirfd, const uint8_t *old_current,
+				     size_t old_current_length,
+				     const uint8_t *old_manifest,
+				     size_t old_manifest_length)
 {
 	struct reffs_v4_retained_current current;
 	char name[REFFS_V4_RETAINED_MANIFEST_NAME_LEN];
@@ -125,19 +126,18 @@ int reffs_v4_retained_basis_check_at(int dirfd,
 	    old_current_length != REFFS_V4_RETAINED_CURRENT_LEN ||
 	    !old_manifest_length)
 		return -EINVAL;
-	ret = reffs_v4_retained_current_decode(old_current,
-		old_current_length, &current);
+	ret = reffs_v4_retained_current_decode(old_current, old_current_length,
+					       &current);
 	if (ret)
 		return ret;
 	ret = reffs_v4_retained_manifest_name(current.manifest_id, name);
 	if (ret)
 		return ret;
 	ret = verify_exact_at(dirfd, "CURRENT", old_current,
-		old_current_length);
+			      old_current_length);
 	if (ret)
 		return ret;
-	return verify_exact_at(dirfd, name, old_manifest,
-		old_manifest_length);
+	return verify_exact_at(dirfd, name, old_manifest, old_manifest_length);
 }
 
 static int publish_one_at(int dirfd, const char *temp_name,
@@ -318,24 +318,23 @@ static int retained_manifest_stage_at(
 			      changed_indices, changed_count, staged);
 	if (ret)
 		return ret;
-	ret = reffs_v4_retained_current_decode(old_current_bytes,
-		old_current_length, &old_current);
+	ret = reffs_v4_retained_current_decode(
+		old_current_bytes, old_current_length, &old_current);
 	if (ret)
 		return ret;
 	ret = reffs_v4_retained_current_decode(staged, sizeof(staged),
-		&next_current);
+					       &next_current);
 	if (ret)
 		return ret;
 	ret = reffs_v4_retained_manifest_name(old_current.manifest_id,
-						   old_name);
+					      old_name);
 	if (ret)
 		return ret;
 	ret = reffs_v4_retained_manifest_name(next_current.manifest_id,
-						   next_name);
+					      next_name);
 	if (ret)
 		return ret;
-	if (!strcmp(inode_name, old_name) ||
-	    !strcmp(inode_name, next_name) ||
+	if (!strcmp(inode_name, old_name) || !strcmp(inode_name, next_name) ||
 	    !strcmp(manifest_temp_name, old_name) ||
 	    !strcmp(manifest_temp_name, next_name))
 		return -EINVAL;
@@ -348,8 +347,8 @@ static int retained_manifest_stage_at(
 	if (ret)
 		return ret == -ENOENT ? -EBADMSG : ret;
 	ret = publish_one_at(dirfd, manifest_temp_name, next_name,
-			     successor_manifest_bytes, successor_manifest_length,
-			     manifest_linked);
+			     successor_manifest_bytes,
+			     successor_manifest_length, manifest_linked);
 	if (!ret)
 		memcpy(planned_current, staged, sizeof(staged));
 	return ret;

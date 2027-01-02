@@ -51,9 +51,8 @@ struct reffs_v4_retained_file_identity {
  * The caller serializes the root and all children throughout; this does not
  * admit production I/O. */
 int reffs_v4_retained_file_discover_store(
-	const struct reffs_v4_native_root_owner *root,
-	const char *backend_path, const char *state_path,
-	size_t max_entries, uint32_t max_rows,
+	const struct reffs_v4_native_root_owner *root, const char *backend_path,
+	const char *state_path, size_t max_entries, uint32_t max_rows,
 	struct reffs_v4_retained_file_identity *out, size_t capacity,
 	size_t *count);
 
@@ -64,22 +63,20 @@ int reffs_v4_retained_file_discover_store(
  * use. Refusal leaves *child unchanged. This neither creates a file root nor
  * admits production I/O or return custody. */
 int reffs_v4_retained_file_child_open(
-	const struct reffs_v4_native_root_owner *root,
-	const char *backend_path, const char *state_path,
-	uint64_t inode_no, const uint8_t file_id[16], uint32_t max_rows,
-	struct reffs_v4_retained_file_child *child);
+	const struct reffs_v4_native_root_owner *root, const char *backend_path,
+	const char *state_path, uint64_t inode_no, const uint8_t file_id[16],
+	uint32_t max_rows, struct reffs_v4_retained_file_child *child);
 /* Resolve the 64-byte V4 candidate handle under the held POSIX sb_1 root.
  * The root pins the store identity absent from the compact handle. This is
  * a cold identity join, not a production GETFH/PUTFH or I/O admission path.
  * Refusal leaves *child unchanged. */
 int reffs_v4_retained_file_child_open_handle(
-	const struct reffs_v4_native_root_owner *root,
-	const char *backend_path, const char *state_path,
-	const uint8_t *handle_bytes, size_t handle_len, uint32_t max_rows,
-	struct reffs_v4_retained_file_child *child);
+	const struct reffs_v4_native_root_owner *root, const char *backend_path,
+	const char *state_path, const uint8_t *handle_bytes, size_t handle_len,
+	uint32_t max_rows, struct reffs_v4_retained_file_child *child);
 int reffs_v4_retained_file_child_recheck(
-	const struct reffs_v4_native_root_owner *root,
-	const char *backend_path, const char *state_path,
+	const struct reffs_v4_native_root_owner *root, const char *backend_path,
+	const char *state_path,
 	const struct reffs_v4_retained_file_child *child);
 int reffs_v4_retained_file_child_close(
 	struct reffs_v4_retained_file_child *child);
@@ -92,8 +89,8 @@ int reffs_v4_retained_file_child_close(
  * adjudication and are never removed here. Success opens the complete
  * ENABLED child. No production file creation, I/O or grant is admitted. */
 int reffs_v4_retained_file_child_publish_empty_offline(
-	const struct reffs_v4_native_root_owner *root,
-	const char *backend_path, const char *state_path,
+	const struct reffs_v4_native_root_owner *root, const char *backend_path,
+	const char *state_path,
 	const struct reffs_v4_inode_record *preparing_inode,
 	const struct reffs_v4_retained_manifest *manifest,
 	bool *created_visible, struct reffs_v4_retained_file_child *child);
@@ -103,10 +100,10 @@ int reffs_v4_retained_file_sync_root(int dirfd);
 /* Open a complete root under the held native lock. All referenced generation
  * objects must validate before *owner changes. The state directory is the
  * inode/manifest/object directory for this provisional offline layout. */
-int reffs_v4_retained_owner_open(
-	const char *backend_path, const char *state_path,
-	const char *inode_name, uint64_t inode_no, uint32_t max_rows,
-	struct reffs_v4_retained_owner *owner);
+int reffs_v4_retained_owner_open(const char *backend_path,
+				 const char *state_path, const char *inode_name,
+				 uint64_t inode_no, uint32_t max_rows,
+				 struct reffs_v4_retained_owner *owner);
 
 /* Release the manifest and all held descriptors, root lock last. */
 int reffs_v4_retained_owner_close(struct reffs_v4_retained_owner *owner);
@@ -128,10 +125,10 @@ struct reffs_v4_retained_read_batch {
  * Refusal leaves *result unchanged; success transfers owned buffers to it.
  * Call reffs_v4_retained_read_batch_free on every successful result. */
 int reffs_v4_retained_read_batch_at(
-	const struct reffs_v4_retained_owner *owner,
-	const char *backend_path, const char *state_path, uint64_t offset,
-	uint32_t requested_count, uint64_t empty_response_bytes,
-	uint64_t response_limit, struct reffs_v4_retained_read_batch *result);
+	const struct reffs_v4_retained_owner *owner, const char *backend_path,
+	const char *state_path, uint64_t offset, uint32_t requested_count,
+	uint64_t empty_response_bytes, uint64_t response_limit,
+	struct reffs_v4_retained_read_batch *result);
 void reffs_v4_retained_read_batch_free(
 	struct reffs_v4_retained_read_batch *batch);
 

@@ -900,8 +900,8 @@ uint32_t nfs4_op_remove(struct compound *compound)
 	bool target_is_chunked = false;
 	if (target) {
 		pthread_mutex_lock(&target->i_attr_mutex);
-		target_is_chunked =
-			inode_chunked_state(target) == INODE_CHUNKED_YES;
+		target_is_chunked = inode_chunked_state(target) ==
+				    INODE_CHUNKED_YES;
 		pthread_mutex_unlock(&target->i_attr_mutex);
 	}
 	if (target_is_chunked && !compound_on_control_session(compound)) {

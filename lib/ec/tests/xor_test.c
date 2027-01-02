@@ -54,25 +54,20 @@ START_TEST(test_split_draft_byte_vectors)
 		uint8_t data[3];
 		uint8_t parity;
 	} vectors[] = {
-		{ { 0x00, 0x00, 0x00 }, 0x00 },
-		{ { 0x01, 0x00, 0x00 }, 0x01 },
-		{ { 0x01, 0x02, 0x04 }, 0x07 },
-		{ { 0x37, 0x91, 0xac }, 0x0a },
+		{ { 0x00, 0x00, 0x00 }, 0x00 }, { { 0x01, 0x00, 0x00 }, 0x01 },
+		{ { 0x01, 0x02, 0x04 }, 0x07 }, { { 0x37, 0x91, 0xac }, 0x0a },
 		{ { 0xff, 0xff, 0x00 }, 0x00 },
 	};
 	struct ec_encoding *c = ec_xor_create(3);
 
 	ck_assert_ptr_nonnull(c);
 	for (size_t v = 0; v < sizeof(vectors) / sizeof(vectors[0]); v++) {
-		uint8_t shard[4] = {
-			vectors[v].data[0], vectors[v].data[1],
-			vectors[v].data[2], 0xa5
-		};
+		uint8_t shard[4] = { vectors[v].data[0], vectors[v].data[1],
+				     vectors[v].data[2], 0xa5 };
 		uint8_t *data[3] = { &shard[0], &shard[1], &shard[2] };
 		uint8_t *parity[1] = { &shard[3] };
-		uint8_t *all[4] = {
-			&shard[0], &shard[1], &shard[2], &shard[3]
-		};
+		uint8_t *all[4] = { &shard[0], &shard[1], &shard[2],
+				    &shard[3] };
 
 		ck_assert_int_eq(c->ec_encode(c, data, parity, 1), 0);
 		ck_assert_uint_eq(shard[3], vectors[v].parity);

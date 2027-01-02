@@ -39,9 +39,9 @@ static bool basename_valid(const char *name)
 	       strnlen(name, NAME_MAX + 1) <= NAME_MAX && !strchr(name, '/');
 }
 
-static int read_regular_at(int dirfd, const char *name,
-			   size_t minimum, size_t maximum,
-			   const uint8_t **bytes, size_t *length)
+static int read_regular_at(int dirfd, const char *name, size_t minimum,
+			   size_t maximum, const uint8_t **bytes,
+			   size_t *length)
 {
 	struct stat before, after;
 	uint8_t *buffer = NULL, extra;
@@ -57,8 +57,7 @@ static int read_regular_at(int dirfd, const char *name,
 		ret = -errno;
 		goto out;
 	}
-	if (!S_ISREG(before.st_mode) ||
-	    before.st_size < (off_t)minimum ||
+	if (!S_ISREG(before.st_mode) || before.st_size < (off_t)minimum ||
 	    before.st_size > (off_t)maximum) {
 		ret = -EBADMSG;
 		goto out;
@@ -115,15 +114,15 @@ int reffs_v4_cold_file_fetch(void *context, uint64_t index,
 	const struct reffs_v4_cold_file_context *file = context;
 	char name[69];
 
-	if (!file || file->dirfd < 0 || !generation_id || !digest ||
-	    !bytes || !length)
+	if (!file || file->dirfd < 0 || !generation_id || !digest || !bytes ||
+	    !length)
 		return -EINVAL;
 	(void)index; /* exact index and generation are checked by the join */
 	object_name(digest, name);
 	return read_regular_at(file->dirfd, name,
-		REFFS_V4_GENERATION_HEADER_LEN + 1 +
-		REFFS_V4_GENERATION_SEAL_LEN,
-		REFFS_V4_GENERATION_MAX_LEN, bytes, length);
+			       REFFS_V4_GENERATION_HEADER_LEN + 1 +
+				       REFFS_V4_GENERATION_SEAL_LEN,
+			       REFFS_V4_GENERATION_MAX_LEN, bytes, length);
 }
 
 int reffs_v4_cold_file_read_slot_at(int dirfd, const char *name,
@@ -134,17 +133,20 @@ int reffs_v4_cold_file_read_slot_at(int dirfd, const char *name,
 	    strchr(name, '/') || !bytes || !length)
 		return -EINVAL;
 	return read_regular_at(dirfd, name,
-		REFFS_V4_MANIFEST_HEADER_LEN + REFFS_V4_MANIFEST_SEAL_LEN,
-		REFFS_V4_MANIFEST_MAX_LEN, bytes, length);
+			       REFFS_V4_MANIFEST_HEADER_LEN +
+				       REFFS_V4_MANIFEST_SEAL_LEN,
+			       REFFS_V4_MANIFEST_MAX_LEN, bytes, length);
 }
 
 static int cold_file_join_phase_at(int dirfd, const char *inode_name,
-			       const char *slot_name0, const char *slot_name1,
-			       const uint8_t store_id[16],
-			       const uint8_t super_id[16], uint64_t inode_no,
-			       struct reffs_v4_inode_record *inode_result,
-			       struct reffs_v4_manifest **result,
-			       unsigned int *selected_slot, uint16_t phase)
+				   const char *slot_name0,
+				   const char *slot_name1,
+				   const uint8_t store_id[16],
+				   const uint8_t super_id[16],
+				   uint64_t inode_no,
+				   struct reffs_v4_inode_record *inode_result,
+				   struct reffs_v4_manifest **result,
+				   unsigned int *selected_slot, uint16_t phase)
 {
 	const char *names[2] = { slot_name0, slot_name1 };
 	struct reffs_v4_cold_slot slots[2] = { 0 };
@@ -206,9 +208,10 @@ int reffs_v4_cold_file_join_at(int dirfd, const char *inode_name,
 			       struct reffs_v4_manifest **result,
 			       unsigned int *selected_slot)
 {
-	return cold_file_join_phase_at(dirfd, inode_name, slot_name0, slot_name1,
-		store_id, super_id, inode_no, inode_result, result, selected_slot,
-		REFFS_V4_INODE_ENABLED);
+	return cold_file_join_phase_at(dirfd, inode_name, slot_name0,
+				       slot_name1, store_id, super_id, inode_no,
+				       inode_result, result, selected_slot,
+				       REFFS_V4_INODE_ENABLED);
 }
 
 int reffs_v4_cold_file_validate_preparing_at(
@@ -218,13 +221,14 @@ int reffs_v4_cold_file_validate_preparing_at(
 	struct reffs_v4_inode_record *inode_result,
 	struct reffs_v4_manifest **result, unsigned int *selected_slot)
 {
-	return cold_file_join_phase_at(dirfd, inode_name, slot_name0, slot_name1,
-		store_id, super_id, inode_no, inode_result, result, selected_slot,
-		REFFS_V4_INODE_PREPARING);
+	return cold_file_join_phase_at(dirfd, inode_name, slot_name0,
+				       slot_name1, store_id, super_id, inode_no,
+				       inode_result, result, selected_slot,
+				       REFFS_V4_INODE_PREPARING);
 }
 
 void reffs_v4_cold_file_release(void *context, const uint8_t *bytes,
-				 size_t length)
+				size_t length)
 {
 	(void)context;
 	(void)length;
@@ -346,11 +350,10 @@ __attribute__((weak)) int reffs_v4_slot_sync_directory(int dirfd)
 	return fsync(dirfd);
 }
 
-int reffs_v4_cold_file_publish_initial_slot_at(int dirfd,
-					const char *temp_name,
-					const char *final_name,
-					const uint8_t *bytes,
-					size_t length, bool *linked)
+int reffs_v4_cold_file_publish_initial_slot_at(int dirfd, const char *temp_name,
+					       const char *final_name,
+					       const uint8_t *bytes,
+					       size_t length, bool *linked)
 {
 	struct reffs_v4_manifest *manifest = NULL;
 	const uint8_t *stored = NULL;
@@ -374,11 +377,13 @@ int reffs_v4_cold_file_publish_initial_slot_at(int dirfd,
 		if (ret)
 			return ret;
 		ret = stored_len == length && !memcmp(stored, bytes, length) ?
-			      0 : -EBADMSG;
+			      0 :
+			      -EBADMSG;
 		free((void *)stored);
 		if (ret)
 			return ret;
-		fd = openat(dirfd, final_name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+		fd = openat(dirfd, final_name,
+			    O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
 		if (fd < 0)
 			return -errno;
 		ret = reffs_v4_slot_sync_file(fd) < 0 ? -errno : 0;

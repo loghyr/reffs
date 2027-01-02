@@ -114,8 +114,7 @@ uint32_t nfs4_op_proxy_registration(struct compound *compound)
 	uint32_t role = compound->c_nfs4_client->nc_exchgid_flags;
 
 	if (!(role & EXCHGID4_FLAG_USE_PROXY_SERVER) ||
-	    (role & (EXCHGID4_FLAG_USE_NON_PNFS |
-		     EXCHGID4_FLAG_USE_PNFS_MDS |
+	    (role & (EXCHGID4_FLAG_USE_NON_PNFS | EXCHGID4_FLAG_USE_PNFS_MDS |
 		     EXCHGID4_FLAG_USE_PNFS_DS))) {
 		*status = NFS4ERR_PERM;
 		return 0;

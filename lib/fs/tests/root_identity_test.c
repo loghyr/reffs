@@ -88,8 +88,7 @@ int reffs_root_identity_sync_v2_file(int fd)
 	return fsync(fd);
 }
 
-int reffs_root_identity_replace_v2_record(int dirfd,
-					  const char *temporary,
+int reffs_root_identity_replace_v2_record(int dirfd, const char *temporary,
 					  const char *name)
 {
 	v2_replace_calls++;
@@ -226,7 +225,8 @@ START_TEST(root_identity_v2_plan_preserves_v1_pair)
 
 	fixture_init(&f);
 	ck_assert_int_eq(reffs_root_identity_load_or_create(f.backend, f.state,
-						    published), 0);
+							    published),
+			 0);
 	for (size_t i = 0; i < 2; i++) {
 		path(name, sizeof(name), &f, names[i]);
 		read_identity_bytes(name, before[i]);
@@ -241,17 +241,18 @@ START_TEST(root_identity_v2_plan_preserves_v1_pair)
 		value = htonl(2);
 		memcpy(expected + 4, &value, sizeof(value));
 		value = htonl(test_crc(expected, sizeof(expected) - 4));
-		memcpy(expected + sizeof(expected) - 4, &value,
-		       sizeof(value));
-		ck_assert_int_eq(memcmp(planned, expected, sizeof(expected)), 0);
+		memcpy(expected + sizeof(expected) - 4, &value, sizeof(value));
+		ck_assert_int_eq(memcmp(planned, expected, sizeof(expected)),
+				 0);
 		path(name, sizeof(name), &f, names[i]);
 		read_identity_bytes(name, after);
 		ck_assert_int_eq(memcmp(after, before[i], sizeof(after)), 0);
 	}
 	/* The planned bytes form a matching V2 pair if later published. */
 	ck_assert_int_eq(memcmp(plan.backend + 8, plan.root + 8, 32), 0);
-	ck_assert_int_eq(reffs_root_identity_probe_version(
-				 f.backend, backend, root, &version), 0);
+	ck_assert_int_eq(reffs_root_identity_probe_version(f.backend, backend,
+							   root, &version),
+			 0);
 	ck_assert_uint_eq(version, 1);
 	ck_assert_int_eq(uuid_compare(root, published), 0);
 	fixture_fini(&f);
@@ -267,7 +268,8 @@ START_TEST(root_identity_v2_plan_refuses_changed_or_locked_pair)
 
 	fixture_init(&f);
 	ck_assert_int_eq(reffs_root_identity_load_or_create(f.backend, f.state,
-						    published), 0);
+							    published),
+			 0);
 	path(name, sizeof(name), &f, "root-backend-id");
 	replace_version_with_valid_crc(name, 2);
 	assert_v2_plan_refusal(&f, -EBADMSG);
@@ -279,7 +281,8 @@ START_TEST(root_identity_v2_plan_refuses_changed_or_locked_pair)
 
 	fixture_init(&f);
 	ck_assert_int_eq(reffs_root_identity_load_or_create(f.backend, f.state,
-						    published), 0);
+							    published),
+			 0);
 	ck_assert_int_lt(snprintf(name, sizeof(name), "%s/sb_1", f.backend),
 			 (int)sizeof(name));
 	dirfd = open(name, O_RDONLY | O_DIRECTORY);
@@ -302,10 +305,11 @@ START_TEST(root_identity_v2_offline_publish_orders_and_refuses_old_reader)
 
 	fixture_init(&f);
 	ck_assert_int_eq(reffs_root_identity_load_or_create(f.backend, f.state,
-						    published), 0);
+							    published),
+			 0);
 	ck_assert_int_eq(reffs_root_identity_plan_v2(f.backend, &plan), 0);
-	ck_assert_int_eq(reffs_root_identity_publish_v2_offline(f.backend,
-							    &plan), 0);
+	ck_assert_int_eq(
+		reffs_root_identity_publish_v2_offline(f.backend, &plan), 0);
 	path(name, sizeof(name), &f, "root-backend-id");
 	read_identity_bytes(name, bytes);
 	ck_assert_int_eq(memcmp(bytes, plan.backend, sizeof(bytes)), 0);
@@ -313,13 +317,16 @@ START_TEST(root_identity_v2_offline_publish_orders_and_refuses_old_reader)
 	read_identity_bytes(name, bytes);
 	ck_assert_int_eq(memcmp(bytes, plan.root, sizeof(bytes)), 0);
 	ck_assert_int_eq(reffs_root_identity_probe_transition(
-				f.backend, backend, root, &transition), 0);
+				 f.backend, backend, root, &transition),
+			 0);
 	ck_assert_int_eq(transition, REFFS_ROOT_IDENTITY_V2_PAIR);
 	ck_assert_int_eq(uuid_compare(root, published), 0);
 	ck_assert_int_eq(reffs_root_identity_load_or_create(f.backend, f.state,
-						    root), -EBADMSG);
+							    root),
+			 -EBADMSG);
 	ck_assert_int_eq(reffs_root_identity_publish_v2_offline(f.backend,
-							    &plan), -EBADMSG);
+								&plan),
+			 -EBADMSG);
 	fixture_fini(&f);
 }
 END_TEST
@@ -337,7 +344,8 @@ START_TEST(root_identity_v2_offline_held_pair_excludes_cooperating_holder)
 
 	fixture_init(&f);
 	ck_assert_int_eq(reffs_root_identity_load_or_create(f.backend, f.state,
-							published), 0);
+							    published),
+			 0);
 	memset(sentinel, 0xa5, sizeof(sentinel));
 	memcpy(held_backend, sentinel, sizeof(sentinel));
 	memcpy(held_root, sentinel, sizeof(sentinel));
@@ -348,19 +356,22 @@ START_TEST(root_identity_v2_offline_held_pair_excludes_cooperating_holder)
 	ck_assert_mem_eq(held_backend, sentinel, sizeof(sentinel));
 	ck_assert_mem_eq(held_root, sentinel, sizeof(sentinel));
 	ck_assert_int_eq(reffs_root_identity_plan_v2(f.backend, &plan), 0);
-	ck_assert_int_eq(reffs_root_identity_publish_v2_offline(f.backend,
-							    &plan), 0);
-	ck_assert_int_eq(reffs_root_identity_probe_version(
-				 f.backend, expected_backend, expected_root,
-				 &version), 0);
+	ck_assert_int_eq(
+		reffs_root_identity_publish_v2_offline(f.backend, &plan), 0);
+	ck_assert_int_eq(
+		reffs_root_identity_probe_version(f.backend, expected_backend,
+						  expected_root, &version),
+		0);
 	ck_assert_uint_eq(version, REFFS_DISK_VERSION_2);
 	ck_assert_int_eq(reffs_root_identity_hold_v2_offline(
-				 f.backend, held_backend, held_root, &held), 0);
+				 f.backend, held_backend, held_root, &held),
+			 0);
 	ck_assert_int_ge(held, 0);
 	ck_assert_mem_eq(held_backend, expected_backend, sizeof(uuid_t));
 	ck_assert_mem_eq(held_root, expected_root, sizeof(uuid_t));
 	ck_assert_int_lt(snprintf(root_path, sizeof(root_path), "%s/sb_1",
-					   f.backend), (int)sizeof(root_path));
+				  f.backend),
+			 (int)sizeof(root_path));
 	child = fork();
 	ck_assert_int_ge(child, 0);
 	if (child == 0) {
@@ -410,20 +421,23 @@ START_TEST(root_identity_v2_offline_publish_refuses_stale_plan_and_lock)
 	fixture_init(&f);
 	fixture_init(&other);
 	ck_assert_int_eq(reffs_root_identity_load_or_create(f.backend, f.state,
-						    published), 0);
-	ck_assert_int_eq(reffs_root_identity_load_or_create(other.backend,
-							    other.state,
-							    published), 0);
+							    published),
+			 0);
+	ck_assert_int_eq(reffs_root_identity_load_or_create(
+				 other.backend, other.state, published),
+			 0);
 	ck_assert_int_eq(reffs_root_identity_plan_v2(f.backend, &plan), 0);
 	ck_assert_int_eq(reffs_root_identity_plan_v2(other.backend, &wrong), 0);
 	path(name, sizeof(name), &f, "root-backend-id");
 	read_identity_bytes(name, before);
 	ck_assert_int_eq(reffs_root_identity_publish_v2_offline(f.backend,
-							    &wrong), -ESTALE);
+								&wrong),
+			 -ESTALE);
 	wrong = plan;
 	wrong.root[24] ^= 1;
 	ck_assert_int_eq(reffs_root_identity_publish_v2_offline(f.backend,
-							    &wrong), -ESTALE);
+								&wrong),
+			 -ESTALE);
 	read_identity_bytes(name, after);
 	ck_assert_int_eq(memcmp(after, before, sizeof(after)), 0);
 	ck_assert_int_lt(snprintf(name, sizeof(name), "%s/sb_1", f.backend),
@@ -432,7 +446,8 @@ START_TEST(root_identity_v2_offline_publish_refuses_stale_plan_and_lock)
 	ck_assert_int_ge(dirfd, 0);
 	ck_assert_int_eq(flock(dirfd, LOCK_EX | LOCK_NB), 0);
 	ck_assert_int_eq(reffs_root_identity_publish_v2_offline(f.backend,
-							    &plan), -EBUSY);
+								&plan),
+			 -EBUSY);
 	ck_assert_int_eq(close(dirfd), 0);
 	fixture_fini(&other);
 	fixture_fini(&f);
@@ -451,26 +466,32 @@ START_TEST(root_identity_v2_offline_publish_sync_stop_is_closed)
 
 		fixture_init(&f);
 		ck_assert_int_eq(reffs_root_identity_load_or_create(
-					f.backend, f.state, published), 0);
-		ck_assert_int_eq(reffs_root_identity_plan_v2(f.backend,
-							       &plan), 0);
+					 f.backend, f.state, published),
+				 0);
+		ck_assert_int_eq(reffs_root_identity_plan_v2(f.backend, &plan),
+				 0);
 		fail_sync_call = sync_calls + failed_sync;
 		ck_assert_int_eq(reffs_root_identity_publish_v2_offline(
-					f.backend, &plan), -EIO);
+					 f.backend, &plan),
+				 -EIO);
 		fail_sync_call = 0;
 		ck_assert_int_eq(reffs_root_identity_probe_transition(
-					f.backend, backend, root, &transition), 0);
-		ck_assert_int_eq(transition, failed_sync == 1 ?
-				 REFFS_ROOT_IDENTITY_BACKEND_V2_ROOT_V1 :
-				 REFFS_ROOT_IDENTITY_V2_PAIR);
+					 f.backend, backend, root, &transition),
+				 0);
+		ck_assert_int_eq(
+			transition,
+			failed_sync == 1 ?
+				REFFS_ROOT_IDENTITY_BACKEND_V2_ROOT_V1 :
+				REFFS_ROOT_IDENTITY_V2_PAIR);
 		ck_assert_int_eq(reffs_root_identity_load_or_create(
-					f.backend, f.state, root), -EBADMSG);
+					 f.backend, f.state, root),
+				 -EBADMSG);
 		ck_assert_int_eq(reffs_root_identity_publish_v2_offline(
-					f.backend, &plan), -EBADMSG);
+					 f.backend, &plan),
+				 -EBADMSG);
 		path(name, sizeof(name), &f, "root-backend-id");
 		read_identity_bytes(name, bytes);
-		ck_assert_int_eq(memcmp(bytes, plan.backend,
-						sizeof(bytes)), 0);
+		ck_assert_int_eq(memcmp(bytes, plan.backend, sizeof(bytes)), 0);
 		fixture_fini(&f);
 	}
 }
@@ -489,9 +510,10 @@ START_TEST(root_identity_v2_offline_publish_previsibility_cuts)
 
 		fixture_init(&f);
 		ck_assert_int_eq(reffs_root_identity_load_or_create(
-					f.backend, f.state, published), 0);
-		ck_assert_int_eq(reffs_root_identity_plan_v2(f.backend,
-							       &plan), 0);
+					 f.backend, f.state, published),
+				 0);
+		ck_assert_int_eq(reffs_root_identity_plan_v2(f.backend, &plan),
+				 0);
 		path(name, sizeof(name), &f, "root-backend-id");
 		read_identity_bytes(name, before_backend);
 		path(name, sizeof(name), &f, "root-identity");
@@ -503,7 +525,8 @@ START_TEST(root_identity_v2_offline_publish_previsibility_cuts)
 		else
 			fail_v2_replace_call = before_replace + phase - 1;
 		ck_assert_int_eq(reffs_root_identity_publish_v2_offline(
-					f.backend, &plan), -EIO);
+					 f.backend, &plan),
+				 -EIO);
 		fail_v2_file_sync_call = 0;
 		fail_v2_replace_call = 0;
 		ck_assert_uint_eq(v2_file_sync_calls - before_file_sync,
@@ -511,26 +534,33 @@ START_TEST(root_identity_v2_offline_publish_previsibility_cuts)
 		ck_assert_uint_eq(v2_replace_calls - before_replace,
 				  phase < 2 ? phase : phase - 1);
 		ck_assert_int_eq(reffs_root_identity_probe_transition(
-					f.backend, backend, root, &transition), 0);
-		ck_assert_int_eq(transition, (phase == 0 || phase == 2) ?
-				 REFFS_ROOT_IDENTITY_V1_PAIR :
-				 REFFS_ROOT_IDENTITY_BACKEND_V2_ROOT_V1);
+					 f.backend, backend, root, &transition),
+				 0);
+		ck_assert_int_eq(
+			transition,
+			(phase == 0 || phase == 2) ?
+				REFFS_ROOT_IDENTITY_V1_PAIR :
+				REFFS_ROOT_IDENTITY_BACKEND_V2_ROOT_V1);
 		path(name, sizeof(name), &f, "root-backend-id");
 		read_identity_bytes(name, after);
-		ck_assert_int_eq(memcmp(after, (phase == 0 || phase == 2) ?
-					before_backend : plan.backend,
-					sizeof(after)), 0);
+		ck_assert_int_eq(memcmp(after,
+					(phase == 0 || phase == 2) ?
+						before_backend :
+						plan.backend,
+					sizeof(after)),
+				 0);
 		path(name, sizeof(name), &f, "root-identity");
 		read_identity_bytes(name, after);
 		ck_assert_int_eq(memcmp(after, before_root, sizeof(after)), 0);
 		ck_assert_int_eq(reffs_root_identity_load_or_create(
-					f.backend, f.state, root),
+					 f.backend, f.state, root),
 				 (phase == 0 || phase == 2) ? 0 : -EBADMSG);
 		ck_assert_int_lt(snprintf(temporary, sizeof(temporary),
-					 "%s/sb_1/.%s.v2.tmp.%ld", f.backend,
-					 phase == 0 || phase == 2 ?
-					 "root-backend-id" : "root-identity",
-					 (long)getpid()),
+					  "%s/sb_1/.%s.v2.tmp.%ld", f.backend,
+					  phase == 0 || phase == 2 ?
+						  "root-backend-id" :
+						  "root-identity",
+					  (long)getpid()),
 				 (int)sizeof(temporary));
 		ck_assert_int_eq(access(temporary, F_OK), -1);
 		ck_assert_int_eq(errno, ENOENT);
@@ -548,17 +578,19 @@ START_TEST(root_identity_namespace_holds_v1_exclusion)
 
 	fixture_init(&f);
 	ck_assert_int_eq(reffs_root_identity_load_or_create(f.backend, f.state,
-						    published), 0);
+							    published),
+			 0);
 	ck_assert_int_eq(reffs_root_identity_plan_v2(f.backend, &plan), 0);
 	reffs_set_context(&ctx);
 	reffs_fs_set_storage(REFFS_STORAGE_POSIX, f.backend);
 	ck_assert_int_eq(reffs_ns_init_with_state(f.state), 0);
 	ck_assert_int_eq(reffs_root_identity_publish_v2_offline(f.backend,
-							    &plan), -EBUSY);
+								&plan),
+			 -EBUSY);
 	ck_assert_int_eq(reffs_ns_fini(), 0);
 	rcu_barrier();
-	ck_assert_int_eq(reffs_root_identity_publish_v2_offline(f.backend,
-							    &plan), 0);
+	ck_assert_int_eq(
+		reffs_root_identity_publish_v2_offline(f.backend, &plan), 0);
 	ck_assert_int_eq(reffs_ns_init_with_state(f.state), -EBADMSG);
 	fixture_fini(&f);
 }
@@ -575,7 +607,8 @@ START_TEST(root_identity_failed_namespace_load_releases_exclusion)
 
 	fixture_init(&f);
 	ck_assert_int_eq(reffs_root_identity_load_or_create(f.backend, f.state,
-						    published), 0);
+							    published),
+			 0);
 	ck_assert_int_eq(reffs_root_identity_plan_v2(f.backend, &plan), 0);
 	path(name, sizeof(name), &f, "root-identity");
 	original = read_byte(name, 16);
@@ -584,8 +617,8 @@ START_TEST(root_identity_failed_namespace_load_releases_exclusion)
 	reffs_fs_set_storage(REFFS_STORAGE_POSIX, f.backend);
 	ck_assert_int_eq(reffs_ns_init_with_state(f.state), -EBADMSG);
 	replace_byte(name, 16, original);
-	ck_assert_int_eq(reffs_root_identity_publish_v2_offline(f.backend,
-							    &plan), 0);
+	ck_assert_int_eq(
+		reffs_root_identity_publish_v2_offline(f.backend, &plan), 0);
 	fixture_fini(&f);
 }
 END_TEST
@@ -601,12 +634,14 @@ START_TEST(root_identity_offline_version_probe_is_read_only)
 
 	fixture_init(&f);
 	ck_assert_int_eq(reffs_root_identity_load_or_create(f.backend, f.state,
-						    published), 0);
+							    published),
+			 0);
 	path(backend_name, sizeof(backend_name), &f, "root-backend-id");
 	path(root_name, sizeof(root_name), &f, "root-identity");
 	before_sync = sync_calls;
-	ck_assert_int_eq(reffs_root_identity_probe_version(
-				 f.backend, backend, root, &version), 0);
+	ck_assert_int_eq(reffs_root_identity_probe_version(f.backend, backend,
+							   root, &version),
+			 0);
 	ck_assert_uint_eq(version, 1);
 	ck_assert_int_eq(uuid_compare(root, published), 0);
 	ck_assert_uint_eq(sync_calls, before_sync);
@@ -617,15 +652,17 @@ START_TEST(root_identity_offline_version_probe_is_read_only)
 	memset(backend, 0xa5, sizeof(backend));
 	memset(root, 0x5a, sizeof(root));
 	version = 99;
-	ck_assert_int_eq(reffs_root_identity_probe_version(
-				 f.backend, backend, root, &version), -EBADMSG);
+	ck_assert_int_eq(reffs_root_identity_probe_version(f.backend, backend,
+							   root, &version),
+			 -EBADMSG);
 	ck_assert_uint_eq(version, 99);
 	for (size_t i = 0; i < sizeof(root); i++) {
 		ck_assert_int_eq(backend[i], 0xa5);
 		ck_assert_int_eq(root[i], 0x5a);
 	}
 	ck_assert_int_eq(reffs_root_identity_load_or_create(f.backend, f.state,
-						    published), -EBADMSG);
+							    published),
+			 -EBADMSG);
 	read_identity_bytes(backend_name, after);
 	ck_assert_int_eq(memcmp(after, before_backend, sizeof(after)), 0);
 	read_identity_bytes(root_name, after);
@@ -635,13 +672,15 @@ START_TEST(root_identity_offline_version_probe_is_read_only)
 	replace_version_with_valid_crc(root_name, 2);
 	read_identity_bytes(backend_name, before_backend);
 	read_identity_bytes(root_name, before_root);
-	ck_assert_int_eq(reffs_root_identity_probe_version(
-				 f.backend, backend, root, &version), 0);
+	ck_assert_int_eq(reffs_root_identity_probe_version(f.backend, backend,
+							   root, &version),
+			 0);
 	ck_assert_uint_eq(version, 2);
 	ck_assert_int_eq(uuid_compare(root, published), 0);
 	assert_probe_refusal(&f, -EBADMSG);
 	ck_assert_int_eq(reffs_root_identity_load_or_create(f.backend, f.state,
-						    published), -EBADMSG);
+							    published),
+			 -EBADMSG);
 	read_identity_bytes(backend_name, after);
 	ck_assert_int_eq(memcmp(after, before_backend, sizeof(after)), 0);
 	read_identity_bytes(root_name, after);
@@ -652,13 +691,15 @@ START_TEST(root_identity_offline_version_probe_is_read_only)
 	memset(backend, 0xa5, sizeof(backend));
 	memset(root, 0x5a, sizeof(root));
 	version = 99;
-	ck_assert_int_eq(reffs_root_identity_probe_version(
-				 f.backend, backend, root, &version), -EBADMSG);
+	ck_assert_int_eq(reffs_root_identity_probe_version(f.backend, backend,
+							   root, &version),
+			 -EBADMSG);
 	ck_assert_uint_eq(version, 99);
 	replace_version_with_valid_crc(backend_name, 2);
 	replace_version_with_valid_crc(root_name, 3);
-	ck_assert_int_eq(reffs_root_identity_probe_version(
-				 f.backend, backend, root, &version), -EBADMSG);
+	ck_assert_int_eq(reffs_root_identity_probe_version(f.backend, backend,
+							   root, &version),
+			 -EBADMSG);
 	ck_assert_uint_eq(version, 99);
 	for (size_t i = 0; i < sizeof(root); i++) {
 		ck_assert_int_eq(backend[i], 0xa5);
@@ -1196,9 +1237,11 @@ START_TEST(root_identity_namespace_refuses_v4_binding_early)
 
 	fixture_init(&f);
 	ck_assert_int_lt(snprintf(marker, sizeof(marker), "%s/%s", f.state,
-		REFFS_V4_NATIVE_BINDING_NAME), (int)sizeof(marker));
+				  REFFS_V4_NATIVE_BINDING_NAME),
+			 (int)sizeof(marker));
 	ck_assert_int_lt(snprintf(root_dir, sizeof(root_dir), "%s/sb_1",
-		f.backend), (int)sizeof(root_dir));
+				  f.backend),
+			 (int)sizeof(root_dir));
 	fd = open(marker, O_WRONLY | O_CREAT | O_EXCL, 0600);
 	ck_assert_int_ge(fd, 0);
 	ck_assert_int_eq(write(fd, "v", 1), 1);
@@ -1289,12 +1332,14 @@ START_TEST(root_identity_probe_completes_short_and_interrupted_reads)
 
 	fixture_init(&f);
 	ck_assert_int_eq(reffs_root_identity_load_or_create(f.backend, f.state,
-							published), 0);
+							    published),
+			 0);
 	force_eintr_record_read = true;
 	force_short_record_read = true;
 	force_eintr_eof_read = true;
-	ck_assert_int_eq(reffs_root_identity_probe_version(
-				 f.backend, backend, root, &version), 0);
+	ck_assert_int_eq(reffs_root_identity_probe_version(f.backend, backend,
+							   root, &version),
+			 0);
 	ck_assert(!force_eintr_record_read);
 	ck_assert(!force_short_record_read);
 	ck_assert(!force_eintr_eof_read);
@@ -1302,13 +1347,14 @@ START_TEST(root_identity_probe_completes_short_and_interrupted_reads)
 	ck_assert_int_eq(uuid_compare(root, published), 0);
 
 	ck_assert_int_eq(reffs_root_identity_plan_v2(f.backend, &plan), 0);
-	ck_assert_int_eq(reffs_root_identity_publish_v2_offline(f.backend,
-							    &plan), 0);
+	ck_assert_int_eq(
+		reffs_root_identity_publish_v2_offline(f.backend, &plan), 0);
 	force_eintr_record_read = true;
 	force_short_record_read = true;
 	force_eintr_eof_read = true;
-	ck_assert_int_eq(reffs_root_identity_probe_version(
-				 f.backend, backend, root, &version), 0);
+	ck_assert_int_eq(reffs_root_identity_probe_version(f.backend, backend,
+							   root, &version),
+			 0);
 	ck_assert(!force_eintr_record_read);
 	ck_assert(!force_short_record_read);
 	ck_assert(!force_eintr_eof_read);
@@ -1325,21 +1371,28 @@ static Suite *root_identity_suite(void)
 
 	tcase_add_test(core, root_identity_two_starts);
 	tcase_add_test(core, root_identity_probe_reads_without_publication);
-	tcase_add_test(core,
-		       root_identity_probe_completes_short_and_interrupted_reads);
+	tcase_add_test(
+		core,
+		root_identity_probe_completes_short_and_interrupted_reads);
 	tcase_add_test(core, root_identity_offline_version_probe_is_read_only);
 	tcase_add_test(core,
 		       root_identity_transition_probe_classifies_ordered_pair);
 	tcase_add_test(core, root_identity_v2_plan_preserves_v1_pair);
-	tcase_add_test(core, root_identity_v2_plan_refuses_changed_or_locked_pair);
 	tcase_add_test(core,
-		       root_identity_v2_offline_publish_orders_and_refuses_old_reader);
+		       root_identity_v2_plan_refuses_changed_or_locked_pair);
+	tcase_add_test(
+		core,
+		root_identity_v2_offline_publish_orders_and_refuses_old_reader);
+	tcase_add_test(
+		core,
+		root_identity_v2_offline_held_pair_excludes_cooperating_holder);
+	tcase_add_test(
+		core,
+		root_identity_v2_offline_publish_refuses_stale_plan_and_lock);
 	tcase_add_test(core,
-		       root_identity_v2_offline_held_pair_excludes_cooperating_holder);
+		       root_identity_v2_offline_publish_sync_stop_is_closed);
 	tcase_add_test(core,
-		       root_identity_v2_offline_publish_refuses_stale_plan_and_lock);
-	tcase_add_test(core, root_identity_v2_offline_publish_sync_stop_is_closed);
-	tcase_add_test(core, root_identity_v2_offline_publish_previsibility_cuts);
+		       root_identity_v2_offline_publish_previsibility_cuts);
 	tcase_add_test(core, root_identity_namespace_holds_v1_exclusion);
 	tcase_add_test(core,
 		       root_identity_failed_namespace_load_releases_exclusion);

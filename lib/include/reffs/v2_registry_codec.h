@@ -32,8 +32,8 @@ struct reffs_v2_registry_policy_ref {
  * separate. On failure outputs stay untouched; the caller owns publication. */
 int reffs_v2_registry_encode(const struct sb_registry_entry *entries,
 			     const struct reffs_v2_registry_policy_ref *refs,
-			     uint32_t count, uint32_t next_id,
-			     uint8_t *out, size_t capacity, size_t *written);
+			     uint32_t count, uint32_t next_id, uint8_t *out,
+			     size_t capacity, size_t *written);
 int reffs_v2_registry_decode(const uint8_t *bytes, size_t length,
 			     struct sb_registry_entry *entries_out,
 			     struct reffs_v2_registry_policy_ref *refs_out,
@@ -45,7 +45,7 @@ int reffs_v2_registry_decode(const uint8_t *bytes, size_t length,
 int reffs_v2_registry_join_policies_at(
 	int dirfd, const uint8_t *bytes, size_t length,
 	struct sb_registry_entry *entries_out,
-	struct reffs_v2_registry_policy_ref *refs_out,
-	size_t capacity, uint32_t *count_out, uint32_t *next_id_out);
+	struct reffs_v2_registry_policy_ref *refs_out, size_t capacity,
+	uint32_t *count_out, uint32_t *next_id_out);
 
 #endif

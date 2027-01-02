@@ -518,9 +518,10 @@ struct ps_write_buffer *ps_write_buffer_pipeline_lookup_or_alloc(
 
 	/* Keep lookup_or_alloc's symmetric NULL/quiesce contract. */
 	if (!pls || !pls->pls_write_buffer_ht || !stateid_other ||
-	    !upstream_fh || !upstream_fh_len || upstream_fh_len > PS_MAX_FH_SIZE)
-		return ps_write_buffer_lookup_or_alloc(pls, stateid_other,
-						upstream_fh, upstream_fh_len);
+	    !upstream_fh || !upstream_fh_len ||
+	    upstream_fh_len > PS_MAX_FH_SIZE)
+		return ps_write_buffer_lookup_or_alloc(
+			pls, stateid_other, upstream_fh, upstream_fh_len);
 	if (pthread_mutex_lock(&pls->pls_buffer_admission_mutex)) {
 		ps_write_buffer_leave_quiesce(pls);
 		return NULL;
@@ -743,10 +744,11 @@ static struct ps_dirty_stripe *pds_lookup_or_alloc(struct ps_write_buffer *buf,
 		unsigned int remaining = atomic_load_explicit(
 			&ps_test_dirty_alloc_fail_after, memory_order_relaxed);
 
-		while (remaining && !atomic_compare_exchange_weak_explicit(
-			&ps_test_dirty_alloc_fail_after, &remaining,
-			remaining - 1, memory_order_relaxed,
-			memory_order_relaxed))
+		while (remaining &&
+		       !atomic_compare_exchange_weak_explicit(
+			       &ps_test_dirty_alloc_fail_after, &remaining,
+			       remaining - 1, memory_order_relaxed,
+			       memory_order_relaxed))
 			;
 		if (remaining == 1)
 			return NULL;
@@ -772,7 +774,8 @@ static struct ps_dirty_stripe *pds_lookup_or_alloc(struct ps_write_buffer *buf,
 		free(ds);
 		return NULL;
 	}
-	ds->pds_byte_mask = calloc(1, ((size_t)ds->pds_byte_mask_bits + 7u) / 8u);
+	ds->pds_byte_mask =
+		calloc(1, ((size_t)ds->pds_byte_mask_bits + 7u) / 8u);
 	if (!ds->pds_byte_mask) {
 		free(ds->pds_partial_mask);
 		free(ds);
@@ -851,8 +854,10 @@ int ps_write_buffer_mark_dirty(struct ps_write_buffer *buf, uint64_t offset,
 			if (!ds) {
 				for (uint64_t j = 0; j < i; j++)
 					if (entries[j].created)
-						ps_write_buffer_dirty_remove(buf,
-							(uint32_t)(first_stripe + j));
+						ps_write_buffer_dirty_remove(
+							buf,
+							(uint32_t)(first_stripe +
+								   j));
 				free(entries);
 				return -ENOMEM;
 			}
@@ -1006,13 +1011,12 @@ bool ps_dirty_stripe_byte_is_dirty(const struct ps_dirty_stripe *ds,
 	if (!ds || byte_offset >= ds->pds_byte_mask_bits)
 		return false;
 	return !ds->pds_byte_mask ||
-		pds_test_bit(ds->pds_byte_mask, byte_offset);
+	       pds_test_bit(ds->pds_byte_mask, byte_offset);
 }
 
-int ps_dirty_stripe_overlay(const struct ps_dirty_stripe *ds,
-			    uint8_t *stripe, size_t stripe_size,
-			    const uint8_t *buffered, size_t buffered_capacity,
-			    size_t stripe_base)
+int ps_dirty_stripe_overlay(const struct ps_dirty_stripe *ds, uint8_t *stripe,
+			    size_t stripe_size, const uint8_t *buffered,
+			    size_t buffered_capacity, size_t stripe_base)
 {
 	if (!ds || !stripe || !buffered ||
 	    stripe_size != ds->pds_byte_mask_bits ||

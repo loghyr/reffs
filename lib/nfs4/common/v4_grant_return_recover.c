@@ -147,8 +147,8 @@ static int validate_grant_at(int dirfd, const char *name,
 	if (!serial)
 		return -EBADMSG;
 	ret = reffs_v4_issued_layout_read_at(dirfd, name, store_id, super_id,
-					      file_id, inode_no, serial, &grant,
-					      body, sizeof(body));
+					     file_id, inode_no, serial, &grant,
+					     body, sizeof(body));
 	return ret ? ret : reffs_v4_issued_layout_body_supported(&grant);
 }
 

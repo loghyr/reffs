@@ -34,9 +34,8 @@ static unsigned int write_calls;
 
 static ssize_t mock_read(struct dstore *ds __attribute__((unused)),
 			 const uint8_t *fh __attribute__((unused)),
-			 uint32_t fh_len __attribute__((unused)),
-			 void *buf, size_t len,
-			 uint64_t offset __attribute__((unused)),
+			 uint32_t fh_len __attribute__((unused)), void *buf,
+			 size_t len, uint64_t offset __attribute__((unused)),
 			 uint32_t uid __attribute__((unused)),
 			 uint32_t gid __attribute__((unused)))
 {
@@ -48,8 +47,7 @@ static ssize_t mock_read(struct dstore *ds __attribute__((unused)),
 static ssize_t mock_write(struct dstore *ds __attribute__((unused)),
 			  const uint8_t *fh __attribute__((unused)),
 			  uint32_t fh_len __attribute__((unused)),
-			  const void *buf __attribute__((unused)),
-			  size_t len,
+			  const void *buf __attribute__((unused)), size_t len,
 			  uint64_t offset __attribute__((unused)),
 			  uint32_t uid __attribute__((unused)),
 			  uint32_t gid __attribute__((unused)))
@@ -65,8 +63,9 @@ static void setup(void)
 	ck_assert_int_eq(dstore_init(), 0);
 	test_sb = super_block_find(SUPER_BLOCK_ROOT_ID);
 	ck_assert_ptr_nonnull(test_sb);
-	test_inode = inode_alloc(test_sb,
-		__atomic_add_fetch(&test_sb->sb_next_ino, 1, __ATOMIC_RELAXED));
+	test_inode =
+		inode_alloc(test_sb, __atomic_add_fetch(&test_sb->sb_next_ino,
+							1, __ATOMIC_RELAXED));
 	ck_assert_ptr_nonnull(test_inode);
 	test_inode->i_mode = S_IFREG | 0666;
 	read_calls = 0;
@@ -140,8 +139,8 @@ static nfsstat3 run_read(void)
 	status = res.status;
 	if (status == NFS3_OK) {
 		ck_assert_uint_eq(res.READ3res_u.resok.data.data_len, 1);
-		ck_assert_uint_eq((uint8_t)res.READ3res_u.resok
-			.data.data_val[0], 0x3A);
+		ck_assert_uint_eq(
+			(uint8_t)res.READ3res_u.resok.data.data_val[0], 0x3A);
 		free(res.READ3res_u.resok.data.data_val);
 	}
 	return status;
@@ -179,8 +178,8 @@ static nfsstat3 run_write(void)
 	return res.status;
 }
 
-static nfsstat3 run_setattr(bool set_size, uint64_t size,
-			   bool set_mode, uint32_t mode)
+static nfsstat3 run_setattr(bool set_size, uint64_t size, bool set_mode,
+			    uint32_t mode)
 {
 	struct network_file_handle nfh = {
 		.nfh_sb = test_sb->sb_id,
@@ -248,8 +247,8 @@ START_TEST(test_refuses_two_segments)
 	ck_assert_ptr_nonnull(second);
 	second->ldf_dstore_id = 901;
 	test_inode->i_layout_segments = make_layout(1);
-	ck_assert_int_eq(layout_segments_add(test_inode->i_layout_segments,
-					      &seg), 0);
+	ck_assert_int_eq(
+		layout_segments_add(test_inode->i_layout_segments, &seg), 0);
 	assert_refused(NFS3ERR_IO);
 }
 END_TEST
@@ -349,8 +348,8 @@ START_TEST(test_unchecked_create_refuses_existing_layout_size)
 	char name[] = "layout-create";
 
 	ck_assert_ptr_nonnull(root);
-	ck_assert_int_eq(vfs_create(root, name, 0666, &ap, &file, NULL,
-				    NULL), 0);
+	ck_assert_int_eq(vfs_create(root, name, 0666, &ap, &file, NULL, NULL),
+			 0);
 	ck_assert_ptr_nonnull(file);
 	ck_assert_int_eq(vfs_setattr(file, &initial, NULL), 0);
 	old_db = file->i_db;

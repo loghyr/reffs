@@ -491,7 +491,8 @@ int trust_stateid_register_fh(const stateid4 *stateid, uint64_t sb,
 				&te->te_expire_ns, memory_order_acquire);
 
 			for (;;) {
-				if (retained != 0 && retained <= reffs_now_ns()) {
+				if (retained != 0 &&
+				    retained <= reffs_now_ns()) {
 					trust_entry_put(te);
 					rcu_read_unlock();
 					return -ESTALE;
@@ -504,7 +505,8 @@ int trust_stateid_register_fh(const stateid4 *stateid, uint64_t sb,
 				if (expire_mono_ns <= retained ||
 				    atomic_compare_exchange_weak_explicit(
 					    &te->te_expire_ns, &retained,
-					    expire_mono_ns, memory_order_acq_rel,
+					    expire_mono_ns,
+					    memory_order_acq_rel,
 					    memory_order_acquire))
 					break;
 			}

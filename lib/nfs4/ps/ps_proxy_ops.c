@@ -2601,7 +2601,9 @@ static int pwb_flush_range_locked(struct ps_write_buffer *buf,
 
 		if (is_partial) {
 			struct pwb_rmw_overlay_arg overlay = {
-				.ds = ds, .buf = buf, .base = base,
+				.ds = ds,
+				.buf = buf,
+				.base = base,
 			};
 			unsigned int read_attempts = 0, read_failures = 0;
 			bool write_attempted = false;
@@ -2617,9 +2619,11 @@ static int pwb_flush_range_locked(struct ps_write_buffer *buf,
 				&read_attempts, &read_failures,
 				&write_attempted);
 			atomic_fetch_add_explicit(&pls->pls_rmw_reads_total,
-						  read_attempts, memory_order_relaxed);
-			atomic_fetch_add_explicit(&pls->pls_rmw_read_failures_total,
-						  read_failures, memory_order_relaxed);
+						  read_attempts,
+						  memory_order_relaxed);
+			atomic_fetch_add_explicit(
+				&pls->pls_rmw_read_failures_total,
+				read_failures, memory_order_relaxed);
 			if (ret) {
 				if (write_attempted) {
 					buf->pwb_unresolved = true;
@@ -2742,8 +2746,8 @@ int ps_proxy_pipeline_write(struct mds_session *ms, const uint8_t *upstream_fh,
 	if (!ps_write_buffer_enter_quiesce_or_bail(pls))
 		return -EAGAIN; /* listener draining / stopped */
 
-	buf = ps_write_buffer_pipeline_lookup_or_alloc(pls, stateid_other, upstream_fh,
-					      upstream_fh_len);
+	buf = ps_write_buffer_pipeline_lookup_or_alloc(
+		pls, stateid_other, upstream_fh, upstream_fh_len);
 	if (!buf) {
 		/*
 		 * lookup_or_alloc released our enter_quiesce reservation
@@ -2821,7 +2825,8 @@ int ps_proxy_pipeline_write(struct mds_session *ms, const uint8_t *upstream_fh,
 		 * cannot fail in practice. Refuse before copying if it does.
 		 */
 		if (!gret)
-			gret = ps_write_buffer_mark_dirty(buf, offset, data_len);
+			gret = ps_write_buffer_mark_dirty(buf, offset,
+							  data_len);
 		if (gret) {
 			pthread_mutex_unlock(&buf->pwb_mutex);
 			ps_write_buffer_release_find_ref(buf, pls);

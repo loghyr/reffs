@@ -16,7 +16,9 @@
 
 #include "reffs/v4_rocksdb_binding.h"
 
-static const uint8_t binding_magic[8] = { 'R', '4', 'N', 'S', 'B', 'I', 'N', 'D' };
+static const uint8_t binding_magic[8] = {
+	'R', '4', 'N', 'S', 'B', 'I', 'N', 'D'
+};
 static const uint8_t binding_domain[] = "REFFS-V4-ROCKSDB-NAMESPACE";
 static const uint8_t sb_magic[8] = { 'R', '4', 'S', 'B', 'B', 'I', 'N', 'D' };
 static const uint8_t sb_domain[] = "REFFS-V4-ROCKSDB-SUPERBLOCK";
@@ -32,21 +34,19 @@ static bool nonzero_id(const uint8_t id[16])
 
 static bool binding_valid(const struct reffs_v4_rocksdb_binding *record)
 {
-	return nonzero_id(record->store_id) &&
-	       nonzero_id(record->state_id) &&
-	       nonzero_id(record->root_sb_id) &&
-	       record->revision && record->boot_incarnation &&
+	return nonzero_id(record->store_id) && nonzero_id(record->state_id) &&
+	       nonzero_id(record->root_sb_id) && record->revision &&
+	       record->boot_incarnation &&
 	       (record->phase == REFFS_V4_ROCKSDB_PREPARING ||
 		record->phase == REFFS_V4_ROCKSDB_ENABLED);
 }
 
 static bool sb_binding_valid(const struct reffs_v4_rocksdb_sb_binding *record)
 {
-	return nonzero_id(record->store_id) &&
-	       nonzero_id(record->state_id) &&
+	return nonzero_id(record->store_id) && nonzero_id(record->state_id) &&
 	       nonzero_id(record->sb_uuid) &&
-	       nonzero_id(record->selected_root_id) &&
-	       record->sb_id && record->revision;
+	       nonzero_id(record->selected_root_id) && record->sb_id &&
+	       record->revision;
 }
 
 static void put_u16(uint8_t *dst, uint16_t value)
@@ -133,9 +133,8 @@ int reffs_v4_rocksdb_binding_encode(
 	return 0;
 }
 
-int reffs_v4_rocksdb_binding_decode(
-	const uint8_t *bytes, size_t length,
-	struct reffs_v4_rocksdb_binding *record)
+int reffs_v4_rocksdb_binding_decode(const uint8_t *bytes, size_t length,
+				    struct reffs_v4_rocksdb_binding *record)
 {
 	struct reffs_v4_rocksdb_binding decoded = { 0 };
 	uint8_t digest[SHA256_DIGEST_LENGTH];
@@ -277,8 +276,8 @@ int reffs_v4_rocksdb_sb_binding_set_check(
 			root_expected = true;
 		for (size_t j = 0; j < i; j++) {
 			if (expected[i].sb_id == expected[j].sb_id ||
-			    !memcmp(expected[i].sb_uuid,
-				    expected[j].sb_uuid, 16))
+			    !memcmp(expected[i].sb_uuid, expected[j].sb_uuid,
+				    16))
 				return -EINVAL;
 		}
 		for (size_t j = 0; j < record_count; j++) {
@@ -286,8 +285,8 @@ int reffs_v4_rocksdb_sb_binding_set_check(
 				continue;
 			found++;
 			ret = reffs_v4_rocksdb_sb_binding_join(
-				namespace_record, &records[j], expected[i].sb_id,
-				expected[i].sb_uuid);
+				namespace_record, &records[j],
+				expected[i].sb_id, expected[i].sb_uuid);
 			if (ret)
 				return -EBADMSG;
 		}
@@ -299,8 +298,8 @@ int reffs_v4_rocksdb_sb_binding_set_check(
 
 int reffs_v4_rocksdb_snapshot_validate(
 	const uint8_t *namespace_bytes, size_t namespace_length,
-	const struct reffs_v4_rocksdb_record_slice *sb_bytes,
-	size_t sb_count, const struct reffs_v4_rocksdb_expected_sb *expected,
+	const struct reffs_v4_rocksdb_record_slice *sb_bytes, size_t sb_count,
+	const struct reffs_v4_rocksdb_expected_sb *expected,
 	size_t expected_count, struct reffs_v4_rocksdb_binding *result)
 {
 	struct reffs_v4_rocksdb_sb_binding *records;
@@ -312,8 +311,8 @@ int reffs_v4_rocksdb_snapshot_validate(
 	    !expected_count ||
 	    expected_count > REFFS_V4_ROCKSDB_MAX_SUPERBLOCKS)
 		return -EINVAL;
-	ret = reffs_v4_rocksdb_binding_decode(namespace_bytes,
-		namespace_length, &decoded);
+	ret = reffs_v4_rocksdb_binding_decode(namespace_bytes, namespace_length,
+					      &decoded);
 	if (ret)
 		return ret;
 	if (sb_count != expected_count)
@@ -322,13 +321,13 @@ int reffs_v4_rocksdb_snapshot_validate(
 	if (!records)
 		return -ENOMEM;
 	for (size_t i = 0; i < sb_count; i++) {
-		ret = reffs_v4_rocksdb_sb_binding_decode(sb_bytes[i].bytes,
-			sb_bytes[i].length, &records[i]);
+		ret = reffs_v4_rocksdb_sb_binding_decode(
+			sb_bytes[i].bytes, sb_bytes[i].length, &records[i]);
 		if (ret)
 			goto out;
 	}
-	ret = reffs_v4_rocksdb_sb_binding_set_check(&decoded, records,
-		sb_count, expected, expected_count);
+	ret = reffs_v4_rocksdb_sb_binding_set_check(&decoded, records, sb_count,
+						    expected, expected_count);
 	if (!ret)
 		*result = decoded;
 out:
@@ -348,8 +347,8 @@ int reffs_v4_rocksdb_inode_identity_check(
 	if (!inode || !expected_inode_no || !expected_file_id ||
 	    !nonzero_id(expected_file_id))
 		return -EINVAL;
-	ret = reffs_v4_rocksdb_sb_binding_join(namespace_record, sb_record,
-		expected_sb_id, expected_sb_uuid);
+	ret = reffs_v4_rocksdb_sb_binding_join(
+		namespace_record, sb_record, expected_sb_id, expected_sb_uuid);
 	if (ret)
 		return ret;
 	if (!inode->inode_no || !inode->revision ||

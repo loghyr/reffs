@@ -429,7 +429,7 @@ int ffv2_fixed_inventory_encode(const struct ffv2_fixed_inventory_record *record
 	    record->state > FFV2_INVENTORY_FENCED)
 		return -EINVAL;
 	version = record->disk_version ? record->disk_version :
-		FFV2_FIXED_INVENTORY_VERSION;
+					 FFV2_FIXED_INVENTORY_VERSION;
 	if ((version != 1 && version != FFV2_FIXED_INVENTORY_VERSION) ||
 	    (version == 1 &&
 	     record->segment_encoding_type != LAYOUT_ENCODING_UNKNOWN))

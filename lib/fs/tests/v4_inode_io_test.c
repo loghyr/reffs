@@ -51,7 +51,8 @@ static void setup(void)
 	if (!tmp)
 		tmp = "/tmp";
 	ck_assert_int_lt(snprintf(root, sizeof(root), "%s/reffs-v4-io-XXXXXX",
-				  tmp), (int)sizeof(root));
+				  tmp),
+			 (int)sizeof(root));
 	ck_assert_ptr_nonnull(mkdtemp(root));
 	rootfd = open(root, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
 	ck_assert_int_ge(rootfd, 0);
@@ -77,9 +78,9 @@ static size_t make_handle(const struct reffs_v4_inode_record *r,
 	h.superblock_no = 4;
 	h.inode_no = r->inode_no;
 	size_t length = 0;
-	ck_assert_int_eq(reffs_filehandle_v2_encode(&h, bytes,
-						     REFFS_FILEHANDLE_V2_LEN,
-						     &length), 0);
+	ck_assert_int_eq(reffs_filehandle_v2_encode(
+				 &h, bytes, REFFS_FILEHANDLE_V2_LEN, &length),
+			 0);
 	return length;
 }
 
@@ -99,8 +100,9 @@ static struct reffs_v4_inode_record fixture(void)
 
 static void put_bytes(const uint8_t *bytes, size_t length)
 {
-	int fd = openat(rootfd, "inode", O_WRONLY | O_CREAT | O_TRUNC |
-					 O_CLOEXEC | O_NOFOLLOW, 0600);
+	int fd = openat(rootfd, "inode",
+			O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW,
+			0600);
 	ck_assert_int_ge(fd, 0);
 	size_t done = 0;
 	while (done < length) {
@@ -115,8 +117,8 @@ static size_t put_record(struct reffs_v4_inode_record *r)
 {
 	uint8_t bytes[REFFS_V4_INODE_MAX_LEN];
 	size_t length = 0;
-	ck_assert_int_eq(reffs_v4_inode_encode(r, bytes, sizeof(bytes),
-						 &length), 0);
+	ck_assert_int_eq(
+		reffs_v4_inode_encode(r, bytes, sizeof(bytes), &length), 0);
 	put_bytes(bytes, length);
 	return length;
 }
@@ -124,8 +126,7 @@ static size_t put_record(struct reffs_v4_inode_record *r)
 static void put_join_record(struct reffs_v4_inode_record *r)
 {
 	put_record(r);
-	ck_assert_int_eq(renameat(rootfd, "inode", rootfd, "ino_17.meta"),
-			 0);
+	ck_assert_int_eq(renameat(rootfd, "inode", rootfd, "ino_17.meta"), 0);
 }
 
 static int read_record(const uint8_t store[16], const uint8_t super[16],
@@ -142,14 +143,16 @@ START_TEST(test_read_both_phases_without_admission)
 	struct reffs_v4_inode_record loaded = { 0 };
 	put_record(&r);
 	ck_assert_int_eq(read_record(r.store_id, r.super_id, r.inode_no,
-				     "inode", &loaded), 0);
+				     "inode", &loaded),
+			 0);
 	ck_assert_uint_eq(loaded.phase, REFFS_V4_INODE_PREPARING);
 	ck_assert_uint_eq(loaded.file_id[0], 3);
 	r.phase = REFFS_V4_INODE_ENABLED;
 	r.revision = 2;
 	put_record(&r);
 	ck_assert_int_eq(read_record(r.store_id, r.super_id, r.inode_no,
-				     "inode", &loaded), 0);
+				     "inode", &loaded),
+			 0);
 	ck_assert_uint_eq(loaded.phase, REFFS_V4_INODE_ENABLED);
 	ck_assert_uint_eq(loaded.revision, 2);
 }
@@ -162,29 +165,36 @@ START_TEST(test_expected_identity_and_nofollow)
 	uint8_t other[16] = { 0 };
 	put_record(&r);
 	other[0] = 9;
-	ck_assert_int_eq(read_record(other, r.super_id, r.inode_no,
-				     "inode", &loaded), -EBADMSG);
-	ck_assert_int_eq(read_record(r.store_id, other, r.inode_no,
-				     "inode", &loaded), -EBADMSG);
-	ck_assert_int_eq(read_record(r.store_id, r.super_id, 18,
-				     "inode", &loaded), -EBADMSG);
+	ck_assert_int_eq(read_record(other, r.super_id, r.inode_no, "inode",
+				     &loaded),
+			 -EBADMSG);
+	ck_assert_int_eq(read_record(r.store_id, other, r.inode_no, "inode",
+				     &loaded),
+			 -EBADMSG);
+	ck_assert_int_eq(read_record(r.store_id, r.super_id, 18, "inode",
+				     &loaded),
+			 -EBADMSG);
 	ck_assert_uint_eq(loaded.inode_no, 99);
 	ck_assert_int_eq(symlinkat("inode", rootfd, "alias"), 0);
 	ck_assert_int_ne(read_record(r.store_id, r.super_id, r.inode_no,
-				     "alias", &loaded), 0);
+				     "alias", &loaded),
+			 0);
 	ck_assert_uint_eq(loaded.inode_no, 99);
 	ck_assert_int_eq(unlinkat(rootfd, "alias", 0), 0);
 	ck_assert_int_eq(mkdirat(rootfd, "alias", 0700), 0);
 	ck_assert_int_eq(read_record(r.store_id, r.super_id, r.inode_no,
-				     "alias", &loaded), -EBADMSG);
+				     "alias", &loaded),
+			 -EBADMSG);
 	ck_assert_int_eq(unlinkat(rootfd, "alias", AT_REMOVEDIR), 0);
 	ck_assert_int_eq(mkfifoat(rootfd, "alias", 0600), 0);
 	ck_assert_int_eq(read_record(r.store_id, r.super_id, r.inode_no,
-				     "alias", &loaded), -EBADMSG);
+				     "alias", &loaded),
+			 -EBADMSG);
 	ck_assert_uint_eq(loaded.inode_no, 99);
 	ck_assert_int_eq(unlinkat(rootfd, "alias", 0), 0);
 	ck_assert_int_eq(read_record(r.store_id, r.super_id, r.inode_no,
-				     "../inode", &loaded), -EINVAL);
+				     "../inode", &loaded),
+			 -EINVAL);
 }
 END_TEST
 
@@ -194,19 +204,22 @@ START_TEST(test_short_trailing_and_damaged_records_refuse)
 	struct reffs_v4_inode_record loaded = { .inode_no = 99 };
 	uint8_t bytes[REFFS_V4_INODE_MAX_LEN + 1];
 	size_t length = 0;
-	ck_assert_int_eq(reffs_v4_inode_encode(&r, bytes, sizeof(bytes),
-						 &length), 0);
+	ck_assert_int_eq(
+		reffs_v4_inode_encode(&r, bytes, sizeof(bytes), &length), 0);
 	put_bytes(bytes, length - 1);
 	ck_assert_int_ne(read_record(r.store_id, r.super_id, r.inode_no,
-				     "inode", &loaded), 0);
+				     "inode", &loaded),
+			 0);
 	bytes[length] = 0;
 	put_bytes(bytes, length + 1);
 	ck_assert_int_ne(read_record(r.store_id, r.super_id, r.inode_no,
-				     "inode", &loaded), 0);
+				     "inode", &loaded),
+			 0);
 	bytes[80] ^= 1;
 	put_bytes(bytes, length);
 	ck_assert_int_eq(read_record(r.store_id, r.super_id, r.inode_no,
-				     "inode", &loaded), -EBADMSG);
+				     "inode", &loaded),
+			 -EBADMSG);
 	ck_assert_uint_eq(loaded.inode_no, 99);
 }
 END_TEST
@@ -217,17 +230,20 @@ START_TEST(test_preparing_publication_and_cold_read)
 	struct reffs_v4_inode_record loaded = { 0 };
 	bool linked = true;
 	ck_assert_int_eq(reffs_v4_inode_publish_preparing_at(
-		rootfd, "staging", "inode", &r, &linked), 0);
+				 rootfd, "staging", "inode", &r, &linked),
+			 0);
 	ck_assert(linked);
 	ck_assert_int_eq(faccessat(rootfd, "staging", F_OK, 0), -1);
 	ck_assert_int_eq(errno, ENOENT);
 	ck_assert_int_eq(read_record(r.store_id, r.super_id, r.inode_no,
-				     "inode", &loaded), 0);
+				     "inode", &loaded),
+			 0);
 	ck_assert_uint_eq(loaded.phase, REFFS_V4_INODE_PREPARING);
 	ck_assert_uint_eq(loaded.file_id[0], r.file_id[0]);
 	linked = false;
 	ck_assert_int_eq(reffs_v4_inode_publish_preparing_at(
-		rootfd, "staging", "inode", &r, &linked), -EEXIST);
+				 rootfd, "staging", "inode", &r, &linked),
+			 -EEXIST);
 	ck_assert(!linked);
 	ck_assert_int_eq(faccessat(rootfd, "staging", F_OK, 0), -1);
 }
@@ -239,23 +255,26 @@ START_TEST(test_preparing_preflight_and_temp_collision)
 	bool linked = true;
 	r.phase = REFFS_V4_INODE_ENABLED;
 	ck_assert_int_eq(reffs_v4_inode_publish_preparing_at(
-		rootfd, "staging", "inode", &r, &linked), -EINVAL);
+				 rootfd, "staging", "inode", &r, &linked),
+			 -EINVAL);
 	ck_assert(!linked);
 	ck_assert_int_eq(faccessat(rootfd, "inode", F_OK, 0), -1);
 	r = fixture();
 	memset(r.file_id, 0, sizeof(r.file_id));
 	ck_assert_int_eq(reffs_v4_inode_publish_preparing_at(
-		rootfd, "staging", "inode", &r, &linked), -EINVAL);
+				 rootfd, "staging", "inode", &r, &linked),
+			 -EINVAL);
 	ck_assert(!linked);
 	r = fixture();
 	ck_assert_int_eq(reffs_v4_inode_publish_preparing_at(
-		rootfd, "inode", "inode", &r, &linked), -EINVAL);
-	int fd = openat(rootfd, "staging", O_WRONLY | O_CREAT | O_EXCL,
-			0600);
+				 rootfd, "inode", "inode", &r, &linked),
+			 -EINVAL);
+	int fd = openat(rootfd, "staging", O_WRONLY | O_CREAT | O_EXCL, 0600);
 	ck_assert_int_ge(fd, 0);
 	ck_assert_int_eq(close(fd), 0);
 	ck_assert_int_eq(reffs_v4_inode_publish_preparing_at(
-		rootfd, "staging", "inode", &r, &linked), -EEXIST);
+				 rootfd, "staging", "inode", &r, &linked),
+			 -EEXIST);
 	ck_assert(!linked);
 	ck_assert_int_eq(faccessat(rootfd, "inode", F_OK, 0), -1);
 }
@@ -267,7 +286,8 @@ START_TEST(test_preparing_file_sync_stop_retains_temp)
 	bool linked = true;
 	fail_file_sync = true;
 	ck_assert_int_eq(reffs_v4_inode_publish_preparing_at(
-		rootfd, "staging", "inode", &r, &linked), -EIO);
+				 rootfd, "staging", "inode", &r, &linked),
+			 -EIO);
 	ck_assert(!linked);
 	ck_assert_int_eq(faccessat(rootfd, "staging", F_OK, 0), 0);
 	ck_assert_int_eq(faccessat(rootfd, "inode", F_OK, 0), -1);
@@ -281,12 +301,14 @@ START_TEST(test_preparing_directory_sync_stop_reports_visible_final)
 	bool linked = false;
 	fail_directory_sync = true;
 	ck_assert_int_eq(reffs_v4_inode_publish_preparing_at(
-		rootfd, "staging", "inode", &r, &linked), -EIO);
+				 rootfd, "staging", "inode", &r, &linked),
+			 -EIO);
 	ck_assert(linked);
 	ck_assert_int_eq(faccessat(rootfd, "inode", F_OK, 0), 0);
 	/* Visibility during this process is not durable-success evidence. */
 	ck_assert_int_eq(read_record(r.store_id, r.super_id, r.inode_no,
-				     "inode", &loaded), 0);
+				     "inode", &loaded),
+			 0);
 	ck_assert_uint_eq(loaded.phase, REFFS_V4_INODE_PREPARING);
 }
 END_TEST
@@ -350,16 +372,18 @@ START_TEST(test_v2_handle_join_returns_phase_without_admission)
 	struct reffs_v4_inode_record loaded = { 0 };
 	put_join_record(&r);
 	ck_assert_int_eq(reffs_v4_inode_resolve_handle_at(
-		rootfd, handle, length, r.store_id, r.super_id, 4,
-		&loaded), 0);
+				 rootfd, handle, length, r.store_id, r.super_id,
+				 4, &loaded),
+			 0);
 	ck_assert_uint_eq(loaded.phase, REFFS_V4_INODE_PREPARING);
 	ck_assert_int_eq(memcmp(loaded.file_id, r.file_id, 16), 0);
 	r.phase = REFFS_V4_INODE_ENABLED;
 	r.revision = 2;
 	put_join_record(&r);
 	ck_assert_int_eq(reffs_v4_inode_resolve_handle_at(
-		rootfd, handle, length, r.store_id, r.super_id, 4,
-		&loaded), 0);
+				 rootfd, handle, length, r.store_id, r.super_id,
+				 4, &loaded),
+			 0);
 	ck_assert_uint_eq(loaded.phase, REFFS_V4_INODE_ENABLED);
 	ck_assert_uint_eq(loaded.revision, 2);
 }
@@ -373,21 +397,25 @@ START_TEST(test_v2_handle_join_refuses_stale_and_wrong_root)
 	uint8_t other[16] = { 9 };
 	struct reffs_v4_inode_record loaded = { .inode_no = 99 };
 	put_join_record(&r);
+	ck_assert_int_eq(
+		reffs_v4_inode_resolve_handle_at(rootfd, handle, length, other,
+						 r.super_id, 4, &loaded),
+		-EBADMSG);
+	ck_assert_int_eq(reffs_v4_inode_resolve_handle_at(rootfd, handle,
+							  length, r.store_id,
+							  other, 4, &loaded),
+			 -EBADMSG);
 	ck_assert_int_eq(reffs_v4_inode_resolve_handle_at(
-		rootfd, handle, length, other, r.super_id, 4,
-		&loaded), -EBADMSG);
-	ck_assert_int_eq(reffs_v4_inode_resolve_handle_at(
-		rootfd, handle, length, r.store_id, other, 4,
-		&loaded), -EBADMSG);
-	ck_assert_int_eq(reffs_v4_inode_resolve_handle_at(
-		rootfd, handle, length, r.store_id, r.super_id, 5,
-		&loaded), -EBADMSG);
+				 rootfd, handle, length, r.store_id, r.super_id,
+				 5, &loaded),
+			 -EBADMSG);
 	ck_assert_uint_eq(loaded.inode_no, 99);
 	r.file_id[0] = 4; /* same inode number, new file incarnation */
 	put_join_record(&r);
 	ck_assert_int_eq(reffs_v4_inode_resolve_handle_at(
-		rootfd, handle, length, r.store_id, r.super_id, 4,
-		&loaded), -EBADMSG);
+				 rootfd, handle, length, r.store_id, r.super_id,
+				 4, &loaded),
+			 -EBADMSG);
 	ck_assert_uint_eq(loaded.inode_no, 99);
 }
 END_TEST
@@ -401,19 +429,22 @@ START_TEST(test_v2_handle_join_refuses_damaged_and_unsafe_entry)
 	put_join_record(&r);
 	handle[40] ^= 1;
 	ck_assert_int_eq(reffs_v4_inode_resolve_handle_at(
-		rootfd, handle, length, r.store_id, r.super_id, 4,
-		&loaded), -EBADMSG);
+				 rootfd, handle, length, r.store_id, r.super_id,
+				 4, &loaded),
+			 -EBADMSG);
 	handle[40] ^= 1;
 	ck_assert_int_eq(unlinkat(rootfd, "ino_17.meta", 0), 0);
 	ck_assert_int_eq(symlinkat("inode", rootfd, "ino_17.meta"), 0);
 	ck_assert_int_ne(reffs_v4_inode_resolve_handle_at(
-		rootfd, handle, length, r.store_id, r.super_id, 4,
-		&loaded), 0);
+				 rootfd, handle, length, r.store_id, r.super_id,
+				 4, &loaded),
+			 0);
 	ck_assert_uint_eq(loaded.inode_no, 99);
 	ck_assert_int_eq(unlinkat(rootfd, "ino_17.meta", 0), 0);
 	ck_assert_int_eq(reffs_v4_inode_resolve_handle_at(
-		rootfd, handle, length, r.store_id, r.super_id, 4,
-		&loaded), -ENOENT);
+				 rootfd, handle, length, r.store_id, r.super_id,
+				 4, &loaded),
+			 -ENOENT);
 	ck_assert_uint_eq(loaded.inode_no, 99);
 }
 END_TEST
@@ -429,13 +460,15 @@ int main(void)
 	tcase_add_test(tc, test_preparing_publication_and_cold_read);
 	tcase_add_test(tc, test_preparing_preflight_and_temp_collision);
 	tcase_add_test(tc, test_preparing_file_sync_stop_retains_temp);
-	tcase_add_test(tc,
-		       test_preparing_directory_sync_stop_reports_visible_final);
+	tcase_add_test(
+		tc, test_preparing_directory_sync_stop_reports_visible_final);
 	tcase_add_test(tc, test_preparing_exact_temp_resume_and_file_sync_stop);
-	tcase_add_test(tc, test_preparing_resume_conflict_and_directory_sync_stop);
+	tcase_add_test(tc,
+		       test_preparing_resume_conflict_and_directory_sync_stop);
 	tcase_add_test(tc, test_v2_handle_join_returns_phase_without_admission);
 	tcase_add_test(tc, test_v2_handle_join_refuses_stale_and_wrong_root);
-	tcase_add_test(tc, test_v2_handle_join_refuses_damaged_and_unsafe_entry);
+	tcase_add_test(tc,
+		       test_v2_handle_join_refuses_damaged_and_unsafe_entry);
 	suite_add_tcase(suite, tc);
 	SRunner *runner = srunner_create(suite);
 	srunner_run_all(runner, CK_NORMAL);

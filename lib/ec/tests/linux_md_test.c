@@ -77,10 +77,10 @@ START_TEST(test_draft_vector_k3m2)
 		uint8_t *parity[2] = { &out[0], &out[1] };
 
 		ck_assert_int_eq(c->ec_encode(c, data, parity, 1), 0);
-		ck_assert_msg(out[0] == vectors[i][3] &&
-			      out[1] == vectors[i][4],
-			      "md k=3,m=2 vector %zu: got P=0x%02x Q=0x%02x, want P=0x%02x Q=0x%02x",
-			      i, out[0], out[1], vectors[i][3], vectors[i][4]);
+		ck_assert_msg(
+			out[0] == vectors[i][3] && out[1] == vectors[i][4],
+			"md k=3,m=2 vector %zu: got P=0x%02x Q=0x%02x, want P=0x%02x Q=0x%02x",
+			i, out[0], out[1], vectors[i][3], vectors[i][4]);
 	}
 	ec_encoding_destroy(c);
 }
@@ -187,16 +187,13 @@ START_TEST(test_aligned_page_matches_rs)
 	md_parity[1] = md_shards[4];
 	rs_parity[0] = rs_shards[3];
 	rs_parity[1] = rs_shards[4];
-	ck_assert_int_eq(md->ec_encode(md, md_shards, md_parity,
-				      SHARD_LEN), 0);
-	ck_assert_int_eq(rs->ec_encode(rs, rs_shards, rs_parity,
-				      SHARD_LEN), 0);
+	ck_assert_int_eq(md->ec_encode(md, md_shards, md_parity, SHARD_LEN), 0);
+	ck_assert_int_eq(rs->ec_encode(rs, rs_shards, rs_parity, SHARD_LEN), 0);
 	for (int i = 3; i < 5; i++)
 		ck_assert_mem_eq(md_shards[i], rs_shards[i], SHARD_LEN);
 	memset(md_shards[0], 0, SHARD_LEN);
 	memset(md_shards[2], 0, SHARD_LEN);
-	ck_assert_int_eq(md->ec_decode(md, md_shards, present,
-				      SHARD_LEN), 0);
+	ck_assert_int_eq(md->ec_decode(md, md_shards, present, SHARD_LEN), 0);
 	for (int i = 0; i < 3; i++)
 		ck_assert_mem_eq(md_shards[i], rs_shards[i], SHARD_LEN);
 	for (int i = 0; i < 5; i++) {
@@ -233,16 +230,13 @@ START_TEST(test_unaligned_page_matches_rs)
 	md_parity[1] = md_shards[4];
 	rs_parity[0] = rs_shards[3];
 	rs_parity[1] = rs_shards[4];
-	ck_assert_int_eq(md->ec_encode(md, md_shards, md_parity,
-				      SHARD_LEN), 0);
-	ck_assert_int_eq(rs->ec_encode(rs, rs_shards, rs_parity,
-				      SHARD_LEN), 0);
+	ck_assert_int_eq(md->ec_encode(md, md_shards, md_parity, SHARD_LEN), 0);
+	ck_assert_int_eq(rs->ec_encode(rs, rs_shards, rs_parity, SHARD_LEN), 0);
 	for (int i = 3; i < 5; i++)
 		ck_assert_mem_eq(md_shards[i], rs_shards[i], SHARD_LEN);
 	memset(md_shards[1], 0, SHARD_LEN);
 	memset(md_shards[4], 0, SHARD_LEN);
-	ck_assert_int_eq(md->ec_decode(md, md_shards, present,
-				      SHARD_LEN), 0);
+	ck_assert_int_eq(md->ec_decode(md, md_shards, present, SHARD_LEN), 0);
 	for (int i = 0; i < 3; i++)
 		ck_assert_mem_eq(md_shards[i], rs_shards[i], SHARD_LEN);
 	for (int i = 0; i < 5; i++) {

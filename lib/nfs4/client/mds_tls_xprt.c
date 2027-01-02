@@ -325,16 +325,18 @@ mds_tls_decode_reply_header(struct mds_tls_xprt_priv *priv, size_t reply_len,
 	*body_pos_out = pos;
 	return RPC_SUCCESS;
 
-bad: {
-	char hex[128];
-	size_t n = reply_len < 32 ? reply_len : 32;
-	size_t p = 0;
-	for (size_t i = 0; i < n && p + 3 < sizeof(hex); i++)
-		p += (size_t)snprintf(hex + p, sizeof(hex) - p, "%02x", buf[i]);
-	fprintf(stderr,
-		"mds_tls_decode_reply_header: %s -- pos=%zu reply_len=%zu expected_xid=0x%08x got=0x%08x first%zu=%s\n",
-		what, pos, reply_len, expected_xid, got, n, hex);
-}
+bad:
+	{
+		char hex[128];
+		size_t n = reply_len < 32 ? reply_len : 32;
+		size_t p = 0;
+		for (size_t i = 0; i < n && p + 3 < sizeof(hex); i++)
+			p += (size_t)snprintf(hex + p, sizeof(hex) - p, "%02x",
+					      buf[i]);
+		fprintf(stderr,
+			"mds_tls_decode_reply_header: %s -- pos=%zu reply_len=%zu expected_xid=0x%08x got=0x%08x first%zu=%s\n",
+			what, pos, reply_len, expected_xid, got, n, hex);
+	}
 	mds_tls_set_err(priv, RPC_CANTDECODERES, EIO);
 	return RPC_CANTDECODERES;
 }

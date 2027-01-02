@@ -11,10 +11,10 @@
 #include "nfs4/chunk_checksum.h"
 #include "chunk_v4_read.h"
 
-int ps_v4_read_prefix_materialize(const CHUNK_READ4res *response,
-	uint32_t requested_count, uint32_t nominal_stride,
-	const uint32_t *expected_lengths, uint32_t algorithm,
-	uint8_t *payload_out, size_t payload_capacity,
+int ps_v4_read_prefix_materialize(
+	const CHUNK_READ4res *response, uint32_t requested_count,
+	uint32_t nominal_stride, const uint32_t *expected_lengths,
+	uint32_t algorithm, uint8_t *payload_out, size_t payload_capacity,
 	chunk_owner4 *owners_out, size_t owner_capacity,
 	chunk_guard4 *guards_out, size_t guard_capacity,
 	struct ps_v4_read_prefix *result)
@@ -43,7 +43,8 @@ int ps_v4_read_prefix_materialize(const CHUNK_READ4res *response,
 	    (guards_out && guard_capacity < got))
 		return -EINVAL;
 	for (uint32_t i = 0; i < requested_count; i++)
-		if (!expected_lengths[i] || expected_lengths[i] > nominal_stride)
+		if (!expected_lengths[i] ||
+		    expected_lengths[i] > nominal_stride)
 			return -EINVAL;
 	for (uint32_t i = 0; i < got; i++) {
 		const read_chunk4 *entry = &ok->crr_chunks.crr_chunks_val[i];
@@ -78,7 +79,7 @@ int ps_v4_read_prefix_materialize(const CHUNK_READ4res *response,
 			guards_out[i] = entry->cr_guard;
 		published += length;
 	}
-	*result = (struct ps_v4_read_prefix) {
+	*result = (struct ps_v4_read_prefix){
 		.returned = got,
 		.payload_bytes = published,
 		.eof = ok->crr_eof,
@@ -87,7 +88,8 @@ int ps_v4_read_prefix_materialize(const CHUNK_READ4res *response,
 }
 
 int ps_v4_read_next_plan(uint64_t request_offset, uint32_t requested_count,
-	const struct ps_v4_read_prefix *prefix, struct ps_v4_read_next *next)
+			 const struct ps_v4_read_prefix *prefix,
+			 struct ps_v4_read_next *next)
 {
 	struct ps_v4_read_next staged;
 
@@ -97,19 +99,19 @@ int ps_v4_read_next_plan(uint64_t request_offset, uint32_t requested_count,
 	     request_offset > UINT64_MAX - (requested_count - 1)))
 		return -EINVAL;
 	if (prefix->returned == requested_count || prefix->eof) {
-		staged = (struct ps_v4_read_next) {
+		staged = (struct ps_v4_read_next){
 			.action = PS_V4_READ_DONE,
 			.offset = request_offset,
 			.remaining = 0,
 		};
 	} else if (!prefix->returned) {
-		staged = (struct ps_v4_read_next) {
+		staged = (struct ps_v4_read_next){
 			.action = PS_V4_READ_WAIT,
 			.offset = request_offset,
 			.remaining = requested_count,
 		};
 	} else {
-		staged = (struct ps_v4_read_next) {
+		staged = (struct ps_v4_read_next){
 			.action = PS_V4_READ_CONTINUE,
 			.offset = request_offset + prefix->returned,
 			.remaining = requested_count - prefix->returned,

@@ -54,7 +54,7 @@ static int g_send_call_count;
 int mds_compound_send_with_auth(struct mds_compound *mc __attribute__((unused)),
 				struct mds_session *ms __attribute__((unused)),
 				const struct authunix_parms *creds
-					__attribute__((unused)))
+				__attribute__((unused)))
 {
 	g_send_call_count++;
 	return -EIO; /* bail the encoding before any DS work */
@@ -206,10 +206,14 @@ START_TEST(test_commit_keeps_buffer_on_failure)
 	ck_assert_uint_eq(listener_table_count(), 1);
 	/* The existing stateid can append, but another stateid for this FH
 	 * cannot create a second buffer or make COMMIT's FH lookup ambiguous. */
-	ck_assert_int_eq(ps_proxy_pipeline_write(test_session(), fh,
-		sizeof(fh), 1, sid, 0, 0, data, TG_STRIPE, NULL, &w), 0);
-	ck_assert_int_eq(ps_proxy_pipeline_write(test_session(), fh,
-		sizeof(fh), 1, other_sid, 0, 0, data, TG_STRIPE, NULL, &w), -EAGAIN);
+	ck_assert_int_eq(ps_proxy_pipeline_write(test_session(), fh, sizeof(fh),
+						 1, sid, 0, 0, data, TG_STRIPE,
+						 NULL, &w),
+			 0);
+	ck_assert_int_eq(ps_proxy_pipeline_write(test_session(), fh, sizeof(fh),
+						 1, other_sid, 0, 0, data,
+						 TG_STRIPE, NULL, &w),
+			 -EAGAIN);
 	ck_assert_uint_eq(listener_table_count(), 1);
 
 	memset(&c, 0, sizeof(c));
@@ -241,13 +245,19 @@ START_TEST(test_commit_keeps_buffer_on_failure)
 
 	/* None of these paths may dispatch another writer or discard bytes. */
 	ck_assert_int_eq(ps_proxy_pipeline_commit(test_session(), fh,
-		sizeof(fh), 0, 0, NULL, &c), -EIO);
-	ck_assert_int_eq(ps_proxy_pipeline_write(test_session(), fh,
-		sizeof(fh), 1, sid, 0, 0, data, TG_STRIPE, NULL, &w), -EIO);
-	ck_assert_int_eq(ps_proxy_pipeline_write(test_session(), fh,
-		sizeof(fh), 1, other_sid, 0, 0, data, TG_STRIPE, NULL, &w), -EAGAIN);
-	ck_assert_int_eq(ps_proxy_pipeline_close(test_session(), fh,
-		sizeof(fh), 1, sid, NULL), -EIO);
+						  sizeof(fh), 0, 0, NULL, &c),
+			 -EIO);
+	ck_assert_int_eq(ps_proxy_pipeline_write(test_session(), fh, sizeof(fh),
+						 1, sid, 0, 0, data, TG_STRIPE,
+						 NULL, &w),
+			 -EIO);
+	ck_assert_int_eq(ps_proxy_pipeline_write(test_session(), fh, sizeof(fh),
+						 1, other_sid, 0, 0, data,
+						 TG_STRIPE, NULL, &w),
+			 -EAGAIN);
+	ck_assert_int_eq(ps_proxy_pipeline_close(test_session(), fh, sizeof(fh),
+						 1, sid, NULL),
+			 -EIO);
 	ck_assert_int_eq(g_send_call_count, 1);
 	ck_assert_uint_eq(listener_table_count(), 1);
 	free(data);
@@ -380,7 +390,8 @@ START_TEST(test_commit_partial_stripe_attempts_rmw_read)
 	ck_assert_uint_eq(listener_table_count(), 1);
 	/* No stripe writer ran; the next COMMIT may repeat the prefix read. */
 	ck_assert_int_eq(ps_proxy_pipeline_commit(test_session(), fh,
-		sizeof(fh), 0, 0, NULL, &c), -EIO);
+						  sizeof(fh), 0, 0, NULL, &c),
+			 -EIO);
 	ck_assert_int_eq(g_send_call_count, 2);
 }
 END_TEST
@@ -595,14 +606,18 @@ START_TEST(test_close_keeps_buffer_on_flush_failure)
 	struct ps_proxy_write_reply w;
 
 	ck_assert_ptr_nonnull(data);
-	ck_assert_int_eq(ps_proxy_pipeline_write(test_session(), fh,
-		sizeof(fh), 1, sid, 0, 0, data, TG_STRIPE, NULL, &w), 0);
-	ck_assert_int_eq(ps_proxy_pipeline_close(test_session(), fh,
-		sizeof(fh), 1, sid, NULL), -EIO);
+	ck_assert_int_eq(ps_proxy_pipeline_write(test_session(), fh, sizeof(fh),
+						 1, sid, 0, 0, data, TG_STRIPE,
+						 NULL, &w),
+			 0);
+	ck_assert_int_eq(ps_proxy_pipeline_close(test_session(), fh, sizeof(fh),
+						 1, sid, NULL),
+			 -EIO);
 	ck_assert_int_eq(g_send_call_count, 1);
 	ck_assert_uint_eq(listener_table_count(), 1);
-	ck_assert_int_eq(ps_proxy_pipeline_close(test_session(), fh,
-		sizeof(fh), 1, sid, NULL), -EIO);
+	ck_assert_int_eq(ps_proxy_pipeline_close(test_session(), fh, sizeof(fh),
+						 1, sid, NULL),
+			 -EIO);
 	ck_assert_int_eq(g_send_call_count, 1);
 	ck_assert_uint_eq(listener_table_count(), 1);
 	free(data);
@@ -624,9 +639,10 @@ static void *concurrent_write(void *arg)
 
 	rcu_register_thread();
 	pthread_barrier_wait(writer->start);
-	writer->result = ps_proxy_pipeline_write(test_session(), fh,
-		sizeof(fh), 1, writer->sid, 0, 0, writer->data,
-		TG_STRIPE, NULL, &reply);
+	writer->result = ps_proxy_pipeline_write(test_session(), fh, sizeof(fh),
+						 1, writer->sid, 0, 0,
+						 writer->data, TG_STRIPE, NULL,
+						 &reply);
 	rcu_unregister_thread();
 	return NULL;
 }
@@ -647,7 +663,8 @@ START_TEST(test_same_fh_concurrent_stateids_admit_one)
 	writers[1].start = &start;
 	for (size_t i = 0; i < 2; i++)
 		ck_assert_int_eq(pthread_create(&threads[i], NULL,
-						concurrent_write, &writers[i]), 0);
+						concurrent_write, &writers[i]),
+				 0);
 	pthread_barrier_wait(&start);
 	for (size_t i = 0; i < 2; i++)
 		ck_assert_int_eq(pthread_join(threads[i], NULL), 0);
@@ -671,8 +688,10 @@ START_TEST(test_closing_buffer_refuses_late_holders)
 	struct ps_write_buffer *buf;
 	uint8_t saved;
 
-	ck_assert_int_eq(ps_proxy_pipeline_write(test_session(), fh,
-		sizeof(fh), 1, sid, 0, 0, &original, 1, NULL, &w), 0);
+	ck_assert_int_eq(ps_proxy_pipeline_write(test_session(), fh, sizeof(fh),
+						 1, sid, 0, 0, &original, 1,
+						 NULL, &w),
+			 0);
 	pls = (struct ps_listener_state *)ps_state_find(TEST_LISTENER_ID);
 	ck_assert(ps_write_buffer_enter_quiesce_or_bail(pls));
 	buf = ps_write_buffer_lookup(pls, sid, fh, sizeof(fh));
@@ -680,12 +699,16 @@ START_TEST(test_closing_buffer_refuses_late_holders)
 	pthread_mutex_lock(&buf->pwb_mutex);
 	buf->pwb_closing = true; /* stand in for the clean-flush/drop window */
 	pthread_mutex_unlock(&buf->pwb_mutex);
-	ck_assert_int_eq(ps_proxy_pipeline_write(test_session(), fh,
-		sizeof(fh), 2, sid, 0, 0, &replacement, 1, NULL, &w), -EAGAIN);
+	ck_assert_int_eq(ps_proxy_pipeline_write(test_session(), fh, sizeof(fh),
+						 2, sid, 0, 0, &replacement, 1,
+						 NULL, &w),
+			 -EAGAIN);
 	ck_assert_int_eq(ps_proxy_pipeline_commit(test_session(), fh,
-		sizeof(fh), 0, 0, NULL, &c), -EAGAIN);
-	ck_assert_int_eq(ps_proxy_pipeline_close(test_session(), fh,
-		sizeof(fh), 2, sid, NULL), -EAGAIN);
+						  sizeof(fh), 0, 0, NULL, &c),
+			 -EAGAIN);
+	ck_assert_int_eq(ps_proxy_pipeline_close(test_session(), fh, sizeof(fh),
+						 2, sid, NULL),
+			 -EAGAIN);
 	pthread_mutex_lock(&buf->pwb_mutex);
 	saved = buf->pwb_data[0];
 	pthread_mutex_unlock(&buf->pwb_mutex);
@@ -710,7 +733,8 @@ START_TEST(test_clean_commit_marks_closing_before_drop)
 	buf = ps_write_buffer_lookup_or_alloc(pls, sid, fh, sizeof(fh));
 	ck_assert_ptr_nonnull(buf);
 	ck_assert_int_eq(ps_proxy_pipeline_commit(test_session(), fh,
-		sizeof(fh), 0, 0, NULL, &c), 0);
+						  sizeof(fh), 0, 0, NULL, &c),
+			 0);
 	pthread_mutex_lock(&buf->pwb_mutex);
 	closing = buf->pwb_closing;
 	pthread_mutex_unlock(&buf->pwb_mutex);

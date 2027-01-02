@@ -20,11 +20,14 @@
 #include "reffs/v2_registry_io.h"
 
 #define REGISTRY_NAME "superblocks.registry"
-#define V1_MAX_LEN (sizeof(struct sb_registry_header) + \
-	REFFS_V2_REGISTRY_MAX_ENTRIES * sizeof(struct sb_registry_entry))
-#define V2_MAX_LEN (REFFS_V2_REGISTRY_HEADER_LEN + \
-	REFFS_V2_REGISTRY_MAX_ENTRIES * (REFFS_V2_REGISTRY_ENTRY_LEN + \
-	REFFS_V2_REGISTRY_REF_LEN) + REFFS_V2_REGISTRY_SEAL_LEN)
+#define V1_MAX_LEN                           \
+	(sizeof(struct sb_registry_header) + \
+	 REFFS_V2_REGISTRY_MAX_ENTRIES * sizeof(struct sb_registry_entry))
+#define V2_MAX_LEN                                                           \
+	(REFFS_V2_REGISTRY_HEADER_LEN +                                      \
+	 REFFS_V2_REGISTRY_MAX_ENTRIES *                                     \
+		 (REFFS_V2_REGISTRY_ENTRY_LEN + REFFS_V2_REGISTRY_REF_LEN) + \
+	 REFFS_V2_REGISTRY_SEAL_LEN)
 
 __attribute__((weak)) int reffs_v2_registry_marker_sync_file(int fd)
 {
@@ -36,8 +39,8 @@ __attribute__((weak)) int reffs_v2_registry_marker_sync_directory(int dirfd)
 	return fsync(dirfd);
 }
 
-__attribute__((weak)) int reffs_v2_registry_marker_replace(int dirfd,
-						    const char *temp_name)
+__attribute__((weak)) int
+reffs_v2_registry_marker_replace(int dirfd, const char *temp_name)
 {
 	return renameat(dirfd, temp_name, dirfd, REGISTRY_NAME);
 }
@@ -58,7 +61,8 @@ static int read_regular_at(int dirfd, const char *name, size_t maximum,
 	ssize_t n;
 	int fd, ret = 0;
 
-	fd = openat(dirfd, name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+	fd = openat(dirfd, name,
+		    O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
 	if (fd < 0)
 		return -errno;
 	if (fstat(fd, &before) < 0) {
@@ -116,8 +120,7 @@ out:
 static bool same_native_entry(const struct sb_registry_entry *a,
 			      const struct sb_registry_entry *b)
 {
-	return a->sre_id == b->sre_id &&
-	       a->sre_state == b->sre_state &&
+	return a->sre_id == b->sre_id && a->sre_state == b->sre_state &&
 	       a->sre_storage_type == b->sre_storage_type &&
 	       !memcmp(a->sre_uuid, b->sre_uuid, sizeof(a->sre_uuid)) &&
 	       a->sre_layout_types == b->sre_layout_types &&
@@ -130,7 +133,7 @@ static bool same_native_entry(const struct sb_registry_entry *a,
 	       a->sre_stripe_unit == b->sre_stripe_unit &&
 	       a->sre_checksum_algorithm == b->sre_checksum_algorithm &&
 	       a->sre_default_coding.cs_encoding_type ==
-		b->sre_default_coding.cs_encoding_type &&
+		       b->sre_default_coding.cs_encoding_type &&
 	       a->sre_default_coding.cs_k == b->sre_default_coding.cs_k &&
 	       a->sre_default_coding.cs_m == b->sre_default_coding.cs_m &&
 	       !memcmp(a->sre_path, b->sre_path, sizeof(a->sre_path)) &&
@@ -150,8 +153,8 @@ static int check_current_v1(int dirfd, const uint8_t expected_digest[32],
 	size_t length;
 	int ret;
 
-	ret = read_regular_at(dirfd, REGISTRY_NAME, V1_MAX_LEN,
-			      &bytes, &length);
+	ret = read_regular_at(dirfd, REGISTRY_NAME, V1_MAX_LEN, &bytes,
+			      &length);
 	if (ret)
 		return ret;
 	if (length < sizeof(header)) {
@@ -163,8 +166,9 @@ static int check_current_v1(int dirfd, const uint8_t expected_digest[32],
 	    header.srh_version != SB_REGISTRY_VERSION ||
 	    header.srh_count > REFFS_V2_REGISTRY_MAX_ENTRIES ||
 	    header.srh_next_id < SB_REGISTRY_FIRST_ID ||
-	    length != sizeof(header) +
-		      (size_t)header.srh_count * sizeof(struct sb_registry_entry)) {
+	    length !=
+		    sizeof(header) + (size_t)header.srh_count *
+					     sizeof(struct sb_registry_entry)) {
 		ret = -EBADMSG;
 		goto out;
 	}
@@ -195,8 +199,8 @@ static int check_current_v1(int dirfd, const uint8_t expected_digest[32],
 	for (uint32_t i = 0; i < count; i++) {
 		struct sb_registry_entry old;
 
-		memcpy(&old, bytes + sizeof(header) +
-		       (size_t)i * sizeof(old), sizeof(old));
+		memcpy(&old, bytes + sizeof(header) + (size_t)i * sizeof(old),
+		       sizeof(old));
 		if (!same_native_entry(&old, &entries[i])) {
 			ret = -EBADMSG;
 			goto out;
@@ -209,16 +213,16 @@ out:
 	return ret;
 }
 
-static int check_candidate_join(int dirfd, const uint8_t *bytes,
-				size_t length)
+static int check_candidate_join(int dirfd, const uint8_t *bytes, size_t length)
 {
 	struct sb_registry_entry *entries = NULL;
 	struct reffs_v2_registry_policy_ref *refs = NULL;
 	uint32_t count, actual, next_id;
 	int ret;
 
-	if (length < REFFS_V2_REGISTRY_HEADER_LEN +
-		     REFFS_V2_REGISTRY_SEAL_LEN || length > V2_MAX_LEN)
+	if (length <
+		    REFFS_V2_REGISTRY_HEADER_LEN + REFFS_V2_REGISTRY_SEAL_LEN ||
+	    length > V2_MAX_LEN)
 		return -EINVAL;
 	count = ((uint32_t)bytes[8] << 24) | ((uint32_t)bytes[9] << 16) |
 		((uint32_t)bytes[10] << 8) | bytes[11];
@@ -232,16 +236,16 @@ static int check_candidate_join(int dirfd, const uint8_t *bytes,
 			goto out;
 		}
 	}
-	ret = reffs_v2_registry_join_policies_at(dirfd, bytes, length,
-				entries, refs, count, &actual, &next_id);
+	ret = reffs_v2_registry_join_policies_at(
+		dirfd, bytes, length, entries, refs, count, &actual, &next_id);
 out:
 	free(refs);
 	free(entries);
 	return ret;
 }
 
-static int write_temp(int dirfd, const char *name,
-		      const uint8_t *bytes, size_t length)
+static int write_temp(int dirfd, const char *name, const uint8_t *bytes,
+		      size_t length)
 {
 	size_t done = 0;
 	int fd, ret = 0;
@@ -269,9 +273,10 @@ static int write_temp(int dirfd, const char *name,
 	return ret; /* Retain uncertain temporary bytes on failure. */
 }
 
-int reffs_v2_registry_publish_fixture_at(
-	int dirfd, const char *temp_name, const uint8_t expected_v1_digest[32],
-	const uint8_t *candidate, size_t length, bool *replaced)
+int reffs_v2_registry_publish_fixture_at(int dirfd, const char *temp_name,
+					 const uint8_t expected_v1_digest[32],
+					 const uint8_t *candidate,
+					 size_t length, bool *replaced)
 {
 	uint8_t *readback = NULL;
 	size_t readback_len;
@@ -279,21 +284,20 @@ int reffs_v2_registry_publish_fixture_at(
 
 	if (replaced)
 		*replaced = false;
-	if (dirfd < 0 || !basename_valid(temp_name) ||
-	    !expected_v1_digest || !candidate || !replaced)
+	if (dirfd < 0 || !basename_valid(temp_name) || !expected_v1_digest ||
+	    !candidate || !replaced)
 		return -EINVAL;
 	ret = check_candidate_join(dirfd, candidate, length);
 	if (ret)
 		return ret;
-	ret = check_current_v1(dirfd, expected_v1_digest,
-			       candidate, length);
+	ret = check_current_v1(dirfd, expected_v1_digest, candidate, length);
 	if (ret)
 		return ret;
 	ret = write_temp(dirfd, temp_name, candidate, length);
 	if (ret)
 		return ret;
-	ret = read_regular_at(dirfd, temp_name, V2_MAX_LEN,
-			      &readback, &readback_len);
+	ret = read_regular_at(dirfd, temp_name, V2_MAX_LEN, &readback,
+			      &readback_len);
 	if (ret)
 		return ret;
 	if (readback_len != length || memcmp(readback, candidate, length))
@@ -302,8 +306,7 @@ int reffs_v2_registry_publish_fixture_at(
 	readback = NULL;
 	if (ret)
 		return ret; /* Retain the uncertain staged file and V1 marker. */
-	ret = check_current_v1(dirfd, expected_v1_digest,
-			       candidate, length);
+	ret = check_current_v1(dirfd, expected_v1_digest, candidate, length);
 	if (ret)
 		return ret;
 	if (reffs_v2_registry_marker_replace(dirfd, temp_name) < 0)
@@ -311,8 +314,8 @@ int reffs_v2_registry_publish_fixture_at(
 	*replaced = true;
 	if (reffs_v2_registry_marker_sync_directory(dirfd) < 0)
 		return -errno;
-	ret = read_regular_at(dirfd, REGISTRY_NAME, V2_MAX_LEN,
-			      &readback, &readback_len);
+	ret = read_regular_at(dirfd, REGISTRY_NAME, V2_MAX_LEN, &readback,
+			      &readback_len);
 	if (ret)
 		return ret;
 	if (readback_len != length || memcmp(readback, candidate, length))

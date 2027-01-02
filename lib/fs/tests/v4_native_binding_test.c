@@ -300,8 +300,8 @@ static void put_empty_file_child_root(
 	uint32_t nominal_stride, uint32_t checksum_algorithm,
 	char manifest_name[REFFS_V4_RETAINED_MANIFEST_NAME_LEN])
 {
-	struct reffs_v4_retained_manifest *manifest = calloc(1,
-							     sizeof(*manifest));
+	struct reffs_v4_retained_manifest *manifest =
+		calloc(1, sizeof(*manifest));
 	struct reffs_v4_retained_current current = { 0 };
 	struct reffs_v4_inode_record inode = { 0 };
 	uint8_t inode_bytes[REFFS_V4_INODE_MAX_LEN];
@@ -321,7 +321,8 @@ static void put_empty_file_child_root(
 	inode.metadata.mode = S_IFREG | 0600;
 	ck_assert_int_eq(reffs_v4_inode_encode(&inode, inode_bytes,
 					       sizeof(inode_bytes),
-					       &inode_length), 0);
+					       &inode_length),
+			 0);
 	memcpy(manifest->store_id, inode.store_id, 16);
 	memcpy(manifest->super_id, inode.super_id, 16);
 	memcpy(manifest->file_id, inode.file_id, 16);
@@ -330,18 +331,21 @@ static void put_empty_file_child_root(
 	manifest->sequence = 1;
 	manifest->nominal_stride = nominal_stride;
 	manifest->checksum_algorithm = checksum_algorithm;
-	ck_assert_int_eq(reffs_v4_retained_manifest_encode(manifest,
-		manifest_bytes, sizeof(manifest_bytes), &manifest_length), 0);
+	ck_assert_int_eq(reffs_v4_retained_manifest_encode(
+				 manifest, manifest_bytes,
+				 sizeof(manifest_bytes), &manifest_length),
+			 0);
 	memcpy(current.store_id, inode.store_id, 16);
 	memcpy(current.file_id, inode.file_id, 16);
 	memcpy(current.manifest_id, manifest->manifest_id, 16);
 	current.sequence = manifest->sequence;
 	ck_assert_ptr_nonnull(SHA256(manifest_bytes, manifest_length,
-		current.manifest_digest));
-	ck_assert_int_eq(reffs_v4_retained_current_encode(&current,
-		current_bytes), 0);
+				     current.manifest_digest));
+	ck_assert_int_eq(
+		reffs_v4_retained_current_encode(&current, current_bytes), 0);
 	ck_assert_int_eq(reffs_v4_retained_manifest_name(manifest->manifest_id,
-		manifest_name), 0);
+							 manifest_name),
+			 0);
 	put_file_at(dirfd, "inode", inode_bytes, inode_length);
 	put_file_at(dirfd, "CURRENT", current_bytes, sizeof(current_bytes));
 	put_file_at(dirfd, manifest_name, manifest_bytes, manifest_length);
@@ -961,104 +965,129 @@ START_TEST(native_binding_complete_retained_root_inspection)
 	generation.guard_gen++;
 	guard.cg_gen_id++;
 	ck_assert_int_eq(chunk_checksum_generation_digest(
-		generation.algorithm, &guard, &owner,
-		generation.payload_id, payload, sizeof(payload),
-		generation.checksum, &generation.checksum_len), 0);
+				 generation.algorithm, &guard, &owner,
+				 generation.payload_id, payload,
+				 sizeof(payload), generation.checksum,
+				 &generation.checksum_len),
+			 0);
 	ck_assert_int_eq(reffs_v4_retained_generation_encode(
-		&generation, object_bytes, sizeof(object_bytes),
-		&object_length), 0);
+				 &generation, object_bytes,
+				 sizeof(object_bytes), &object_length),
+			 0);
 	put_file_at(f.state_dirfd, generation_name, object_bytes,
 		    object_length);
 	manifest = (void *)1;
 	ck_assert_int_eq(reffs_v4_retained_complete_inspect_at(
-		f.backend, f.state_dirfd, f.state_dirfd, "inode", 17, 1,
-		&binding, &inode, &manifest), -EBADMSG);
+				 f.backend, f.state_dirfd, f.state_dirfd,
+				 "inode", 17, 1, &binding, &inode, &manifest),
+			 -EBADMSG);
 	ck_assert_ptr_eq(manifest, (void *)1);
 	generation.guard_gen--;
 	guard.cg_gen_id--;
 	ck_assert_int_eq(chunk_checksum_generation_digest(
-		generation.algorithm, &guard, &owner,
-		generation.payload_id, payload, sizeof(payload),
-		generation.checksum, &generation.checksum_len), 0);
+				 generation.algorithm, &guard, &owner,
+				 generation.payload_id, payload,
+				 sizeof(payload), generation.checksum,
+				 &generation.checksum_len),
+			 0);
 	ck_assert_int_eq(reffs_v4_retained_generation_encode(
-		&generation, object_bytes, sizeof(object_bytes),
-		&object_length), 0);
+				 &generation, object_bytes,
+				 sizeof(object_bytes), &object_length),
+			 0);
 	put_file_at(f.state_dirfd, generation_name, object_bytes,
 		    object_length);
-	ck_assert_int_eq(reffs_v4_retained_owner_open(
-		f.backend, f.state, "inode", 17, 1, &retained_owner), 0);
+	ck_assert_int_eq(reffs_v4_retained_owner_open(f.backend, f.state,
+						      "inode", 17, 1,
+						      &retained_owner),
+			 0);
 	ck_assert_uint_eq(retained_owner.manifest->count, 1);
 	ck_assert_uint_eq(retained_owner.manifest->rows[0].visible_id[0], 1);
 	ck_assert_int_eq(reffs_v4_grant_return_scan_at(
-		retained_owner.native.state_dirfd,
-		retained_owner.native.binding.store_id,
-		retained_owner.native.binding.super_id,
-		retained_owner.native.inode.file_id,
-		retained_owner.native.inode.inode_no, 100, 4096,
-		NULL, 0, &return_count), -EBADMSG);
+				 retained_owner.native.state_dirfd,
+				 retained_owner.native.binding.store_id,
+				 retained_owner.native.binding.super_id,
+				 retained_owner.native.inode.file_id,
+				 retained_owner.native.inode.inode_no, 100,
+				 4096, NULL, 0, &return_count),
+			 -EBADMSG);
 	ck_assert_uint_eq(return_count, 77);
 	memset(&return_dir, 0xa5, sizeof(return_dir));
 	prior_dir = return_dir;
 	linked = true;
 	ck_assert_int_eq(reffs_v4_return_directory_open(
-		&retained_owner, f.backend, f.state, false,
-		&return_dir, &linked), -ENOENT);
+				 &retained_owner, f.backend, f.state, false,
+				 &return_dir, &linked),
+			 -ENOENT);
 	ck_assert(!linked);
 	ck_assert_mem_eq(&return_dir, &prior_dir, sizeof(return_dir));
 	ck_assert_int_eq(reffs_v4_return_directory_open(
-		&retained_owner, f.backend, f.state, true,
-		&return_dir, &linked), 0);
+				 &retained_owner, f.backend, f.state, true,
+				 &return_dir, &linked),
+			 0);
 	ck_assert(linked);
 	ck_assert_int_ge(return_dir.dirfd, 0);
-	ck_assert_str_eq(return_dir.name,
+	ck_assert_str_eq(
+		return_dir.name,
 		"return-0000000000000011-51000000000000000000000000000000");
 	ck_assert_int_eq(reffs_v4_grant_return_scan_at(
-		return_dir.dirfd, retained_owner.native.binding.store_id,
-		retained_owner.native.binding.super_id,
-		retained_owner.native.inode.file_id,
-		retained_owner.native.inode.inode_no, 0, 4096,
-		NULL, 0, &return_count), 0);
+				 return_dir.dirfd,
+				 retained_owner.native.binding.store_id,
+				 retained_owner.native.binding.super_id,
+				 retained_owner.native.inode.file_id,
+				 retained_owner.native.inode.inode_no, 0, 4096,
+				 NULL, 0, &return_count),
+			 0);
 	ck_assert_uint_eq(return_count, 0);
 	memset(inventory_names, 0xa5, sizeof(inventory_names));
 	inventory_accepted[0] = true;
 	return_count = 77;
 	ck_assert_int_eq(reffs_v4_return_directory_inventory(
-		&retained_owner, f.backend, f.state, &return_dir, 1, 4096,
-		inventory_names, inventory_accepted, 1, &return_count), -ENOENT);
+				 &retained_owner, f.backend, f.state,
+				 &return_dir, 1, 4096, inventory_names,
+				 inventory_accepted, 1, &return_count),
+			 -ENOENT);
 	ck_assert_uint_eq(return_count, 77);
 	fail_scope_dir_sync_call = scope_dir_sync_calls + 1;
 	linked = false;
 	ck_assert_int_eq(reffs_v4_return_directory_publish_scope(
-		&retained_owner, f.backend, f.state, &return_dir,
-		".scope.tmp", &linked), -EIO);
+				 &retained_owner, f.backend, f.state,
+				 &return_dir, ".scope.tmp", &linked),
+			 -EIO);
 	ck_assert(linked);
 	fail_scope_dir_sync_call = 0;
 	linked = true;
 	ck_assert_int_eq(reffs_v4_return_directory_publish_scope(
-		&retained_owner, f.backend, f.state, &return_dir,
-		".scope.tmp", &linked), 0);
+				 &retained_owner, f.backend, f.state,
+				 &return_dir, ".scope.tmp", &linked),
+			 0);
 	ck_assert(!linked);
 	ck_assert_int_eq(reffs_v4_return_scope_read_at(
-		return_dir.dirfd, retained_owner.native.binding.store_id,
-		retained_owner.native.binding.super_id,
-		retained_owner.native.binding.state_id,
-		retained_owner.native.inode.file_id,
-		retained_owner.native.inode.inode_no, &return_scope), 0);
+				 return_dir.dirfd,
+				 retained_owner.native.binding.store_id,
+				 retained_owner.native.binding.super_id,
+				 retained_owner.native.binding.state_id,
+				 retained_owner.native.inode.file_id,
+				 retained_owner.native.inode.inode_no,
+				 &return_scope),
+			 0);
 	ck_assert_mem_eq(return_scope.state_id,
-		retained_owner.native.binding.state_id, 16);
+			 retained_owner.native.binding.state_id, 16);
 	saved_scope = return_scope;
 	saved_scope.state_id[0] ^= 1;
 	linked = true;
 	ck_assert_int_eq(reffs_v4_return_scope_publish_at(
-		return_dir.dirfd, ".scope.conflict", &saved_scope, &linked),
-		-EEXIST);
+				 return_dir.dirfd, ".scope.conflict",
+				 &saved_scope, &linked),
+			 -EEXIST);
 	ck_assert(!linked);
-	ck_assert_int_eq(reffs_v4_return_scope_encode(&return_scope,
-							 scope_bytes), 0);
+	ck_assert_int_eq(
+		reffs_v4_return_scope_encode(&return_scope, scope_bytes), 0);
 	memset(&saved_scope, 0xa5, sizeof(saved_scope));
 	scope_bytes[17] ^= 1;
-	ck_assert_int_eq(reffs_v4_return_scope_decode(
-		scope_bytes, sizeof(scope_bytes), &saved_scope), -EBADMSG);
+	ck_assert_int_eq(reffs_v4_return_scope_decode(scope_bytes,
+						      sizeof(scope_bytes),
+						      &saved_scope),
+			 -EBADMSG);
 	for (size_t i = 0; i < sizeof(saved_scope); i++)
 		ck_assert_uint_eq(((const uint8_t *)&saved_scope)[i], 0xa5);
 	fd = openat(return_dir.dirfd, REFFS_V4_RETURN_SCOPE_NAME,
@@ -1068,8 +1097,10 @@ START_TEST(native_binding_complete_retained_root_inspection)
 	ck_assert_int_eq(close(fd), 0);
 	return_count = 77;
 	ck_assert_int_eq(reffs_v4_return_directory_inventory(
-		&retained_owner, f.backend, f.state, &return_dir, 1, 4096,
-		inventory_names, inventory_accepted, 1, &return_count), -EBADMSG);
+				 &retained_owner, f.backend, f.state,
+				 &return_dir, 1, 4096, inventory_names,
+				 inventory_accepted, 1, &return_count),
+			 -EBADMSG);
 	ck_assert_uint_eq(return_count, 77);
 	ck_assert_uint_eq((unsigned char)inventory_names[0][0], 0xa5);
 	ck_assert(inventory_accepted[0]);
@@ -1081,16 +1112,21 @@ START_TEST(native_binding_complete_retained_root_inspection)
 	ck_assert_int_eq(close(fd), 0);
 	memcpy(wrong_state, retained_owner.native.binding.state_id, 16);
 	wrong_state[0] ^= 1;
-	ck_assert_int_eq(reffs_v4_return_scope_read_at(
-		return_dir.dirfd, retained_owner.native.binding.store_id,
-		retained_owner.native.binding.super_id, wrong_state,
-		retained_owner.native.inode.file_id,
-		retained_owner.native.inode.inode_no, &saved_scope), -EXDEV);
+	ck_assert_int_eq(
+		reffs_v4_return_scope_read_at(
+			return_dir.dirfd,
+			retained_owner.native.binding.store_id,
+			retained_owner.native.binding.super_id, wrong_state,
+			retained_owner.native.inode.file_id,
+			retained_owner.native.inode.inode_no, &saved_scope),
+		-EXDEV);
 	for (size_t i = 0; i < sizeof(saved_scope); i++)
 		ck_assert_uint_eq(((const uint8_t *)&saved_scope)[i], 0xa5);
 	ck_assert_int_eq(reffs_v4_return_directory_inventory(
-		&retained_owner, f.backend, f.state, &return_dir, 1, 4096,
-		inventory_names, inventory_accepted, 1, &return_count), 0);
+				 &retained_owner, f.backend, f.state,
+				 &return_dir, 1, 4096, inventory_names,
+				 inventory_accepted, 1, &return_count),
+			 0);
 	ck_assert_uint_eq(return_count, 0);
 	ck_assert_uint_eq((unsigned char)inventory_names[0][0], 0xa5);
 	ck_assert(inventory_accepted[0]);
@@ -1100,81 +1136,102 @@ START_TEST(native_binding_complete_retained_root_inspection)
 	ck_assert_int_eq(close(fd), 0);
 	return_count = 77;
 	ck_assert_int_eq(reffs_v4_return_directory_inventory(
-		&retained_owner, f.backend, f.state, &return_dir, 2, 4096,
-		inventory_names, inventory_accepted, 1, &return_count), -EBADMSG);
+				 &retained_owner, f.backend, f.state,
+				 &return_dir, 2, 4096, inventory_names,
+				 inventory_accepted, 1, &return_count),
+			 -EBADMSG);
 	ck_assert_uint_eq(return_count, 77);
 	ck_assert_uint_eq((unsigned char)inventory_names[0][0], 0xa5);
 	ck_assert(inventory_accepted[0]);
 	ck_assert_int_eq(unlinkat(return_dir.dirfd, "unexpected", 0), 0);
-	ck_assert_int_eq(reffs_v4_return_directory_recheck(
-		&retained_owner, f.backend, f.state, &return_dir), 0);
+	ck_assert_int_eq(reffs_v4_return_directory_recheck(&retained_owner,
+							   f.backend, f.state,
+							   &return_dir),
+			 0);
 	linked = true;
 	ck_assert_int_eq(reffs_v4_return_directory_open(
-		&retained_owner, f.backend, f.state, false,
-		&other_dir, &linked), 0);
+				 &retained_owner, f.backend, f.state, false,
+				 &other_dir, &linked),
+			 0);
 	ck_assert(!linked);
 	ck_assert_int_eq(reffs_v4_return_directory_close(&other_dir), 0);
 	ck_assert_int_lt(snprintf(displaced_return, sizeof(displaced_return),
 				  "%s.moved", return_dir.name),
 			 (int)sizeof(displaced_return));
-	ck_assert_int_eq(renameat(f.state_dirfd, return_dir.name,
-				     f.state_dirfd, displaced_return), 0);
+	ck_assert_int_eq(renameat(f.state_dirfd, return_dir.name, f.state_dirfd,
+				  displaced_return),
+			 0);
 	ck_assert_int_eq(mkdirat(f.state_dirfd, return_dir.name, 0700), 0);
-	ck_assert_int_eq(reffs_v4_return_directory_recheck(
-		&retained_owner, f.backend, f.state, &return_dir), -EXDEV);
+	ck_assert_int_eq(reffs_v4_return_directory_recheck(&retained_owner,
+							   f.backend, f.state,
+							   &return_dir),
+			 -EXDEV);
 	ck_assert_int_eq(reffs_v4_return_directory_inventory(
-		&retained_owner, f.backend, f.state, &return_dir, 1, 4096,
-		inventory_names, inventory_accepted, 1, &return_count), -EXDEV);
+				 &retained_owner, f.backend, f.state,
+				 &return_dir, 1, 4096, inventory_names,
+				 inventory_accepted, 1, &return_count),
+			 -EXDEV);
 	ck_assert_uint_eq(return_count, 77);
 	ck_assert_uint_eq((unsigned char)inventory_names[0][0], 0xa5);
 	ck_assert(inventory_accepted[0]);
-	ck_assert_int_eq(unlinkat(f.state_dirfd, return_dir.name,
-				     AT_REMOVEDIR), 0);
+	ck_assert_int_eq(unlinkat(f.state_dirfd, return_dir.name, AT_REMOVEDIR),
+			 0);
 	ck_assert_int_eq(renameat(f.state_dirfd, displaced_return,
-				     f.state_dirfd, return_dir.name), 0);
-	ck_assert_int_eq(reffs_v4_return_directory_recheck(
-		&retained_owner, f.backend, f.state, &return_dir), 0);
-	ck_assert_int_eq(unlinkat(return_dir.dirfd,
-		REFFS_V4_RETURN_SCOPE_NAME, 0), 0);
+				  f.state_dirfd, return_dir.name),
+			 0);
+	ck_assert_int_eq(reffs_v4_return_directory_recheck(&retained_owner,
+							   f.backend, f.state,
+							   &return_dir),
+			 0);
+	ck_assert_int_eq(
+		unlinkat(return_dir.dirfd, REFFS_V4_RETURN_SCOPE_NAME, 0), 0);
 	ck_assert_int_eq(reffs_v4_return_directory_close(&return_dir), 0);
-	ck_assert_int_eq(unlinkat(f.state_dirfd, return_dir.name,
-				     AT_REMOVEDIR), 0);
+	ck_assert_int_eq(unlinkat(f.state_dirfd, return_dir.name, AT_REMOVEDIR),
+			 0);
 	prior_dir = return_dir;
 	fail_return_dir_sync_call = return_dir_sync_calls + 2;
 	linked = false;
 	ck_assert_int_eq(reffs_v4_return_directory_open(
-		&retained_owner, f.backend, f.state, true,
-		&return_dir, &linked), -EIO);
+				 &retained_owner, f.backend, f.state, true,
+				 &return_dir, &linked),
+			 -EIO);
 	ck_assert(linked);
 	ck_assert_mem_eq(&return_dir, &prior_dir, sizeof(return_dir));
 	fail_return_dir_sync_call = 0;
 	linked = true;
 	ck_assert_int_eq(reffs_v4_return_directory_open(
-		&retained_owner, f.backend, f.state, true,
-		&return_dir, &linked), 0);
+				 &retained_owner, f.backend, f.state, true,
+				 &return_dir, &linked),
+			 0);
 	ck_assert(!linked);
 	ck_assert_int_eq(reffs_v4_return_directory_close(&return_dir), 0);
-	ck_assert_int_eq(unlinkat(f.state_dirfd, return_dir.name,
-				     AT_REMOVEDIR), 0);
+	ck_assert_int_eq(unlinkat(f.state_dirfd, return_dir.name, AT_REMOVEDIR),
+			 0);
 	ck_assert_int_lt(snprintf(displaced_state, sizeof(displaced_state),
 				  "%s.displaced", f.state),
 			 (int)sizeof(displaced_state));
 	ck_assert_int_eq(rename(f.state, displaced_state), 0);
 	ck_assert_int_eq(mkdir(f.state, 0700), 0);
 	ck_assert_int_eq(reffs_v4_native_root_owner_recheck(
-		&retained_owner.native, f.backend, f.state), -EXDEV);
+				 &retained_owner.native, f.backend, f.state),
+			 -EXDEV);
 	ck_assert_int_eq(rmdir(f.state), 0);
 	ck_assert_int_eq(rename(displaced_state, f.state), 0);
 	ck_assert_int_eq(reffs_v4_native_root_owner_recheck(
-		&retained_owner.native, f.backend, f.state), 0);
+				 &retained_owner.native, f.backend, f.state),
+			 0);
 	memset(&competing_owner, 0xa5, sizeof(competing_owner));
-	ck_assert_int_ne(reffs_v4_retained_owner_open(
-		f.backend, f.state, "inode", 17, 1, &competing_owner), 0);
+	ck_assert_int_ne(reffs_v4_retained_owner_open(f.backend, f.state,
+						      "inode", 17, 1,
+						      &competing_owner),
+			 0);
 	for (size_t i = 0; i < sizeof(competing_owner); i++)
 		ck_assert_uint_eq(((const uint8_t *)&competing_owner)[i], 0xa5);
 	ck_assert_int_eq(reffs_v4_retained_owner_close(&retained_owner), 0);
-	ck_assert_int_eq(reffs_v4_retained_owner_open(
-		f.backend, f.state, "inode", 17, 1, &retained_owner), 0);
+	ck_assert_int_eq(reffs_v4_retained_owner_open(f.backend, f.state,
+						      "inode", 17, 1,
+						      &retained_owner),
+			 0);
 	ck_assert_int_eq(reffs_v4_retained_owner_close(&retained_owner), 0);
 	memcpy(handle.store_id, f.record.store_id, 16);
 	memcpy(handle.filesystem_id, f.record.super_id, 16);
@@ -1192,23 +1249,22 @@ START_TEST(native_binding_complete_retained_root_inspection)
 	ck_assert_uint_eq(manifest->count, 1);
 	reffs_v4_retained_manifest_free(manifest);
 	ck_assert_int_eq(reffs_root_identity_hold_v2_offline(
-				 f.backend, held_store, held_root, &held), 0);
+				 f.backend, held_store, held_root, &held),
+			 0);
 	ck_assert_mem_eq(held_store, f.record.store_id, 16);
 	ck_assert_mem_eq(held_root, f.record.super_id, 16);
 	manifest = (void *)1;
 	ck_assert_int_eq(reffs_v4_retained_complete_inspect_held_at(
-				 f.backend, held, f.state_dirfd,
-				 f.state_dirfd, "inode", 17, 1,
-				 &binding, &inode, &manifest),
+				 f.backend, held, f.state_dirfd, f.state_dirfd,
+				 "inode", 17, 1, &binding, &inode, &manifest),
 			 0);
 	ck_assert_uint_eq(manifest->count, 1);
 	reffs_v4_retained_manifest_free(manifest);
 	manifest = (void *)1;
 	ck_assert_int_eq(reffs_v4_retained_complete_resolve_handle_held_at(
-				 f.backend, held, f.state_dirfd,
-				 f.state_dirfd, "inode", handle_bytes,
-				 handle_length, 7, 1, &binding, &inode,
-				 &manifest),
+				 f.backend, held, f.state_dirfd, f.state_dirfd,
+				 "inode", handle_bytes, handle_length, 7, 1,
+				 &binding, &inode, &manifest),
 			 0);
 	ck_assert_uint_eq(manifest->count, 1);
 	reffs_v4_retained_manifest_free(manifest);
@@ -1216,10 +1272,9 @@ START_TEST(native_binding_complete_retained_root_inspection)
 	saved_inode = inode;
 	manifest = (void *)1;
 	ck_assert_int_eq(reffs_v4_retained_complete_resolve_handle_held_at(
-				 f.backend, held, f.state_dirfd,
-				 f.state_dirfd, "inode", handle_bytes,
-				 handle_length, 8, 1, &binding, &inode,
-				 &manifest),
+				 f.backend, held, f.state_dirfd, f.state_dirfd,
+				 "inode", handle_bytes, handle_length, 8, 1,
+				 &binding, &inode, &manifest),
 			 -EBADMSG);
 	ck_assert_mem_eq(&binding, &saved_binding, sizeof(binding));
 	ck_assert_mem_eq(&inode, &saved_inode, sizeof(inode));
@@ -1272,8 +1327,10 @@ START_TEST(native_binding_complete_retained_root_inspection)
 				 "inode", 17, 1, &binding, &inode, &manifest),
 			 -EBADMSG);
 	memset(&competing_owner, 0xa5, sizeof(competing_owner));
-	ck_assert_int_ne(reffs_v4_retained_owner_open(
-		f.backend, f.state, "inode", 17, 1, &competing_owner), 0);
+	ck_assert_int_ne(reffs_v4_retained_owner_open(f.backend, f.state,
+						      "inode", 17, 1,
+						      &competing_owner),
+			 0);
 	for (size_t i = 0; i < sizeof(competing_owner); i++)
 		ck_assert_uint_eq(((const uint8_t *)&competing_owner)[i], 0xa5);
 	ck_assert_mem_eq(&binding, &saved_binding, sizeof(binding));
@@ -1348,8 +1405,10 @@ START_TEST(native_binding_complete_retained_root_inspection)
 	ck_assert_mem_eq(&inode, &saved_inode, sizeof(inode));
 	ck_assert_ptr_eq(manifest, (void *)1);
 	memset(&competing_owner, 0xa5, sizeof(competing_owner));
-	ck_assert_int_ne(reffs_v4_retained_owner_open(
-		f.backend, f.state, "inode", 17, 1, &competing_owner), 0);
+	ck_assert_int_ne(reffs_v4_retained_owner_open(f.backend, f.state,
+						      "inode", 17, 1,
+						      &competing_owner),
+			 0);
 	for (size_t i = 0; i < sizeof(competing_owner); i++)
 		ck_assert_uint_eq(((const uint8_t *)&competing_owner)[i], 0xa5);
 	generation.generation_id[0] = 2;
@@ -1357,9 +1416,11 @@ START_TEST(native_binding_complete_retained_root_inspection)
 	owner.co_id = 12;
 	generation.owner_id = owner.co_id;
 	ck_assert_int_eq(chunk_checksum_generation_digest(
-		generation.algorithm, &guard, &owner,
-		generation.payload_id, payload, sizeof(payload),
-		generation.checksum, &generation.checksum_len), 0);
+				 generation.algorithm, &guard, &owner,
+				 generation.payload_id, payload,
+				 sizeof(payload), generation.checksum,
+				 &generation.checksum_len),
+			 0);
 	ck_assert_int_eq(reffs_v4_retained_generation_encode(
 				 &generation, object_bytes,
 				 sizeof(object_bytes), &object_length),
@@ -1384,9 +1445,11 @@ START_TEST(native_binding_complete_retained_root_inspection)
 	owner.co_id = 13;
 	generation.owner_id = owner.co_id;
 	ck_assert_int_eq(chunk_checksum_generation_digest(
-		generation.algorithm, &guard, &owner,
-		generation.payload_id, payload, sizeof(payload),
-		generation.checksum, &generation.checksum_len), 0);
+				 generation.algorithm, &guard, &owner,
+				 generation.payload_id, payload,
+				 sizeof(payload), generation.checksum,
+				 &generation.checksum_len),
+			 0);
 	ck_assert_int_eq(reffs_v4_retained_generation_encode(
 				 &generation, object_bytes,
 				 sizeof(object_bytes), &object_length),
@@ -1755,8 +1818,9 @@ START_TEST(native_binding_held_root_offline_transition)
 
 	fixture_init(&f, true);
 	fixture_init(&v1, false);
-	ck_assert_int_eq(reffs_root_identity_hold_v2_offline(
-				 f.backend, store, root, &held), 0);
+	ck_assert_int_eq(reffs_root_identity_hold_v2_offline(f.backend, store,
+							     root, &held),
+			 0);
 	ck_assert_mem_eq(store, f.record.store_id, 16);
 	ck_assert_mem_eq(root, f.record.super_id, 16);
 	wrong = openat(held, "..", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
@@ -1781,26 +1845,27 @@ START_TEST(native_binding_held_root_offline_transition)
 	ck_assert_int_eq(close(v1_dir), 0);
 	put_empty_root(&f, REFFS_V4_INODE_ENABLED, manifest_name);
 	ck_assert_int_eq(reffs_v4_native_binding_publish_preparing_held_at(
-				 f.backend, held, f.state_dirfd,
-				 ".binding.tmp", &f.record, &visible),
+				 f.backend, held, f.state_dirfd, ".binding.tmp",
+				 &f.record, &visible),
 			 0);
 	ck_assert(visible);
 	ck_assert_int_eq(reffs_v4_native_binding_read_held_at(
-				 f.backend, held, f.state_dirfd, &binding), 0);
+				 f.backend, held, f.state_dirfd, &binding),
+			 0);
 	ck_assert_uint_eq(binding.phase, REFFS_V4_NATIVE_PREPARING);
 	ck_assert_int_eq(reffs_v4_native_binding_inspect_empty_held_at(
-				 f.backend, held, f.state_dirfd,
-				 f.state_dirfd, "inode", 17, &binding, &inode),
+				 f.backend, held, f.state_dirfd, f.state_dirfd,
+				 "inode", 17, &binding, &inode),
 			 -EAGAIN);
 	ck_assert_int_eq(reffs_v4_native_binding_enable_empty_held_at(
-				 f.backend, held, f.state_dirfd,
-				 f.state_dirfd, "inode", 17, ".enable.tmp",
-				 f.record.state_id, &visible),
+				 f.backend, held, f.state_dirfd, f.state_dirfd,
+				 "inode", 17, ".enable.tmp", f.record.state_id,
+				 &visible),
 			 0);
 	ck_assert(visible);
 	ck_assert_int_eq(reffs_v4_native_binding_inspect_empty_held_at(
-				 f.backend, held, f.state_dirfd,
-				 f.state_dirfd, "inode", 17, &binding, &inode),
+				 f.backend, held, f.state_dirfd, f.state_dirfd,
+				 "inode", 17, &binding, &inode),
 			 0);
 	ck_assert_uint_eq(binding.phase, REFFS_V4_NATIVE_ENABLED);
 	ck_assert_uint_eq(inode.phase, REFFS_V4_INODE_ENABLED);
@@ -1874,25 +1939,29 @@ START_TEST(native_binding_held_state_path_identity)
 }
 END_TEST
 
-static void make_enabled_empty_root(struct fixture *f,
-	char manifest_name[REFFS_V4_RETAINED_MANIFEST_NAME_LEN])
+static void
+make_enabled_empty_root(struct fixture *f,
+			char manifest_name[REFFS_V4_RETAINED_MANIFEST_NAME_LEN])
 {
 	uuid_t store, root;
 	bool visible = false;
 	int held;
 
 	ck_assert_int_eq(reffs_root_identity_hold_v2_offline(f->backend, store,
-							 root, &held), 0);
+							     root, &held),
+			 0);
 	put_empty_root(f, REFFS_V4_INODE_ENABLED, manifest_name);
 	ck_assert_int_eq(reffs_v4_native_binding_publish_preparing_held_at(
-		f->backend, held, f->state_dirfd, ".binding.tmp",
-		&f->record, &visible), 0);
+				 f->backend, held, f->state_dirfd,
+				 ".binding.tmp", &f->record, &visible),
+			 0);
 	ck_assert(visible);
 	visible = false;
 	ck_assert_int_eq(reffs_v4_native_binding_enable_empty_held_at(
-		f->backend, held, f->state_dirfd, f->state_dirfd,
-		"inode", 17, ".enable.tmp", f->record.state_id,
-		&visible), 0);
+				 f->backend, held, f->state_dirfd,
+				 f->state_dirfd, "inode", 17, ".enable.tmp",
+				 f->record.state_id, &visible),
+			 0);
 	ck_assert(visible);
 	ck_assert_int_eq(close(held), 0);
 }
@@ -1915,8 +1984,9 @@ START_TEST(native_owner_matches_selected_local_superblock)
 
 	fixture_init(&f, true);
 	make_enabled_empty_root(&f, manifest_name);
-	ck_assert_int_eq(reffs_v4_native_root_owner_open_store(
-		f.backend, f.state, &owner), 0);
+	ck_assert_int_eq(reffs_v4_native_root_owner_open_store(f.backend,
+							       f.state, &owner),
+			 0);
 	ops = reffs_backend_compose(REFFS_MD_POSIX, REFFS_DATA_POSIX);
 	ck_assert_ptr_nonnull(ops);
 	sb.sb_ops = ops;
@@ -1924,112 +1994,137 @@ START_TEST(native_owner_matches_selected_local_superblock)
 	memcpy(sb.sb_uuid, owner.binding.super_id, 16);
 	before = owner;
 	ck_assert_int_eq(reffs_v4_native_root_owner_match_superblock(
-		&owner, &sb, f.state), 0);
-	ck_assert_int_eq(reffs_v4_native_root_owner_match_superblock(
-		NULL, &sb, f.state), -EINVAL);
-	ck_assert_int_eq(reffs_v4_native_root_owner_match_superblock(
-		&owner, &sb, NULL), -EINVAL);
+				 &owner, &sb, f.state),
+			 0);
+	ck_assert_int_eq(reffs_v4_native_root_owner_match_superblock(NULL, &sb,
+								     f.state),
+			 -EINVAL);
+	ck_assert_int_eq(reffs_v4_native_root_owner_match_superblock(&owner,
+								     &sb, NULL),
+			 -EINVAL);
 	sb.sb_storage_type = REFFS_STORAGE_RAM;
 	ck_assert_int_eq(reffs_v4_native_root_owner_match_superblock(
-		&owner, &sb, f.state), -EOPNOTSUPP);
+				 &owner, &sb, f.state),
+			 -EOPNOTSUPP);
 	sb.sb_storage_type = REFFS_STORAGE_POSIX;
 	sb.sb_data_type = REFFS_DATA_PROXY;
 	ck_assert_int_eq(reffs_v4_native_root_owner_match_superblock(
-		&owner, &sb, f.state), -EOPNOTSUPP);
+				 &owner, &sb, f.state),
+			 -EOPNOTSUPP);
 	sb.sb_data_type = REFFS_DATA_POSIX;
 	sb.sb_proxy_binding = &sb;
 	ck_assert_int_eq(reffs_v4_native_root_owner_match_superblock(
-		&owner, &sb, f.state), -EOPNOTSUPP);
+				 &owner, &sb, f.state),
+			 -EOPNOTSUPP);
 	sb.sb_proxy_binding = NULL;
 	sb.sb_storage_type = REFFS_STORAGE_ROCKSDB;
 	ck_assert_int_eq(reffs_v4_native_root_owner_match_superblock(
-		&owner, &sb, f.state), -EOPNOTSUPP);
+				 &owner, &sb, f.state),
+			 -EOPNOTSUPP);
 	sb.sb_storage_type = REFFS_STORAGE_POSIX;
 	sb.sb_listener_id = 1;
 	ck_assert_int_eq(reffs_v4_native_root_owner_match_superblock(
-		&owner, &sb, f.state), -EOPNOTSUPP);
+				 &owner, &sb, f.state),
+			 -EOPNOTSUPP);
 	sb.sb_listener_id = 0;
 	sb.sb_id = 2;
 	ck_assert_int_eq(reffs_v4_native_root_owner_match_superblock(
-		&owner, &sb, f.state), -EOPNOTSUPP);
+				 &owner, &sb, f.state),
+			 -EOPNOTSUPP);
 	sb.sb_id = SUPER_BLOCK_ROOT_ID;
 	sb.sb_uuid[0] ^= 1;
 	ck_assert_int_eq(reffs_v4_native_root_owner_match_superblock(
-		&owner, &sb, f.state), -EXDEV);
+				 &owner, &sb, f.state),
+			 -EXDEV);
 	sb.sb_uuid[0] ^= 1;
 	sb.sb_backend_path = f.state;
 	ck_assert_int_ne(reffs_v4_native_root_owner_match_superblock(
-		&owner, &sb, f.state), 0);
+				 &owner, &sb, f.state),
+			 0);
 	sb.sb_backend_path = f.backend;
 	owner.binding.phase = REFFS_V4_NATIVE_PREPARING;
 	ck_assert_int_eq(reffs_v4_native_root_owner_match_superblock(
-		&owner, &sb, f.state), -EAGAIN);
+				 &owner, &sb, f.state),
+			 -EAGAIN);
 	owner.binding.phase = REFFS_V4_NATIVE_ENABLED;
 	changed = owner.binding;
 	changed.revision++;
 	ck_assert_int_eq(reffs_v4_native_binding_encode(&changed, bytes), 0);
-	put_file_at(f.state_dirfd, REFFS_V4_NATIVE_BINDING_NAME,
-		bytes, sizeof(bytes));
+	put_file_at(f.state_dirfd, REFFS_V4_NATIVE_BINDING_NAME, bytes,
+		    sizeof(bytes));
 	ck_assert_int_eq(reffs_v4_native_root_owner_match_superblock(
-		&owner, &sb, f.state), -EXDEV);
-	ck_assert_int_eq(reffs_v4_native_binding_encode(&owner.binding, bytes), 0);
-	put_file_at(f.state_dirfd, REFFS_V4_NATIVE_BINDING_NAME,
-		bytes, sizeof(bytes));
+				 &owner, &sb, f.state),
+			 -EXDEV);
+	ck_assert_int_eq(reffs_v4_native_binding_encode(&owner.binding, bytes),
+			 0);
+	put_file_at(f.state_dirfd, REFFS_V4_NATIVE_BINDING_NAME, bytes,
+		    sizeof(bytes));
 	ck_assert_int_lt(snprintf(moved, sizeof(moved), "%s-moved", f.state),
 			 (int)sizeof(moved));
 	ck_assert_int_eq(rename(f.state, moved), 0);
 	ck_assert_int_eq(mkdir(f.state, 0700), 0);
 	ck_assert_int_eq(reffs_v4_native_root_owner_match_superblock(
-		&owner, &sb, f.state), -EXDEV);
+				 &owner, &sb, f.state),
+			 -EXDEV);
 	ck_assert_int_eq(rmdir(f.state), 0);
 	ck_assert_int_eq(rename(moved, f.state), 0);
 	ck_assert_int_eq(reffs_v4_native_root_owner_match_superblock(
-		&owner, &sb, f.state), 0);
+				 &owner, &sb, f.state),
+			 0);
 	ck_assert_mem_eq(&owner, &before, sizeof(owner));
 	ck_assert_int_eq(reffs_v4_native_root_owner_close(&owner), 0);
 	memset(&selected, 0xa5, sizeof(selected));
 	untouched = selected;
 	sb.sb_uuid[0] ^= 1;
-	ck_assert_int_eq(reffs_v4_native_root_owner_open_selected(
-		&sb, f.state, &selected), -EXDEV);
+	ck_assert_int_eq(reffs_v4_native_root_owner_open_selected(&sb, f.state,
+								  &selected),
+			 -EXDEV);
 	ck_assert_mem_eq(&selected, &untouched, sizeof(selected));
 	sb.sb_uuid[0] ^= 1;
 	ck_assert_int_ne(reffs_v4_native_root_owner_open_selected(
-		&sb, f.backend, &selected), 0);
+				 &sb, f.backend, &selected),
+			 0);
 	ck_assert_mem_eq(&selected, &untouched, sizeof(selected));
 	sb.sb_data_type = REFFS_DATA_PROXY;
-	ck_assert_int_eq(reffs_v4_native_root_owner_open_selected(
-		&sb, f.state, &selected), -EOPNOTSUPP);
+	ck_assert_int_eq(reffs_v4_native_root_owner_open_selected(&sb, f.state,
+								  &selected),
+			 -EOPNOTSUPP);
 	ck_assert_mem_eq(&selected, &untouched, sizeof(selected));
 	sb.sb_data_type = REFFS_DATA_POSIX;
 	changed = owner.binding;
 	changed.phase = REFFS_V4_NATIVE_PREPARING;
 	ck_assert_int_eq(reffs_v4_native_binding_encode(&changed, bytes), 0);
-	put_file_at(f.state_dirfd, REFFS_V4_NATIVE_BINDING_NAME,
-		bytes, sizeof(bytes));
-	ck_assert_int_eq(reffs_v4_native_root_owner_open_selected(
-		&sb, f.state, &selected), -EAGAIN);
+	put_file_at(f.state_dirfd, REFFS_V4_NATIVE_BINDING_NAME, bytes,
+		    sizeof(bytes));
+	ck_assert_int_eq(reffs_v4_native_root_owner_open_selected(&sb, f.state,
+								  &selected),
+			 -EAGAIN);
 	ck_assert_mem_eq(&selected, &untouched, sizeof(selected));
 	changed = owner.binding;
 	changed.super_id[0] ^= 1;
 	ck_assert_int_eq(reffs_v4_native_binding_encode(&changed, bytes), 0);
-	put_file_at(f.state_dirfd, REFFS_V4_NATIVE_BINDING_NAME,
-		bytes, sizeof(bytes));
-	ck_assert_int_ne(reffs_v4_native_root_owner_open_selected(
-		&sb, f.state, &selected), 0);
+	put_file_at(f.state_dirfd, REFFS_V4_NATIVE_BINDING_NAME, bytes,
+		    sizeof(bytes));
+	ck_assert_int_ne(reffs_v4_native_root_owner_open_selected(&sb, f.state,
+								  &selected),
+			 0);
 	ck_assert_mem_eq(&selected, &untouched, sizeof(selected));
-	ck_assert_int_eq(reffs_v4_native_binding_encode(&owner.binding, bytes), 0);
+	ck_assert_int_eq(reffs_v4_native_binding_encode(&owner.binding, bytes),
+			 0);
 	bytes[0] ^= 1;
-	put_file_at(f.state_dirfd, REFFS_V4_NATIVE_BINDING_NAME,
-		bytes, sizeof(bytes));
-	ck_assert_int_ne(reffs_v4_native_root_owner_open_selected(
-		&sb, f.state, &selected), 0);
+	put_file_at(f.state_dirfd, REFFS_V4_NATIVE_BINDING_NAME, bytes,
+		    sizeof(bytes));
+	ck_assert_int_ne(reffs_v4_native_root_owner_open_selected(&sb, f.state,
+								  &selected),
+			 0);
 	ck_assert_mem_eq(&selected, &untouched, sizeof(selected));
-	ck_assert_int_eq(reffs_v4_native_binding_encode(&owner.binding, bytes), 0);
-	put_file_at(f.state_dirfd, REFFS_V4_NATIVE_BINDING_NAME,
-		bytes, sizeof(bytes));
-	ck_assert_int_eq(reffs_v4_native_root_owner_open_selected(
-		&sb, f.state, &selected), 0);
+	ck_assert_int_eq(reffs_v4_native_binding_encode(&owner.binding, bytes),
+			 0);
+	put_file_at(f.state_dirfd, REFFS_V4_NATIVE_BINDING_NAME, bytes,
+		    sizeof(bytes));
+	ck_assert_int_eq(reffs_v4_native_root_owner_open_selected(&sb, f.state,
+								  &selected),
+			 0);
 	ck_assert_mem_eq(&selected.binding, &before.binding,
 			 sizeof(selected.binding));
 	ck_assert_int_eq(reffs_v4_native_root_owner_close(&selected), 0);
@@ -2063,41 +2158,47 @@ START_TEST(native_store_inventory_keeps_per_file_profile)
 	make_enabled_empty_root(&f, first_manifest);
 	ck_assert_int_eq(mkdirat(f.state_dirfd, first_name, 0700), 0);
 	first_fd = openat(f.state_dirfd, first_name,
-		O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+			  O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
 	ck_assert_int_ge(first_fd, 0);
-	ck_assert_int_eq(renameat(f.state_dirfd, "inode",
-		first_fd, "inode"), 0);
-	ck_assert_int_eq(renameat(f.state_dirfd, "CURRENT",
-		first_fd, "CURRENT"), 0);
-	ck_assert_int_eq(renameat(f.state_dirfd, first_manifest,
-		first_fd, first_manifest), 0);
+	ck_assert_int_eq(renameat(f.state_dirfd, "inode", first_fd, "inode"),
+			 0);
+	ck_assert_int_eq(
+		renameat(f.state_dirfd, "CURRENT", first_fd, "CURRENT"), 0);
+	ck_assert_int_eq(renameat(f.state_dirfd, first_manifest, first_fd,
+				  first_manifest),
+			 0);
 	ck_assert_int_eq(mkdirat(f.state_dirfd, second_name, 0700), 0);
 	second_fd = openat(f.state_dirfd, second_name,
-		O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+			   O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
 	ck_assert_int_ge(second_fd, 0);
-	put_empty_file_child_root(second_fd, &f.record, 18, 0x52, 0x62,
-		2048, CHECKSUM_ALG_SHA256, second_manifest);
+	put_empty_file_child_root(second_fd, &f.record, 18, 0x52, 0x62, 2048,
+				  CHECKSUM_ALG_SHA256, second_manifest);
 	ck_assert_int_eq(reffs_v4_native_root_owner_open_store(f.backend,
-		f.state, &owner), 0);
+							       f.state, &owner),
+			 0);
 	memcpy(handle.filesystem_id, f.record.super_id, 16);
 	handle.file_id[0] = 0x51;
 	handle.sb_id = 1;
 	handle.inode_no = 17;
 	ck_assert_int_eq(reffs_v4_filehandle_encode(&handle, handle_bytes), 0);
-	ck_assert_int_eq(reffs_v4_retained_file_child_open_handle(&owner,
-		f.backend, f.state, handle_bytes, sizeof(handle_bytes), 0,
-		&child), 0);
+	ck_assert_int_eq(reffs_v4_retained_file_child_open_handle(
+				 &owner, f.backend, f.state, handle_bytes,
+				 sizeof(handle_bytes), 0, &child),
+			 0);
 	ck_assert_uint_eq(child.inode.inode_no, 17);
 	ck_assert_mem_eq(child.inode.file_id, handle.file_id, 16);
 	ck_assert_int_eq(reffs_v4_retained_file_child_close(&child), 0);
 	memset(&child, 0xa5, sizeof(child));
 	child_before = child;
-#define HANDLE_REFUSE(error) do { \
-	ck_assert_int_eq(reffs_v4_retained_file_child_open_handle(&owner, \
-		f.backend, f.state, handle_bytes, sizeof(handle_bytes), 0, \
-		&child), (error)); \
-	ck_assert_mem_eq(&child, &child_before, sizeof(child)); \
-} while (0)
+#define HANDLE_REFUSE(error)                                                 \
+	do {                                                                 \
+		ck_assert_int_eq(reffs_v4_retained_file_child_open_handle(   \
+					 &owner, f.backend, f.state,         \
+					 handle_bytes, sizeof(handle_bytes), \
+					 0, &child),                         \
+				 (error));                                   \
+		ck_assert_mem_eq(&child, &child_before, sizeof(child));      \
+	} while (0)
 	handle.file_id[0] = 0x53;
 	ck_assert_int_eq(reffs_v4_filehandle_encode(&handle, handle_bytes), 0);
 	HANDLE_REFUSE(-ENOENT);
@@ -2111,16 +2212,19 @@ START_TEST(native_store_inventory_keeps_per_file_profile)
 	HANDLE_REFUSE(-EBADMSG);
 	handle.sb_id = 1;
 	ck_assert_int_eq(reffs_v4_filehandle_encode(&handle, handle_bytes), 0);
-	ck_assert_int_eq(reffs_v4_retained_file_child_open_handle(&owner,
-		f.backend, f.state, handle_bytes, sizeof(handle_bytes) - 1, 0,
-		&child), -EINVAL);
+	ck_assert_int_eq(reffs_v4_retained_file_child_open_handle(
+				 &owner, f.backend, f.state, handle_bytes,
+				 sizeof(handle_bytes) - 1, 0, &child),
+			 -EINVAL);
 	ck_assert_mem_eq(&child, &child_before, sizeof(child));
 	handle_bytes[56] = 1;
 	HANDLE_REFUSE(-EBADMSG);
 #undef HANDLE_REFUSE
 	memset(files, 0xa5, sizeof(files));
-	ck_assert_int_eq(reffs_v4_retained_file_discover_store(&owner,
-		f.backend, f.state, 3, 0, files, 2, &count), 0);
+	ck_assert_int_eq(reffs_v4_retained_file_discover_store(
+				 &owner, f.backend, f.state, 3, 0, files, 2,
+				 &count),
+			 0);
 	ck_assert_uint_eq(count, 2);
 	ck_assert_str_eq(files[0].name, first_name);
 	ck_assert_str_eq(files[1].name, second_name);
@@ -2130,38 +2234,42 @@ START_TEST(native_store_inventory_keeps_per_file_profile)
 	ck_assert_uint_eq(files[1].manifest_sequence, 1);
 	ck_assert_uint_eq(files[0].nominal_stride, 4096);
 	ck_assert_uint_eq(files[1].nominal_stride, 2048);
-	ck_assert_uint_eq(files[0].checksum_algorithm,
-		CHECKSUM_ALG_CRC32);
-	ck_assert_uint_eq(files[1].checksum_algorithm,
-		CHECKSUM_ALG_SHA256);
+	ck_assert_uint_eq(files[0].checksum_algorithm, CHECKSUM_ALG_CRC32);
+	ck_assert_uint_eq(files[1].checksum_algorithm, CHECKSUM_ALG_SHA256);
 	ck_assert_uint_eq(files[0].high_water, 0);
 	ck_assert_uint_eq(files[1].high_water, 0);
 	memcpy(before, files, sizeof(before));
 	count = 77;
-	ck_assert_int_eq(reffs_v4_retained_file_discover_store(&owner,
-		f.backend, f.state, 3, 0, files, 1, &count), -ENOSPC);
+	ck_assert_int_eq(reffs_v4_retained_file_discover_store(
+				 &owner, f.backend, f.state, 3, 0, files, 1,
+				 &count),
+			 -ENOSPC);
 	ck_assert_uint_eq(count, 77);
 	ck_assert_mem_eq(files, before, sizeof(files));
 	ck_assert_int_eq(mkdirat(f.state_dirfd, duplicate_name, 0700), 0);
 	duplicate_fd = openat(f.state_dirfd, duplicate_name,
-		O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+			      O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
 	ck_assert_int_ge(duplicate_fd, 0);
-	put_empty_file_child_root(duplicate_fd, &f.record, 19, 0x51, 0x63,
-		1024, CHECKSUM_ALG_CRC32, duplicate_manifest);
+	put_empty_file_child_root(duplicate_fd, &f.record, 19, 0x51, 0x63, 1024,
+				  CHECKSUM_ALG_CRC32, duplicate_manifest);
 	count = 77;
-	ck_assert_int_eq(reffs_v4_retained_file_discover_store(&owner,
-		f.backend, f.state, 4, 0, files, 3, &count), -EBADMSG);
+	ck_assert_int_eq(reffs_v4_retained_file_discover_store(
+				 &owner, f.backend, f.state, 4, 0, files, 3,
+				 &count),
+			 -EBADMSG);
 	ck_assert_uint_eq(count, 77);
 	ck_assert_mem_eq(files, before, sizeof(files));
 	ck_assert_int_eq(unlinkat(duplicate_fd, "inode", 0), 0);
 	ck_assert_int_eq(unlinkat(duplicate_fd, "CURRENT", 0), 0);
 	ck_assert_int_eq(unlinkat(duplicate_fd, duplicate_manifest, 0), 0);
 	ck_assert_int_eq(close(duplicate_fd), 0);
-	ck_assert_int_eq(unlinkat(f.state_dirfd, duplicate_name,
-		AT_REMOVEDIR), 0);
+	ck_assert_int_eq(unlinkat(f.state_dirfd, duplicate_name, AT_REMOVEDIR),
+			 0);
 	count = 77;
-	ck_assert_int_eq(reffs_v4_retained_file_discover_store(&owner,
-		f.backend, f.state, 3, 0, files, 2, &count), 0);
+	ck_assert_int_eq(reffs_v4_retained_file_discover_store(
+				 &owner, f.backend, f.state, 3, 0, files, 2,
+				 &count),
+			 0);
 	ck_assert_uint_eq(count, 2);
 	ck_assert_mem_eq(files, before, sizeof(files));
 	ck_assert_int_eq(reffs_v4_native_root_owner_close(&owner), 0);
@@ -2169,14 +2277,12 @@ START_TEST(native_store_inventory_keeps_per_file_profile)
 	ck_assert_int_eq(unlinkat(first_fd, "CURRENT", 0), 0);
 	ck_assert_int_eq(unlinkat(first_fd, first_manifest, 0), 0);
 	ck_assert_int_eq(close(first_fd), 0);
-	ck_assert_int_eq(unlinkat(f.state_dirfd, first_name,
-		AT_REMOVEDIR), 0);
+	ck_assert_int_eq(unlinkat(f.state_dirfd, first_name, AT_REMOVEDIR), 0);
 	ck_assert_int_eq(unlinkat(second_fd, "inode", 0), 0);
 	ck_assert_int_eq(unlinkat(second_fd, "CURRENT", 0), 0);
 	ck_assert_int_eq(unlinkat(second_fd, second_manifest, 0), 0);
 	ck_assert_int_eq(close(second_fd), 0);
-	ck_assert_int_eq(unlinkat(f.state_dirfd, second_name,
-		AT_REMOVEDIR), 0);
+	ck_assert_int_eq(unlinkat(f.state_dirfd, second_name, AT_REMOVEDIR), 0);
 	fixture_fini(&f);
 }
 END_TEST
@@ -2190,23 +2296,27 @@ START_TEST(native_root_owner_holds_lock_until_close)
 	fixture_init(&f, true);
 	make_enabled_empty_root(&f, manifest_name);
 	ck_assert_int_eq(reffs_v4_native_root_owner_open_empty(
-		f.backend, f.state, "inode", 17, &owner), 0);
+				 f.backend, f.state, "inode", 17, &owner),
+			 0);
 	ck_assert_int_ge(owner.backend_dirfd, 0);
 	ck_assert_int_ge(owner.root_dirfd, 0);
 	ck_assert_int_ge(owner.state_dirfd, 0);
 	ck_assert_mem_eq(owner.binding.store_id, f.record.store_id, 16);
 	ck_assert_uint_eq(owner.binding.phase, REFFS_V4_NATIVE_ENABLED);
 	ck_assert_uint_eq(owner.inode.phase, REFFS_V4_INODE_ENABLED);
-	ck_assert_int_eq(reffs_v4_native_root_owner_recheck(
-		&owner, f.backend, f.state), 0);
+	ck_assert_int_eq(reffs_v4_native_root_owner_recheck(&owner, f.backend,
+							    f.state),
+			 0);
 	memset(&second, 0xa5, sizeof(second));
 	before = second;
 	ck_assert_int_eq(reffs_v4_native_root_owner_open_empty(
-		f.backend, f.state, "inode", 17, &second), -EBUSY);
+				 f.backend, f.state, "inode", 17, &second),
+			 -EBUSY);
 	ck_assert_mem_eq(&second, &before, sizeof(second));
 	ck_assert_int_eq(reffs_v4_native_root_owner_close(&owner), 0);
 	ck_assert_int_eq(reffs_v4_native_root_owner_open_empty(
-		f.backend, f.state, "inode", 17, &second), 0);
+				 f.backend, f.state, "inode", 17, &second),
+			 0);
 	ck_assert_int_eq(reffs_v4_native_root_owner_close(&second), 0);
 	remove_empty_root(&f, manifest_name);
 	fixture_fini(&f);
@@ -2236,97 +2346,116 @@ START_TEST(native_store_owner_survives_missing_selected_inode)
 	memset(&second, 0xa5, sizeof(second));
 	before = second;
 	ck_assert_int_eq(reffs_v4_native_root_owner_open_empty(
-		f.backend, f.state, "inode", 17, &second), -ENOENT);
+				 f.backend, f.state, "inode", 17, &second),
+			 -ENOENT);
 	ck_assert_mem_eq(&second, &before, sizeof(second));
-	ck_assert_int_eq(reffs_v4_native_root_owner_open_store(
-		f.backend, f.state, &store), 0);
+	ck_assert_int_eq(reffs_v4_native_root_owner_open_store(f.backend,
+							       f.state, &store),
+			 0);
 	ck_assert_uint_eq(store.binding.phase, REFFS_V4_NATIVE_ENABLED);
 	ck_assert_uint_eq(store.inode.inode_no, 0);
 	ck_assert_mem_eq(store.binding.store_id, f.record.store_id, 16);
-	ck_assert_int_eq(reffs_v4_native_root_owner_recheck(&store,
-		f.backend, f.state), 0);
+	ck_assert_int_eq(reffs_v4_native_root_owner_recheck(&store, f.backend,
+							    f.state),
+			 0);
 	ck_assert_int_eq(mkdirat(f.state_dirfd, return_name, 0700), 0);
 	return_fd = openat(f.state_dirfd, return_name,
-		O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+			   O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
 	ck_assert_int_ge(return_fd, 0);
 	memcpy(scope.store_id, store.binding.store_id, 16);
 	memcpy(scope.super_id, store.binding.super_id, 16);
 	memcpy(scope.state_id, store.binding.state_id, 16);
 	scope.file_id[0] = 0x51;
 	scope.inode_no = 17;
-	ck_assert_int_eq(reffs_v4_return_scope_publish_at(return_fd,
-		".scope-test", &scope, &linked), 0);
+	ck_assert_int_eq(reffs_v4_return_scope_publish_at(
+				 return_fd, ".scope-test", &scope, &linked),
+			 0);
 	ck_assert(linked);
 	memset(&discovered, 0xa5, sizeof(discovered));
 	saved = discovered;
-	ck_assert_int_eq(reffs_v4_return_directory_discover_store(&store,
-		f.backend, f.state, 64, &discovered, 0, &found), -ENOSPC);
+	ck_assert_int_eq(reffs_v4_return_directory_discover_store(
+				 &store, f.backend, f.state, 64, &discovered, 0,
+				 &found),
+			 -ENOSPC);
 	ck_assert_uint_eq(found, 77);
 	ck_assert_mem_eq(&discovered, &saved, sizeof(saved));
-	ck_assert_int_eq(reffs_v4_return_directory_discover_store(&store,
-		f.backend, f.state, 64, &discovered, 1, &found), 0);
+	ck_assert_int_eq(reffs_v4_return_directory_discover_store(
+				 &store, f.backend, f.state, 64, &discovered, 1,
+				 &found),
+			 0);
 	ck_assert_uint_eq(found, 1);
 	ck_assert_str_eq(discovered.name, return_name);
 	ck_assert_uint_eq(discovered.scope.inode_no, 17);
 	memset(&obligation, 0xa5, sizeof(obligation));
 	obligation_before = obligation;
 	found = 77;
-	ck_assert_int_eq(reffs_v4_return_directory_obligations_store(&store,
-		f.backend, f.state, 64, 1, 0, 16,
-		REFFS_V4_IOERR_BATCH_FIXED_LEN + 32 * 32,
-		&obligation, 1, &found), -ENOENT);
+	ck_assert_int_eq(reffs_v4_return_directory_obligations_store(
+				 &store, f.backend, f.state, 64, 1, 0, 16,
+				 REFFS_V4_IOERR_BATCH_FIXED_LEN + 32 * 32,
+				 &obligation, 1, &found),
+			 -ENOENT);
 	ck_assert_uint_eq(found, 77);
-	ck_assert_mem_eq(&obligation, &obligation_before,
-		sizeof(obligation));
+	ck_assert_mem_eq(&obligation, &obligation_before, sizeof(obligation));
 	saved = discovered;
 	found = 77;
 	ck_assert_int_eq(mkdirat(f.state_dirfd, "return-bad", 0700), 0);
-	ck_assert_int_eq(reffs_v4_return_directory_discover_store(&store,
-		f.backend, f.state, 64, &discovered, 1, &found), -EBADMSG);
+	ck_assert_int_eq(reffs_v4_return_directory_discover_store(
+				 &store, f.backend, f.state, 64, &discovered, 1,
+				 &found),
+			 -EBADMSG);
 	ck_assert_uint_eq(found, 77);
 	ck_assert_mem_eq(&discovered, &saved, sizeof(saved));
-	ck_assert_int_eq(unlinkat(f.state_dirfd, "return-bad",
-		AT_REMOVEDIR), 0);
+	ck_assert_int_eq(unlinkat(f.state_dirfd, "return-bad", AT_REMOVEDIR),
+			 0);
 	ck_assert_int_eq(renameat(return_fd, REFFS_V4_RETURN_SCOPE_NAME,
-		return_fd, ".hidden-scope"), 0);
-	ck_assert_int_eq(reffs_v4_return_directory_discover_store(&store,
-		f.backend, f.state, 64, &discovered, 1, &found), -ENOENT);
+				  return_fd, ".hidden-scope"),
+			 0);
+	ck_assert_int_eq(reffs_v4_return_directory_discover_store(
+				 &store, f.backend, f.state, 64, &discovered, 1,
+				 &found),
+			 -ENOENT);
 	ck_assert_uint_eq(found, 77);
 	ck_assert_mem_eq(&discovered, &saved, sizeof(saved));
-	ck_assert_int_eq(renameat(return_fd, ".hidden-scope",
-		return_fd, REFFS_V4_RETURN_SCOPE_NAME), 0);
+	ck_assert_int_eq(renameat(return_fd, ".hidden-scope", return_fd,
+				  REFFS_V4_RETURN_SCOPE_NAME),
+			 0);
 	ck_assert_int_eq(unlinkat(return_fd, REFFS_V4_RETURN_SCOPE_NAME, 0), 0);
 	ck_assert_int_eq(close(return_fd), 0);
-	ck_assert_int_eq(unlinkat(f.state_dirfd, return_name,
-		AT_REMOVEDIR), 0);
+	ck_assert_int_eq(unlinkat(f.state_dirfd, return_name, AT_REMOVEDIR), 0);
 	ck_assert_int_eq(reffs_v4_native_root_owner_open_store(
-		f.backend, f.state, &second), -EBUSY);
+				 f.backend, f.state, &second),
+			 -EBUSY);
 	ck_assert_mem_eq(&second, &before, sizeof(second));
-	ck_assert_int_lt(snprintf(displaced, sizeof(displaced),
-		"%s.moved", f.state), (int)sizeof(displaced));
+	ck_assert_int_lt(snprintf(displaced, sizeof(displaced), "%s.moved",
+				  f.state),
+			 (int)sizeof(displaced));
 	ck_assert_int_eq(rename(f.state, displaced), 0);
 	ck_assert_int_eq(mkdir(f.state, 0700), 0);
-	ck_assert_int_eq(reffs_v4_native_root_owner_recheck(&store,
-		f.backend, f.state), -EXDEV);
+	ck_assert_int_eq(reffs_v4_native_root_owner_recheck(&store, f.backend,
+							    f.state),
+			 -EXDEV);
 	ck_assert_int_eq(rmdir(f.state), 0);
 	ck_assert_int_eq(rename(displaced, f.state), 0);
-	ck_assert_int_eq(reffs_v4_native_root_owner_recheck(&store,
-		f.backend, f.state), 0);
+	ck_assert_int_eq(reffs_v4_native_root_owner_recheck(&store, f.backend,
+							    f.state),
+			 0);
 	binding = store.binding;
 	ck_assert_int_eq(reffs_v4_native_root_owner_close(&store), 0);
 	binding.store_id[0] ^= 1;
 	ck_assert_int_eq(reffs_v4_native_binding_encode(&binding, bytes), 0);
-	put_file_at(f.state_dirfd, REFFS_V4_NATIVE_BINDING_NAME,
-		bytes, sizeof(bytes));
+	put_file_at(f.state_dirfd, REFFS_V4_NATIVE_BINDING_NAME, bytes,
+		    sizeof(bytes));
 	ck_assert_int_eq(reffs_v4_native_root_owner_open_store(
-		f.backend, f.state, &second), -EXDEV);
+				 f.backend, f.state, &second),
+			 -EXDEV);
 	ck_assert_mem_eq(&second, &before, sizeof(second));
 	binding.store_id[0] ^= 1;
 	ck_assert_int_eq(reffs_v4_native_binding_encode(&binding, bytes), 0);
-	put_file_at(f.state_dirfd, REFFS_V4_NATIVE_BINDING_NAME,
-		bytes, sizeof(bytes));
+	put_file_at(f.state_dirfd, REFFS_V4_NATIVE_BINDING_NAME, bytes,
+		    sizeof(bytes));
 	ck_assert_int_eq(reffs_v4_native_root_owner_open_store(
-		f.backend, f.state, &second), 0);
+				 f.backend, f.state, &second),
+			 0);
 	ck_assert_int_eq(reffs_v4_native_root_owner_close(&second), 0);
 	fixture_fini(&f);
 }
@@ -2344,31 +2473,38 @@ START_TEST(native_root_owner_detects_state_path_replacement)
 	fixture_init(&f, true);
 	make_enabled_empty_root(&f, manifest_name);
 	ck_assert_int_eq(reffs_v4_native_root_owner_open_empty(
-		f.backend, f.state, "inode", 17, &owner), 0);
+				 f.backend, f.state, "inode", 17, &owner),
+			 0);
 	ck_assert_int_lt(snprintf(moved, sizeof(moved), "%s-moved", f.state),
 			 (int)sizeof(moved));
 	ck_assert_int_eq(rename(f.state, moved), 0);
 	ck_assert_int_eq(mkdir(f.state, 0700), 0);
-	ck_assert_int_eq(reffs_v4_native_root_owner_recheck(
-		&owner, f.backend, f.state), -EXDEV);
+	ck_assert_int_eq(reffs_v4_native_root_owner_recheck(&owner, f.backend,
+							    f.state),
+			 -EXDEV);
 	ck_assert_int_eq(reffs_v4_native_binding_read_held_at(
-		f.backend, owner.root_dirfd, owner.state_dirfd, &binding), 0);
+				 f.backend, owner.root_dirfd, owner.state_dirfd,
+				 &binding),
+			 0);
 	ck_assert_mem_eq(binding.state_id, f.record.state_id, 16);
 	ck_assert_int_eq(rmdir(f.state), 0);
 	ck_assert_int_eq(rename(moved, f.state), 0);
-	ck_assert_int_eq(reffs_v4_native_root_owner_recheck(
-		&owner, f.backend, f.state), 0);
+	ck_assert_int_eq(reffs_v4_native_root_owner_recheck(&owner, f.backend,
+							    f.state),
+			 0);
 	ck_assert_int_lt(snprintf(moved_backend, sizeof(moved_backend),
 				  "%s-moved", f.backend),
 			 (int)sizeof(moved_backend));
 	ck_assert_int_eq(rename(f.backend, moved_backend), 0);
 	ck_assert_int_eq(mkdir(f.backend, 0700), 0);
-	ck_assert_int_eq(reffs_v4_native_root_owner_recheck(
-		&owner, f.backend, f.state), -EXDEV);
+	ck_assert_int_eq(reffs_v4_native_root_owner_recheck(&owner, f.backend,
+							    f.state),
+			 -EXDEV);
 	ck_assert_int_eq(rmdir(f.backend), 0);
 	ck_assert_int_eq(rename(moved_backend, f.backend), 0);
-	ck_assert_int_eq(reffs_v4_native_root_owner_recheck(
-		&owner, f.backend, f.state), 0);
+	ck_assert_int_eq(reffs_v4_native_root_owner_recheck(&owner, f.backend,
+							    f.state),
+			 0);
 	ck_assert_int_eq(reffs_v4_native_root_owner_close(&owner), 0);
 	remove_empty_root(&f, manifest_name);
 	fixture_fini(&f);
@@ -2384,7 +2520,8 @@ START_TEST(native_root_owner_refuses_v1_without_publishing)
 	memset(&owner, 0x5a, sizeof(owner));
 	before = owner;
 	ck_assert_int_eq(reffs_v4_native_root_owner_open_empty(
-		f.backend, f.state, "inode", 17, &owner), -EAGAIN);
+				 f.backend, f.state, "inode", 17, &owner),
+			 -EAGAIN);
 	ck_assert_mem_eq(&owner, &before, sizeof(owner));
 	fixture_fini(&f);
 }
@@ -2401,15 +2538,17 @@ START_TEST(native_root_owner_refuses_damaged_binding_and_releases_lock)
 
 	fixture_init(&f, true);
 	make_enabled_empty_root(&f, manifest_name);
-	put_file_at(f.state_dirfd, REFFS_V4_NATIVE_BINDING_NAME,
-		    damaged, sizeof(damaged));
+	put_file_at(f.state_dirfd, REFFS_V4_NATIVE_BINDING_NAME, damaged,
+		    sizeof(damaged));
 	memset(&owner, 0x5a, sizeof(owner));
 	before = owner;
 	ck_assert_int_ne(reffs_v4_native_root_owner_open_empty(
-		f.backend, f.state, "inode", 17, &owner), 0);
+				 f.backend, f.state, "inode", 17, &owner),
+			 0);
 	ck_assert_mem_eq(&owner, &before, sizeof(owner));
 	ck_assert_int_eq(reffs_root_identity_hold_v2_offline(f.backend, store,
-							 root, &held), 0);
+							     root, &held),
+			 0);
 	ck_assert_int_eq(close(held), 0);
 	remove_empty_root(&f, manifest_name);
 	fixture_fini(&f);
@@ -2425,7 +2564,8 @@ START_TEST(native_complete_root_refuses_object_longer_than_stride)
 	struct reffs_v4_inode_record inode, saved_inode;
 	chunk_guard4 guard = { .cg_gen_id = 7, .cg_client_id = 10 };
 	chunk_owner4 owner = { .co_cohort_id = 9,
-		.co_client_id = 10, .co_id = 11 };
+			       .co_client_id = 10,
+			       .co_id = 11 };
 	uint8_t object_bytes[256];
 	char manifest_name[REFFS_V4_RETAINED_MANIFEST_NAME_LEN];
 	char generation_name[REFFS_V4_RETAINED_GENERATION_NAME_LEN];
@@ -2449,19 +2589,25 @@ START_TEST(native_complete_root_refuses_object_longer_than_stride)
 	generation.payload = payload;
 	generation.payload_len = sizeof(payload);
 	ck_assert_int_eq(chunk_checksum_generation_digest(
-		generation.algorithm, &guard, &owner, generation.payload_id,
-		payload, sizeof(payload), generation.checksum,
-		&generation.checksum_len), 0);
-	ck_assert_int_eq(reffs_v4_retained_generation_encode(&generation,
-		object_bytes, sizeof(object_bytes), &object_length), 0);
+				 generation.algorithm, &guard, &owner,
+				 generation.payload_id, payload,
+				 sizeof(payload), generation.checksum,
+				 &generation.checksum_len),
+			 0);
+	ck_assert_int_eq(reffs_v4_retained_generation_encode(
+				 &generation, object_bytes,
+				 sizeof(object_bytes), &object_length),
+			 0);
 	ck_assert_int_eq(reffs_v4_retained_generation_name(
-		generation.generation_id, generation_name), 0);
+				 generation.generation_id, generation_name),
+			 0);
 	put_file_at(f.state_dirfd, generation_name, object_bytes,
-		object_length);
+		    object_length);
 	put_nonempty_root_roles(&f, manifest_name, false, false, 3);
 	ck_assert_int_eq(reffs_v4_retained_complete_inspect_at(
-		f.backend, f.state_dirfd, f.state_dirfd, "inode", 17, 1,
-		&binding, &inode, &manifest), 0);
+				 f.backend, f.state_dirfd, f.state_dirfd,
+				 "inode", 17, 1, &binding, &inode, &manifest),
+			 0);
 	ck_assert_uint_eq(manifest->nominal_stride, 3);
 	reffs_v4_retained_manifest_free(manifest);
 	saved_binding = binding;
@@ -2469,8 +2615,9 @@ START_TEST(native_complete_root_refuses_object_longer_than_stride)
 	put_nonempty_root_roles(&f, manifest_name, false, false, 2);
 	manifest = (void *)1;
 	ck_assert_int_eq(reffs_v4_retained_complete_inspect_at(
-		f.backend, f.state_dirfd, f.state_dirfd, "inode", 17, 1,
-		&binding, &inode, &manifest), -EBADMSG);
+				 f.backend, f.state_dirfd, f.state_dirfd,
+				 "inode", 17, 1, &binding, &inode, &manifest),
+			 -EBADMSG);
 	ck_assert_mem_eq(&binding, &saved_binding, sizeof(binding));
 	ck_assert_mem_eq(&inode, &saved_inode, sizeof(inode));
 	ck_assert_ptr_eq(manifest, (void *)1);
@@ -2492,10 +2639,11 @@ START_TEST(native_retained_read_batch_visible_hole_and_budget)
 	CHUNK_READ4res wire;
 	chunk_guard4 accepted = { .cg_gen_id = 7, .cg_client_id = 10 };
 	chunk_owner4 writer = { .co_cohort_id = 9,
-		.co_client_id = 10, .co_id = 11 };
+				.co_client_id = 10,
+				.co_id = 11 };
 	uint8_t manifest_bytes[REFFS_V4_RETAINED_MANIFEST_HEADER +
-		REFFS_V4_RETAINED_MANIFEST_ROW +
-		REFFS_V4_RETAINED_MANIFEST_SEAL];
+			       REFFS_V4_RETAINED_MANIFEST_ROW +
+			       REFFS_V4_RETAINED_MANIFEST_SEAL];
 	uint8_t current_bytes[REFFS_V4_RETAINED_CURRENT_LEN];
 	uint8_t object_bytes[256];
 	uint8_t visible_stored_checksum[4];
@@ -2528,20 +2676,22 @@ START_TEST(native_retained_read_batch_visible_hole_and_budget)
 	manifest->rows[0].guard_generation = 9;
 	manifest->rows[0].guard_writer = 10;
 	pending_guard = manifest->rows[0].guard_generation;
-	ck_assert_int_eq(reffs_v4_retained_manifest_encode(manifest,
-		manifest_bytes, sizeof(manifest_bytes), &manifest_length), 0);
+	ck_assert_int_eq(reffs_v4_retained_manifest_encode(
+				 manifest, manifest_bytes,
+				 sizeof(manifest_bytes), &manifest_length),
+			 0);
 	memcpy(current.store_id, manifest->store_id, 16);
 	memcpy(current.file_id, manifest->file_id, 16);
 	memcpy(current.manifest_id, manifest->manifest_id, 16);
 	current.sequence = manifest->sequence;
 	ck_assert_ptr_nonnull(SHA256(manifest_bytes, manifest_length,
-		current.manifest_digest));
-	ck_assert_int_eq(reffs_v4_retained_current_encode(&current,
-		current_bytes), 0);
+				     current.manifest_digest));
+	ck_assert_int_eq(
+		reffs_v4_retained_current_encode(&current, current_bytes), 0);
 	put_file_at(f.state_dirfd, manifest_name, manifest_bytes,
-		manifest_length);
+		    manifest_length);
 	put_file_at(f.state_dirfd, "CURRENT", current_bytes,
-		sizeof(current_bytes));
+		    sizeof(current_bytes));
 	memcpy(generation.store_id, manifest->store_id, 16);
 	memcpy(generation.super_id, manifest->super_id, 16);
 	memcpy(generation.file_id, manifest->file_id, 16);
@@ -2565,26 +2715,35 @@ START_TEST(native_retained_read_batch_visible_hole_and_budget)
 		};
 		generation.payload = i ? private_payload : visible_payload;
 		generation.payload_len = sizeof(visible_payload);
-		ck_assert_int_eq(chunk_checksum_generation_digest(
-			generation.algorithm, &stored_guard, &writer,
-			generation.payload_id, generation.payload,
-			generation.payload_len, generation.checksum,
-			&generation.checksum_len), 0);
+		ck_assert_int_eq(
+			chunk_checksum_generation_digest(
+				generation.algorithm, &stored_guard, &writer,
+				generation.payload_id, generation.payload,
+				generation.payload_len, generation.checksum,
+				&generation.checksum_len),
+			0);
 		if (!i)
 			memcpy(visible_stored_checksum, generation.checksum,
-				sizeof(visible_stored_checksum));
-		ck_assert_int_eq(reffs_v4_retained_generation_encode(&generation,
-			object_bytes, sizeof(object_bytes), &object_length), 0);
+			       sizeof(visible_stored_checksum));
+		ck_assert_int_eq(reffs_v4_retained_generation_encode(
+					 &generation, object_bytes,
+					 sizeof(object_bytes), &object_length),
+				 0);
 		ck_assert_int_eq(reffs_v4_retained_generation_name(
-			generation.generation_id, object_names[i]), 0);
+					 generation.generation_id,
+					 object_names[i]),
+				 0);
 		put_file_at(f.state_dirfd, object_names[i], object_bytes,
-			object_length);
+			    object_length);
 	}
 	free(manifest);
 	ck_assert_int_eq(reffs_v4_retained_owner_open(f.backend, f.state,
-		"inode", 17, 1, &owner), 0);
+						      "inode", 17, 1, &owner),
+			 0);
 	ck_assert_int_eq(reffs_v4_retained_read_batch_at(&owner, f.backend,
-		f.state, 0, 2, 100, 220, &batch), 0);
+							 f.state, 0, 2, 100,
+							 220, &batch),
+			 0);
 	ck_assert_int_eq(batch.prefix.status, NFS4_OK);
 	ck_assert_uint_eq(batch.prefix.count, 2);
 	ck_assert(batch.prefix.eof);
@@ -2598,38 +2757,53 @@ START_TEST(native_retained_read_batch_visible_hole_and_budget)
 			.cs_value_val = (char *)batch.entries[0].response_checksum,
 		},
 	};
-	ck_assert_int_eq(chunk_checksum_generation_verify(&response,
-		&batch.entries[0].current_guard, &batch.entries[0].owner,
-		batch.entries[0].payload_id, batch.entries[0].payload, 3), 0);
+	ck_assert_int_eq(chunk_checksum_generation_verify(
+				 &response, &batch.entries[0].current_guard,
+				 &batch.entries[0].owner,
+				 batch.entries[0].payload_id,
+				 batch.entries[0].payload, 3),
+			 0);
 	ck_assert_int_ne(memcmp(batch.entries[0].response_checksum,
-		visible_stored_checksum, sizeof(visible_stored_checksum)), 0);
+				visible_stored_checksum,
+				sizeof(visible_stored_checksum)),
+			 0);
 	ck_assert_int_eq(batch.entries[1].status, NFS4ERR_NOENT);
 	ck_assert_mem_eq(batch.entries[1].payload, "\0\0\0", 3);
 	ck_assert_int_ne(memcmp(batch.entries[0].payload, private_payload, 3),
-		0);
-	ck_assert_int_eq(reffs_v4_checksum_plan_read_wire(&batch.prefix,
-		batch.entries, CHECKSUM_ALG_CRC32, 100, &wire), 0);
+			 0);
+	ck_assert_int_eq(reffs_v4_checksum_plan_read_wire(
+				 &batch.prefix, batch.entries,
+				 CHECKSUM_ALG_CRC32, 100, &wire),
+			 0);
 	ck_assert_int_eq(wire.crr_status, NFS4_OK);
-	ck_assert_uint_eq(wire.CHUNK_READ4res_u.crr_resok4.crr_chunks
-		.crr_chunks_len, 2);
+	ck_assert_uint_eq(
+		wire.CHUNK_READ4res_u.crr_resok4.crr_chunks.crr_chunks_len, 2);
 	reffs_v4_retained_read_batch_free(&batch);
 	ck_assert_ptr_null(batch.entries);
 	ck_assert_mem_eq(wire.CHUNK_READ4res_u.crr_resok4.crr_chunks
-		.crr_chunks_val[0].cr_chunk.cr_chunk_val, visible_payload, 3);
+				 .crr_chunks_val[0]
+				 .cr_chunk.cr_chunk_val,
+			 visible_payload, 3);
 	ck_assert_int_eq(wire.CHUNK_READ4res_u.crr_resok4.crr_chunks
-		.crr_chunks_val[1].cr_status, NFS4ERR_NOENT);
+				 .crr_chunks_val[1]
+				 .cr_status,
+			 NFS4ERR_NOENT);
 	reffs_v4_checksum_plan_read_wire_free(&wire);
 	owner.manifest->file_id[0] ^= 1;
 	memset(&batch, 0xa5, sizeof(batch));
 	before = batch;
 	ck_assert_int_eq(reffs_v4_retained_read_batch_at(&owner, f.backend,
-		f.state, 0, 2, 100, 220, &batch), -EBADMSG);
+							 f.state, 0, 2, 100,
+							 220, &batch),
+			 -EBADMSG);
 	ck_assert_mem_eq(&batch, &before, sizeof(batch));
 	owner.manifest->file_id[0] ^= 1;
 	owner.manifest->rows[0].visible_id[0] = 0;
 	owner.manifest->rows[0].visible_phase = 0;
 	ck_assert_int_eq(reffs_v4_retained_read_batch_at(&owner, f.backend,
-		f.state, 0, 1, 100, 160, &batch), 0);
+							 f.state, 0, 1, 100,
+							 160, &batch),
+			 0);
 	ck_assert_int_eq(batch.prefix.status, NFS4_OK);
 	ck_assert_uint_eq(batch.prefix.count, 1);
 	ck_assert_int_eq(batch.entries[0].status, NFS4ERR_NOENT);
@@ -2639,28 +2813,35 @@ START_TEST(native_retained_read_batch_visible_hole_and_budget)
 	memset(&batch, 0xa5, sizeof(batch));
 	before = batch;
 	ck_assert_int_eq(reffs_v4_retained_read_batch_at(&owner, f.backend,
-		f.state, 0, 2, 100, 220, &batch), -EOPNOTSUPP);
+							 f.state, 0, 2, 100,
+							 220, &batch),
+			 -EOPNOTSUPP);
 	ck_assert_mem_eq(&batch, &before, sizeof(batch));
 	owner.manifest->rows[0].visible_id[0] = 1;
 	owner.manifest->rows[0].visible_phase = 3;
 	owner.manifest->rows[0].predecessor_id[0] = 0;
 	ck_assert_int_eq(reffs_v4_retained_read_batch_at(&owner, f.backend,
-		f.state, 0, 2, 100, 160, &batch), 0);
+							 f.state, 0, 2, 100,
+							 160, &batch),
+			 0);
 	ck_assert_int_eq(batch.prefix.status, NFS4_OK);
 	ck_assert_uint_eq(batch.prefix.count, 1);
 	ck_assert(!batch.prefix.eof);
 	reffs_v4_retained_read_batch_free(&batch);
 	ck_assert_int_eq(reffs_v4_retained_read_batch_at(&owner, f.backend,
-		f.state, 0, 2, 100, 159, &batch), 0);
+							 f.state, 0, 2, 100,
+							 159, &batch),
+			 0);
 	ck_assert_int_eq(batch.prefix.status, NFS4ERR_REP_TOO_BIG);
 	ck_assert_uint_eq(batch.prefix.count, 0);
 	ck_assert_ptr_null(batch.entries);
 	ck_assert_ptr_null(batch.owned_bytes);
-	ck_assert_int_eq(reffs_v4_checksum_plan_read_wire(&batch.prefix,
-		batch.entries, CHECKSUM_ALG_CRC32, 100, &wire), 0);
+	ck_assert_int_eq(reffs_v4_checksum_plan_read_wire(
+				 &batch.prefix, batch.entries,
+				 CHECKSUM_ALG_CRC32, 100, &wire),
+			 0);
 	ck_assert_int_eq(wire.crr_status, NFS4ERR_REP_TOO_BIG);
-	ck_assert_uint_eq(xdr_sizeof((xdrproc_t)xdr_CHUNK_READ4res,
-		&wire), 4);
+	ck_assert_uint_eq(xdr_sizeof((xdrproc_t)xdr_CHUNK_READ4res, &wire), 4);
 	reffs_v4_checksum_plan_read_wire_free(&wire);
 	reffs_v4_retained_read_batch_free(&batch);
 	fd = openat(f.state_dirfd, object_names[0], O_RDWR | O_CLOEXEC);
@@ -2672,11 +2853,15 @@ START_TEST(native_retained_read_batch_visible_hole_and_budget)
 	/* An unfittable empty reply is refused before touching a selected
 	 * object, even when that object is now damaged. */
 	ck_assert_int_eq(reffs_v4_retained_read_batch_at(&owner, f.backend,
-		f.state, 0, 2, 100, 99, &batch), 0);
+							 f.state, 0, 2, 100, 99,
+							 &batch),
+			 0);
 	ck_assert_int_eq(batch.prefix.status, NFS4ERR_REP_TOO_BIG);
 	reffs_v4_retained_read_batch_free(&batch);
 	ck_assert_int_eq(reffs_v4_retained_read_batch_at(&owner, f.backend,
-		f.state, 2, 1, 100, 100, &batch), 0);
+							 f.state, 2, 1, 100,
+							 100, &batch),
+			 0);
 	ck_assert_int_eq(batch.prefix.status, NFS4_OK);
 	ck_assert_uint_eq(batch.prefix.count, 0);
 	ck_assert(batch.prefix.eof);
@@ -2684,7 +2869,9 @@ START_TEST(native_retained_read_batch_visible_hole_and_budget)
 	memset(&batch, 0xa5, sizeof(batch));
 	before = batch;
 	ck_assert_int_eq(reffs_v4_retained_read_batch_at(&owner, f.backend,
-		f.state, 0, 2, 100, 220, &batch), -EBADMSG);
+							 f.state, 0, 2, 100,
+							 220, &batch),
+			 -EBADMSG);
 	ck_assert_mem_eq(&batch, &before, sizeof(batch));
 	ck_assert_int_eq(reffs_v4_retained_owner_close(&owner), 0);
 	ck_assert_int_eq(unlinkat(f.state_dirfd, object_names[0], 0), 0);
@@ -2697,14 +2884,13 @@ END_TEST
 START_TEST(native_return_acceptance_held_owner_and_cold_outcome)
 {
 	static const uint8_t raw_body[] = {
-		0, 0, 0, 1, 1, 2, 3, 4, 5, 6, 7, 8,
-		0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18,
-		0, 0, 0, 0, 0x24, 0x25, 0x26, 0x27,
-		0x28, 0x29, 0x2a, 0x2b, 0x2c, 0x2d, 0x2e, 0x2f,
-		0, 0, 0, 1, 0x40, 0x41, 0x42, 0x43,
-		0x44, 0x45, 0x46, 0x47, 0x48, 0x49, 0x4a, 0x4b,
-		0x4c, 0x4d, 0x4e, 0x4f, 0, 0, 0, 5,
-		0, 0, 0, 83, 0, 0, 0, 0,
+		0,    0,    0,	  1,	1,    2,    3,	  4,	5,    6,
+		7,    8,    0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18,
+		0,    0,    0,	  0,	0x24, 0x25, 0x26, 0x27, 0x28, 0x29,
+		0x2a, 0x2b, 0x2c, 0x2d, 0x2e, 0x2f, 0,	  0,	0,    1,
+		0x40, 0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48, 0x49,
+		0x4a, 0x4b, 0x4c, 0x4d, 0x4e, 0x4f, 0,	  0,	0,    5,
+		0,    0,    0,	  83,	0,    0,    0,	  0,
 	};
 	uint8_t duplicate_body[4 + 2 * (sizeof(raw_body) - 8) + 4];
 	struct reffs_v4_retained_owner owner;
@@ -2745,7 +2931,8 @@ START_TEST(native_return_acceptance_held_owner_and_cold_outcome)
 	char names[16][REFFS_V4_IOERR_BATCH_NAME_LEN];
 	bool accepted[16];
 	struct reffs_v4_repair_obligation obligations[4], obligation_before[4];
-	struct reffs_v4_repair_obligation joined_obligations[4], joined_before[4];
+	struct reffs_v4_repair_obligation joined_obligations[4],
+		joined_before[4];
 	char outcome_name[REFFS_V4_RETURN_OUTCOME_NAME_LEN];
 	static const char file_child_name[] =
 		"file-0000000000000011-51000000000000000000000000000000";
@@ -2804,12 +2991,17 @@ START_TEST(native_return_acceptance_held_owner_and_cold_outcome)
 	fixture_init(&f, true);
 	make_enabled_empty_root(&f, manifest_name);
 	ck_assert_int_eq(reffs_v4_retained_owner_open(f.backend, f.state,
-		"inode", 17, 0, &owner), 0);
+						      "inode", 17, 0, &owner),
+			 0);
 	ck_assert_int_eq(reffs_v4_return_directory_open(&owner, f.backend,
-		f.state, true, &directory, &linked), 0);
+							f.state, true,
+							&directory, &linked),
+			 0);
 	ck_assert(linked);
-	ck_assert_int_eq(reffs_v4_return_directory_publish_scope(&owner,
-		f.backend, f.state, &directory, ".scope-test", &linked), 0);
+	ck_assert_int_eq(reffs_v4_return_directory_publish_scope(
+				 &owner, f.backend, f.state, &directory,
+				 ".scope-test", &linked),
+			 0);
 	ck_assert(linked);
 
 	memcpy(grant.store_id, owner.native.binding.store_id, 16);
@@ -2856,32 +3048,39 @@ START_TEST(native_return_acceptance_held_owner_and_cold_outcome)
 	bad_grant = grant;
 	bad_grant.grant_serial = 99;
 	bad_grant.body_len--;
-	ck_assert_int_eq(reffs_v4_issued_layout_name(&bad_grant,
-		bad_grant_name, sizeof(bad_grant_name)), 0);
-	ck_assert_int_eq(reffs_v4_issued_layout_publish_at(directory.dirfd,
-		".grant-retained-bad", &bad_grant, &linked), 0);
+	ck_assert_int_eq(reffs_v4_issued_layout_name(&bad_grant, bad_grant_name,
+						     sizeof(bad_grant_name)),
+			 0);
+	ck_assert_int_eq(reffs_v4_issued_layout_publish_at(
+				 directory.dirfd, ".grant-retained-bad",
+				 &bad_grant, &linked),
+			 0);
 	ck_assert(linked);
 	found = 777;
 	memset(names, 0xa5, sizeof(names));
 	memset(accepted, 0xa5, sizeof(accepted));
-	ck_assert_int_eq(reffs_v4_return_directory_inventory(&owner,
-		f.backend, f.state, &directory, 16,
-		REFFS_V4_IOERR_BATCH_FIXED_LEN + 32 * 32,
-		names, accepted, 16, &found), -EBADMSG);
+	ck_assert_int_eq(reffs_v4_return_directory_inventory(
+				 &owner, f.backend, f.state, &directory, 16,
+				 REFFS_V4_IOERR_BATCH_FIXED_LEN + 32 * 32,
+				 names, accepted, 16, &found),
+			 -EBADMSG);
 	ck_assert_uint_eq(found, 777);
 	ck_assert_int_eq((unsigned char)names[0][0], 0xa5);
 	ck_assert_int_eq(((unsigned char *)accepted)[0], 0xa5);
 	ck_assert_int_eq(unlinkat(directory.dirfd, bad_grant_name, 0), 0);
 	bad_grant.body_len++;
 	bad_grant.encoding = FFV2_ENCODING_XOR_PARITY;
-	ck_assert_int_eq(reffs_v4_issued_layout_publish_at(directory.dirfd,
-		".grant-retained-unsupported", &bad_grant, &linked), 0);
+	ck_assert_int_eq(reffs_v4_issued_layout_publish_at(
+				 directory.dirfd, ".grant-retained-unsupported",
+				 &bad_grant, &linked),
+			 0);
 	ck_assert(linked);
 	found = 777;
-	ck_assert_int_eq(reffs_v4_return_directory_inventory(&owner,
-		f.backend, f.state, &directory, 16,
-		REFFS_V4_IOERR_BATCH_FIXED_LEN + 32 * 32,
-		names, accepted, 16, &found), -EOPNOTSUPP);
+	ck_assert_int_eq(reffs_v4_return_directory_inventory(
+				 &owner, f.backend, f.state, &directory, 16,
+				 REFFS_V4_IOERR_BATCH_FIXED_LEN + 32 * 32,
+				 names, accepted, 16, &found),
+			 -EOPNOTSUPP);
 	ck_assert_uint_eq(found, 777);
 	ck_assert_int_eq((unsigned char)names[0][0], 0xa5);
 	ck_assert_int_eq(((unsigned char *)accepted)[0], 0xa5);
@@ -2890,15 +3089,19 @@ START_TEST(native_return_acceptance_held_owner_and_cold_outcome)
 	ck_assert_uint_eq(body[31], CHECKSUM_ALG_CRC32);
 	body[31] = 0xff; /* unknown nonzero mirror checksum algorithm */
 	ck_assert_int_eq(reffs_v4_issued_layout_body_supported(&bad_grant),
-		-EBADMSG);
-	ck_assert_int_eq(reffs_v4_issued_layout_publish_at(directory.dirfd,
-		".grant-retained-bad-checksum", &bad_grant, &linked), 0);
+			 -EBADMSG);
+	ck_assert_int_eq(reffs_v4_issued_layout_publish_at(
+				 directory.dirfd,
+				 ".grant-retained-bad-checksum", &bad_grant,
+				 &linked),
+			 0);
 	ck_assert(linked);
 	found = 777;
-	ck_assert_int_eq(reffs_v4_return_directory_inventory(&owner,
-		f.backend, f.state, &directory, 16,
-		REFFS_V4_IOERR_BATCH_FIXED_LEN + 32 * 32,
-		names, accepted, 16, &found), -EBADMSG);
+	ck_assert_int_eq(reffs_v4_return_directory_inventory(
+				 &owner, f.backend, f.state, &directory, 16,
+				 REFFS_V4_IOERR_BATCH_FIXED_LEN + 32 * 32,
+				 names, accepted, 16, &found),
+			 -EBADMSG);
 	ck_assert_uint_eq(found, 777);
 	ck_assert_int_eq((unsigned char)names[0][0], 0xa5);
 	ck_assert_int_eq(((unsigned char *)accepted)[0], 0xa5);
@@ -2907,54 +3110,64 @@ START_TEST(native_return_acceptance_held_owner_and_cold_outcome)
 	ck_assert_int_eq(reffs_v4_issued_layout_body_supported(&grant), 0);
 	body[31] = CHECKSUM_ALG_CRC32;
 	ck_assert_int_eq(reffs_v4_issued_layout_name(&grant, grant_name,
-						 sizeof(grant_name)), 0);
+						     sizeof(grant_name)),
+			 0);
 	body[31] = 0xff;
 	linked = true;
 	ck_assert_int_eq(reffs_v4_return_directory_publish_grant_offline(
-		&owner, f.backend, f.state, &directory,
-		".grant-unknown-checksum", &grant, 16, &linked), -EBADMSG);
+				 &owner, f.backend, f.state, &directory,
+				 ".grant-unknown-checksum", &grant, 16,
+				 &linked),
+			 -EBADMSG);
 	ck_assert(!linked);
 	body[31] = CHECKSUM_ALG_CRC32;
 	grant.body_len--;
 	linked = true;
 	ck_assert_int_eq(reffs_v4_return_directory_publish_grant_offline(
-		&owner, f.backend, f.state, &directory,
-		".grant-short-body", &grant, 16, &linked), -EBADMSG);
+				 &owner, f.backend, f.state, &directory,
+				 ".grant-short-body", &grant, 16, &linked),
+			 -EBADMSG);
 	ck_assert(!linked);
 	grant.body_len++;
 	grant.encoding = FFV2_ENCODING_XOR_PARITY;
 	linked = true;
 	ck_assert_int_eq(reffs_v4_return_directory_publish_grant_offline(
-		&owner, f.backend, f.state, &directory,
-		".grant-unsupported", &grant, 16, &linked), -EOPNOTSUPP);
+				 &owner, f.backend, f.state, &directory,
+				 ".grant-unsupported", &grant, 16, &linked),
+			 -EOPNOTSUPP);
 	ck_assert(!linked);
 	grant.encoding = FFV2_ENCODING_REPLICATED;
 	ck_assert_int_eq(fstatat(directory.dirfd, grant_name,
-					&(struct stat){ 0 }, AT_SYMLINK_NOFOLLOW), -1);
+				 &(struct stat){ 0 }, AT_SYMLINK_NOFOLLOW),
+			 -1);
 	ck_assert_int_eq(errno, ENOENT);
 	grant.file_id[0] ^= 1;
 	linked = true;
 	ck_assert_int_eq(reffs_v4_return_directory_publish_grant_offline(
-		&owner, f.backend, f.state, &directory,
-		".grant-wrong", &grant, 16, &linked), -EINVAL);
+				 &owner, f.backend, f.state, &directory,
+				 ".grant-wrong", &grant, 16, &linked),
+			 -EINVAL);
 	ck_assert(!linked);
 	grant.file_id[0] ^= 1;
 	fail_grant_dir_sync_call = grant_dir_sync_calls + 1;
 	ck_assert_int_eq(reffs_v4_return_directory_publish_grant_offline(
-		&owner, f.backend, f.state, &directory,
-		".grant-a", &grant, 16, &linked), -EIO);
+				 &owner, f.backend, f.state, &directory,
+				 ".grant-a", &grant, 16, &linked),
+			 -EIO);
 	ck_assert(linked);
 	fail_grant_dir_sync_call = 0;
 	ck_assert_int_eq(reffs_v4_return_directory_publish_grant_offline(
-		&owner, f.backend, f.state, &directory,
-		".grant-a", &grant, 16, &linked), 0);
+				 &owner, f.backend, f.state, &directory,
+				 ".grant-a", &grant, 16, &linked),
+			 0);
 	ck_assert(!linked);
 	found = 777;
 	memset(obligations, 0xa5, sizeof(obligations));
-	ck_assert_int_eq(reffs_v4_return_directory_obligations(&owner,
-		f.backend, f.state, &directory, 16,
-		REFFS_V4_IOERR_BATCH_FIXED_LEN + 32 * 32,
-		obligations, 1, &found), 0);
+	ck_assert_int_eq(reffs_v4_return_directory_obligations(
+				 &owner, f.backend, f.state, &directory, 16,
+				 REFFS_V4_IOERR_BATCH_FIXED_LEN + 32 * 32,
+				 obligations, 1, &found),
+			 0);
 	ck_assert_uint_eq(found, 0);
 	ck_assert_int_eq((unsigned char)obligations[0].batch_name[0], 0xa5);
 	memcpy(proposed.store_id, grant.store_id, 16);
@@ -2967,19 +3180,22 @@ START_TEST(native_return_acceptance_held_owner_and_cold_outcome)
 	proposed.layout_type = LAYOUT4_FLEX_FILES_V2;
 	proposed.iomode = LAYOUTIOMODE4_READ;
 	proposed.length = UINT64_MAX;
-	ck_assert_int_eq(reffs_v4_return_directory_accept_offline(&owner,
-		f.backend, f.state, &directory, ".report-a", ".outcome-a",
-		&proposed, raw_body, sizeof(raw_body), 16, 4, &result,
-		&batch_linked, &outcome_linked), 0);
+	ck_assert_int_eq(reffs_v4_return_directory_accept_offline(
+				 &owner, f.backend, f.state, &directory,
+				 ".report-a", ".outcome-a", &proposed, raw_body,
+				 sizeof(raw_body), 16, 4, &result,
+				 &batch_linked, &outcome_linked),
+			 0);
 	ck_assert(batch_linked);
 	ck_assert(outcome_linked);
 	ck_assert_uint_eq(result.grant_serial, 8);
 	ck_assert_uint_eq(result.receipt_count, 1);
 	found = 777;
-	ck_assert_int_eq(reffs_v4_return_directory_obligations(&owner,
-		f.backend, f.state, &directory, 16,
-		REFFS_V4_IOERR_BATCH_FIXED_LEN + 32 * 32,
-		obligations, 1, &found), 0);
+	ck_assert_int_eq(reffs_v4_return_directory_obligations(
+				 &owner, f.backend, f.state, &directory, 16,
+				 REFFS_V4_IOERR_BATCH_FIXED_LEN + 32 * 32,
+				 obligations, 1, &found),
+			 0);
 	ck_assert_uint_eq(found, 1);
 	ck_assert_str_eq(obligations[0].batch_name, result.batch_name);
 	ck_assert_uint_eq(obligations[0].grant_serial, result.grant_serial);
@@ -2988,92 +3204,113 @@ START_TEST(native_return_acceptance_held_owner_and_cold_outcome)
 	ck_assert_mem_eq(obligations[0].report.deviceid, server.ffv2ds_deviceid,
 			 16);
 	ck_assert_uint_eq(obligations[0].report.inode_no, grant.inode_no);
-	ck_assert_uint_eq(obligations[0].report.offset,
-			 0x0102030405060708ULL);
+	ck_assert_uint_eq(obligations[0].report.offset, 0x0102030405060708ULL);
 	ck_assert_uint_eq(obligations[0].report.status, 5);
 	ck_assert_uint_eq(obligations[0].report.opnum, 83);
 	memcpy(obligation_before, obligations, sizeof(obligation_before));
 	found = 777;
-	ck_assert_int_eq(reffs_v4_return_directory_obligations(&owner,
-		f.backend, f.state, &directory, 16,
-		REFFS_V4_IOERR_BATCH_FIXED_LEN + 32 * 32,
-		obligations, 0, &found), -ENOSPC);
+	ck_assert_int_eq(reffs_v4_return_directory_obligations(
+				 &owner, f.backend, f.state, &directory, 16,
+				 REFFS_V4_IOERR_BATCH_FIXED_LEN + 32 * 32,
+				 obligations, 0, &found),
+			 -ENOSPC);
 	ck_assert_uint_eq(found, 777);
 	ck_assert_mem_eq(obligations, obligation_before,
 			 sizeof(obligation_before));
-	ck_assert_int_eq(reffs_v4_return_directory_accept_offline(&owner,
-		f.backend, f.state, &directory, ".report-a", ".outcome-a",
-		&proposed, raw_body, sizeof(raw_body), 16, 4, &result,
-		&batch_linked, &outcome_linked), 0);
+	ck_assert_int_eq(reffs_v4_return_directory_accept_offline(
+				 &owner, f.backend, f.state, &directory,
+				 ".report-a", ".outcome-a", &proposed, raw_body,
+				 sizeof(raw_body), 16, 4, &result,
+				 &batch_linked, &outcome_linked),
+			 0);
 	ck_assert(!batch_linked);
 	ck_assert(!outcome_linked);
 	linked = true;
 	ck_assert_int_eq(reffs_v4_return_directory_publish_grant_offline(
-		&owner, f.backend, f.state, &directory,
-		".grant-limited", &grant, 1, &linked), -E2BIG);
+				 &owner, f.backend, f.state, &directory,
+				 ".grant-limited", &grant, 1, &linked),
+			 -E2BIG);
 	ck_assert(!linked);
 	before = result;
 	proposed.file_id[0] ^= 1;
-	ck_assert_int_eq(reffs_v4_return_directory_accept_offline(&owner,
-		f.backend, f.state, &directory, ".report-wrong",
-		".outcome-wrong", &proposed, raw_body, sizeof(raw_body),
-		16, 4, &result, &batch_linked, &outcome_linked), -EINVAL);
+	ck_assert_int_eq(reffs_v4_return_directory_accept_offline(
+				 &owner, f.backend, f.state, &directory,
+				 ".report-wrong", ".outcome-wrong", &proposed,
+				 raw_body, sizeof(raw_body), 16, 4, &result,
+				 &batch_linked, &outcome_linked),
+			 -EINVAL);
 	ck_assert_mem_eq(&result, &before, sizeof(result));
 	proposed.file_id[0] ^= 1;
 	ck_assert_int_eq(renameat(directory.dirfd, REFFS_V4_RETURN_SCOPE_NAME,
-		directory.dirfd, ".scope-hidden"), 0);
-	ck_assert_int_eq(reffs_v4_return_directory_accept_offline(&owner,
-		f.backend, f.state, &directory, ".report-hidden",
-		".outcome-hidden", &proposed, raw_body, sizeof(raw_body),
-		16, 4, &result, &batch_linked, &outcome_linked), -ENOENT);
+				  directory.dirfd, ".scope-hidden"),
+			 0);
+	ck_assert_int_eq(reffs_v4_return_directory_accept_offline(
+				 &owner, f.backend, f.state, &directory,
+				 ".report-hidden", ".outcome-hidden", &proposed,
+				 raw_body, sizeof(raw_body), 16, 4, &result,
+				 &batch_linked, &outcome_linked),
+			 -ENOENT);
 	ck_assert_mem_eq(&result, &before, sizeof(result));
 	ck_assert_int_eq(renameat(directory.dirfd, ".scope-hidden",
-		directory.dirfd, REFFS_V4_RETURN_SCOPE_NAME), 0);
+				  directory.dirfd, REFFS_V4_RETURN_SCOPE_NAME),
+			 0);
 	grant.grant_serial = 9;
 	ck_assert_int_eq(reffs_v4_return_directory_publish_grant_offline(
-		&owner, f.backend, f.state, &directory,
-		".grant-b", &grant, 16, &linked), 0);
+				 &owner, f.backend, f.state, &directory,
+				 ".grant-b", &grant, 16, &linked),
+			 0);
 	ck_assert(linked);
-	ck_assert_int_eq(reffs_v4_issued_layout_name(&grant,
-		second_grant_name, sizeof(second_grant_name)), 0);
-	ck_assert_int_eq(reffs_v4_return_directory_accept_offline(&owner,
-		f.backend, f.state, &directory, ".report-limited",
-		".outcome-limited", &proposed, raw_body, sizeof(raw_body),
-		16, 1, &result, &batch_linked, &outcome_linked), -ENOSPC);
+	ck_assert_int_eq(reffs_v4_issued_layout_name(&grant, second_grant_name,
+						     sizeof(second_grant_name)),
+			 0);
+	ck_assert_int_eq(reffs_v4_return_directory_accept_offline(
+				 &owner, f.backend, f.state, &directory,
+				 ".report-limited", ".outcome-limited",
+				 &proposed, raw_body, sizeof(raw_body), 16, 1,
+				 &result, &batch_linked, &outcome_linked),
+			 -ENOSPC);
 	ck_assert_mem_eq(&result, &before, sizeof(result));
-	ck_assert_int_eq(reffs_v4_return_directory_accept_offline(&owner,
-		f.backend, f.state, &directory, ".report-ambiguous",
-		".outcome-ambiguous", &proposed, raw_body, sizeof(raw_body),
-		16, 4, &result, &batch_linked, &outcome_linked), -EEXIST);
+	ck_assert_int_eq(reffs_v4_return_directory_accept_offline(
+				 &owner, f.backend, f.state, &directory,
+				 ".report-ambiguous", ".outcome-ambiguous",
+				 &proposed, raw_body, sizeof(raw_body), 16, 4,
+				 &result, &batch_linked, &outcome_linked),
+			 -EEXIST);
 	ck_assert_mem_eq(&result, &before, sizeof(result));
 	ck_assert_int_eq(unlinkat(directory.dirfd, second_grant_name, 0), 0);
 	grant.stateid[0] ^= 1;
 	proposed.stateid[0] ^= 1;
 	ck_assert_int_eq(reffs_v4_return_directory_publish_grant_offline(
-		&owner, f.backend, f.state, &directory,
-		".grant-c", &grant, 16, &linked), 0);
+				 &owner, f.backend, f.state, &directory,
+				 ".grant-c", &grant, 16, &linked),
+			 0);
 	ck_assert(linked);
 	fail_outcome_dir_sync_call = outcome_dir_sync_calls + 1;
-	ck_assert_int_eq(reffs_v4_return_directory_accept_offline(&owner,
-		f.backend, f.state, &directory, ".report-c", ".outcome-c",
-		&proposed, raw_body, sizeof(raw_body), 16, 4, &result,
-		&batch_linked, &outcome_linked), -EIO);
+	ck_assert_int_eq(reffs_v4_return_directory_accept_offline(
+				 &owner, f.backend, f.state, &directory,
+				 ".report-c", ".outcome-c", &proposed, raw_body,
+				 sizeof(raw_body), 16, 4, &result,
+				 &batch_linked, &outcome_linked),
+			 -EIO);
 	ck_assert(batch_linked);
 	ck_assert(outcome_linked);
 	ck_assert_mem_eq(&result, &before, sizeof(result));
 	fail_outcome_dir_sync_call = 0;
-	ck_assert_int_eq(reffs_v4_return_directory_accept_offline(&owner,
-		f.backend, f.state, &directory, ".report-c", ".outcome-c",
-		&proposed, raw_body, sizeof(raw_body), 16, 4, &result,
-		&batch_linked, &outcome_linked), 0);
+	ck_assert_int_eq(reffs_v4_return_directory_accept_offline(
+				 &owner, f.backend, f.state, &directory,
+				 ".report-c", ".outcome-c", &proposed, raw_body,
+				 sizeof(raw_body), 16, 4, &result,
+				 &batch_linked, &outcome_linked),
+			 0);
 	ck_assert(!batch_linked);
 	ck_assert(!outcome_linked);
 	ck_assert_str_ne(result.batch_name, before.batch_name);
 	found = 777;
-	ck_assert_int_eq(reffs_v4_return_directory_obligations(&owner,
-		f.backend, f.state, &directory, 16,
-		REFFS_V4_IOERR_BATCH_FIXED_LEN + 32 * 32,
-		obligations, 2, &found), 0);
+	ck_assert_int_eq(reffs_v4_return_directory_obligations(
+				 &owner, f.backend, f.state, &directory, 16,
+				 REFFS_V4_IOERR_BATCH_FIXED_LEN + 32 * 32,
+				 obligations, 2, &found),
+			 0);
 	ck_assert_uint_eq(found, 2);
 	ck_assert(!strcmp(obligations[0].batch_name, before.batch_name) ||
 		  !strcmp(obligations[1].batch_name, before.batch_name));
@@ -3082,18 +3319,20 @@ START_TEST(native_return_acceptance_held_owner_and_cold_outcome)
 	ck_assert_uint_eq(obligations[0].ordinal, 0);
 	ck_assert_uint_eq(obligations[1].ordinal, 0);
 	for (size_t i = 0; i < found; i++) {
-		uint64_t expected = !strcmp(obligations[i].batch_name,
-			before.batch_name) ? before.grant_serial :
-			result.grant_serial;
+		uint64_t expected =
+			!strcmp(obligations[i].batch_name, before.batch_name) ?
+				before.grant_serial :
+				result.grant_serial;
 
 		ck_assert_uint_eq(obligations[i].grant_serial, expected);
 	}
 	memcpy(obligation_before, obligations, sizeof(obligation_before));
 	found = 777;
-	ck_assert_int_eq(reffs_v4_return_directory_obligations(&owner,
-		f.backend, f.state, &directory, 16,
-		REFFS_V4_IOERR_BATCH_FIXED_LEN + 32 * 32,
-		obligations, 1, &found), -ENOSPC);
+	ck_assert_int_eq(reffs_v4_return_directory_obligations(
+				 &owner, f.backend, f.state, &directory, 16,
+				 REFFS_V4_IOERR_BATCH_FIXED_LEN + 32 * 32,
+				 obligations, 1, &found),
+			 -ENOSPC);
 	ck_assert_uint_eq(found, 777);
 	ck_assert_mem_eq(obligations, obligation_before,
 			 sizeof(obligation_before));
@@ -3101,8 +3340,9 @@ START_TEST(native_return_acceptance_held_owner_and_cold_outcome)
 	grant.stateid[0] ^= 2;
 	proposed.stateid[0] ^= 2;
 	ck_assert_int_eq(reffs_v4_return_directory_publish_grant_offline(
-		&owner, f.backend, f.state, &directory,
-		".grant-d", &grant, 16, &linked), 0);
+				 &owner, f.backend, f.state, &directory,
+				 ".grant-d", &grant, 16, &linked),
+			 0);
 	ck_assert(linked);
 	memcpy(duplicate_body, raw_body, 4);
 	duplicate_body[3] = 2;
@@ -3111,18 +3351,21 @@ START_TEST(native_return_acceptance_held_owner_and_cold_outcome)
 	       sizeof(raw_body) - 8);
 	memcpy(duplicate_body + sizeof(duplicate_body) - 4,
 	       raw_body + sizeof(raw_body) - 4, 4);
-	ck_assert_int_eq(reffs_v4_return_directory_accept_offline(&owner,
-		f.backend, f.state, &directory, ".report-d", ".outcome-d",
-		&proposed, duplicate_body, sizeof(duplicate_body), 16, 4,
-		&duplicated, &batch_linked, &outcome_linked), 0);
+	ck_assert_int_eq(reffs_v4_return_directory_accept_offline(
+				 &owner, f.backend, f.state, &directory,
+				 ".report-d", ".outcome-d", &proposed,
+				 duplicate_body, sizeof(duplicate_body), 16, 4,
+				 &duplicated, &batch_linked, &outcome_linked),
+			 0);
 	ck_assert(batch_linked);
 	ck_assert(outcome_linked);
 	ck_assert_uint_eq(duplicated.receipt_count, 2);
 	found = 777;
-	ck_assert_int_eq(reffs_v4_return_directory_obligations(&owner,
-		f.backend, f.state, &directory, 16,
-		REFFS_V4_IOERR_BATCH_FIXED_LEN + 32 * 32,
-		obligations, 4, &found), 0);
+	ck_assert_int_eq(reffs_v4_return_directory_obligations(
+				 &owner, f.backend, f.state, &directory, 16,
+				 REFFS_V4_IOERR_BATCH_FIXED_LEN + 32 * 32,
+				 obligations, 4, &found),
+			 0);
 	ck_assert_uint_eq(found, 4);
 	{
 		unsigned int repeated = 0;
@@ -3133,7 +3376,7 @@ START_TEST(native_return_acceptance_held_owner_and_cold_outcome)
 				   duplicated.batch_name))
 				continue;
 			ck_assert_uint_eq(obligations[i].grant_serial,
-				duplicated.grant_serial);
+					  duplicated.grant_serial);
 			ck_assert_uint_eq(obligations[i].ordinal, repeated);
 			if (!repeated)
 				first = obligations[i].report;
@@ -3147,145 +3390,166 @@ START_TEST(native_return_acceptance_held_owner_and_cold_outcome)
 	memcpy(obligation_before, obligations, sizeof(obligation_before));
 	ck_assert_int_eq(mkdirat(f.state_dirfd, file_child_name, 0700), 0);
 	file_dirfd = openat(f.state_dirfd, file_child_name,
-		O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+			    O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
 	ck_assert_int_ge(file_dirfd, 0);
-	ck_assert_int_eq(renameat(f.state_dirfd, "inode",
-		file_dirfd, "inode"), 0);
-	ck_assert_int_eq(renameat(f.state_dirfd, "CURRENT",
-		file_dirfd, "CURRENT"), 0);
-	ck_assert_int_eq(renameat(f.state_dirfd, manifest_name,
-		file_dirfd, manifest_name), 0);
-	ck_assert_int_eq(reffs_v4_retained_file_child_open(&owner.native,
-		f.backend, f.state, 17, owner.native.inode.file_id, 0,
-		&file_child), 0);
+	ck_assert_int_eq(renameat(f.state_dirfd, "inode", file_dirfd, "inode"),
+			 0);
+	ck_assert_int_eq(
+		renameat(f.state_dirfd, "CURRENT", file_dirfd, "CURRENT"), 0);
+	ck_assert_int_eq(renameat(f.state_dirfd, manifest_name, file_dirfd,
+				  manifest_name),
+			 0);
+	ck_assert_int_eq(reffs_v4_retained_file_child_open(
+				 &owner.native, f.backend, f.state, 17,
+				 owner.native.inode.file_id, 0, &file_child),
+			 0);
 	found = 777;
-	ck_assert_int_eq(reffs_v4_return_directory_discover(&owner,
-		f.backend, f.state, 64, &discovered, 1, &found), 0);
+	ck_assert_int_eq(
+		reffs_v4_return_directory_discover(&owner, f.backend, f.state,
+						   64, &discovered, 1, &found),
+		0);
 	ck_assert_uint_eq(found, 1);
-	ck_assert_int_eq(reffs_v4_return_directory_open_joined(&owner.native,
-		f.backend, f.state, &file_child, &discovered, &joined), 0);
+	ck_assert_int_eq(reffs_v4_return_directory_open_joined(
+				 &owner.native, f.backend, f.state, &file_child,
+				 &discovered, &joined),
+			 0);
 	memset(joined_obligations, 0xa5, sizeof(joined_obligations));
 	found = 777;
 	ck_assert_int_eq(reffs_v4_return_directory_obligations_joined(
-		&owner.native, f.backend, f.state, &file_child, &discovered,
-		&joined, 16, REFFS_V4_IOERR_BATCH_FIXED_LEN + 32 * 32,
-		joined_obligations, 4, &found), 0);
+				 &owner.native, f.backend, f.state, &file_child,
+				 &discovered, &joined, 16,
+				 REFFS_V4_IOERR_BATCH_FIXED_LEN + 32 * 32,
+				 joined_obligations, 4, &found),
+			 0);
 	ck_assert_uint_eq(found, 4);
 	for (size_t i = 0; i < found; i++) {
 		ck_assert_str_eq(joined_obligations[i].batch_name,
-			obligations[i].batch_name);
+				 obligations[i].batch_name);
 		ck_assert_uint_eq(joined_obligations[i].ordinal,
-			obligations[i].ordinal);
+				  obligations[i].ordinal);
 		ck_assert_uint_eq(joined_obligations[i].grant_serial,
-			obligations[i].grant_serial);
+				  obligations[i].grant_serial);
 		ck_assert_uint_eq(joined_obligations[i].report.status,
-			obligations[i].report.status);
+				  obligations[i].report.status);
 		ck_assert_mem_eq(joined_obligations[i].report.file_id,
-			obligations[i].report.file_id, 16);
+				 obligations[i].report.file_id, 16);
 	}
 	memcpy(joined_before, joined_obligations, sizeof(joined_before));
 	found = 777;
 	ck_assert_int_eq(reffs_v4_return_directory_obligations_joined(
-		&owner.native, f.backend, f.state, &file_child, &discovered,
-		&joined, 16, REFFS_V4_IOERR_BATCH_FIXED_LEN + 32 * 32,
-		joined_obligations, 3, &found), -ENOSPC);
+				 &owner.native, f.backend, f.state, &file_child,
+				 &discovered, &joined, 16,
+				 REFFS_V4_IOERR_BATCH_FIXED_LEN + 32 * 32,
+				 joined_obligations, 3, &found),
+			 -ENOSPC);
 	ck_assert_uint_eq(found, 777);
 	ck_assert_mem_eq(joined_obligations, joined_before,
-		sizeof(joined_before));
+			 sizeof(joined_before));
 	memset(store_obligations, 0xa5, sizeof(store_obligations));
 	found = 777;
 	ck_assert_int_eq(reffs_v4_return_directory_obligations_store(
-		&owner.native, f.backend, f.state, 64, 2, 0, 16,
-		REFFS_V4_IOERR_BATCH_FIXED_LEN + 32 * 32,
-		store_obligations, 4, &found), 0);
+				 &owner.native, f.backend, f.state, 64, 2, 0,
+				 16, REFFS_V4_IOERR_BATCH_FIXED_LEN + 32 * 32,
+				 store_obligations, 4, &found),
+			 0);
 	ck_assert_uint_eq(found, 4);
 	for (size_t i = 0; i < found; i++) {
 		ck_assert_uint_eq(store_obligations[i].scope.inode_no, 17);
 		ck_assert_uint_eq(store_obligations[i].obligation.grant_serial,
-			joined_obligations[i].grant_serial);
+				  joined_obligations[i].grant_serial);
 		ck_assert_str_eq(store_obligations[i].obligation.batch_name,
-			joined_obligations[i].batch_name);
+				 joined_obligations[i].batch_name);
 		ck_assert_uint_eq(store_obligations[i].obligation.ordinal,
-			joined_obligations[i].ordinal);
+				  joined_obligations[i].ordinal);
 	}
 	memcpy(store_before, store_obligations, sizeof(store_before));
 	ck_assert_int_eq(mkdirat(f.state_dirfd, orphan_name, 0700), 0);
 	orphan_fd = openat(f.state_dirfd, orphan_name,
-		O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+			   O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
 	ck_assert_int_ge(orphan_fd, 0);
 	memcpy(orphan_scope.store_id, owner.native.binding.store_id, 16);
 	memcpy(orphan_scope.super_id, owner.native.binding.super_id, 16);
 	memcpy(orphan_scope.state_id, owner.native.binding.state_id, 16);
 	orphan_scope.file_id[0] = 0x52;
 	orphan_scope.inode_no = 18;
-	ck_assert_int_eq(reffs_v4_return_scope_publish_at(orphan_fd,
-		".orphan-scope", &orphan_scope, &linked), 0);
+	ck_assert_int_eq(
+		reffs_v4_return_scope_publish_at(orphan_fd, ".orphan-scope",
+						 &orphan_scope, &linked),
+		0);
 	ck_assert(linked);
 	found = 777;
 	ck_assert_int_eq(reffs_v4_return_directory_obligations_store(
-		&owner.native, f.backend, f.state, 64, 2, 0, 16,
-		REFFS_V4_IOERR_BATCH_FIXED_LEN + 32 * 32,
-		store_obligations, 4, &found), -ENOENT);
+				 &owner.native, f.backend, f.state, 64, 2, 0,
+				 16, REFFS_V4_IOERR_BATCH_FIXED_LEN + 32 * 32,
+				 store_obligations, 4, &found),
+			 -ENOENT);
 	ck_assert_uint_eq(found, 777);
-	ck_assert_mem_eq(store_obligations, store_before,
-		sizeof(store_before));
-	ck_assert_int_eq(unlinkat(orphan_fd,
-		REFFS_V4_RETURN_SCOPE_NAME, 0), 0);
+	ck_assert_mem_eq(store_obligations, store_before, sizeof(store_before));
+	ck_assert_int_eq(unlinkat(orphan_fd, REFFS_V4_RETURN_SCOPE_NAME, 0), 0);
 	ck_assert_int_eq(close(orphan_fd), 0);
-	ck_assert_int_eq(unlinkat(f.state_dirfd, orphan_name,
-		AT_REMOVEDIR), 0);
+	ck_assert_int_eq(unlinkat(f.state_dirfd, orphan_name, AT_REMOVEDIR), 0);
 	ck_assert_int_eq(mkdirat(f.state_dirfd, second_file_name, 0700), 0);
-	second_file_fd = openat(f.state_dirfd, second_file_name,
-		O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+	second_file_fd =
+		openat(f.state_dirfd, second_file_name,
+		       O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
 	ck_assert_int_ge(second_file_fd, 0);
-	put_empty_file_child_root(second_file_fd, &owner.native.binding,
-		18, 0x52, 0x62, 4096, CHECKSUM_ALG_CRC32,
-		second_manifest_name);
-	ck_assert_int_eq(reffs_v4_retained_file_child_open(&owner.native,
-		f.backend, f.state, 18, orphan_scope.file_id, 0,
-		&second_file_child), 0);
+	put_empty_file_child_root(second_file_fd, &owner.native.binding, 18,
+				  0x52, 0x62, 4096, CHECKSUM_ALG_CRC32,
+				  second_manifest_name);
+	ck_assert_int_eq(reffs_v4_retained_file_child_open(
+				 &owner.native, f.backend, f.state, 18,
+				 orphan_scope.file_id, 0, &second_file_child),
+			 0);
 	second_scope_owner.native = owner.native;
 	second_scope_owner.native.inode = second_file_child.inode;
 	second_scope_owner.manifest = second_file_child.manifest;
 	ck_assert_int_eq(mkdirat(f.state_dirfd, orphan_name, 0700), 0);
 	orphan_fd = openat(f.state_dirfd, orphan_name,
-		O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+			   O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
 	ck_assert_int_ge(orphan_fd, 0);
-	ck_assert_int_eq(reffs_v4_return_directory_open(&second_scope_owner,
-		f.backend, f.state, false, &second_scope_directory,
-		&created_visible), 0);
+	ck_assert_int_eq(reffs_v4_return_directory_open(
+				 &second_scope_owner, f.backend, f.state, false,
+				 &second_scope_directory, &created_visible),
+			 0);
 	ck_assert(!created_visible);
 	linked = true;
 	ck_assert_int_ne(reffs_v4_return_directory_publish_scope_file_offline(
-		&owner.native, f.backend, f.state, &file_child,
-		&second_scope_directory, ".second-scope", &linked), 0);
+				 &owner.native, f.backend, f.state, &file_child,
+				 &second_scope_directory, ".second-scope",
+				 &linked),
+			 0);
 	ck_assert(!linked);
-	ck_assert_int_eq(faccessat(orphan_fd, REFFS_V4_RETURN_SCOPE_NAME,
-		F_OK, 0), -1);
+	ck_assert_int_eq(
+		faccessat(orphan_fd, REFFS_V4_RETURN_SCOPE_NAME, F_OK, 0), -1);
 	ck_assert_int_eq(errno, ENOENT);
 	ck_assert_int_eq(reffs_v4_return_directory_publish_scope_file_offline(
-		&owner.native, f.backend, f.state, &second_file_child,
-		&second_scope_directory, ".second-scope", &linked), 0);
+				 &owner.native, f.backend, f.state,
+				 &second_file_child, &second_scope_directory,
+				 ".second-scope", &linked),
+			 0);
 	ck_assert(linked);
 	ck_assert_int_eq(reffs_v4_return_directory_publish_scope_file_offline(
-		&owner.native, f.backend, f.state, &second_file_child,
-		&second_scope_directory, ".second-scope", &linked), 0);
+				 &owner.native, f.backend, f.state,
+				 &second_file_child, &second_scope_directory,
+				 ".second-scope", &linked),
+			 0);
 	ck_assert(!linked);
-	ck_assert_int_eq(reffs_v4_return_directory_close(
-		&second_scope_directory), 0);
+	ck_assert_int_eq(
+		reffs_v4_return_directory_close(&second_scope_directory), 0);
 	found = 777;
 	ck_assert_int_eq(reffs_v4_retained_file_discover_store(
-		&owner.native, f.backend, f.state, 64, 0,
-		file_children, 2, &found), 0);
+				 &owner.native, f.backend, f.state, 64, 0,
+				 file_children, 2, &found),
+			 0);
 	ck_assert_uint_eq(found, 2);
 	ck_assert_str_eq(file_children[0].name, file_child_name);
 	ck_assert_str_eq(file_children[1].name, second_file_name);
 	ck_assert_uint_eq(file_children[0].inode_no, 17);
 	ck_assert_uint_eq(file_children[1].inode_no, 18);
 	ck_assert_mem_eq(file_children[0].manifest_id,
-		owner.manifest->manifest_id, 16);
+			 owner.manifest->manifest_id, 16);
 	ck_assert_mem_eq(file_children[1].manifest_id,
-		second_file_child.manifest->manifest_id, 16);
+			 second_file_child.manifest->manifest_id, 16);
 	ck_assert_uint_eq(file_children[0].manifest_sequence, 1);
 	ck_assert_uint_eq(file_children[1].manifest_sequence, 1);
 	ck_assert_uint_eq(file_children[0].high_water, 0);
@@ -3293,20 +3557,22 @@ START_TEST(native_return_acceptance_held_owner_and_cold_outcome)
 	ck_assert_uint_eq(file_children[0].nominal_stride, 4096);
 	ck_assert_uint_eq(file_children[1].nominal_stride, 4096);
 	ck_assert_uint_eq(file_children[0].checksum_algorithm,
-		CHECKSUM_ALG_CRC32);
+			  CHECKSUM_ALG_CRC32);
 	ck_assert_uint_eq(file_children[1].checksum_algorithm,
-		CHECKSUM_ALG_CRC32);
+			  CHECKSUM_ALG_CRC32);
 	memcpy(file_before, file_children, sizeof(file_before));
 	found = 777;
 	ck_assert_int_eq(reffs_v4_retained_file_discover_store(
-		&owner.native, f.backend, f.state, 64, 0,
-		file_children, 1, &found), -ENOSPC);
+				 &owner.native, f.backend, f.state, 64, 0,
+				 file_children, 1, &found),
+			 -ENOSPC);
 	ck_assert_uint_eq(found, 777);
 	ck_assert_mem_eq(file_children, file_before, sizeof(file_before));
 	found = 777;
 	ck_assert_int_eq(reffs_v4_return_directory_discover_store(
-		&owner.native, f.backend, f.state, 64, store_children, 2,
-		&found), 0);
+				 &owner.native, f.backend, f.state, 64,
+				 store_children, 2, &found),
+			 0);
 	ck_assert_uint_eq(found, 2);
 	ck_assert_str_eq(store_children[0].name, directory.name);
 	ck_assert_str_eq(store_children[1].name, orphan_name);
@@ -3314,68 +3580,91 @@ START_TEST(native_return_acceptance_held_owner_and_cold_outcome)
 	second_file_grant.file_id[0] = 0x52;
 	second_file_grant.inode_no = 18;
 	second_file_grant.grant_serial = 11;
-	ck_assert_int_eq(reffs_v4_issued_layout_name(&second_file_grant,
-		second_file_grant_name, sizeof(second_file_grant_name)), 0);
-	ck_assert_int_eq(reffs_v4_return_directory_open_joined(&owner.native,
-		f.backend, f.state, &second_file_child, &store_children[1],
-		&second_joined), 0);
+	ck_assert_int_eq(reffs_v4_issued_layout_name(
+				 &second_file_grant, second_file_grant_name,
+				 sizeof(second_file_grant_name)),
+			 0);
+	ck_assert_int_eq(reffs_v4_return_directory_open_joined(
+				 &owner.native, f.backend, f.state,
+				 &second_file_child, &store_children[1],
+				 &second_joined),
+			 0);
 	linked = true;
 	ck_assert_int_ne(reffs_v4_return_directory_publish_grant_joined_offline(
-		&owner.native, f.backend, f.state, &file_child,
-		&store_children[1], &second_joined, ".second-grant",
-		&second_file_grant, 16, &linked), 0);
+				 &owner.native, f.backend, f.state, &file_child,
+				 &store_children[1], &second_joined,
+				 ".second-grant", &second_file_grant, 16,
+				 &linked),
+			 0);
 	ck_assert(!linked);
-	ck_assert_int_eq(faccessat(orphan_fd, second_file_grant_name,
-		F_OK, 0), -1);
+	ck_assert_int_eq(faccessat(orphan_fd, second_file_grant_name, F_OK, 0),
+			 -1);
 	ck_assert_int_eq(errno, ENOENT);
 	ck_assert_int_eq(reffs_v4_return_directory_publish_grant_joined_offline(
-		&owner.native, f.backend, f.state, &second_file_child,
-		&store_children[1], &second_joined, ".second-grant",
-		&second_file_grant, 16, &linked), 0);
+				 &owner.native, f.backend, f.state,
+				 &second_file_child, &store_children[1],
+				 &second_joined, ".second-grant",
+				 &second_file_grant, 16, &linked),
+			 0);
 	ck_assert(linked);
 	ck_assert_int_eq(reffs_v4_return_directory_publish_grant_joined_offline(
-		&owner.native, f.backend, f.state, &second_file_child,
-		&store_children[1], &second_joined, ".second-grant",
-		&second_file_grant, 16, &linked), 0);
+				 &owner.native, f.backend, f.state,
+				 &second_file_child, &store_children[1],
+				 &second_joined, ".second-grant",
+				 &second_file_grant, 16, &linked),
+			 0);
 	ck_assert(!linked);
 	next_grant_serial = 777;
 	ck_assert_int_ne(reffs_v4_return_directory_next_grant_serial_joined(
-		&owner.native, f.backend, f.state, &file_child,
-		&store_children[1], &second_joined, 16,
-		REFFS_V4_IOERR_BATCH_FIXED_LEN + 32 * 32, 4,
-		&next_grant_serial), 0);
+				 &owner.native, f.backend, f.state, &file_child,
+				 &store_children[1], &second_joined, 16,
+				 REFFS_V4_IOERR_BATCH_FIXED_LEN + 32 * 32, 4,
+				 &next_grant_serial),
+			 0);
 	ck_assert_uint_eq(next_grant_serial, 777);
 	ck_assert_int_eq(reffs_v4_return_directory_next_grant_serial_joined(
-		&owner.native, f.backend, f.state, &file_child, &discovered,
-		&joined, 16, REFFS_V4_IOERR_BATCH_FIXED_LEN + 32 * 32, 1,
-		&next_grant_serial), -ENOSPC);
+				 &owner.native, f.backend, f.state, &file_child,
+				 &discovered, &joined, 16,
+				 REFFS_V4_IOERR_BATCH_FIXED_LEN + 32 * 32, 1,
+				 &next_grant_serial),
+			 -ENOSPC);
 	ck_assert_uint_eq(next_grant_serial, 777);
 	ck_assert_int_eq(reffs_v4_return_directory_next_grant_serial_joined(
-		&owner.native, f.backend, f.state, &file_child, &discovered,
-		&joined, 16, REFFS_V4_IOERR_BATCH_FIXED_LEN + 32 * 32, 4,
-		&next_grant_serial), 0);
+				 &owner.native, f.backend, f.state, &file_child,
+				 &discovered, &joined, 16,
+				 REFFS_V4_IOERR_BATCH_FIXED_LEN + 32 * 32, 4,
+				 &next_grant_serial),
+			 0);
 	ck_assert_uint_eq(next_grant_serial, 11);
 	ck_assert_int_eq(reffs_v4_return_directory_next_grant_serial_joined(
-		&owner.native, f.backend, f.state, &second_file_child,
-		&store_children[1], &second_joined, 16,
-		REFFS_V4_IOERR_BATCH_FIXED_LEN + 32 * 32, 4,
-		&next_grant_serial), 0);
+				 &owner.native, f.backend, f.state,
+				 &second_file_child, &store_children[1],
+				 &second_joined, 16,
+				 REFFS_V4_IOERR_BATCH_FIXED_LEN + 32 * 32, 4,
+				 &next_grant_serial),
+			 0);
 	ck_assert_uint_eq(next_grant_serial, 12);
 	max_serial_grant = second_file_grant;
 	max_serial_grant.grant_serial = UINT64_MAX;
-	ck_assert_int_eq(reffs_v4_issued_layout_name(&max_serial_grant,
-		max_serial_grant_name, sizeof(max_serial_grant_name)), 0);
+	ck_assert_int_eq(reffs_v4_issued_layout_name(
+				 &max_serial_grant, max_serial_grant_name,
+				 sizeof(max_serial_grant_name)),
+			 0);
 	ck_assert_int_eq(reffs_v4_return_directory_publish_grant_joined_offline(
-		&owner.native, f.backend, f.state, &second_file_child,
-		&store_children[1], &second_joined, ".max-serial-grant",
-		&max_serial_grant, 16, &linked), 0);
+				 &owner.native, f.backend, f.state,
+				 &second_file_child, &store_children[1],
+				 &second_joined, ".max-serial-grant",
+				 &max_serial_grant, 16, &linked),
+			 0);
 	ck_assert(linked);
 	next_grant_serial = 777;
 	ck_assert_int_eq(reffs_v4_return_directory_next_grant_serial_joined(
-		&owner.native, f.backend, f.state, &second_file_child,
-		&store_children[1], &second_joined, 16,
-		REFFS_V4_IOERR_BATCH_FIXED_LEN + 32 * 32, 4,
-		&next_grant_serial), -EOVERFLOW);
+				 &owner.native, f.backend, f.state,
+				 &second_file_child, &store_children[1],
+				 &second_joined, 16,
+				 REFFS_V4_IOERR_BATCH_FIXED_LEN + 32 * 32, 4,
+				 &next_grant_serial),
+			 -EOVERFLOW);
 	ck_assert_uint_eq(next_grant_serial, 777);
 	ck_assert_int_eq(unlinkat(orphan_fd, max_serial_grant_name, 0), 0);
 	second_file_proposed = proposed;
@@ -3385,416 +3674,490 @@ START_TEST(native_return_acceptance_held_owner_and_cold_outcome)
 	memset(&second_acceptance, 0xa5, sizeof(second_acceptance));
 	second_before = second_acceptance;
 	ck_assert_int_ne(reffs_v4_return_directory_accept_joined_offline(
-		&owner.native, f.backend, f.state, &file_child,
-		&store_children[1], &second_joined, ".second-report",
-		".second-outcome", &second_file_proposed, raw_body,
-		sizeof(raw_body), 16, 4, &second_acceptance,
-		&batch_linked, &outcome_linked), 0);
+				 &owner.native, f.backend, f.state, &file_child,
+				 &store_children[1], &second_joined,
+				 ".second-report", ".second-outcome",
+				 &second_file_proposed, raw_body,
+				 sizeof(raw_body), 16, 4, &second_acceptance,
+				 &batch_linked, &outcome_linked),
+			 0);
 	ck_assert_mem_eq(&second_acceptance, &second_before,
-		sizeof(second_before));
+			 sizeof(second_before));
 	ck_assert(!batch_linked);
 	ck_assert(!outcome_linked);
-	ck_assert_int_eq(reffs_v4_return_directory_accept_joined_offline(
-		&owner.native, f.backend, f.state, &second_file_child,
-		&store_children[1], &second_joined, ".second-report",
-		".second-outcome", &second_file_proposed, raw_body,
-		sizeof(raw_body), 16, 4, &second_acceptance,
-		&batch_linked, &outcome_linked), 0);
+	ck_assert_int_eq(
+		reffs_v4_return_directory_accept_joined_offline(
+			&owner.native, f.backend, f.state, &second_file_child,
+			&store_children[1], &second_joined, ".second-report",
+			".second-outcome", &second_file_proposed, raw_body,
+			sizeof(raw_body), 16, 4, &second_acceptance,
+			&batch_linked, &outcome_linked),
+		0);
 	ck_assert(batch_linked);
 	ck_assert(outcome_linked);
 	ck_assert_uint_eq(second_acceptance.grant_serial,
-		second_file_grant.grant_serial);
+			  second_file_grant.grant_serial);
 	ck_assert_uint_eq(second_acceptance.receipt_count, 1);
 	memcpy(second_file_batch_name, second_acceptance.batch_name,
-		sizeof(second_file_batch_name));
-	ck_assert_int_eq(reffs_v4_return_outcome_name(
-		second_file_batch_name, second_file_outcome_name), 0);
-	ck_assert_int_eq(reffs_v4_return_outcome_read_at(orphan_fd,
-		second_file_outcome_name, second_file_grant.store_id,
-		second_file_grant.super_id, second_file_grant.file_id,
-		second_file_grant.inode_no,
-		REFFS_V4_IOERR_BATCH_FIXED_LEN + 32 * 32,
-		&second_file_batch, second_file_seals,
-		sizeof(second_file_seals), &second_file_receipt, 1), 0);
-	ck_assert_int_eq(reffs_v4_ioerr_receipt_name(&second_file_receipt,
-		second_file_receipt_name,
-		sizeof(second_file_receipt_name)), 0);
-	ck_assert_int_eq(reffs_v4_return_directory_accept_joined_offline(
-		&owner.native, f.backend, f.state, &second_file_child,
-		&store_children[1], &second_joined, ".second-report",
-		".second-outcome", &second_file_proposed, raw_body,
-		sizeof(raw_body), 16, 4, &second_acceptance,
-		&batch_linked, &outcome_linked), 0);
+	       sizeof(second_file_batch_name));
+	ck_assert_int_eq(reffs_v4_return_outcome_name(second_file_batch_name,
+						      second_file_outcome_name),
+			 0);
+	ck_assert_int_eq(
+		reffs_v4_return_outcome_read_at(
+			orphan_fd, second_file_outcome_name,
+			second_file_grant.store_id, second_file_grant.super_id,
+			second_file_grant.file_id, second_file_grant.inode_no,
+			REFFS_V4_IOERR_BATCH_FIXED_LEN + 32 * 32,
+			&second_file_batch, second_file_seals,
+			sizeof(second_file_seals), &second_file_receipt, 1),
+		0);
+	ck_assert_int_eq(reffs_v4_ioerr_receipt_name(
+				 &second_file_receipt, second_file_receipt_name,
+				 sizeof(second_file_receipt_name)),
+			 0);
+	ck_assert_int_eq(
+		reffs_v4_return_directory_accept_joined_offline(
+			&owner.native, f.backend, f.state, &second_file_child,
+			&store_children[1], &second_joined, ".second-report",
+			".second-outcome", &second_file_proposed, raw_body,
+			sizeof(raw_body), 16, 4, &second_acceptance,
+			&batch_linked, &outcome_linked),
+		0);
 	ck_assert(!batch_linked);
 	ck_assert(!outcome_linked);
-	ck_assert_str_eq(second_acceptance.batch_name,
-		second_file_batch_name);
+	ck_assert_str_eq(second_acceptance.batch_name, second_file_batch_name);
 	memset(cold_grants, 0xa5, sizeof(cold_grants));
 	memset(cold_grant_bodies, 0xa5, sizeof(cold_grant_bodies));
 	memcpy(cold_grants_before, cold_grants, sizeof(cold_grants));
 	memcpy(cold_grant_bodies_before, cold_grant_bodies,
-		sizeof(cold_grant_bodies));
+	       sizeof(cold_grant_bodies));
 	found = 777;
-	ck_assert_int_eq(reffs_v4_store_grants_cold_inventory(&owner.native,
-		f.backend, f.state, &cold_limits, cold_grants, 3,
-		cold_grant_bodies,
-		3 * REFFS_V4_ISSUED_LAYOUT_MAX_BODY, &found), -ENOSPC);
+	ck_assert_int_eq(reffs_v4_store_grants_cold_inventory(
+				 &owner.native, f.backend, f.state,
+				 &cold_limits, cold_grants, 3,
+				 cold_grant_bodies,
+				 3 * REFFS_V4_ISSUED_LAYOUT_MAX_BODY, &found),
+			 -ENOSPC);
 	ck_assert_uint_eq(found, 777);
-	ck_assert_mem_eq(cold_grants, cold_grants_before,
-		sizeof(cold_grants));
+	ck_assert_mem_eq(cold_grants, cold_grants_before, sizeof(cold_grants));
 	ck_assert_mem_eq(cold_grant_bodies, cold_grant_bodies_before,
-		sizeof(cold_grant_bodies));
-	ck_assert_int_eq(reffs_v4_store_grants_cold_inventory(&owner.native,
-		f.backend, f.state, &cold_limits, cold_grants, 4,
-		cold_grant_bodies, sizeof(cold_grant_bodies), &found), 0);
+			 sizeof(cold_grant_bodies));
+	ck_assert_int_eq(reffs_v4_store_grants_cold_inventory(
+				 &owner.native, f.backend, f.state,
+				 &cold_limits, cold_grants, 4,
+				 cold_grant_bodies, sizeof(cold_grant_bodies),
+				 &found),
+			 0);
 	ck_assert_uint_eq(found, 4);
 	for (size_t i = 0; i < found; i++) {
 		ck_assert_ptr_eq(cold_grants[i].grant.body,
-			cold_grant_bodies +
-				i * REFFS_V4_ISSUED_LAYOUT_MAX_BODY);
+				 cold_grant_bodies +
+					 i * REFFS_V4_ISSUED_LAYOUT_MAX_BODY);
 		ck_assert_uint_eq(cold_grants[i].grant.body_len,
-			grant.body_len);
+				  grant.body_len);
 		ck_assert_mem_eq(cold_grants[i].grant.body, body,
-			grant.body_len);
+				 grant.body_len);
 		ck_assert_uint_eq(cold_grants[i].scope.inode_no,
-			i == 3 ? 18 : 17);
+				  i == 3 ? 18 : 17);
 		ck_assert_uint_eq(cold_grants[i].grant.inode_no,
-			cold_grants[i].scope.inode_no);
+				  cold_grants[i].scope.inode_no);
 		ck_assert_uint_eq(cold_grants[i].grant.grant_serial, 8 + i);
 		ck_assert_mem_eq(cold_grants[i].grant.file_id,
-			cold_grants[i].scope.file_id, 16);
+				 cold_grants[i].scope.file_id, 16);
 	}
 	memcpy(cold_grants_before, cold_grants, sizeof(cold_grants));
 	memcpy(cold_grant_bodies_before, cold_grant_bodies,
-		sizeof(cold_grant_bodies));
-	ck_assert_int_eq(renameat(orphan_fd, second_file_grant_name,
-		orphan_fd, ".grant-held"), 0);
+	       sizeof(cold_grant_bodies));
+	ck_assert_int_eq(renameat(orphan_fd, second_file_grant_name, orphan_fd,
+				  ".grant-held"),
+			 0);
 	found = 777;
-	ck_assert_int_ne(reffs_v4_store_grants_cold_inventory(&owner.native,
-		f.backend, f.state, &cold_limits, cold_grants, 4,
-		cold_grant_bodies, sizeof(cold_grant_bodies), &found), 0);
+	ck_assert_int_ne(reffs_v4_store_grants_cold_inventory(
+				 &owner.native, f.backend, f.state,
+				 &cold_limits, cold_grants, 4,
+				 cold_grant_bodies, sizeof(cold_grant_bodies),
+				 &found),
+			 0);
 	ck_assert_uint_eq(found, 777);
-	ck_assert_mem_eq(cold_grants, cold_grants_before,
-		sizeof(cold_grants));
+	ck_assert_mem_eq(cold_grants, cold_grants_before, sizeof(cold_grants));
 	ck_assert_mem_eq(cold_grant_bodies, cold_grant_bodies_before,
-		sizeof(cold_grant_bodies));
+			 sizeof(cold_grant_bodies));
 	ck_assert_int_eq(renameat(orphan_fd, ".grant-held", orphan_fd,
-		second_file_grant_name), 0);
+				  second_file_grant_name),
+			 0);
 	ck_assert_int_eq(reffs_v4_return_directory_close(&second_joined), 0);
-	ck_assert_int_eq(reffs_v4_retained_file_child_close(
-		&second_file_child), 0);
+	ck_assert_int_eq(reffs_v4_retained_file_child_close(&second_file_child),
+			 0);
 	found = 777;
 	ck_assert_int_eq(reffs_v4_return_directory_obligations_store(
-		&owner.native, f.backend, f.state, 64, 2, 0, 16,
-		REFFS_V4_IOERR_BATCH_FIXED_LEN + 32 * 32,
-		store_obligations, 5, &found), 0);
+				 &owner.native, f.backend, f.state, 64, 2, 0,
+				 16, REFFS_V4_IOERR_BATCH_FIXED_LEN + 32 * 32,
+				 store_obligations, 5, &found),
+			 0);
 	ck_assert_uint_eq(found, 5);
 	ck_assert_mem_eq(store_obligations, store_before,
-		4 * sizeof(*store_before));
+			 4 * sizeof(*store_before));
 	ck_assert_uint_eq(store_obligations[4].scope.inode_no, 18);
 	ck_assert_uint_eq(store_obligations[4].obligation.grant_serial,
-		second_file_grant.grant_serial);
+			  second_file_grant.grant_serial);
 	ck_assert_mem_eq(store_obligations[4].obligation.report.file_id,
-		second_file_grant.file_id, 16);
+			 second_file_grant.file_id, 16);
 	ck_assert_str_eq(store_obligations[4].obligation.batch_name,
-		second_file_batch_name);
+			 second_file_batch_name);
 	memcpy(store_before, store_obligations, sizeof(store_before));
 	found = 777;
 	ck_assert_int_eq(reffs_v4_return_directory_obligations_store(
-		&owner.native, f.backend, f.state, 64, 2, 0, 16,
-		REFFS_V4_IOERR_BATCH_FIXED_LEN + 32 * 32,
-		store_obligations, 4, &found), -ENOSPC);
+				 &owner.native, f.backend, f.state, 64, 2, 0,
+				 16, REFFS_V4_IOERR_BATCH_FIXED_LEN + 32 * 32,
+				 store_obligations, 4, &found),
+			 -ENOSPC);
 	ck_assert_uint_eq(found, 777);
-	ck_assert_mem_eq(store_obligations, store_before,
-		sizeof(store_before));
-	ck_assert_int_eq(renameat(second_file_fd, "CURRENT",
-		second_file_fd, ".held-current"), 0);
+	ck_assert_mem_eq(store_obligations, store_before, sizeof(store_before));
+	ck_assert_int_eq(renameat(second_file_fd, "CURRENT", second_file_fd,
+				  ".held-current"),
+			 0);
 	found = 777;
 	ck_assert_int_eq(reffs_v4_retained_file_discover_store(
-		&owner.native, f.backend, f.state, 64, 0,
-		file_children, 2, &found), -EBADMSG);
+				 &owner.native, f.backend, f.state, 64, 0,
+				 file_children, 2, &found),
+			 -EBADMSG);
 	ck_assert_uint_eq(found, 777);
 	ck_assert_mem_eq(file_children, file_before, sizeof(file_before));
 	found = 777;
 	ck_assert_int_eq(reffs_v4_return_directory_obligations_store(
-		&owner.native, f.backend, f.state, 64, 2, 0, 16,
-		REFFS_V4_IOERR_BATCH_FIXED_LEN + 32 * 32,
-		store_obligations, 5, &found), -EBADMSG);
+				 &owner.native, f.backend, f.state, 64, 2, 0,
+				 16, REFFS_V4_IOERR_BATCH_FIXED_LEN + 32 * 32,
+				 store_obligations, 5, &found),
+			 -EBADMSG);
 	ck_assert_uint_eq(found, 777);
-	ck_assert_mem_eq(store_obligations, store_before,
-		sizeof(store_before));
+	ck_assert_mem_eq(store_obligations, store_before, sizeof(store_before));
 	ck_assert_int_eq(renameat(second_file_fd, ".held-current",
-		second_file_fd, "CURRENT"), 0);
+				  second_file_fd, "CURRENT"),
+			 0);
 	found = 777;
 	ck_assert_int_eq(reffs_v4_retained_file_discover_store(
-		&owner.native, f.backend, f.state, 64, 0,
-		file_children, 2, &found), 0);
+				 &owner.native, f.backend, f.state, 64, 0,
+				 file_children, 2, &found),
+			 0);
 	ck_assert_uint_eq(found, 2);
 	ck_assert_mem_eq(file_children, file_before, sizeof(file_before));
 	ck_assert_int_eq(reffs_v4_inode_read_at(second_file_fd, "inode",
-		owner.native.binding.store_id, owner.native.binding.super_id,
-		18, &second_inode), 0);
+						owner.native.binding.store_id,
+						owner.native.binding.super_id,
+						18, &second_inode),
+			 0);
 	second_inode.phase = REFFS_V4_INODE_PREPARING;
 	ck_assert_int_eq(reffs_v4_inode_encode(&second_inode,
-		second_inode_bytes, sizeof(second_inode_bytes),
-		&second_inode_length), 0);
+					       second_inode_bytes,
+					       sizeof(second_inode_bytes),
+					       &second_inode_length),
+			 0);
 	put_file_at(second_file_fd, "inode", second_inode_bytes,
-		second_inode_length);
+		    second_inode_length);
 	found = 777;
 	ck_assert_int_eq(reffs_v4_retained_file_discover_store(
-		&owner.native, f.backend, f.state, 64, 0,
-		file_children, 2, &found), -EAGAIN);
+				 &owner.native, f.backend, f.state, 64, 0,
+				 file_children, 2, &found),
+			 -EAGAIN);
 	ck_assert_uint_eq(found, 777);
 	ck_assert_mem_eq(file_children, file_before, sizeof(file_before));
 	second_inode.phase = REFFS_V4_INODE_ENABLED;
 	ck_assert_int_eq(reffs_v4_inode_encode(&second_inode,
-		second_inode_bytes, sizeof(second_inode_bytes),
-		&second_inode_length), 0);
+					       second_inode_bytes,
+					       sizeof(second_inode_bytes),
+					       &second_inode_length),
+			 0);
 	put_file_at(second_file_fd, "inode", second_inode_bytes,
-		second_inode_length);
+		    second_inode_length);
 	second_inode.file_id[0] = 0x53;
 	ck_assert_int_eq(reffs_v4_inode_encode(&second_inode,
-		second_inode_bytes, sizeof(second_inode_bytes),
-		&second_inode_length), 0);
+					       second_inode_bytes,
+					       sizeof(second_inode_bytes),
+					       &second_inode_length),
+			 0);
 	put_file_at(second_file_fd, "inode", second_inode_bytes,
-		second_inode_length);
+		    second_inode_length);
 	found = 777;
 	ck_assert_int_ne(reffs_v4_retained_file_discover_store(
-		&owner.native, f.backend, f.state, 64, 0,
-		file_children, 2, &found), 0);
+				 &owner.native, f.backend, f.state, 64, 0,
+				 file_children, 2, &found),
+			 0);
 	ck_assert_uint_eq(found, 777);
 	ck_assert_mem_eq(file_children, file_before, sizeof(file_before));
 	second_inode.file_id[0] = 0x52;
 	ck_assert_int_eq(reffs_v4_inode_encode(&second_inode,
-		second_inode_bytes, sizeof(second_inode_bytes),
-		&second_inode_length), 0);
+					       second_inode_bytes,
+					       sizeof(second_inode_bytes),
+					       &second_inode_length),
+			 0);
 	put_file_at(second_file_fd, "inode", second_inode_bytes,
-		second_inode_length);
+		    second_inode_length);
 	put_file_at(f.state_dirfd, "CURRENT", (const uint8_t *)"x", 1);
 	found = 777;
 	ck_assert_int_eq(reffs_v4_retained_file_discover_store(
-		&owner.native, f.backend, f.state, 64, 0,
-		file_children, 2, &found), -EOPNOTSUPP);
+				 &owner.native, f.backend, f.state, 64, 0,
+				 file_children, 2, &found),
+			 -EOPNOTSUPP);
 	ck_assert_uint_eq(found, 777);
 	ck_assert_mem_eq(file_children, file_before, sizeof(file_before));
 	ck_assert_int_eq(unlinkat(f.state_dirfd, "CURRENT", 0), 0);
-	ck_assert_int_eq(mkdirat(f.state_dirfd,
-		"file-0000000000000013-5300000000000000000000000000000A",
-		0700), 0);
+	ck_assert_int_eq(
+		mkdirat(f.state_dirfd,
+			"file-0000000000000013-5300000000000000000000000000000A",
+			0700),
+		0);
 	found = 777;
 	ck_assert_int_eq(reffs_v4_retained_file_discover_store(
-		&owner.native, f.backend, f.state, 64, 0,
-		file_children, 2, &found), -EBADMSG);
+				 &owner.native, f.backend, f.state, 64, 0,
+				 file_children, 2, &found),
+			 -EBADMSG);
 	ck_assert_uint_eq(found, 777);
 	ck_assert_mem_eq(file_children, file_before, sizeof(file_before));
-	ck_assert_int_eq(unlinkat(f.state_dirfd,
-		"file-0000000000000013-5300000000000000000000000000000A",
-		AT_REMOVEDIR), 0);
+	ck_assert_int_eq(
+		unlinkat(
+			f.state_dirfd,
+			"file-0000000000000013-5300000000000000000000000000000A",
+			AT_REMOVEDIR),
+		0);
 	found = 777;
 	ck_assert_int_eq(reffs_v4_return_directory_obligations_store(
-		&owner.native, f.backend, f.state, 64, 2, 0, 16,
-		REFFS_V4_IOERR_BATCH_FIXED_LEN + 32 * 32,
-		store_obligations, 5, &found), 0);
+				 &owner.native, f.backend, f.state, 64, 2, 0,
+				 16, REFFS_V4_IOERR_BATCH_FIXED_LEN + 32 * 32,
+				 store_obligations, 5, &found),
+			 0);
 	ck_assert_uint_eq(found, 5);
-	ck_assert_mem_eq(store_obligations, store_before,
-		sizeof(store_before));
+	ck_assert_mem_eq(store_obligations, store_before, sizeof(store_before));
 	memset(combined_files, 0xa5, sizeof(combined_files));
 	memset(combined_obligations, 0xa5, sizeof(combined_obligations));
 	combined_file_count = 777;
 	combined_obligation_count = 777;
-	ck_assert_int_eq(reffs_v4_store_cold_inventory(&owner.native,
-		f.backend, f.state, &cold_limits, combined_files, 3,
-		&combined_file_count, combined_obligations, 5,
-		&combined_obligation_count), 0);
+	ck_assert_int_eq(reffs_v4_store_cold_inventory(
+				 &owner.native, f.backend, f.state,
+				 &cold_limits, combined_files, 3,
+				 &combined_file_count, combined_obligations, 5,
+				 &combined_obligation_count),
+			 0);
 	ck_assert_uint_eq(combined_file_count, 2);
 	ck_assert_uint_eq(combined_obligation_count, 5);
 	ck_assert_str_eq(combined_files[0].name, file_child_name);
 	ck_assert_str_eq(combined_files[1].name, second_file_name);
 	ck_assert_mem_eq(combined_files[0].manifest_id,
-		file_children[0].manifest_id, 16);
+			 file_children[0].manifest_id, 16);
 	ck_assert_mem_eq(combined_files[1].manifest_id,
-		file_children[1].manifest_id, 16);
+			 file_children[1].manifest_id, 16);
 	ck_assert_uint_eq(combined_files[0].nominal_stride, 4096);
 	ck_assert_uint_eq(combined_files[1].checksum_algorithm,
-		CHECKSUM_ALG_CRC32);
+			  CHECKSUM_ALG_CRC32);
 	ck_assert_mem_eq(combined_obligations, store_before,
-		sizeof(store_before));
+			 sizeof(store_before));
 	memcpy(combined_files_before, combined_files,
-		sizeof(combined_files_before));
+	       sizeof(combined_files_before));
 	memcpy(combined_obligations_before, combined_obligations,
-		sizeof(combined_obligations_before));
+	       sizeof(combined_obligations_before));
 	memcpy(cold_grants_before, cold_grants, sizeof(cold_grants));
 	memcpy(cold_grant_bodies_before, cold_grant_bodies,
-		sizeof(cold_grant_bodies));
+	       sizeof(cold_grant_bodies));
 	combined_file_count = 777;
 	combined_obligation_count = 777;
 	snapshot_grant_count = 777;
-	ck_assert_int_eq(reffs_v4_store_cold_inventory(&owner.native,
-		f.backend, f.state, &cold_limits, combined_files, 3,
-		&combined_file_count,
-		(struct reffs_v4_store_obligation *)combined_files, 1,
-		&combined_obligation_count), -EINVAL);
-	ck_assert_int_eq(reffs_v4_store_cold_inventory(&owner.native,
-		f.backend, f.state, &cold_limits, combined_files, 3,
-		(size_t *)combined_files, combined_obligations, 5,
-		&combined_obligation_count), -EINVAL);
-	ck_assert_int_eq(reffs_v4_store_grants_cold_inventory(&owner.native,
-		f.backend, f.state, &cold_limits,
-		(struct reffs_v4_store_grant *)cold_grant_bodies, 4,
-		cold_grant_bodies, sizeof(cold_grant_bodies),
-		&snapshot_grant_count), -EINVAL);
-	ck_assert_int_eq(reffs_v4_store_grants_cold_inventory(&owner.native,
-		f.backend, f.state, &cold_limits, cold_grants, 4,
-		cold_grant_bodies, sizeof(cold_grant_bodies),
-		(size_t *)cold_grants), -EINVAL);
-	ck_assert_int_eq(reffs_v4_store_cold_snapshot(&owner.native,
-		f.backend, f.state, &cold_limits, combined_files, 3,
-		&combined_file_count,
-		(struct reffs_v4_store_obligation *)combined_files, 5,
-		&combined_obligation_count, cold_grants, 4,
-		cold_grant_bodies, sizeof(cold_grant_bodies),
-		&snapshot_grant_count), -EINVAL);
-	ck_assert_int_eq(reffs_v4_store_cold_snapshot(&owner.native,
-		f.backend, f.state, &cold_limits, combined_files, 3,
-		&combined_file_count, combined_obligations, 5,
-		&combined_obligation_count,
-		(struct reffs_v4_store_grant *)cold_grant_bodies, 4,
-		cold_grant_bodies, sizeof(cold_grant_bodies),
-		&snapshot_grant_count), -EINVAL);
-	ck_assert_int_eq(reffs_v4_store_cold_snapshot(&owner.native,
-		f.backend, f.state, &cold_limits, combined_files, 3,
-		(size_t *)combined_files, combined_obligations, 5,
-		&combined_obligation_count, cold_grants, 4,
-		cold_grant_bodies, sizeof(cold_grant_bodies),
-		&snapshot_grant_count), -EINVAL);
+	ck_assert_int_eq(
+		reffs_v4_store_cold_inventory(
+			&owner.native, f.backend, f.state, &cold_limits,
+			combined_files, 3, &combined_file_count,
+			(struct reffs_v4_store_obligation *)combined_files, 1,
+			&combined_obligation_count),
+		-EINVAL);
+	ck_assert_int_eq(reffs_v4_store_cold_inventory(
+				 &owner.native, f.backend, f.state,
+				 &cold_limits, combined_files, 3,
+				 (size_t *)combined_files, combined_obligations,
+				 5, &combined_obligation_count),
+			 -EINVAL);
+	ck_assert_int_eq(
+		reffs_v4_store_grants_cold_inventory(
+			&owner.native, f.backend, f.state, &cold_limits,
+			(struct reffs_v4_store_grant *)cold_grant_bodies, 4,
+			cold_grant_bodies, sizeof(cold_grant_bodies),
+			&snapshot_grant_count),
+		-EINVAL);
+	ck_assert_int_eq(reffs_v4_store_grants_cold_inventory(
+				 &owner.native, f.backend, f.state,
+				 &cold_limits, cold_grants, 4,
+				 cold_grant_bodies, sizeof(cold_grant_bodies),
+				 (size_t *)cold_grants),
+			 -EINVAL);
+	ck_assert_int_eq(
+		reffs_v4_store_cold_snapshot(
+			&owner.native, f.backend, f.state, &cold_limits,
+			combined_files, 3, &combined_file_count,
+			(struct reffs_v4_store_obligation *)combined_files, 5,
+			&combined_obligation_count, cold_grants, 4,
+			cold_grant_bodies, sizeof(cold_grant_bodies),
+			&snapshot_grant_count),
+		-EINVAL);
+	ck_assert_int_eq(
+		reffs_v4_store_cold_snapshot(
+			&owner.native, f.backend, f.state, &cold_limits,
+			combined_files, 3, &combined_file_count,
+			combined_obligations, 5, &combined_obligation_count,
+			(struct reffs_v4_store_grant *)cold_grant_bodies, 4,
+			cold_grant_bodies, sizeof(cold_grant_bodies),
+			&snapshot_grant_count),
+		-EINVAL);
+	ck_assert_int_eq(reffs_v4_store_cold_snapshot(
+				 &owner.native, f.backend, f.state,
+				 &cold_limits, combined_files, 3,
+				 (size_t *)combined_files, combined_obligations,
+				 5, &combined_obligation_count, cold_grants, 4,
+				 cold_grant_bodies, sizeof(cold_grant_bodies),
+				 &snapshot_grant_count),
+			 -EINVAL);
 	ck_assert_uint_eq(combined_file_count, 777);
 	ck_assert_uint_eq(combined_obligation_count, 777);
 	ck_assert_uint_eq(snapshot_grant_count, 777);
 	ck_assert_mem_eq(combined_files, combined_files_before,
-		sizeof(combined_files_before));
-	ck_assert_mem_eq(combined_obligations,
-		combined_obligations_before,
-		sizeof(combined_obligations_before));
+			 sizeof(combined_files_before));
+	ck_assert_mem_eq(combined_obligations, combined_obligations_before,
+			 sizeof(combined_obligations_before));
 	ck_assert_mem_eq(cold_grants, cold_grants_before,
-		sizeof(cold_grants_before));
+			 sizeof(cold_grants_before));
 	ck_assert_mem_eq(cold_grant_bodies, cold_grant_bodies_before,
-		sizeof(cold_grant_bodies_before));
-	ck_assert_int_eq(reffs_v4_store_cold_snapshot(&owner.native,
-		f.backend, f.state, &cold_limits, combined_files, 3,
-		&combined_file_count, combined_obligations, 5,
-		&combined_obligation_count, cold_grants, 3,
-		cold_grant_bodies,
-		3 * REFFS_V4_ISSUED_LAYOUT_MAX_BODY,
-		&snapshot_grant_count), -ENOSPC);
+			 sizeof(cold_grant_bodies_before));
+	ck_assert_int_eq(reffs_v4_store_cold_snapshot(
+				 &owner.native, f.backend, f.state,
+				 &cold_limits, combined_files, 3,
+				 &combined_file_count, combined_obligations, 5,
+				 &combined_obligation_count, cold_grants, 3,
+				 cold_grant_bodies,
+				 3 * REFFS_V4_ISSUED_LAYOUT_MAX_BODY,
+				 &snapshot_grant_count),
+			 -ENOSPC);
 	ck_assert_uint_eq(combined_file_count, 777);
 	ck_assert_uint_eq(combined_obligation_count, 777);
 	ck_assert_uint_eq(snapshot_grant_count, 777);
 	ck_assert_mem_eq(combined_files, combined_files_before,
-		sizeof(combined_files_before));
-	ck_assert_mem_eq(combined_obligations,
-		combined_obligations_before,
-		sizeof(combined_obligations_before));
+			 sizeof(combined_files_before));
+	ck_assert_mem_eq(combined_obligations, combined_obligations_before,
+			 sizeof(combined_obligations_before));
 	ck_assert_mem_eq(cold_grants, cold_grants_before,
-		sizeof(cold_grants_before));
+			 sizeof(cold_grants_before));
 	ck_assert_mem_eq(cold_grant_bodies, cold_grant_bodies_before,
-		sizeof(cold_grant_bodies_before));
-	ck_assert_int_eq(reffs_v4_store_cold_snapshot(&owner.native,
-		f.backend, f.state, &cold_limits, combined_files, 3,
-		&combined_file_count, combined_obligations, 5,
-		&combined_obligation_count, cold_grants, 4,
-		cold_grant_bodies, sizeof(cold_grant_bodies),
-		&snapshot_grant_count), 0);
+			 sizeof(cold_grant_bodies_before));
+	ck_assert_int_eq(reffs_v4_store_cold_snapshot(
+				 &owner.native, f.backend, f.state,
+				 &cold_limits, combined_files, 3,
+				 &combined_file_count, combined_obligations, 5,
+				 &combined_obligation_count, cold_grants, 4,
+				 cold_grant_bodies, sizeof(cold_grant_bodies),
+				 &snapshot_grant_count),
+			 0);
 	ck_assert_uint_eq(combined_file_count, 2);
 	ck_assert_uint_eq(combined_obligation_count, 5);
 	ck_assert_uint_eq(snapshot_grant_count, 4);
 	ck_assert_mem_eq(combined_files, combined_files_before,
-		sizeof(combined_files_before));
-	ck_assert_mem_eq(combined_obligations,
-		combined_obligations_before,
-		sizeof(combined_obligations_before));
+			 sizeof(combined_files_before));
+	ck_assert_mem_eq(combined_obligations, combined_obligations_before,
+			 sizeof(combined_obligations_before));
 	for (size_t i = 0; i < snapshot_grant_count; i++) {
 		ck_assert_uint_eq(cold_grants[i].grant.grant_serial, 8 + i);
 		ck_assert_ptr_eq(cold_grants[i].grant.body,
-			cold_grant_bodies +
-				i * REFFS_V4_ISSUED_LAYOUT_MAX_BODY);
+				 cold_grant_bodies +
+					 i * REFFS_V4_ISSUED_LAYOUT_MAX_BODY);
 		ck_assert_mem_eq(cold_grants[i].grant.body, body,
-			grant.body_len);
+				 grant.body_len);
 	}
 	memcpy(cold_grants_before, cold_grants, sizeof(cold_grants_before));
 	memcpy(cold_grant_bodies_before, cold_grant_bodies,
-		sizeof(cold_grant_bodies_before));
+	       sizeof(cold_grant_bodies_before));
 	backend_hold_fd = open(f.backend,
-		O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+			       O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
 	ck_assert_int_ge(backend_hold_fd, 0);
 	ck_assert_int_eq(renameat(orphan_fd, second_file_grant_name,
-		backend_hold_fd, ".accepted-grant-held"), 0);
+				  backend_hold_fd, ".accepted-grant-held"),
+			 0);
 	combined_file_count = 777;
 	combined_obligation_count = 777;
 	snapshot_grant_count = 777;
-	ck_assert_int_eq(reffs_v4_store_cold_snapshot(&owner.native,
-		f.backend, f.state, &cold_limits, combined_files, 3,
-		&combined_file_count, combined_obligations, 5,
-		&combined_obligation_count, cold_grants, 4,
-		cold_grant_bodies, sizeof(cold_grant_bodies),
-		&snapshot_grant_count), -ENOENT);
+	ck_assert_int_eq(reffs_v4_store_cold_snapshot(
+				 &owner.native, f.backend, f.state,
+				 &cold_limits, combined_files, 3,
+				 &combined_file_count, combined_obligations, 5,
+				 &combined_obligation_count, cold_grants, 4,
+				 cold_grant_bodies, sizeof(cold_grant_bodies),
+				 &snapshot_grant_count),
+			 -ENOENT);
 	ck_assert_uint_eq(combined_file_count, 777);
 	ck_assert_uint_eq(combined_obligation_count, 777);
 	ck_assert_uint_eq(snapshot_grant_count, 777);
 	ck_assert_mem_eq(combined_files, combined_files_before,
-		sizeof(combined_files_before));
-	ck_assert_mem_eq(combined_obligations,
-		combined_obligations_before,
-		sizeof(combined_obligations_before));
+			 sizeof(combined_files_before));
+	ck_assert_mem_eq(combined_obligations, combined_obligations_before,
+			 sizeof(combined_obligations_before));
 	ck_assert_mem_eq(cold_grants, cold_grants_before,
-		sizeof(cold_grants_before));
+			 sizeof(cold_grants_before));
 	ck_assert_mem_eq(cold_grant_bodies, cold_grant_bodies_before,
-		sizeof(cold_grant_bodies_before));
+			 sizeof(cold_grant_bodies_before));
 	ck_assert_int_eq(renameat(backend_hold_fd, ".accepted-grant-held",
-		orphan_fd, second_file_grant_name), 0);
+				  orphan_fd, second_file_grant_name),
+			 0);
 	ck_assert_int_eq(close(backend_hold_fd), 0);
-	ck_assert_int_eq(reffs_v4_store_cold_snapshot(&owner.native,
-		f.backend, f.state, &cold_limits, combined_files, 3,
-		&combined_file_count, combined_obligations, 5,
-		&combined_obligation_count, cold_grants, 4,
-		cold_grant_bodies, sizeof(cold_grant_bodies),
-		&snapshot_grant_count), 0);
+	ck_assert_int_eq(reffs_v4_store_cold_snapshot(
+				 &owner.native, f.backend, f.state,
+				 &cold_limits, combined_files, 3,
+				 &combined_file_count, combined_obligations, 5,
+				 &combined_obligation_count, cold_grants, 4,
+				 cold_grant_bodies, sizeof(cold_grant_bodies),
+				 &snapshot_grant_count),
+			 0);
 	ck_assert_uint_eq(combined_file_count, 2);
 	ck_assert_uint_eq(combined_obligation_count, 5);
 	ck_assert_uint_eq(snapshot_grant_count, 4);
-	ck_assert_int_eq(mkdirat(f.state_dirfd,
-		"file-0000000000000013-53000000000000000000000000000000",
-		0700), 0);
+	ck_assert_int_eq(
+		mkdirat(f.state_dirfd,
+			"file-0000000000000013-53000000000000000000000000000000",
+			0700),
+		0);
 	combined_file_count = 777;
 	combined_obligation_count = 777;
-	ck_assert_int_ne(reffs_v4_store_cold_inventory(&owner.native,
-		f.backend, f.state, &cold_limits, combined_files, 3,
-		&combined_file_count, combined_obligations, 5,
-		&combined_obligation_count), 0);
+	ck_assert_int_ne(reffs_v4_store_cold_inventory(
+				 &owner.native, f.backend, f.state,
+				 &cold_limits, combined_files, 3,
+				 &combined_file_count, combined_obligations, 5,
+				 &combined_obligation_count),
+			 0);
 	ck_assert_uint_eq(combined_file_count, 777);
 	ck_assert_uint_eq(combined_obligation_count, 777);
 	ck_assert_mem_eq(combined_files, combined_files_before,
-		sizeof(combined_files_before));
+			 sizeof(combined_files_before));
 	ck_assert_mem_eq(combined_obligations, combined_obligations_before,
-		sizeof(combined_obligations_before));
-	ck_assert_int_eq(unlinkat(f.state_dirfd,
-		"file-0000000000000013-53000000000000000000000000000000",
-		AT_REMOVEDIR), 0);
+			 sizeof(combined_obligations_before));
+	ck_assert_int_eq(
+		unlinkat(
+			f.state_dirfd,
+			"file-0000000000000013-53000000000000000000000000000000",
+			AT_REMOVEDIR),
+		0);
 	ck_assert_int_eq(renameat(orphan_fd, REFFS_V4_RETURN_SCOPE_NAME,
-		orphan_fd, ".scope-held"), 0);
+				  orphan_fd, ".scope-held"),
+			 0);
 	combined_file_count = 777;
 	combined_obligation_count = 777;
-	ck_assert_int_ne(reffs_v4_store_cold_inventory(&owner.native,
-		f.backend, f.state, &cold_limits, combined_files, 3,
-		&combined_file_count, combined_obligations, 5,
-		&combined_obligation_count), 0);
+	ck_assert_int_ne(reffs_v4_store_cold_inventory(
+				 &owner.native, f.backend, f.state,
+				 &cold_limits, combined_files, 3,
+				 &combined_file_count, combined_obligations, 5,
+				 &combined_obligation_count),
+			 0);
 	ck_assert_uint_eq(combined_file_count, 777);
 	ck_assert_uint_eq(combined_obligation_count, 777);
 	ck_assert_mem_eq(combined_files, combined_files_before,
-		sizeof(combined_files_before));
+			 sizeof(combined_files_before));
 	ck_assert_mem_eq(combined_obligations, combined_obligations_before,
-		sizeof(combined_obligations_before));
+			 sizeof(combined_obligations_before));
 	ck_assert_int_eq(renameat(orphan_fd, ".scope-held", orphan_fd,
-		REFFS_V4_RETURN_SCOPE_NAME), 0);
+				  REFFS_V4_RETURN_SCOPE_NAME),
+			 0);
 	third_preparing = second_inode;
 	third_preparing.phase = REFFS_V4_INODE_PREPARING;
 	third_preparing.revision = 1;
@@ -3809,8 +4172,10 @@ START_TEST(native_return_acceptance_held_owner_and_cold_outcome)
 	third_manifest.nominal_stride = 4096;
 	third_manifest.checksum_algorithm = 1;
 	ck_assert_int_eq(reffs_v4_retained_file_child_publish_empty_offline(
-		&owner.native, f.backend, f.state, &third_preparing,
-		&third_manifest, &created_visible, &created_child), 0);
+				 &owner.native, f.backend, f.state,
+				 &third_preparing, &third_manifest,
+				 &created_visible, &created_child),
+			 0);
 	ck_assert(created_visible);
 	ck_assert_str_eq(created_child.name, third_file_name);
 	ck_assert_uint_eq(created_child.inode.phase, REFFS_V4_INODE_ENABLED);
@@ -3818,54 +4183,63 @@ START_TEST(native_return_acceptance_held_owner_and_cold_outcome)
 	created_before = created_child;
 	created_visible = true;
 	ck_assert_int_eq(reffs_v4_retained_file_child_publish_empty_offline(
-		&owner.native, f.backend, f.state, &third_preparing,
-		&third_manifest, &created_visible, &created_child), -EEXIST);
+				 &owner.native, f.backend, f.state,
+				 &third_preparing, &third_manifest,
+				 &created_visible, &created_child),
+			 -EEXIST);
 	ck_assert(!created_visible);
 	ck_assert_mem_eq(&created_child, &created_before,
-		sizeof(created_before));
+			 sizeof(created_before));
 	ck_assert_int_eq(reffs_v4_retained_file_discover_store(
-		&owner.native, f.backend, f.state, 64, 0,
-		combined_files, 3, &found), 0);
+				 &owner.native, f.backend, f.state, 64, 0,
+				 combined_files, 3, &found),
+			 0);
 	ck_assert_uint_eq(found, 3);
 	ck_assert_str_eq(combined_files[2].name, third_file_name);
 	memcpy(combined_files_before, combined_files,
-		sizeof(combined_files_before));
+	       sizeof(combined_files_before));
 	ck_assert_int_eq(reffs_v4_retained_file_child_close(&created_child), 0);
-	ck_assert_int_eq(reffs_v4_retained_manifest_name(
-		third_manifest.manifest_id, third_manifest_name), 0);
+	ck_assert_int_eq(
+		reffs_v4_retained_manifest_name(third_manifest.manifest_id,
+						third_manifest_name),
+		0);
 	third_file_fd = openat(f.state_dirfd, third_file_name,
-		O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+			       O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
 	ck_assert_int_ge(third_file_fd, 0);
 	ck_assert_int_eq(unlinkat(third_file_fd, "inode", 0), 0);
 	ck_assert_int_eq(unlinkat(third_file_fd, "CURRENT", 0), 0);
 	ck_assert_int_eq(unlinkat(third_file_fd, third_manifest_name, 0), 0);
 	ck_assert_int_eq(close(third_file_fd), 0);
-	ck_assert_int_eq(unlinkat(f.state_dirfd, third_file_name,
-		AT_REMOVEDIR), 0);
+	ck_assert_int_eq(unlinkat(f.state_dirfd, third_file_name, AT_REMOVEDIR),
+			 0);
 	third_preparing.inode_no = 17;
 	third_manifest.inode_no = 17;
 	ck_assert_int_eq(reffs_v4_retained_file_child_publish_empty_offline(
-		&owner.native, f.backend, f.state, &third_preparing,
-		&third_manifest, &created_visible, &created_child), 0);
+				 &owner.native, f.backend, f.state,
+				 &third_preparing, &third_manifest,
+				 &created_visible, &created_child),
+			 0);
 	ck_assert(created_visible);
 	ck_assert_str_eq(created_child.name, reused_inode_file_name);
 	found = 777;
 	ck_assert_int_eq(reffs_v4_retained_file_discover_store(
-		&owner.native, f.backend, f.state, 64, 0,
-		combined_files, 3, &found), -EBADMSG);
+				 &owner.native, f.backend, f.state, 64, 0,
+				 combined_files, 3, &found),
+			 -EBADMSG);
 	ck_assert_uint_eq(found, 777);
 	ck_assert_mem_eq(combined_files, combined_files_before,
-		sizeof(combined_files_before));
+			 sizeof(combined_files_before));
 	ck_assert_int_eq(reffs_v4_retained_file_child_close(&created_child), 0);
 	third_file_fd = openat(f.state_dirfd, reused_inode_file_name,
-		O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+			       O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
 	ck_assert_int_ge(third_file_fd, 0);
 	ck_assert_int_eq(unlinkat(third_file_fd, "inode", 0), 0);
 	ck_assert_int_eq(unlinkat(third_file_fd, "CURRENT", 0), 0);
 	ck_assert_int_eq(unlinkat(third_file_fd, third_manifest_name, 0), 0);
 	ck_assert_int_eq(close(third_file_fd), 0);
 	ck_assert_int_eq(unlinkat(f.state_dirfd, reused_inode_file_name,
-		AT_REMOVEDIR), 0);
+				  AT_REMOVEDIR),
+			 0);
 	third_preparing.inode_no = 20;
 	third_preparing.file_id[0] = 0x54;
 	third_manifest.inode_no = 20;
@@ -3874,63 +4248,69 @@ START_TEST(native_return_acceptance_held_owner_and_cold_outcome)
 	created_before = created_child;
 	fail_file_root_sync_call = file_root_sync_calls + 1;
 	ck_assert_int_eq(reffs_v4_retained_file_child_publish_empty_offline(
-		&owner.native, f.backend, f.state, &third_preparing,
-		&third_manifest, &created_visible, &created_child), -EIO);
+				 &owner.native, f.backend, f.state,
+				 &third_preparing, &third_manifest,
+				 &created_visible, &created_child),
+			 -EIO);
 	ck_assert(created_visible);
 	ck_assert_mem_eq(&created_child, &created_before,
-		sizeof(created_before));
+			 sizeof(created_before));
 	fail_file_root_sync_call = 0;
 	ck_assert_int_eq(fstatat(f.state_dirfd, fourth_file_name,
-		&(struct stat){ 0 }, AT_SYMLINK_NOFOLLOW), 0);
+				 &(struct stat){ 0 }, AT_SYMLINK_NOFOLLOW),
+			 0);
 	third_file_fd = openat(f.state_dirfd, fourth_file_name,
-		O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+			       O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
 	ck_assert_int_ge(third_file_fd, 0);
-	ck_assert_int_eq(fstatat(third_file_fd, "inode",
-		&(struct stat){ 0 }, AT_SYMLINK_NOFOLLOW), -1);
+	ck_assert_int_eq(fstatat(third_file_fd, "inode", &(struct stat){ 0 },
+				 AT_SYMLINK_NOFOLLOW),
+			 -1);
 	ck_assert_int_eq(errno, ENOENT);
 	ck_assert_int_eq(close(third_file_fd), 0);
 	combined_file_count = 777;
 	combined_obligation_count = 777;
-	ck_assert_int_ne(reffs_v4_store_cold_inventory(&owner.native,
-		f.backend, f.state, &cold_limits, combined_files, 3,
-		&combined_file_count, combined_obligations, 5,
-		&combined_obligation_count), 0);
+	ck_assert_int_ne(reffs_v4_store_cold_inventory(
+				 &owner.native, f.backend, f.state,
+				 &cold_limits, combined_files, 3,
+				 &combined_file_count, combined_obligations, 5,
+				 &combined_obligation_count),
+			 0);
 	ck_assert_uint_eq(combined_file_count, 777);
 	ck_assert_uint_eq(combined_obligation_count, 777);
 	ck_assert_mem_eq(combined_files, combined_files_before,
-		sizeof(combined_files_before));
+			 sizeof(combined_files_before));
 	ck_assert_mem_eq(combined_obligations, combined_obligations_before,
-		sizeof(combined_obligations_before));
-	ck_assert_int_eq(unlinkat(f.state_dirfd, fourth_file_name,
-		AT_REMOVEDIR), 0);
+			 sizeof(combined_obligations_before));
+	ck_assert_int_eq(
+		unlinkat(f.state_dirfd, fourth_file_name, AT_REMOVEDIR), 0);
 	ck_assert_int_eq(unlinkat(orphan_fd, second_file_outcome_name, 0), 0);
 	ck_assert_int_eq(unlinkat(orphan_fd, second_file_batch_name, 0), 0);
 	ck_assert_int_eq(unlinkat(orphan_fd, second_file_receipt_name, 0), 0);
 	ck_assert_int_eq(unlinkat(orphan_fd, second_file_grant_name, 0), 0);
-	ck_assert_int_eq(unlinkat(orphan_fd,
-		REFFS_V4_RETURN_SCOPE_NAME, 0), 0);
+	ck_assert_int_eq(unlinkat(orphan_fd, REFFS_V4_RETURN_SCOPE_NAME, 0), 0);
 	ck_assert_int_eq(close(orphan_fd), 0);
-	ck_assert_int_eq(unlinkat(f.state_dirfd, orphan_name,
-		AT_REMOVEDIR), 0);
+	ck_assert_int_eq(unlinkat(f.state_dirfd, orphan_name, AT_REMOVEDIR), 0);
 	ck_assert_int_eq(unlinkat(second_file_fd, "inode", 0), 0);
 	ck_assert_int_eq(unlinkat(second_file_fd, "CURRENT", 0), 0);
 	ck_assert_int_eq(unlinkat(second_file_fd, second_manifest_name, 0), 0);
 	ck_assert_int_eq(close(second_file_fd), 0);
-	ck_assert_int_eq(unlinkat(f.state_dirfd, second_file_name,
-		AT_REMOVEDIR), 0);
+	ck_assert_int_eq(
+		unlinkat(f.state_dirfd, second_file_name, AT_REMOVEDIR), 0);
 	found = 777;
-	ck_assert_int_eq(reffs_v4_return_directory_obligations(&owner,
-		f.backend, f.state, &directory, 16,
-		REFFS_V4_IOERR_BATCH_FIXED_LEN + 32 * 32,
-		obligations, 3, &found), -ENOSPC);
+	ck_assert_int_eq(reffs_v4_return_directory_obligations(
+				 &owner, f.backend, f.state, &directory, 16,
+				 REFFS_V4_IOERR_BATCH_FIXED_LEN + 32 * 32,
+				 obligations, 3, &found),
+			 -ENOSPC);
 	ck_assert_uint_eq(found, 777);
 	ck_assert_mem_eq(obligations, obligation_before,
 			 sizeof(obligation_before));
 	ck_assert_int_eq(reffs_v4_return_outcome_name(before.batch_name,
-		outcome_name), 0);
+						      outcome_name),
+			 0);
 	{
 		int damaged_fd = openat(directory.dirfd, outcome_name,
-				       O_RDWR | O_CLOEXEC);
+					O_RDWR | O_CLOEXEC);
 		uint8_t damaged;
 
 		ck_assert_int_ge(damaged_fd, 0);
@@ -3940,55 +4320,55 @@ START_TEST(native_return_acceptance_held_owner_and_cold_outcome)
 		ck_assert_int_eq(close(damaged_fd), 0);
 	}
 	found = 777;
-	ck_assert(reffs_v4_return_directory_obligations(&owner,
-		f.backend, f.state, &directory, 16,
-		REFFS_V4_IOERR_BATCH_FIXED_LEN + 32 * 32,
-		obligations, 4, &found) < 0);
+	ck_assert(reffs_v4_return_directory_obligations(
+			  &owner, f.backend, f.state, &directory, 16,
+			  REFFS_V4_IOERR_BATCH_FIXED_LEN + 32 * 32, obligations,
+			  4, &found) < 0);
 	ck_assert_uint_eq(found, 777);
 	ck_assert_mem_eq(obligations, obligation_before,
 			 sizeof(obligation_before));
 
 	found = 777;
 	ck_assert(reffs_v4_return_directory_obligations_joined(
-		&owner.native, f.backend, f.state, &file_child, &discovered,
-		&joined, 16, REFFS_V4_IOERR_BATCH_FIXED_LEN + 32 * 32,
-		joined_obligations, 4, &found) < 0);
+			  &owner.native, f.backend, f.state, &file_child,
+			  &discovered, &joined, 16,
+			  REFFS_V4_IOERR_BATCH_FIXED_LEN + 32 * 32,
+			  joined_obligations, 4, &found) < 0);
 	ck_assert_uint_eq(found, 777);
 	ck_assert_mem_eq(joined_obligations, joined_before,
-		sizeof(joined_before));
+			 sizeof(joined_before));
 	found = 777;
 	ck_assert(reffs_v4_return_directory_obligations_store(
-		&owner.native, f.backend, f.state, 64, 2, 0, 16,
-		REFFS_V4_IOERR_BATCH_FIXED_LEN + 32 * 32,
-		store_obligations, 4, &found) < 0);
+			  &owner.native, f.backend, f.state, 64, 2, 0, 16,
+			  REFFS_V4_IOERR_BATCH_FIXED_LEN + 32 * 32,
+			  store_obligations, 4, &found) < 0);
 	ck_assert_uint_eq(found, 777);
-	ck_assert_mem_eq(store_obligations, store_before,
-		sizeof(store_before));
+	ck_assert_mem_eq(store_obligations, store_before, sizeof(store_before));
 	ck_assert_int_eq(reffs_v4_return_directory_close(&joined), 0);
 	ck_assert_int_eq(reffs_v4_retained_file_child_close(&file_child), 0);
-	ck_assert_int_eq(renameat(file_dirfd, "inode", f.state_dirfd,
-		"inode"), 0);
-	ck_assert_int_eq(renameat(file_dirfd, "CURRENT", f.state_dirfd,
-		"CURRENT"), 0);
-	ck_assert_int_eq(renameat(file_dirfd, manifest_name,
-		f.state_dirfd, manifest_name), 0);
+	ck_assert_int_eq(renameat(file_dirfd, "inode", f.state_dirfd, "inode"),
+			 0);
+	ck_assert_int_eq(
+		renameat(file_dirfd, "CURRENT", f.state_dirfd, "CURRENT"), 0);
+	ck_assert_int_eq(renameat(file_dirfd, manifest_name, f.state_dirfd,
+				  manifest_name),
+			 0);
 	ck_assert_int_eq(close(file_dirfd), 0);
-	ck_assert_int_eq(unlinkat(f.state_dirfd, file_child_name,
-		AT_REMOVEDIR), 0);
+	ck_assert_int_eq(unlinkat(f.state_dirfd, file_child_name, AT_REMOVEDIR),
+			 0);
 
 	stream = fdopendir(dup(directory.dirfd));
 	ck_assert_ptr_nonnull(stream);
 	while ((entry = readdir(stream))) {
-		if (!strcmp(entry->d_name, ".") ||
-		    !strcmp(entry->d_name, ".."))
+		if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, ".."))
 			continue;
 		ck_assert_int_eq(unlinkat(directory.dirfd, entry->d_name, 0),
-			0);
+				 0);
 	}
 	ck_assert_int_eq(closedir(stream), 0);
 	ck_assert_int_eq(reffs_v4_return_directory_close(&directory), 0);
-	ck_assert_int_eq(unlinkat(f.state_dirfd, directory.name,
-		AT_REMOVEDIR), 0);
+	ck_assert_int_eq(unlinkat(f.state_dirfd, directory.name, AT_REMOVEDIR),
+			 0);
 	ck_assert_int_eq(reffs_v4_retained_owner_close(&owner), 0);
 	remove_empty_root(&f, manifest_name);
 	fixture_fini(&f);
@@ -4013,16 +4393,21 @@ START_TEST(native_return_directory_discovers_scoped_children)
 	fixture_init(&f, true);
 	make_enabled_empty_root(&f, manifest_name);
 	ck_assert_int_eq(reffs_v4_retained_owner_open(f.backend, f.state,
-		"inode", 17, 0, &owner), 0);
+						      "inode", 17, 0, &owner),
+			 0);
 	ck_assert_int_eq(reffs_v4_return_directory_open(&owner, f.backend,
-		f.state, true, &selected, &linked), 0);
+							f.state, true,
+							&selected, &linked),
+			 0);
 	ck_assert(linked);
-	ck_assert_int_eq(reffs_v4_return_directory_publish_scope(&owner,
-		f.backend, f.state, &selected, ".scope-test", &linked), 0);
+	ck_assert_int_eq(reffs_v4_return_directory_publish_scope(
+				 &owner, f.backend, f.state, &selected,
+				 ".scope-test", &linked),
+			 0);
 	ck_assert(linked);
 	ck_assert_int_eq(mkdirat(f.state_dirfd, other_name, 0700), 0);
 	other = openat(f.state_dirfd, other_name,
-		O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+		       O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
 	ck_assert_int_ge(other, 0);
 	memcpy(other_scope.store_id, owner.native.binding.store_id, 16);
 	memcpy(other_scope.super_id, owner.native.binding.super_id, 16);
@@ -4032,23 +4417,32 @@ START_TEST(native_return_directory_discovers_scoped_children)
 	other_scope.inode_no = 18;
 	memset(children, 0xa5, sizeof(children));
 	memcpy(before, children, sizeof(before));
-	ck_assert_int_eq(reffs_v4_return_directory_discover(&owner,
-		f.backend, f.state, 64, children, 2, &count), -ENOENT);
+	ck_assert_int_eq(
+		reffs_v4_return_directory_discover(&owner, f.backend, f.state,
+						   64, children, 2, &count),
+		-ENOENT);
 	ck_assert_uint_eq(count, 77);
 	ck_assert_mem_eq(children, before, sizeof(children));
-	ck_assert_int_eq(reffs_v4_return_scope_publish_at(other,
-		".other-scope", &other_scope, &linked), 0);
+	ck_assert_int_eq(reffs_v4_return_scope_publish_at(
+				 other, ".other-scope", &other_scope, &linked),
+			 0);
 	ck_assert(linked);
-	ck_assert_int_eq(reffs_v4_return_directory_discover(&owner,
-		f.backend, f.state, 64, children, 1, &count), -ENOSPC);
+	ck_assert_int_eq(
+		reffs_v4_return_directory_discover(&owner, f.backend, f.state,
+						   64, children, 1, &count),
+		-ENOSPC);
 	ck_assert_uint_eq(count, 77);
 	ck_assert_mem_eq(children, before, sizeof(children));
-	ck_assert_int_eq(reffs_v4_return_directory_discover(&owner,
-		f.backend, f.state, 1, children, 2, &count), -E2BIG);
+	ck_assert_int_eq(
+		reffs_v4_return_directory_discover(&owner, f.backend, f.state,
+						   1, children, 2, &count),
+		-E2BIG);
 	ck_assert_uint_eq(count, 77);
 	ck_assert_mem_eq(children, before, sizeof(children));
-	ck_assert_int_eq(reffs_v4_return_directory_discover(&owner,
-		f.backend, f.state, 64, children, 2, &count), 0);
+	ck_assert_int_eq(
+		reffs_v4_return_directory_discover(&owner, f.backend, f.state,
+						   64, children, 2, &count),
+		0);
 	ck_assert_uint_eq(count, 2);
 	ck_assert_str_eq(children[0].name, selected.name);
 	ck_assert_str_eq(children[1].name, other_name);
@@ -4056,47 +4450,54 @@ START_TEST(native_return_directory_discovers_scoped_children)
 	ck_assert_uint_eq(children[1].scope.inode_no, 18);
 	ck_assert_uint_eq(children[1].scope.file_id[0], 0x52);
 	ck_assert_mem_eq(children[1].scope.state_id,
-		owner.native.binding.state_id, 16);
+			 owner.native.binding.state_id, 16);
 	ck_assert_int_eq(mkdirat(f.state_dirfd, "return-malformed", 0700), 0);
 	memcpy(before, children, sizeof(before));
 	count = 77;
-	ck_assert_int_eq(reffs_v4_return_directory_discover(&owner,
-		f.backend, f.state, 64, children, 2, &count), -EBADMSG);
+	ck_assert_int_eq(
+		reffs_v4_return_directory_discover(&owner, f.backend, f.state,
+						   64, children, 2, &count),
+		-EBADMSG);
 	ck_assert_uint_eq(count, 77);
 	ck_assert_mem_eq(children, before, sizeof(children));
-	ck_assert_int_eq(unlinkat(f.state_dirfd, "return-malformed",
-		AT_REMOVEDIR), 0);
+	ck_assert_int_eq(
+		unlinkat(f.state_dirfd, "return-malformed", AT_REMOVEDIR), 0);
 	other_scope.state_id[0] ^= 1;
-	ck_assert_int_eq(reffs_v4_return_scope_encode(&other_scope,
-		scope_bytes), 0);
+	ck_assert_int_eq(
+		reffs_v4_return_scope_encode(&other_scope, scope_bytes), 0);
 	put_file_at(other, REFFS_V4_RETURN_SCOPE_NAME, scope_bytes,
-		sizeof(scope_bytes));
-	ck_assert_int_eq(reffs_v4_return_directory_discover(&owner,
-		f.backend, f.state, 64, children, 2, &count), -EXDEV);
+		    sizeof(scope_bytes));
+	ck_assert_int_eq(
+		reffs_v4_return_directory_discover(&owner, f.backend, f.state,
+						   64, children, 2, &count),
+		-EXDEV);
 	ck_assert_uint_eq(count, 77);
 	ck_assert_mem_eq(children, before, sizeof(children));
 	other_scope.state_id[0] ^= 1;
-	ck_assert_int_eq(reffs_v4_return_scope_encode(&other_scope,
-		scope_bytes), 0);
+	ck_assert_int_eq(
+		reffs_v4_return_scope_encode(&other_scope, scope_bytes), 0);
 	put_file_at(other, REFFS_V4_RETURN_SCOPE_NAME, scope_bytes,
-		sizeof(scope_bytes));
-	ck_assert_int_eq(reffs_v4_return_directory_discover(&owner,
-		f.backend, f.state, 64, children, 2, &count), 0);
+		    sizeof(scope_bytes));
+	ck_assert_int_eq(
+		reffs_v4_return_directory_discover(&owner, f.backend, f.state,
+						   64, children, 2, &count),
+		0);
 	ck_assert_uint_eq(count, 2);
 	count = 77;
 	ck_assert_int_eq(unlinkat(other, REFFS_V4_RETURN_SCOPE_NAME, 0), 0);
-	ck_assert_int_eq(reffs_v4_return_directory_discover(&owner,
-		f.backend, f.state, 64, children, 2, &count), -ENOENT);
+	ck_assert_int_eq(
+		reffs_v4_return_directory_discover(&owner, f.backend, f.state,
+						   64, children, 2, &count),
+		-ENOENT);
 	ck_assert_uint_eq(count, 77);
 	ck_assert_mem_eq(children, before, sizeof(children));
 	ck_assert_int_eq(close(other), 0);
-	ck_assert_int_eq(unlinkat(f.state_dirfd, other_name,
-		AT_REMOVEDIR), 0);
-	ck_assert_int_eq(unlinkat(selected.dirfd,
-		REFFS_V4_RETURN_SCOPE_NAME, 0), 0);
+	ck_assert_int_eq(unlinkat(f.state_dirfd, other_name, AT_REMOVEDIR), 0);
+	ck_assert_int_eq(
+		unlinkat(selected.dirfd, REFFS_V4_RETURN_SCOPE_NAME, 0), 0);
 	ck_assert_int_eq(reffs_v4_return_directory_close(&selected), 0);
-	ck_assert_int_eq(unlinkat(f.state_dirfd, selected.name,
-		AT_REMOVEDIR), 0);
+	ck_assert_int_eq(unlinkat(f.state_dirfd, selected.name, AT_REMOVEDIR),
+			 0);
 	ck_assert_int_eq(reffs_v4_retained_owner_close(&owner), 0);
 	remove_empty_root(&f, manifest_name);
 	fixture_fini(&f);
@@ -4126,126 +4527,167 @@ START_TEST(native_retained_file_child_exact_join)
 	fixture_init(&f, true);
 	make_enabled_empty_root(&f, manifest_name);
 	ck_assert_int_eq(reffs_v4_retained_owner_open(f.backend, f.state,
-		"inode", 17, 0, &owner), 0);
+						      "inode", 17, 0, &owner),
+			 0);
 	ck_assert_int_eq(reffs_v4_return_directory_open(&owner, f.backend,
-		f.state, true, &selected, &linked), 0);
+							f.state, true,
+							&selected, &linked),
+			 0);
 	ck_assert(linked);
-	ck_assert_int_eq(reffs_v4_return_directory_publish_scope(&owner,
-		f.backend, f.state, &selected, ".scope-test", &linked), 0);
+	ck_assert_int_eq(reffs_v4_return_directory_publish_scope(
+				 &owner, f.backend, f.state, &selected,
+				 ".scope-test", &linked),
+			 0);
 	ck_assert(linked);
 	ck_assert_int_eq(mkdirat(f.state_dirfd, child_name, 0700), 0);
 	dirfd = openat(f.state_dirfd, child_name,
-		O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+		       O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
 	ck_assert_int_ge(dirfd, 0);
 	ck_assert_int_eq(renameat(f.state_dirfd, "inode", dirfd, "inode"), 0);
-	ck_assert_int_eq(renameat(f.state_dirfd, "CURRENT", dirfd, "CURRENT"), 0);
-	ck_assert_int_eq(renameat(f.state_dirfd, manifest_name,
-		dirfd, manifest_name), 0);
+	ck_assert_int_eq(renameat(f.state_dirfd, "CURRENT", dirfd, "CURRENT"),
+			 0);
+	ck_assert_int_eq(renameat(f.state_dirfd, manifest_name, dirfd,
+				  manifest_name),
+			 0);
 	memset(&child, 0xa5, sizeof(child));
 	before = child;
 	memcpy(wrong_id, owner.native.inode.file_id, sizeof(wrong_id));
 	wrong_id[0] ^= 3;
-	ck_assert_int_eq(reffs_v4_retained_file_child_open(&owner.native,
-		f.backend, f.state, 17, wrong_id, 0, &child), -ENOENT);
+	ck_assert_int_eq(reffs_v4_retained_file_child_open(
+				 &owner.native, f.backend, f.state, 17,
+				 wrong_id, 0, &child),
+			 -ENOENT);
 	ck_assert_mem_eq(&child, &before, sizeof(child));
-	ck_assert_int_eq(renameat(f.state_dirfd, child_name,
-		f.state_dirfd, wrong_name), 0);
-	ck_assert_int_eq(reffs_v4_retained_file_child_open(&owner.native,
-		f.backend, f.state, 17, wrong_id, 0, &child), -EXDEV);
+	ck_assert_int_eq(renameat(f.state_dirfd, child_name, f.state_dirfd,
+				  wrong_name),
+			 0);
+	ck_assert_int_eq(reffs_v4_retained_file_child_open(
+				 &owner.native, f.backend, f.state, 17,
+				 wrong_id, 0, &child),
+			 -EXDEV);
 	ck_assert_mem_eq(&child, &before, sizeof(child));
-	ck_assert_int_eq(renameat(f.state_dirfd, wrong_name,
-		f.state_dirfd, child_name), 0);
-	ck_assert_int_eq(renameat(dirfd, "CURRENT", dirfd,
-		".held-current"), 0);
-	ck_assert_int_eq(reffs_v4_retained_file_child_open(&owner.native,
-		f.backend, f.state, 17, owner.native.inode.file_id,
-		0, &child), -EBADMSG);
+	ck_assert_int_eq(renameat(f.state_dirfd, wrong_name, f.state_dirfd,
+				  child_name),
+			 0);
+	ck_assert_int_eq(renameat(dirfd, "CURRENT", dirfd, ".held-current"), 0);
+	ck_assert_int_eq(reffs_v4_retained_file_child_open(
+				 &owner.native, f.backend, f.state, 17,
+				 owner.native.inode.file_id, 0, &child),
+			 -EBADMSG);
 	ck_assert_mem_eq(&child, &before, sizeof(child));
-	ck_assert_int_eq(renameat(dirfd, ".held-current", dirfd,
-		"CURRENT"), 0);
-	ck_assert_int_eq(reffs_v4_retained_file_child_open(&owner.native,
-		f.backend, f.state, 17, owner.native.inode.file_id,
-		0, &child), 0);
+	ck_assert_int_eq(renameat(dirfd, ".held-current", dirfd, "CURRENT"), 0);
+	ck_assert_int_eq(reffs_v4_retained_file_child_open(
+				 &owner.native, f.backend, f.state, 17,
+				 owner.native.inode.file_id, 0, &child),
+			 0);
 	ck_assert_str_eq(child.name, child_name);
 	ck_assert_uint_eq(child.inode.inode_no, 17);
 	ck_assert_mem_eq(child.inode.file_id, owner.native.inode.file_id, 16);
 	ck_assert_uint_eq(child.manifest->sequence, 1);
-	ck_assert_int_eq(reffs_v4_retained_file_child_recheck(&owner.native,
-		f.backend, f.state, &child), 0);
-	ck_assert_int_eq(reffs_v4_return_directory_discover(&owner, f.backend,
-		f.state, 64, &discovered, 1, &found), 0);
+	ck_assert_int_eq(reffs_v4_retained_file_child_recheck(
+				 &owner.native, f.backend, f.state, &child),
+			 0);
+	ck_assert_int_eq(
+		reffs_v4_return_directory_discover(&owner, f.backend, f.state,
+						   64, &discovered, 1, &found),
+		0);
 	ck_assert_uint_eq(found, 1);
 	ck_assert_str_eq(discovered.name, selected.name);
 	memset(&refused, 0xa5, sizeof(refused));
 	altered = discovered;
 	altered.scope.file_id[0] ^= 1;
-	ck_assert_int_eq(reffs_v4_return_directory_open_joined(&owner.native,
-		f.backend, f.state, &child, &altered, &refused), -EXDEV);
+	ck_assert_int_eq(reffs_v4_return_directory_open_joined(
+				 &owner.native, f.backend, f.state, &child,
+				 &altered, &refused),
+			 -EXDEV);
 	ck_assert_uint_eq((unsigned char)refused.name[0], 0xa5);
 	altered = discovered;
 	altered.name[7] = 'f';
-	ck_assert_int_eq(reffs_v4_return_directory_open_joined(&owner.native,
-		f.backend, f.state, &child, &altered, &refused), -EXDEV);
+	ck_assert_int_eq(reffs_v4_return_directory_open_joined(
+				 &owner.native, f.backend, f.state, &child,
+				 &altered, &refused),
+			 -EXDEV);
 	ck_assert_uint_eq((unsigned char)refused.name[0], 0xa5);
-	ck_assert_int_eq(reffs_v4_return_directory_open_joined(&owner.native,
-		f.backend, f.state, &child, &discovered, &joined), 0);
+	ck_assert_int_eq(reffs_v4_return_directory_open_joined(
+				 &owner.native, f.backend, f.state, &child,
+				 &discovered, &joined),
+			 0);
 	ck_assert_str_eq(joined.name, selected.name);
-	ck_assert_int_eq(reffs_v4_return_directory_recheck_joined(&owner.native,
-		f.backend, f.state, &child, &discovered, &joined), 0);
+	ck_assert_int_eq(reffs_v4_return_directory_recheck_joined(
+				 &owner.native, f.backend, f.state, &child,
+				 &discovered, &joined),
+			 0);
 	changed_scope = discovered.scope;
 	changed_scope.state_id[0] ^= 1;
-	ck_assert_int_eq(reffs_v4_return_scope_encode(&changed_scope,
-		scope_bytes), 0);
-	put_file_at(selected.dirfd, REFFS_V4_RETURN_SCOPE_NAME,
-		scope_bytes, sizeof(scope_bytes));
-	ck_assert_int_eq(reffs_v4_return_directory_recheck_joined(&owner.native,
-		f.backend, f.state, &child, &discovered, &joined), -EXDEV);
+	ck_assert_int_eq(
+		reffs_v4_return_scope_encode(&changed_scope, scope_bytes), 0);
+	put_file_at(selected.dirfd, REFFS_V4_RETURN_SCOPE_NAME, scope_bytes,
+		    sizeof(scope_bytes));
+	ck_assert_int_eq(reffs_v4_return_directory_recheck_joined(
+				 &owner.native, f.backend, f.state, &child,
+				 &discovered, &joined),
+			 -EXDEV);
 	ck_assert_int_eq(reffs_v4_return_scope_encode(&discovered.scope,
-		scope_bytes), 0);
-	put_file_at(selected.dirfd, REFFS_V4_RETURN_SCOPE_NAME,
-		scope_bytes, sizeof(scope_bytes));
-	ck_assert_int_eq(reffs_v4_return_directory_recheck_joined(&owner.native,
-		f.backend, f.state, &child, &discovered, &joined), 0);
+						      scope_bytes),
+			 0);
+	put_file_at(selected.dirfd, REFFS_V4_RETURN_SCOPE_NAME, scope_bytes,
+		    sizeof(scope_bytes));
+	ck_assert_int_eq(reffs_v4_return_directory_recheck_joined(
+				 &owner.native, f.backend, f.state, &child,
+				 &discovered, &joined),
+			 0);
 	ck_assert_int_lt(snprintf(displaced, sizeof(displaced), "%s.moved",
-		selected.name), (int)sizeof(displaced));
-	ck_assert_int_eq(renameat(f.state_dirfd, selected.name,
-		f.state_dirfd, displaced), 0);
+				  selected.name),
+			 (int)sizeof(displaced));
+	ck_assert_int_eq(renameat(f.state_dirfd, selected.name, f.state_dirfd,
+				  displaced),
+			 0);
 	ck_assert_int_eq(mkdirat(f.state_dirfd, selected.name, 0700), 0);
-	ck_assert_int_eq(reffs_v4_return_directory_recheck_joined(&owner.native,
-		f.backend, f.state, &child, &discovered, &joined), -EXDEV);
-	ck_assert_int_eq(unlinkat(f.state_dirfd, selected.name,
-		AT_REMOVEDIR), 0);
-	ck_assert_int_eq(renameat(f.state_dirfd, displaced,
-		f.state_dirfd, selected.name), 0);
-	ck_assert_int_eq(reffs_v4_return_directory_recheck_joined(&owner.native,
-		f.backend, f.state, &child, &discovered, &joined), 0);
+	ck_assert_int_eq(reffs_v4_return_directory_recheck_joined(
+				 &owner.native, f.backend, f.state, &child,
+				 &discovered, &joined),
+			 -EXDEV);
+	ck_assert_int_eq(unlinkat(f.state_dirfd, selected.name, AT_REMOVEDIR),
+			 0);
+	ck_assert_int_eq(renameat(f.state_dirfd, displaced, f.state_dirfd,
+				  selected.name),
+			 0);
+	ck_assert_int_eq(reffs_v4_return_directory_recheck_joined(
+				 &owner.native, f.backend, f.state, &child,
+				 &discovered, &joined),
+			 0);
 	ck_assert_int_eq(reffs_v4_return_directory_close(&joined), 0);
 	ck_assert_int_lt(snprintf(displaced, sizeof(displaced), "%s.moved",
-		child_name), (int)sizeof(displaced));
-	ck_assert_int_eq(renameat(f.state_dirfd, child_name,
-		f.state_dirfd, displaced), 0);
+				  child_name),
+			 (int)sizeof(displaced));
+	ck_assert_int_eq(renameat(f.state_dirfd, child_name, f.state_dirfd,
+				  displaced),
+			 0);
 	ck_assert_int_eq(mkdirat(f.state_dirfd, child_name, 0700), 0);
-	ck_assert_int_eq(reffs_v4_retained_file_child_recheck(&owner.native,
-		f.backend, f.state, &child), -EXDEV);
-	ck_assert_int_eq(unlinkat(f.state_dirfd, child_name,
-		AT_REMOVEDIR), 0);
-	ck_assert_int_eq(renameat(f.state_dirfd, displaced,
-		f.state_dirfd, child_name), 0);
-	ck_assert_int_eq(reffs_v4_retained_file_child_recheck(&owner.native,
-		f.backend, f.state, &child), 0);
+	ck_assert_int_eq(reffs_v4_retained_file_child_recheck(
+				 &owner.native, f.backend, f.state, &child),
+			 -EXDEV);
+	ck_assert_int_eq(unlinkat(f.state_dirfd, child_name, AT_REMOVEDIR), 0);
+	ck_assert_int_eq(renameat(f.state_dirfd, displaced, f.state_dirfd,
+				  child_name),
+			 0);
+	ck_assert_int_eq(reffs_v4_retained_file_child_recheck(
+				 &owner.native, f.backend, f.state, &child),
+			 0);
 	ck_assert_int_eq(reffs_v4_retained_file_child_close(&child), 0);
-	ck_assert_int_eq(unlinkat(selected.dirfd,
-		REFFS_V4_RETURN_SCOPE_NAME, 0), 0);
+	ck_assert_int_eq(
+		unlinkat(selected.dirfd, REFFS_V4_RETURN_SCOPE_NAME, 0), 0);
 	ck_assert_int_eq(reffs_v4_return_directory_close(&selected), 0);
-	ck_assert_int_eq(unlinkat(f.state_dirfd, selected.name,
-		AT_REMOVEDIR), 0);
+	ck_assert_int_eq(unlinkat(f.state_dirfd, selected.name, AT_REMOVEDIR),
+			 0);
 	ck_assert_int_eq(renameat(dirfd, "inode", f.state_dirfd, "inode"), 0);
-	ck_assert_int_eq(renameat(dirfd, "CURRENT", f.state_dirfd, "CURRENT"), 0);
-	ck_assert_int_eq(renameat(dirfd, manifest_name,
-		f.state_dirfd, manifest_name), 0);
+	ck_assert_int_eq(renameat(dirfd, "CURRENT", f.state_dirfd, "CURRENT"),
+			 0);
+	ck_assert_int_eq(renameat(dirfd, manifest_name, f.state_dirfd,
+				  manifest_name),
+			 0);
 	ck_assert_int_eq(close(dirfd), 0);
-	ck_assert_int_eq(unlinkat(f.state_dirfd, child_name,
-		AT_REMOVEDIR), 0);
+	ck_assert_int_eq(unlinkat(f.state_dirfd, child_name, AT_REMOVEDIR), 0);
 	ck_assert_int_eq(reffs_v4_retained_owner_close(&owner), 0);
 	remove_empty_root(&f, manifest_name);
 	fixture_fini(&f);
@@ -4278,11 +4720,13 @@ static Suite *suite(void)
 	tcase_add_test(core, native_binding_held_state_path_identity);
 	tcase_add_test(core, native_root_owner_holds_lock_until_close);
 	tcase_add_test(core, native_store_inventory_keeps_per_file_profile);
-	tcase_add_test(core, native_store_owner_survives_missing_selected_inode);
+	tcase_add_test(core,
+		       native_store_owner_survives_missing_selected_inode);
 	tcase_add_test(core, native_root_owner_detects_state_path_replacement);
 	tcase_add_test(core, native_root_owner_refuses_v1_without_publishing);
-	tcase_add_test(core,
-		       native_root_owner_refuses_damaged_binding_and_releases_lock);
+	tcase_add_test(
+		core,
+		native_root_owner_refuses_damaged_binding_and_releases_lock);
 	tcase_add_test(core,
 		       native_complete_root_refuses_object_longer_than_stride);
 	tcase_add_test(core,

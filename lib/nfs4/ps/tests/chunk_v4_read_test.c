@@ -20,16 +20,17 @@ static void checksum(read_chunk4 *entry)
 	uint32_t length = 0;
 
 	ck_assert_int_eq(chunk_checksum_generation_digest(
-		CHECKSUM_ALG_CRC32, &entry->cr_guard, &entry->cr_owner,
-		entry->cr_payload_id,
-		(const uint8_t *)entry->cr_chunk.cr_chunk_val,
-		entry->cr_effective_len, value, &length), 0);
+				 CHECKSUM_ALG_CRC32, &entry->cr_guard,
+				 &entry->cr_owner, entry->cr_payload_id,
+				 (const uint8_t *)entry->cr_chunk.cr_chunk_val,
+				 entry->cr_effective_len, value, &length),
+			 0);
 	ck_assert_int_eq(chunk_checksum_pack(&entry->cr_checksum,
-		CHECKSUM_ALG_CRC32, value, length), 0);
+					     CHECKSUM_ALG_CRC32, value, length),
+			 0);
 }
 
-static CHUNK_READ4res response(read_chunk4 *entries, uint32_t count,
-	bool_t eof)
+static CHUNK_READ4res response(read_chunk4 *entries, uint32_t count, bool_t eof)
 {
 	CHUNK_READ4res result = { .crr_status = NFS4_OK };
 
@@ -43,22 +44,28 @@ START_TEST(test_short_prefix_hole_and_eof)
 {
 	uint8_t first[3] = { 1, 2, 3 }, zeros[3] = { 0 }, final[1] = { 7 };
 	read_chunk4 entries[3] = {
-		{ .cr_status = NFS4_OK, .cr_effective_len = 3,
-		  .cr_owner = { .co_cohort_id = 17, .co_client_id = 9,
-			.co_id = 41 },
+		{ .cr_status = NFS4_OK,
+		  .cr_effective_len = 3,
+		  .cr_owner = { .co_cohort_id = 17,
+				.co_client_id = 9,
+				.co_id = 41 },
 		  .cr_guard = { .cg_gen_id = 7, .cg_client_id = 9 },
-		  .cr_payload_id = 11, .cr_locked = CHUNK_STATE_FLAGS_LOCKED,
+		  .cr_payload_id = 11,
+		  .cr_locked = CHUNK_STATE_FLAGS_LOCKED,
 		  .cr_chunk = { .cr_chunk_len = 3,
-			.cr_chunk_val = (char *)first } },
-		{ .cr_status = NFS4ERR_NOENT, .cr_effective_len = 3,
+				.cr_chunk_val = (char *)first } },
+		{ .cr_status = NFS4ERR_NOENT,
+		  .cr_effective_len = 3,
 		  .cr_chunk = { .cr_chunk_len = 3,
-			.cr_chunk_val = (char *)zeros } },
-		{ .cr_status = NFS4_OK, .cr_effective_len = 1,
-		  .cr_owner = { .co_cohort_id = 17, .co_client_id = 9,
-			.co_id = 43 },
+				.cr_chunk_val = (char *)zeros } },
+		{ .cr_status = NFS4_OK,
+		  .cr_effective_len = 1,
+		  .cr_owner = { .co_cohort_id = 17,
+				.co_client_id = 9,
+				.co_id = 43 },
 		  .cr_guard = { .cg_gen_id = 9, .cg_client_id = 9 },
 		  .cr_chunk = { .cr_chunk_len = 1,
-			.cr_chunk_val = (char *)final } },
+				.cr_chunk_val = (char *) final } },
 	};
 	CHUNK_READ4res wire = response(entries, 2, FALSE);
 	uint32_t expected[3] = { 3, 3, 1 };
@@ -66,14 +73,17 @@ START_TEST(test_short_prefix_hole_and_eof)
 	chunk_owner4 owners[3] = { 0 };
 	chunk_guard4 guards[3] = { 0 };
 	struct ps_v4_read_prefix result = { .returned = 99,
-		.payload_bytes = 99, .eof = true };
+					    .payload_bytes = 99,
+					    .eof = true };
 
 	checksum(&entries[0]);
 	checksum(&entries[1]);
 	checksum(&entries[2]);
-	ck_assert_int_eq(ps_v4_read_prefix_materialize(&wire, 3, 3,
-		expected, CHECKSUM_ALG_CRC32, output, sizeof(output),
-		owners, 3, guards, 3, &result), 0);
+	ck_assert_int_eq(ps_v4_read_prefix_materialize(
+				 &wire, 3, 3, expected, CHECKSUM_ALG_CRC32,
+				 output, sizeof(output), owners, 3, guards, 3,
+				 &result),
+			 0);
 	ck_assert_uint_eq(result.returned, 2);
 	ck_assert_uint_eq(result.payload_bytes, 6);
 	ck_assert(!result.eof);
@@ -86,14 +96,18 @@ START_TEST(test_short_prefix_hole_and_eof)
 	ck_assert_uint_eq(guards[1].cg_gen_id, 0);
 
 	wire.CHUNK_READ4res_u.crr_resok4.crr_eof = TRUE;
-	ck_assert_int_eq(ps_v4_read_prefix_materialize(&wire, 3, 3,
-		expected, CHECKSUM_ALG_CRC32, output, sizeof(output),
-		owners, 3, guards, 3, &result), 0);
+	ck_assert_int_eq(ps_v4_read_prefix_materialize(
+				 &wire, 3, 3, expected, CHECKSUM_ALG_CRC32,
+				 output, sizeof(output), owners, 3, guards, 3,
+				 &result),
+			 0);
 	ck_assert(result.eof);
 	wire.CHUNK_READ4res_u.crr_resok4.crr_chunks.crr_chunks_len = 3;
-	ck_assert_int_eq(ps_v4_read_prefix_materialize(&wire, 3, 3,
-		expected, CHECKSUM_ALG_CRC32, output, sizeof(output),
-		owners, 3, guards, 3, &result), 0);
+	ck_assert_int_eq(ps_v4_read_prefix_materialize(
+				 &wire, 3, 3, expected, CHECKSUM_ALG_CRC32,
+				 output, sizeof(output), owners, 3, guards, 3,
+				 &result),
+			 0);
 	ck_assert_uint_eq(result.returned, 3);
 	ck_assert_uint_eq(result.payload_bytes, 7);
 	ck_assert(result.eof);
@@ -101,9 +115,11 @@ START_TEST(test_short_prefix_hole_and_eof)
 	wire.CHUNK_READ4res_u.crr_resok4.crr_chunks.crr_chunks_len = 0;
 	wire.CHUNK_READ4res_u.crr_resok4.crr_eof = FALSE;
 	output[0] = 0xa5;
-	ck_assert_int_eq(ps_v4_read_prefix_materialize(&wire, 3, 3,
-		expected, CHECKSUM_ALG_CRC32, output, sizeof(output),
-		owners, 3, guards, 3, &result), 0);
+	ck_assert_int_eq(ps_v4_read_prefix_materialize(
+				 &wire, 3, 3, expected, CHECKSUM_ALG_CRC32,
+				 output, sizeof(output), owners, 3, guards, 3,
+				 &result),
+			 0);
 	ck_assert_uint_eq(result.returned, 0);
 	ck_assert_uint_eq(result.payload_bytes, 0);
 	ck_assert(!result.eof);
@@ -119,18 +135,22 @@ START_TEST(test_later_refusal_preserves_all_outputs)
 {
 	uint8_t first[3] = { 1, 2, 3 }, second[3] = { 4, 5, 6 };
 	read_chunk4 entries[2] = {
-		{ .cr_status = NFS4_OK, .cr_effective_len = 3,
-		  .cr_owner = { .co_cohort_id = 17, .co_client_id = 9,
-			.co_id = 41 },
+		{ .cr_status = NFS4_OK,
+		  .cr_effective_len = 3,
+		  .cr_owner = { .co_cohort_id = 17,
+				.co_client_id = 9,
+				.co_id = 41 },
 		  .cr_guard = { .cg_gen_id = 7, .cg_client_id = 9 },
 		  .cr_chunk = { .cr_chunk_len = 3,
-			.cr_chunk_val = (char *)first } },
-		{ .cr_status = NFS4_OK, .cr_effective_len = 3,
-		  .cr_owner = { .co_cohort_id = 17, .co_client_id = 9,
-			.co_id = 42 },
+				.cr_chunk_val = (char *)first } },
+		{ .cr_status = NFS4_OK,
+		  .cr_effective_len = 3,
+		  .cr_owner = { .co_cohort_id = 17,
+				.co_client_id = 9,
+				.co_id = 42 },
 		  .cr_guard = { .cg_gen_id = 8, .cg_client_id = 9 },
 		  .cr_chunk = { .cr_chunk_len = 3,
-			.cr_chunk_val = (char *)second } },
+				.cr_chunk_val = (char *)second } },
 	};
 	CHUNK_READ4res wire = response(entries, 2, FALSE);
 	uint32_t expected[2] = { 3, 3 };
@@ -138,7 +158,9 @@ START_TEST(test_later_refusal_preserves_all_outputs)
 	chunk_owner4 owners[2], owner_before[2];
 	chunk_guard4 guards[2], guard_before[2];
 	struct ps_v4_read_prefix result = { .returned = 99,
-		.payload_bytes = 99, .eof = true }, saved = result;
+					    .payload_bytes = 99,
+					    .eof = true },
+				 saved = result;
 
 	checksum(&entries[0]);
 	checksum(&entries[1]);
@@ -148,15 +170,19 @@ START_TEST(test_later_refusal_preserves_all_outputs)
 	memcpy(before, output, sizeof(output));
 	memcpy(owner_before, owners, sizeof(owners));
 	memcpy(guard_before, guards, sizeof(guards));
-#define REFUSE(error) do { \
-	ck_assert_int_eq(ps_v4_read_prefix_materialize(&wire, 2, 3, \
-		expected, CHECKSUM_ALG_CRC32, output, sizeof(output), \
-		owners, 2, guards, 2, &result), (error)); \
-	ck_assert_mem_eq(output, before, sizeof(output)); \
-	ck_assert_mem_eq(owners, owner_before, sizeof(owners)); \
-	ck_assert_mem_eq(guards, guard_before, sizeof(guards)); \
-	ck_assert_mem_eq(&result, &saved, sizeof(result)); \
-} while (0)
+#define REFUSE(error)                                                          \
+	do {                                                                   \
+		ck_assert_int_eq(ps_v4_read_prefix_materialize(                \
+					 &wire, 2, 3, expected,                \
+					 CHECKSUM_ALG_CRC32, output,           \
+					 sizeof(output), owners, 2, guards, 2, \
+					 &result),                             \
+				 (error));                                     \
+		ck_assert_mem_eq(output, before, sizeof(output));              \
+		ck_assert_mem_eq(owners, owner_before, sizeof(owners));        \
+		ck_assert_mem_eq(guards, guard_before, sizeof(guards));        \
+		ck_assert_mem_eq(&result, &saved, sizeof(result));             \
+	} while (0)
 	second[0]++;
 	REFUSE(-EBADMSG);
 	second[0]--;
@@ -172,9 +198,10 @@ START_TEST(test_later_refusal_preserves_all_outputs)
 	wire.crr_status = NFS4ERR_REP_TOO_BIG;
 	REFUSE(-EREMOTEIO);
 	wire.crr_status = NFS4_OK;
-	ck_assert_int_eq(ps_v4_read_prefix_materialize(&wire, 2, 3,
-		expected, CHECKSUM_ALG_CRC32, output, 5,
-		owners, 2, guards, 2, &result), -ENOSPC);
+	ck_assert_int_eq(ps_v4_read_prefix_materialize(
+				 &wire, 2, 3, expected, CHECKSUM_ALG_CRC32,
+				 output, 5, owners, 2, guards, 2, &result),
+			 -ENOSPC);
 	ck_assert_mem_eq(output, before, sizeof(output));
 	ck_assert_mem_eq(&result, &saved, sizeof(result));
 #undef REFUSE
@@ -205,11 +232,14 @@ START_TEST(test_aggregate_payload_ceiling_preserves_outputs)
 	for (uint32_t i = 0; i < 2; i++) {
 		entries[i].cr_status = NFS4_OK;
 		entries[i].cr_effective_len = length;
-		entries[i].cr_owner = (chunk_owner4) {
-			.co_cohort_id = 17, .co_client_id = 9, .co_id = 41 + i,
+		entries[i].cr_owner = (chunk_owner4){
+			.co_cohort_id = 17,
+			.co_client_id = 9,
+			.co_id = 41 + i,
 		};
-		entries[i].cr_guard = (chunk_guard4) {
-			.cg_gen_id = 7 + i, .cg_client_id = 9,
+		entries[i].cr_guard = (chunk_guard4){
+			.cg_gen_id = 7 + i,
+			.cg_client_id = 9,
 		};
 		entries[i].cr_chunk.cr_chunk_len = length;
 		entries[i].cr_chunk.cr_chunk_val = (char *)(i ? second : first);
@@ -217,9 +247,11 @@ START_TEST(test_aggregate_payload_ceiling_preserves_outputs)
 	}
 	wire = response(entries, 2, FALSE);
 	memset(output, 0xa5, (size_t)length * 2);
-	ck_assert_int_eq(ps_v4_read_prefix_materialize(&wire, 2, length,
-		expected, CHECKSUM_ALG_CRC32, output, (size_t)length * 2,
-		NULL, 0, NULL, 0, &result), -EMSGSIZE);
+	ck_assert_int_eq(ps_v4_read_prefix_materialize(
+				 &wire, 2, length, expected, CHECKSUM_ALG_CRC32,
+				 output, (size_t)length * 2, NULL, 0, NULL, 0,
+				 &result),
+			 -EMSGSIZE);
 	ck_assert_mem_eq(&result, &before, sizeof(result));
 	ck_assert_uint_eq(output[0], 0xa5);
 	ck_assert_uint_eq(output[length], 0xa5);
@@ -235,10 +267,14 @@ END_TEST
 START_TEST(test_verified_prefix_continuation)
 {
 	struct ps_v4_read_prefix prefix = {
-		.returned = 2, .payload_bytes = 6, .eof = false,
+		.returned = 2,
+		.payload_bytes = 6,
+		.eof = false,
 	};
 	struct ps_v4_read_next next = { .action = PS_V4_READ_WAIT,
-		.offset = 99, .remaining = 99 }, before;
+					.offset = 99,
+					.remaining = 99 },
+			       before;
 
 	ck_assert_int_eq(ps_v4_read_next_plan(40, 3, &prefix, &next), 0);
 	ck_assert_int_eq(next.action, PS_V4_READ_CONTINUE);
@@ -258,8 +294,8 @@ START_TEST(test_verified_prefix_continuation)
 	ck_assert_int_eq(ps_v4_read_next_plan(40, 3, &prefix, &next), 0);
 	ck_assert_int_eq(next.action, PS_V4_READ_DONE);
 	prefix.returned = 0;
-	ck_assert_int_eq(ps_v4_read_next_plan(UINT64_MAX, 0, &prefix,
-		&next), 0);
+	ck_assert_int_eq(ps_v4_read_next_plan(UINT64_MAX, 0, &prefix, &next),
+			 0);
 	ck_assert_int_eq(next.action, PS_V4_READ_DONE);
 
 	before = next;
@@ -267,11 +303,13 @@ START_TEST(test_verified_prefix_continuation)
 	ck_assert_int_eq(ps_v4_read_next_plan(40, 3, &prefix, &next), -EINVAL);
 	ck_assert_mem_eq(&next, &before, sizeof(next));
 	prefix.returned = 1;
-	ck_assert_int_eq(ps_v4_read_next_plan(UINT64_MAX - 1, 3,
-		&prefix, &next), -EINVAL);
+	ck_assert_int_eq(ps_v4_read_next_plan(UINT64_MAX - 1, 3, &prefix,
+					      &next),
+			 -EINVAL);
 	ck_assert_mem_eq(&next, &before, sizeof(next));
-	ck_assert_int_eq(ps_v4_read_next_plan(0,
-		CHUNK_MAX_CHUNKS_PER_OP + 1, &prefix, &next), -EINVAL);
+	ck_assert_int_eq(ps_v4_read_next_plan(0, CHUNK_MAX_CHUNKS_PER_OP + 1,
+					      &prefix, &next),
+			 -EINVAL);
 	ck_assert_mem_eq(&next, &before, sizeof(next));
 	ck_assert_int_eq(ps_v4_read_next_plan(40, 3, NULL, &next), -EINVAL);
 	ck_assert_mem_eq(&next, &before, sizeof(next));

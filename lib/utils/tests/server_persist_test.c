@@ -32,7 +32,7 @@
 
 static char state_dir[] = "/tmp/reffs-srvpersist-XXXXXX";
 static int (*original_state_save)(void *,
-				 const struct server_persistent_state *);
+				  const struct server_persistent_state *);
 static bool fail_one_state_save;
 static bool fail_one_directory_sync;
 static bool short_record_read;
@@ -156,35 +156,34 @@ START_TEST(test_v4_marker_refuses_before_boot_state_change)
 	struct server_state *ss;
 	int dirfd, marker_fd;
 
-	ss = server_state_init(state_dir, 2049,
-		reffs_text_case_sensitive, REFFS_STORAGE_RAM);
+	ss = server_state_init(state_dir, 2049, reffs_text_case_sensitive,
+			       REFFS_STORAGE_RAM);
 	ck_assert_ptr_nonnull(ss);
 	server_state_fini(ss);
 	ck_assert_int_eq(server_persist_load(state_dir, &saved), 0);
 	dirfd = open(state_dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
 	ck_assert_int_ge(dirfd, 0);
 	marker_fd = openat(dirfd, REFFS_V4_NATIVE_BINDING_NAME,
-		O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0600);
+			   O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0600);
 	ck_assert_int_ge(marker_fd, 0);
 	ck_assert_int_eq(close(marker_fd), 0);
-	ck_assert_ptr_null(server_state_init(state_dir, 2049,
-		reffs_text_case_sensitive, REFFS_STORAGE_RAM));
+	ck_assert_ptr_null(server_state_init(
+		state_dir, 2049, reffs_text_case_sensitive, REFFS_STORAGE_RAM));
 	ck_assert_int_eq(server_persist_load(state_dir, &after), 0);
 	ck_assert_mem_eq(&after, &saved, sizeof(saved));
 	ck_assert_int_eq(unlinkat(dirfd, REFFS_V4_NATIVE_BINDING_NAME, 0), 0);
-	ck_assert_int_eq(symlinkat("absent", dirfd,
-		REFFS_V4_NATIVE_BINDING_NAME), 0);
-	ck_assert_ptr_null(server_state_init(state_dir, 2049,
-		reffs_text_case_sensitive, REFFS_STORAGE_RAM));
+	ck_assert_int_eq(
+		symlinkat("absent", dirfd, REFFS_V4_NATIVE_BINDING_NAME), 0);
+	ck_assert_ptr_null(server_state_init(
+		state_dir, 2049, reffs_text_case_sensitive, REFFS_STORAGE_RAM));
 	ck_assert_int_eq(server_persist_load(state_dir, &after), 0);
 	ck_assert_mem_eq(&after, &saved, sizeof(saved));
 	ck_assert_int_eq(unlinkat(dirfd, REFFS_V4_NATIVE_BINDING_NAME, 0), 0);
 	ck_assert_int_eq(close(dirfd), 0);
-	ss = server_state_init(state_dir, 2049,
-		reffs_text_case_sensitive, REFFS_STORAGE_RAM);
+	ss = server_state_init(state_dir, 2049, reffs_text_case_sensitive,
+			       REFFS_STORAGE_RAM);
 	ck_assert_ptr_nonnull(ss);
-	ck_assert_uint_eq(ss->ss_persist.sps_boot_seq,
-			saved.sps_boot_seq + 1);
+	ck_assert_uint_eq(ss->ss_persist.sps_boot_seq, saved.sps_boot_seq + 1);
 	server_state_fini(ss);
 }
 END_TEST
@@ -195,8 +194,8 @@ START_TEST(test_v4_marker_refuses_direct_server_state_save)
 	struct server_state *ss;
 	int dirfd, marker_fd;
 
-	ss = server_state_init(state_dir, 2049,
-		reffs_text_case_sensitive, REFFS_STORAGE_RAM);
+	ss = server_state_init(state_dir, 2049, reffs_text_case_sensitive,
+			       REFFS_STORAGE_RAM);
 	ck_assert_ptr_nonnull(ss);
 	server_state_fini(ss);
 	ck_assert_int_eq(server_persist_load(state_dir, &saved), 0);
@@ -205,11 +204,10 @@ START_TEST(test_v4_marker_refuses_direct_server_state_save)
 	dirfd = open(state_dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
 	ck_assert_int_ge(dirfd, 0);
 	marker_fd = openat(dirfd, REFFS_V4_NATIVE_BINDING_NAME,
-		O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0600);
+			   O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0600);
 	ck_assert_int_ge(marker_fd, 0);
 	ck_assert_int_eq(close(marker_fd), 0);
-	ck_assert_int_eq(server_persist_save(state_dir, &changed),
-		-EOPNOTSUPP);
+	ck_assert_int_eq(server_persist_save(state_dir, &changed), -EOPNOTSUPP);
 	ck_assert_int_eq(server_persist_load(state_dir, &after), 0);
 	ck_assert_mem_eq(&after, &saved, sizeof(saved));
 	ck_assert_int_eq(unlinkat(dirfd, REFFS_V4_NATIVE_BINDING_NAME, 0), 0);
@@ -240,9 +238,8 @@ START_TEST(test_boot_seq_exhaustion_preserves_persisted_identity)
 	ck_assert_int_eq(server_persist_load(state_dir, &saved), 0);
 	ck_assert_uint_eq(saved.sps_boot_seq, UINT16_MAX);
 
-	ck_assert_ptr_null(server_state_init(state_dir, 2049,
-					      reffs_text_case_sensitive,
-					      REFFS_STORAGE_RAM));
+	ck_assert_ptr_null(server_state_init(
+		state_dir, 2049, reffs_text_case_sensitive, REFFS_STORAGE_RAM));
 	ck_assert_ptr_null(server_state_find());
 	ck_assert_int_eq(server_persist_load(state_dir, &after), 0);
 	ck_assert_mem_eq(&after, &saved, sizeof(saved));
@@ -270,7 +267,8 @@ START_TEST(test_server_record_exact_read_and_unchanged_refusals)
 	ck_assert_mem_eq(&readback, &saved, sizeof(saved));
 
 	ck_assert_int_lt(snprintf(path, sizeof(path), "%s/server_state",
-				 state_dir), (int)sizeof(path));
+				  state_dir),
+			 (int)sizeof(path));
 	fd = open(path, O_WRONLY | O_CLOEXEC);
 	ck_assert_int_ge(fd, 0);
 	ck_assert_int_eq(ftruncate(fd, sizeof(saved) - 1), 0);
@@ -344,7 +342,8 @@ START_TEST(test_client_slot_exhaustion_preserves_sentinel)
 	ck_assert_ptr_nonnull(ss);
 	ss->ss_persist.sps_slot_next = UINT32_MAX - 1;
 	ck_assert_int_eq(ss->ss_persist_ops->server_state_save(
-				 ss->ss_persist_ctx, &ss->ss_persist), 0);
+				 ss->ss_persist_ctx, &ss->ss_persist),
+			 0);
 	ck_assert_uint_eq(server_alloc_client_slot(ss), UINT32_MAX - 1);
 	ck_assert_uint_eq(server_alloc_client_slot(ss), UINT32_MAX);
 	ck_assert_uint_eq(ss->ss_persist.sps_slot_next, UINT32_MAX);
@@ -435,7 +434,8 @@ START_TEST(test_concurrent_client_slots_persist_in_order)
 	for (size_t i = 0; i < WORKERS; i++) {
 		workers[i].ss = ss;
 		ck_assert_int_eq(pthread_create(&threads[i], NULL, claim_slot,
-						 &workers[i]), 0);
+						&workers[i]),
+				 0);
 	}
 	for (size_t i = 0; i < WORKERS; i++)
 		ck_assert_int_eq(pthread_join(threads[i], NULL), 0);
@@ -562,7 +562,8 @@ static Suite *server_persist_suite(void)
 	tcase_add_test(tc, test_v4_marker_refuses_direct_server_state_save);
 	tcase_add_test(tc,
 		       test_boot_seq_exhaustion_preserves_persisted_identity);
-	tcase_add_test(tc, test_server_record_exact_read_and_unchanged_refusals);
+	tcase_add_test(tc,
+		       test_server_record_exact_read_and_unchanged_refusals);
 	tcase_add_test(tc,
 		       test_server_record_exact_write_and_unchanged_refusals);
 	tcase_add_test(tc, test_client_slot_exhaustion_preserves_sentinel);

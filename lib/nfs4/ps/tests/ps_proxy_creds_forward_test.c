@@ -595,8 +595,9 @@ START_TEST(test_pipeline_read_refuses_unrepresentable_range)
 	memset(&reply, 0, sizeof(reply));
 	capture_reset();
 	ck_assert_int_eq(ps_proxy_pipeline_read(test_session(), fh, sizeof(fh),
-					    1, other, UINT64_MAX, 2,
-					    NULL, &reply), -EOVERFLOW);
+						1, other, UINT64_MAX, 2, NULL,
+						&reply),
+			 -EOVERFLOW);
 	ck_assert_uint_eq(g_send_call_count, 0);
 	ck_assert_ptr_null(reply.data);
 	ck_assert_uint_eq(reply.data_len, 0);
@@ -698,16 +699,20 @@ START_TEST(test_fixed_codec_geometry_refuses_before_layoutget)
 	for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
 		capture_reset();
 		ck_assert_int_eq(ec_write_encoding_with_file(
-			test_session(), &mf, data, sizeof(data), 2,
-			cases[i].wrong_m, cases[i].type,
-			LAYOUT4_FLEX_FILES_V2, 4096, NULL, NULL), -EINVAL);
+					 test_session(), &mf, data,
+					 sizeof(data), 2, cases[i].wrong_m,
+					 cases[i].type, LAYOUT4_FLEX_FILES_V2,
+					 4096, NULL, NULL),
+				 -EINVAL);
 		ck_assert_uint_eq(g_send_call_count, 0);
 
 		capture_reset();
-		ck_assert_int_eq(ec_read_encoding_with_file(
-			test_session(), &mf, output, sizeof(output), &out_len,
-			2, cases[i].wrong_m, cases[i].type,
-			LAYOUT4_FLEX_FILES_V2, 0, 4096, NULL, NULL), -EINVAL);
+		ck_assert_int_eq(
+			ec_read_encoding_with_file(
+				test_session(), &mf, output, sizeof(output),
+				&out_len, 2, cases[i].wrong_m, cases[i].type,
+				LAYOUT4_FLEX_FILES_V2, 0, 4096, NULL, NULL),
+			-EINVAL);
 		ck_assert_uint_eq(g_send_call_count, 0);
 	}
 }
@@ -735,16 +740,20 @@ START_TEST(test_fixed_codec_valid_geometry_reaches_layoutget)
 	for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
 		capture_reset();
 		ck_assert_int_eq(ec_write_encoding_with_file(
-			test_session(), &mf, data, sizeof(data), 2,
-			cases[i].m, cases[i].type, LAYOUT4_FLEX_FILES_V2,
-			4096, NULL, NULL), -EIO);
+					 test_session(), &mf, data,
+					 sizeof(data), 2, cases[i].m,
+					 cases[i].type, LAYOUT4_FLEX_FILES_V2,
+					 4096, NULL, NULL),
+				 -EIO);
 		ck_assert_uint_eq(g_send_call_count, 1);
 
 		capture_reset();
-		ck_assert_int_eq(ec_read_encoding_with_file(
-			test_session(), &mf, output, sizeof(output), &out_len,
-			2, cases[i].m, cases[i].type, LAYOUT4_FLEX_FILES_V2,
-			0, 4096, NULL, NULL), -EIO);
+		ck_assert_int_eq(
+			ec_read_encoding_with_file(
+				test_session(), &mf, output, sizeof(output),
+				&out_len, 2, cases[i].m, cases[i].type,
+				LAYOUT4_FLEX_FILES_V2, 0, 4096, NULL, NULL),
+			-EIO);
 		ck_assert_uint_eq(g_send_call_count, 1);
 	}
 }
@@ -761,34 +770,40 @@ START_TEST(test_read_mask_rejects_unbounded_geometry)
 	mf.mf_fh.nfs_fh4_len = sizeof(fh);
 	capture_reset();
 	ck_assert_int_eq(ec_read_encoding_with_file(
-		test_session(), &mf, output, sizeof(output), &out_len,
-		INT_MAX, 1, EC_ENCODING_RS, LAYOUT4_FLEX_FILES_V2,
-		0, 4096, NULL, NULL), -EINVAL);
+				 test_session(), &mf, output, sizeof(output),
+				 &out_len, INT_MAX, 1, EC_ENCODING_RS,
+				 LAYOUT4_FLEX_FILES_V2, 0, 4096, NULL, NULL),
+			 -EINVAL);
 	ck_assert_uint_eq(g_send_call_count, 0);
 	ck_assert_int_eq(ec_read_encoding_with_file(
-		test_session(), &mf, output, sizeof(output), &out_len,
-		1, -1, EC_ENCODING_RS, LAYOUT4_FLEX_FILES_V2,
-		0, 4096, NULL, NULL), -EINVAL);
+				 test_session(), &mf, output, sizeof(output),
+				 &out_len, 1, -1, EC_ENCODING_RS,
+				 LAYOUT4_FLEX_FILES_V2, 0, 4096, NULL, NULL),
+			 -EINVAL);
 	ck_assert_uint_eq(g_send_call_count, 0);
 	ck_assert_int_eq(ec_read_encoding_with_file(
-		test_session(), &mf, output, sizeof(output), &out_len,
-		1, 255, EC_ENCODING_RS, LAYOUT4_FLEX_FILES_V2,
-		0, 4096, NULL, NULL), -EINVAL);
+				 test_session(), &mf, output, sizeof(output),
+				 &out_len, 1, 255, EC_ENCODING_RS,
+				 LAYOUT4_FLEX_FILES_V2, 0, 4096, NULL, NULL),
+			 -EINVAL);
 	ck_assert_uint_eq(g_send_call_count, 0);
 }
 END_TEST
 
 START_TEST(test_repair_mask_rejects_unbounded_geometry)
 {
-	ck_assert_int_eq(ec_repair_encoding(
-		NULL, "unused", INT_MAX, 1, EC_ENCODING_RS,
-		LAYOUT4_FLEX_FILES_V2, 1, 4096, 4096, NULL), -EINVAL);
-	ck_assert_int_eq(ec_repair_encoding(
-		NULL, "unused", 1, INT_MAX, EC_ENCODING_RS,
-		LAYOUT4_FLEX_FILES_V2, 1, 4096, 4096, NULL), -EINVAL);
-	ck_assert_int_eq(ec_repair_encoding(
-		NULL, "unused", 1, 255, EC_ENCODING_RS,
-		LAYOUT4_FLEX_FILES_V2, 1, 4096, 4096, NULL), -EINVAL);
+	ck_assert_int_eq(
+		ec_repair_encoding(NULL, "unused", INT_MAX, 1, EC_ENCODING_RS,
+				   LAYOUT4_FLEX_FILES_V2, 1, 4096, 4096, NULL),
+		-EINVAL);
+	ck_assert_int_eq(
+		ec_repair_encoding(NULL, "unused", 1, INT_MAX, EC_ENCODING_RS,
+				   LAYOUT4_FLEX_FILES_V2, 1, 4096, 4096, NULL),
+		-EINVAL);
+	ck_assert_int_eq(
+		ec_repair_encoding(NULL, "unused", 1, 255, EC_ENCODING_RS,
+				   LAYOUT4_FLEX_FILES_V2, 1, 4096, 4096, NULL),
+		-EINVAL);
 }
 END_TEST
 
@@ -802,9 +817,10 @@ START_TEST(test_write_padding_overflow_refuses_before_layoutget)
 	mf.mf_fh.nfs_fh4_len = sizeof(fh);
 	capture_reset();
 	ck_assert_int_eq(ec_write_encoding_with_file(
-		test_session(), &mf, &data, SIZE_MAX, 2, 0,
-		EC_ENCODING_STRIPE, LAYOUT4_FLEX_FILES_V2,
-		4096, NULL, NULL), -EOVERFLOW);
+				 test_session(), &mf, &data, SIZE_MAX, 2, 0,
+				 EC_ENCODING_STRIPE, LAYOUT4_FLEX_FILES_V2,
+				 4096, NULL, NULL),
+			 -EOVERFLOW);
 	ck_assert_uint_eq(g_send_call_count, 0);
 }
 END_TEST
@@ -819,26 +835,32 @@ START_TEST(test_zero_parity_stripe_profile_gate)
 	mf.mf_fh.nfs_fh4_len = sizeof(fh);
 	capture_reset();
 	ck_assert_int_eq(ec_write_stripe_with_file(
-		test_session(), &mf, 0, stripe, sizeof(stripe), 2, 0,
-		EC_ENCODING_STRIPE, LAYOUT4_FLEX_FILES_V2, 4096,
-		NULL, NULL, NULL, NULL, NULL), -EIO);
+				 test_session(), &mf, 0, stripe, sizeof(stripe),
+				 2, 0, EC_ENCODING_STRIPE,
+				 LAYOUT4_FLEX_FILES_V2, 4096, NULL, NULL, NULL,
+				 NULL, NULL),
+			 -EIO);
 	ck_assert_uint_eq(g_send_call_count, 1);
 	capture_reset();
 	ck_assert_int_eq(ec_read_stripe_with_file(
-		test_session(), &mf, 0, stripe, sizeof(stripe), 2, 0,
-		EC_ENCODING_STRIPE, LAYOUT4_FLEX_FILES_V2, 4096,
-		NULL, NULL, NULL), -EIO);
+				 test_session(), &mf, 0, stripe, sizeof(stripe),
+				 2, 0, EC_ENCODING_STRIPE,
+				 LAYOUT4_FLEX_FILES_V2, 4096, NULL, NULL, NULL),
+			 -EIO);
 	ck_assert_uint_eq(g_send_call_count, 1);
 	capture_reset();
 	ck_assert_int_eq(ec_write_stripe_with_file(
-		test_session(), &mf, 0, stripe, sizeof(stripe), 2, 0,
-		EC_ENCODING_REPLICATED, LAYOUT4_FLEX_FILES_V2, 4096,
-		NULL, NULL, NULL, NULL, NULL), -EINVAL);
+				 test_session(), &mf, 0, stripe, sizeof(stripe),
+				 2, 0, EC_ENCODING_REPLICATED,
+				 LAYOUT4_FLEX_FILES_V2, 4096, NULL, NULL, NULL,
+				 NULL, NULL),
+			 -EINVAL);
 	ck_assert_uint_eq(g_send_call_count, 0);
 	ck_assert_int_eq(ec_read_stripe_with_file(
-		test_session(), &mf, 0, stripe, sizeof(stripe), 2, 0,
-		EC_ENCODING_REPLICATED, LAYOUT4_FLEX_FILES_V2, 4096,
-		NULL, NULL, NULL), -EINVAL);
+				 test_session(), &mf, 0, stripe, sizeof(stripe),
+				 2, 0, EC_ENCODING_REPLICATED,
+				 LAYOUT4_FLEX_FILES_V2, 4096, NULL, NULL, NULL),
+			 -EINVAL);
 	ck_assert_uint_eq(g_send_call_count, 0);
 }
 END_TEST
@@ -880,7 +902,8 @@ static Suite *ps_proxy_creds_forward_suite(void)
 	tcase_add_test(tc, test_fixed_codec_valid_geometry_reaches_layoutget);
 	tcase_add_test(tc, test_read_mask_rejects_unbounded_geometry);
 	tcase_add_test(tc, test_repair_mask_rejects_unbounded_geometry);
-	tcase_add_test(tc, test_write_padding_overflow_refuses_before_layoutget);
+	tcase_add_test(tc,
+		       test_write_padding_overflow_refuses_before_layoutget);
 	tcase_add_test(tc, test_zero_parity_stripe_profile_gate);
 
 	suite_add_tcase(s, tc);

@@ -88,8 +88,8 @@ static int runway_fake_getattr(struct dstore *ds, const uint8_t *fh,
 }
 
 static int runway_fake_truncate(struct dstore *ds, const uint8_t *fh,
-				 uint32_t fh_len, uint64_t size,
-				 struct dstore_wcc *wcc)
+				uint32_t fh_len, uint64_t size,
+				struct dstore_wcc *wcc)
 {
 	(void)ds;
 	(void)fh;
@@ -107,9 +107,9 @@ static const struct dstore_ops runway_fake_ops = {
 };
 
 static enum clnt_stat create_reply_call(CLIENT *client, rpcproc_t proc,
-				       xdrproc_t xargs, void *args,
-				       xdrproc_t xres, void *result,
-				       struct timeval timeout)
+					xdrproc_t xargs, void *args,
+					xdrproc_t xres, void *result,
+					struct timeval timeout)
 {
 	CREATE3res *res = result;
 	post_op_fh3 *fh = &res->CREATE3res_u.resok.obj;
@@ -126,9 +126,11 @@ static enum clnt_stat create_reply_call(CLIENT *client, rpcproc_t proc,
 	if (create_reply_case == CREATE_REPLY_NO_FH)
 		return RPC_SUCCESS;
 	fh->handle_follows = TRUE;
-	length = create_reply_case == CREATE_REPLY_EMPTY_FH ? 0 :
+	length = create_reply_case == CREATE_REPLY_EMPTY_FH ?
+			 0 :
 		 create_reply_case == CREATE_REPLY_LONG_FH ?
-		 LAYOUT_SEG_MAX_FH + 1 : 2;
+			 LAYOUT_SEG_MAX_FH + 1 :
+			 2;
 	fh->post_op_fh3_u.handle.data.data_len = length;
 	if (length) {
 		fh->post_op_fh3_u.handle.data.data_val = malloc(length);
@@ -763,8 +765,9 @@ START_TEST(test_nfsv3_create_requires_usable_filehandle)
 		memset(fh, 0xa5, sizeof(fh));
 		memcpy(untouched, fh, sizeof(fh));
 		fh_len = 99;
-		ck_assert_int_eq(dstore_ops_nfsv3.create(&ds, root_fh,
-			sizeof(root_fh), "pool_000001.dat", fh, &fh_len),
+		ck_assert_int_eq(
+			dstore_ops_nfsv3.create(&ds, root_fh, sizeof(root_fh),
+						"pool_000001.dat", fh, &fh_len),
 			-EIO);
 		ck_assert_uint_eq(create_calls, 1);
 		ck_assert_uint_eq(fh_len, 99);
@@ -773,8 +776,10 @@ START_TEST(test_nfsv3_create_requires_usable_filehandle)
 	create_reply_case = CREATE_REPLY_VALID_FH;
 	create_calls = 0;
 	fh_len = 99;
-	ck_assert_int_eq(dstore_ops_nfsv3.create(&ds, root_fh,
-		sizeof(root_fh), "pool_000002.dat", fh, &fh_len), 0);
+	ck_assert_int_eq(dstore_ops_nfsv3.create(&ds, root_fh, sizeof(root_fh),
+						 "pool_000002.dat", fh,
+						 &fh_len),
+			 0);
 	ck_assert_uint_eq(create_calls, 1);
 	ck_assert_uint_eq(fh_len, 2);
 	ck_assert_uint_eq(fh[0], 0x37);
@@ -785,8 +790,8 @@ END_TEST
 
 START_TEST(test_runway_refuses_unreadable_or_exhausted_sequence)
 {
-	struct dstore *ds = dstore_alloc(778, FAKE_DS_ADDR, 0, 0,
-		FAKE_DS_PATH, REFFS_DS_PROTO_NFSV3, false, false);
+	struct dstore *ds = dstore_alloc(778, FAKE_DS_ADDR, 0, 0, FAKE_DS_PATH,
+					 REFFS_DS_PROTO_NFSV3, false, false);
 	struct runway *rw;
 	uint8_t fh[RUNWAY_MAX_FH];
 	uint32_t fh_len = 0;
@@ -862,7 +867,8 @@ Suite *dstore_suite(void)
 	tcase_add_test(tc_vtable, test_explicit_port_forces_remote);
 	tcase_add_test(tc_vtable, test_explicit_port_alone_forces_remote);
 	tcase_add_test(tc_vtable, test_nfsv3_create_requires_usable_filehandle);
-	tcase_add_test(tc_vtable, test_runway_refuses_unreadable_or_exhausted_sequence);
+	tcase_add_test(tc_vtable,
+		       test_runway_refuses_unreadable_or_exhausted_sequence);
 	suite_add_tcase(s, tc_vtable);
 
 	TCase *tc_drain = tcase_create("drain");

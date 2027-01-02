@@ -70,8 +70,8 @@ __attribute__((format(printf, 1, 2))) static void ec_log(const char *fmt, ...)
  */
 #define PLAIN_RPC_CHUNK (4 * 1024)
 
-int ec_stripe_round_up(size_t length, size_t stripe_size,
-		       size_t *stripe_count, size_t *padded_length)
+int ec_stripe_round_up(size_t length, size_t stripe_size, size_t *stripe_count,
+		       size_t *padded_length)
 {
 	size_t count;
 
@@ -95,8 +95,7 @@ int ec_checked_chunk_read_size(size_t shard_bytes, uint32_t chunk_size,
 		return -EINVAL;
 	if (shard_bytes > UINT32_MAX)
 		return -EOVERFLOW; /* CHUNK expected_bytes is uint32_t */
-	count = shard_bytes / chunk_size +
-		(shard_bytes % chunk_size != 0);
+	count = shard_bytes / chunk_size + (shard_bytes % chunk_size != 0);
 	if (count > UINT32_MAX || count > SIZE_MAX / chunk_size)
 		return -EOVERFLOW;
 	*allocated_bytes = count * chunk_size;
@@ -117,10 +116,8 @@ int ec_checked_block_plan(size_t stripe_count, size_t ds_stride,
 
 	if (!ds_stride || !chunk_size || !blocks_per_stripe || !total_blocks)
 		return -EINVAL;
-	per_stripe = ds_stride / chunk_size +
-		     (ds_stride % chunk_size != 0);
-	if (per_stripe > UINT32_MAX ||
-	    stripe_count > UINT32_MAX / per_stripe)
+	per_stripe = ds_stride / chunk_size + (ds_stride % chunk_size != 0);
+	if (per_stripe > UINT32_MAX || stripe_count > UINT32_MAX / per_stripe)
 		return -EOVERFLOW;
 	*blocks_per_stripe = (uint32_t)per_stripe;
 	*total_blocks = (uint32_t)(stripe_count * per_stripe);
@@ -136,8 +133,8 @@ int ec_checked_block_base(uint64_t stripe_no, size_t ds_stride,
 
 	if (!blocks_per_stripe || !base_block || !owner_id)
 		return -EINVAL;
-	ret = ec_checked_block_plan(1, ds_stride, chunk_size,
-				    &per_stripe, &one_stripe_total);
+	ret = ec_checked_block_plan(1, ds_stride, chunk_size, &per_stripe,
+				    &one_stripe_total);
 	if (ret)
 		return ret;
 	if (stripe_no > UINT32_MAX / per_stripe)
@@ -156,8 +153,7 @@ int ec_checked_read_block_offset(uint64_t stripe_no, size_t ds_stride,
 
 	if (!ds_stride || !chunk_size || !block_offset)
 		return -EINVAL;
-	per_stripe = ds_stride / chunk_size +
-		     (ds_stride % chunk_size != 0);
+	per_stripe = ds_stride / chunk_size + (ds_stride % chunk_size != 0);
 	if (stripe_no > UINT64_MAX / per_stripe)
 		return -EOVERFLOW;
 	base = stripe_no * per_stripe;
@@ -298,7 +294,7 @@ static int ec_chunk_auth(const struct ec_context *ctx,
 		return 0;
 	if (!em->em_synthetic_ids_valid)
 		return -EACCES;
-	*auth = (struct authunix_parms) {
+	*auth = (struct authunix_parms){
 		.aup_machname = (char *)"ffv2",
 		.aup_uid = em->em_uid,
 		.aup_gid = em->em_gid,
@@ -356,12 +352,14 @@ int ec_resolve_mirrors(struct ec_context *ctx)
 {
 	uint32_t n = ctx->ctx_layout.el_nmirrors;
 	bool use_v2 = (ctx->ctx_layout.el_layout_type == LAYOUT4_FLEX_FILES_V2);
-	bool chunk_io = use_v2 &&
-		ctx->ctx_layout.el_coding_type != FFV2_ENCODING_PASSTHROUGH;
+	bool chunk_io = use_v2 && ctx->ctx_layout.el_coding_type !=
+					  FFV2_ENCODING_PASSTHROUGH;
 	bool plain_read = ctx->ctx_plain_read && use_v2 &&
-		ctx->ctx_layout.el_coding_type == FFV2_ENCODING_PASSTHROUGH;
+			  ctx->ctx_layout.el_coding_type ==
+				  FFV2_ENCODING_PASSTHROUGH;
 	bool replicated_read = ctx->ctx_replicated_read && use_v2 &&
-		ctx->ctx_layout.el_coding_type == FFV2_ENCODING_REPLICATED;
+			       ctx->ctx_layout.el_coding_type ==
+				       FFV2_ENCODING_REPLICATED;
 	bool copy_read = plain_read || replicated_read;
 	uint32_t connected = 0;
 	bool saw_eligible = false;
@@ -522,7 +520,8 @@ int ec_resolve_mirrors(struct ec_context *ctx)
 				if (ret && copy_read && ret != -ENOMEM) {
 					last_connection_error = ret;
 					if (plain_read)
-						(void)mds_layout_error(ctx->ctx_ms,
+						(void)mds_layout_error(
+							ctx->ctx_ms,
 							&ctx->ctx_file,
 							&ctx->ctx_layout, i,
 							NFS4ERR_IO, OP_READ);
@@ -530,9 +529,10 @@ int ec_resolve_mirrors(struct ec_context *ctx)
 				}
 			}
 			/* Reused sessions must satisfy the same pair. */
-			if (!ret && chunk_io && !mds_session_trusted_data_ready(
-					ctx->ctx_ds_sess[i],
-					EXCHGID4_FLAG_USE_PNFS_DS)) {
+			if (!ret && chunk_io &&
+			    !mds_session_trusted_data_ready(
+				    ctx->ctx_ds_sess[i],
+				    EXCHGID4_FLAG_USE_PNFS_DS)) {
 				ret = -EACCES;
 				goto out_err;
 			}
@@ -623,10 +623,12 @@ int ec_chunk_write_observed(struct ec_context *ctx, int mirror_idx,
 	    (em->em_client_id == CHUNK_GUARD_CLIENT_ID_NONE ||
 	     em->em_client_id == CHUNK_GUARD_CLIENT_ID_MDS))
 		return -EINVAL;
-	const stateid4 *stid =
-		em->em_tight_coupled ?
-		(ctx->ctx_layout.el_layout_type == LAYOUT4_FLEX_FILES_V2 ?
-		 &em->em_data_stateid : &ctx->ctx_layout.el_stateid) : NULL;
+	const stateid4 *stid = em->em_tight_coupled ?
+				       (ctx->ctx_layout.el_layout_type ==
+							LAYOUT4_FLEX_FILES_V2 ?
+						&em->em_data_stateid :
+						&ctx->ctx_layout.el_stateid) :
+				       NULL;
 
 	if (em->em_tight_coupled &&
 	    ctx->ctx_layout.el_layout_type == LAYOUT4_FLEX_FILES_V2 &&
@@ -675,11 +677,11 @@ int ec_chunk_write_observed(struct ec_context *ctx, int mirror_idx,
 	for (int attempt = 0; attempt < 3; attempt++) {
 		int ret;
 
-		ret = ds_chunk_write_observed(ctx->ctx_ds_sess[mirror_idx],
-				     em->em_fh, em->em_fh_len, block_offset,
-				     chunk_sz, src, wsz, cohort_id, owner_id,
-				     em->em_client_id, em->em_checksum_algorithm,
-				     stid, guard, creds, observation);
+		ret = ds_chunk_write_observed(
+			ctx->ctx_ds_sess[mirror_idx], em->em_fh, em->em_fh_len,
+			block_offset, chunk_sz, src, wsz, cohort_id, owner_id,
+			em->em_client_id, em->em_checksum_algorithm, stid,
+			guard, creds, observation);
 		if (ret != -ESTALE)
 			return ret;
 
@@ -711,7 +713,8 @@ int ec_chunk_write(struct ec_context *ctx, int mirror_idx,
 		   const chunk_guard4 *guard)
 {
 	return ec_chunk_write_observed(ctx, mirror_idx, block_offset, chunk_sz,
-				       src, wsz, cohort_id, owner_id, guard, NULL);
+				       src, wsz, cohort_id, owner_id, guard,
+				       NULL);
 }
 
 /*
@@ -722,9 +725,8 @@ int ec_chunk_write(struct ec_context *ctx, int mirror_idx,
  */
 int ec_chunk_read(struct ec_context *ctx, int mirror_idx, uint64_t block_offset,
 		  uint32_t nblk, uint8_t *shard, uint32_t rd_chunk_sz,
-		  uint32_t expected_bytes,
-		  uint32_t *nread, chunk_owner4 *out_owners,
-		  chunk_guard4 *out_guards)
+		  uint32_t expected_bytes, uint32_t *nread,
+		  chunk_owner4 *out_owners, chunk_guard4 *out_guards)
 {
 	struct ec_mirror *em;
 
@@ -738,15 +740,16 @@ int ec_chunk_read(struct ec_context *ctx, int mirror_idx, uint64_t block_offset,
 		return -ENOTCONN;
 	em = &ctx->ctx_layout.el_mirrors[mirror_idx];
 	if (!rd_chunk_sz || !expected_bytes ||
-	    nblk != ((uint64_t)expected_bytes + rd_chunk_sz - 1) /
-		    rd_chunk_sz)
+	    nblk != ((uint64_t)expected_bytes + rd_chunk_sz - 1) / rd_chunk_sz)
 		return -EINVAL;
 	if (block_offset > UINT64_MAX - (uint64_t)(nblk - 1))
 		return -EOVERFLOW;
-	const stateid4 *stid =
-		em->em_tight_coupled ?
-		(ctx->ctx_layout.el_layout_type == LAYOUT4_FLEX_FILES_V2 ?
-		 &em->em_data_stateid : &ctx->ctx_layout.el_stateid) : NULL;
+	const stateid4 *stid = em->em_tight_coupled ?
+				       (ctx->ctx_layout.el_layout_type ==
+							LAYOUT4_FLEX_FILES_V2 ?
+						&em->em_data_stateid :
+						&ctx->ctx_layout.el_stateid) :
+				       NULL;
 
 	if (em->em_tight_coupled &&
 	    ctx->ctx_layout.el_layout_type == LAYOUT4_FLEX_FILES_V2 &&
@@ -776,14 +779,13 @@ int ec_chunk_read(struct ec_context *ctx, int mirror_idx, uint64_t block_offset,
 		uint32_t bytes_read = 0;
 		int ret;
 
-		if (byte_off > (uint64_t)INT64_MAX -
-			       (uint64_t)(expected_bytes - 1))
+		if (byte_off >
+		    (uint64_t)INT64_MAX - (uint64_t)(expected_bytes - 1))
 			return -EOVERFLOW;
 		ps_listener_record_shortcircuit(ctx->ctx_pls);
-		ret = ctx->ctx_pls->pls_sc_read_fn(em->em_fh, em->em_fh_len,
-						  byte_off, expected_bytes,
-						  shard, &bytes_read, em->em_uid,
-						  em->em_gid, stid);
+		ret = ctx->ctx_pls->pls_sc_read_fn(
+			em->em_fh, em->em_fh_len, byte_off, expected_bytes,
+			shard, &bytes_read, em->em_uid, em->em_gid, stid);
 		if (ret)
 			return ret;
 		if (bytes_read != expected_bytes)
@@ -801,10 +803,10 @@ int ec_chunk_read(struct ec_context *ctx, int mirror_idx, uint64_t block_offset,
 	    expected_bytes > CHUNK_MAX_PAYLOAD_BYTES)
 		return -E2BIG;
 	uint8_t *staged_shard = malloc(expected_bytes);
-	chunk_owner4 *staged_owners = out_owners ?
-		calloc(nblk, sizeof(*staged_owners)) : NULL;
-	chunk_guard4 *staged_guards = out_guards ?
-		calloc(nblk, sizeof(*staged_guards)) : NULL;
+	chunk_owner4 *staged_owners =
+		out_owners ? calloc(nblk, sizeof(*staged_owners)) : NULL;
+	chunk_guard4 *staged_guards =
+		out_guards ? calloc(nblk, sizeof(*staged_guards)) : NULL;
 	int ret = 0;
 
 	if (!staged_shard || (out_owners && !staged_owners) ||
@@ -819,13 +821,14 @@ int ec_chunk_read(struct ec_context *ctx, int mirror_idx, uint64_t block_offset,
 		uint32_t got = 0;
 		size_t byte_offset = (size_t)completed * rd_chunk_sz;
 		ret = ds_chunk_read(
-			ctx->ctx_ds_sess[mirror_idx], em->em_fh,
-			em->em_fh_len, block_offset + completed, nblk - completed,
+			ctx->ctx_ds_sess[mirror_idx], em->em_fh, em->em_fh_len,
+			block_offset + completed, nblk - completed,
 			staged_shard + byte_offset, rd_chunk_sz,
-			em->em_checksum_algorithm,
-			expected_bytes - byte_offset, &got, stid,
+			em->em_checksum_algorithm, expected_bytes - byte_offset,
+			&got, stid,
 			staged_owners ? staged_owners + completed : NULL,
-			staged_guards ? staged_guards + completed : NULL, creds);
+			staged_guards ? staged_guards + completed : NULL,
+			creds);
 
 		if (!ret && got) {
 			completed += got;
@@ -956,8 +959,8 @@ ec_create_encoding(int k, int m, enum ec_encoding_type encoding_type)
 }
 
 /* A fixed-geometry codec must agree with the caller before LAYOUTGET. */
-static bool ec_codec_geometry_matches(const struct ec_encoding *encoding,
-				      int k, int m)
+static bool ec_codec_geometry_matches(const struct ec_encoding *encoding, int k,
+				      int m)
 {
 	return encoding->ec_k == k && encoding->ec_m == m;
 }
@@ -991,8 +994,7 @@ static uint32_t ec_wire_encoding(enum ec_encoding_type encoding_type)
 	}
 }
 
-int ec_layout_validate_request(const struct ec_layout *layout, int k,
-			       int m,
+int ec_layout_validate_request(const struct ec_layout *layout, int k, int m,
 			       enum ec_encoding_type encoding_type)
 {
 	if (k < 0 || m < 0 || k > INT_MAX - m)
@@ -1161,7 +1163,8 @@ int ec_v2_plain_write_mirrors(struct ec_context *ctx, const uint8_t *data,
 	}
 	for (size_t off = 0; off < data_len;) {
 		uint32_t chunk = data_len - off > PLAIN_RPC_CHUNK ?
-			PLAIN_RPC_CHUNK : (uint32_t)(data_len - off);
+					 PLAIN_RPC_CHUNK :
+					 (uint32_t)(data_len - off);
 
 		for (uint32_t i = 0; i < layout->el_nmirrors; i++) {
 			const struct ec_mirror *em = &layout->el_mirrors[i];
@@ -1172,10 +1175,10 @@ int ec_v2_plain_write_mirrors(struct ec_context *ctx, const uint8_t *data,
 			};
 			const struct authunix_parms *creds =
 				em->em_tight_coupled ? NULL : &auth;
-			int ret = ds_v42_plain_write_once(ctx->ctx_ds_sess[i],
-				em->em_fh, em->em_fh_len,
-				&em->em_data_stateid, (uint64_t)off,
-				data + off, chunk, creds);
+			int ret = ds_v42_plain_write_once(
+				ctx->ctx_ds_sess[i], em->em_fh, em->em_fh_len,
+				&em->em_data_stateid, (uint64_t)off, data + off,
+				chunk, creds);
 
 			if (ret) {
 				*failed_mirror = i;
@@ -1191,8 +1194,8 @@ int ec_v2_plain_write_reported(struct ec_context *ctx, const uint8_t *data,
 			       size_t data_len)
 {
 	uint32_t failed_mirror = UINT32_MAX;
-	int ret = ec_v2_plain_write_mirrors(ctx, data, data_len,
-					   &failed_mirror);
+	int ret =
+		ec_v2_plain_write_mirrors(ctx, data, data_len, &failed_mirror);
 
 	if (ret && failed_mirror != UINT32_MAX)
 		(void)mds_layout_error(ctx->ctx_ms, &ctx->ctx_file,
@@ -1227,8 +1230,8 @@ static int plain_write_v2(struct mds_session *ms, const char *path,
 	ret = ec_v2_plain_write_reported(&ctx, data, data_len);
 	ec_disconnect_all(&ctx);
 out_layout:
-	cleanup_ret = mds_layout_return(ms, &ctx.ctx_file, NULL,
-					&ctx.ctx_layout);
+	cleanup_ret =
+		mds_layout_return(ms, &ctx.ctx_file, NULL, &ctx.ctx_layout);
 	if (!ret)
 		ret = cleanup_ret;
 	ec_layout_free(&ctx.ctx_layout);
@@ -1340,8 +1343,7 @@ int ec_v2_plain_read_mirrors(struct ec_context *ctx, uint8_t *buf,
 		    !ctx->ctx_ds_sess[i])
 			continue;
 		eligible = true;
-		if (!em->em_fh_len ||
-		    em->em_fh_len > NFS4_FHSIZE ||
+		if (!em->em_fh_len || em->em_fh_len > NFS4_FHSIZE ||
 		    !em->em_data_stateid_present ||
 		    !ec_v2_data_stateid_matches_coupling(&em->em_data_stateid,
 							 em->em_tight_coupled))
@@ -1370,7 +1372,8 @@ int ec_v2_plain_read_mirrors(struct ec_context *ctx, uint8_t *buf,
 			continue;
 		while (total < buf_len) {
 			uint32_t want = buf_len - total > PLAIN_RPC_CHUNK ?
-				PLAIN_RPC_CHUNK : (uint32_t)(buf_len - total);
+						PLAIN_RPC_CHUNK :
+						(uint32_t)(buf_len - total);
 			uint32_t got = 0;
 			bool eof = false;
 			struct authunix_parms auth = {
@@ -1381,8 +1384,8 @@ int ec_v2_plain_read_mirrors(struct ec_context *ctx, uint8_t *buf,
 			const struct authunix_parms *creds =
 				em->em_tight_coupled ? NULL : &auth;
 
-			ret = ds_v42_plain_read_once(ctx->ctx_ds_sess[i],
-				em->em_fh, em->em_fh_len,
+			ret = ds_v42_plain_read_once(
+				ctx->ctx_ds_sess[i], em->em_fh, em->em_fh_len,
 				&em->em_data_stateid, (uint64_t)total,
 				buf + total, want, &got, &eof, creds);
 			if (ret) {
@@ -1395,8 +1398,9 @@ int ec_v2_plain_read_mirrors(struct ec_context *ctx, uint8_t *buf,
 				uint64_t after_change, after_size;
 
 				ret = mds_file_get_change_size(ctx->ctx_ms,
-					&ctx->ctx_file, &after_change,
-					&after_size);
+							       &ctx->ctx_file,
+							       &after_change,
+							       &after_size);
 				if (ret)
 					return ret;
 				if (before_change == after_change &&
@@ -1405,8 +1409,12 @@ int ec_v2_plain_read_mirrors(struct ec_context *ctx, uint8_t *buf,
 					*out_len = total;
 					return 0;
 				}
-				last_error = before_change == after_change &&
-					before_size == after_size ? -EIO : -EAGAIN;
+				last_error =
+					before_change == after_change &&
+							before_size ==
+								after_size ?
+						-EIO :
+						-EAGAIN;
 				report = last_error == -EIO;
 				before_change = after_change;
 				before_size = after_size;
@@ -1426,14 +1434,13 @@ int ec_v2_plain_read_mirrors(struct ec_context *ctx, uint8_t *buf,
 		}
 		if (report)
 			(void)mds_layout_error(ctx->ctx_ms, &ctx->ctx_file,
-					       layout, i, NFS4ERR_IO,
-					       OP_READ);
+					       layout, i, NFS4ERR_IO, OP_READ);
 	}
 	return last_error;
 }
 
-static int plain_read_v2(struct mds_session *ms, const char *path,
-			 uint8_t *buf, size_t buf_len, size_t *out_len)
+static int plain_read_v2(struct mds_session *ms, const char *path, uint8_t *buf,
+			 size_t buf_len, size_t *out_len)
 {
 	struct ec_context ctx = { .ctx_ms = ms, .ctx_plain_read = true };
 	size_t read_len = 0;
@@ -1459,8 +1466,8 @@ static int plain_read_v2(struct mds_session *ms, const char *path,
 	ret = ec_v2_plain_read_mirrors(&ctx, buf, buf_len, &read_len);
 	ec_disconnect_all(&ctx);
 out_layout:
-	cleanup_ret = mds_layout_return(ms, &ctx.ctx_file, NULL,
-					&ctx.ctx_layout);
+	cleanup_ret =
+		mds_layout_return(ms, &ctx.ctx_file, NULL, &ctx.ctx_layout);
 	if (!ret)
 		ret = cleanup_ret;
 	ec_layout_free(&ctx.ctx_layout);
@@ -1664,8 +1671,7 @@ static int ec_layout_refresh(struct ec_context *ctx, struct mds_session *ms,
 int ec_rollback_whole_file_known(struct ec_context *ctx,
 				 size_t completed_stripes,
 				 unsigned int successful_shards,
-				 int failed_mirror,
-				 uint32_t blocks_per_stripe,
+				 int failed_mirror, uint32_t blocks_per_stripe,
 				 uint32_t chunk_sz, size_t shard_size,
 				 struct ps_chunk_write_observation *observation)
 {
@@ -1681,21 +1687,26 @@ int ec_rollback_whole_file_known(struct ec_context *ctx,
 	if (mirrors <= 0 || (uint32_t)mirrors > ctx->ctx_layout.el_nmirrors ||
 	    successful_shards > (unsigned int)mirrors ||
 	    failed_mirror >= mirrors || failed_mirror < -1 ||
-	    (failed_mirror >= 0 && successful_shards >= (unsigned int)mirrors) ||
-	    completed_stripes > UINT32_MAX / blocks_per_stripe -
-		(successful_shards || failed_mirror >= 0))
+	    (failed_mirror >= 0 &&
+	     successful_shards >= (unsigned int)mirrors) ||
+	    completed_stripes >
+		    UINT32_MAX / blocks_per_stripe -
+			    (successful_shards || failed_mirror >= 0))
 		return -EINVAL;
 	indices = observation->accepted_indices;
 	if (failed_mirror >= 0 && !observation->valid) {
 		ec_log("ec_write: mirror %d has no accepted-set receipt; "
-		       "discharge uncertain\n", failed_mirror);
+		       "discharge uncertain\n",
+		       failed_mirror);
 		cleanup_error = -EIO;
 	}
 	for (size_t s = completed_stripes +
-	     (successful_shards || failed_mirror >= 0); s > 0; s--) {
+			(successful_shards || failed_mirror >= 0);
+	     s > 0; s--) {
 		size_t stripe = s - 1;
 		int last_mirror = stripe == completed_stripes ?
-			(int)successful_shards : mirrors - 1;
+					  (int)successful_shards :
+					  mirrors - 1;
 		uint64_t base = (uint64_t)stripe * blocks_per_stripe;
 		uint32_t first_owner = (uint32_t)base;
 
@@ -1716,9 +1727,11 @@ int ec_rollback_whole_file_known(struct ec_context *ctx,
 				accepted = observation->accepted_count;
 			} else {
 				mirror = i;
-				cleanup_ret = ds_chunk_write_plan(base, chunk_sz,
+				cleanup_ret = ds_chunk_write_plan(
+					base, chunk_sz,
 					(uint32_t)shard_write_size(
-					ctx->ctx_encoding, mirror, shard_size),
+						ctx->ctx_encoding, mirror,
+						shard_size),
 					first_owner, &requested);
 				if (cleanup_ret) {
 					ec_log("ec_write: stripe %zu mirror %d "
@@ -1732,8 +1745,8 @@ int ec_rollback_whole_file_known(struct ec_context *ctx,
 					indices[j] = j;
 			}
 			em = &ctx->ctx_layout.el_mirrors[mirror];
-			cleanup_ret = ec_chunk_auth(ctx, em, &auth,
-						    &rollback_creds);
+			cleanup_ret =
+				ec_chunk_auth(ctx, em, &auth, &rollback_creds);
 			if (!cleanup_ret)
 				cleanup_ret = ds_chunk_rollback_accepted(
 					ctx->ctx_ds_sess[mirror], em->em_fh,
@@ -1813,8 +1826,7 @@ int ec_write_encoding_with_file(struct mds_session *ms, struct mds_file *mf,
 		goto out_encoding;
 	}
 	stripe_data = is_mirror ? shard_size : (size_t)k * shard_size;
-	ret = ec_stripe_round_up(data_len, stripe_data, &nstripes,
-				 &padded_len);
+	ret = ec_stripe_round_up(data_len, stripe_data, &nstripes, &padded_len);
 	if (ret)
 		goto out_encoding;
 
@@ -1828,8 +1840,7 @@ int ec_write_encoding_with_file(struct mds_session *ms, struct mds_file *mf,
 	ec_log("ec_write: LAYOUTGET ok: %u mirrors, type=%u\n",
 	       ctx.ctx_layout.el_nmirrors, ctx.ctx_layout.el_layout_type);
 
-	ret = ec_layout_validate_request(&ctx.ctx_layout, k, m,
-					 encoding_type);
+	ret = ec_layout_validate_request(&ctx.ctx_layout, k, m, encoding_type);
 	if (ret) {
 		ec_log("ec_write: layout encoding/geometry mismatch\n");
 		goto out_layout;
@@ -2021,8 +2032,8 @@ retry_stripe:
 					&ctx, i,
 					(uint64_t)s * blocks_per_stripe,
 					chunk_sz, src, wsz, ctx.ctx_cohort_id,
-					(uint32_t)(s * blocks_per_stripe),
-					NULL, write_observation);
+					(uint32_t)(s * blocks_per_stripe), NULL,
+					write_observation);
 			} else {
 				ret = ds_write(&ctx.ctx_conns[i], em->em_fh,
 					       em->em_fh_len, s * ds_stride,
@@ -2046,7 +2057,8 @@ retry_stripe:
 			       "outer retry %d/%d (re-LAYOUTGET)\n",
 			       s, outer_retry, EC_OUTER_RETRY_MAX);
 			ret = ec_layout_refresh(&ctx, ms, layout_type,
-						LAYOUTIOMODE4_RW, creds, outer_retry);
+						LAYOUTIOMODE4_RW, creds,
+						outer_retry);
 			if (ret == 0)
 				goto retry_stripe;
 			ec_log("ec_write: stripe %zu refresh failed: %d, "
@@ -2105,8 +2117,8 @@ retry_stripe:
 					(uint64_t)s * blocks_per_stripe,
 					chunk_sz, parity_shards[i], wsz,
 					ctx.ctx_cohort_id,
-					(uint32_t)(s * blocks_per_stripe),
-					NULL, write_observation);
+					(uint32_t)(s * blocks_per_stripe), NULL,
+					write_observation);
 			} else {
 				ret = ds_write(&ctx.ctx_conns[k + i], em->em_fh,
 					       em->em_fh_len, s * ds_stride,
@@ -2130,7 +2142,8 @@ retry_stripe:
 			       "outer retry %d/%d (re-LAYOUTGET)\n",
 			       s, outer_retry, EC_OUTER_RETRY_MAX);
 			ret = ec_layout_refresh(&ctx, ms, layout_type,
-						LAYOUTIOMODE4_RW, creds, outer_retry);
+						LAYOUTIOMODE4_RW, creds,
+						outer_retry);
 			if (ret == 0)
 				goto retry_stripe;
 			ec_log("ec_write: stripe %zu refresh failed: %d, "
@@ -2209,7 +2222,8 @@ retry_stripe:
 					      em->em_fh_len, 0, total_blocks,
 					      ctx.ctx_cohort_id,
 					      em->em_client_id, 0,
-					      &em->em_data_stateid, NULL, creds);
+					      &em->em_data_stateid, NULL,
+					      creds);
 		}
 	}
 
@@ -2219,8 +2233,9 @@ out_nonsys:
 	     (failed_mirror >= 0 && write_observation->valid &&
 	      write_observation->accepted_count))) {
 		int cleanup_ret = ec_rollback_whole_file_known(
-			&ctx, completed_stripes, successful_shards, failed_mirror,
-			blocks_per_stripe, chunk_sz, shard_size, write_observation);
+			&ctx, completed_stripes, successful_shards,
+			failed_mirror, blocks_per_stripe, chunk_sz, shard_size,
+			write_observation);
 
 		if (cleanup_ret)
 			ret = -EIO;
@@ -2453,7 +2468,7 @@ retry_stripe:
 	 */
 	for (int i = 0; i < k; i++)
 		data_shards[i] = (uint8_t *)stripe_bytes +
-			(is_mirror ? 0 : (size_t)i * shard_size);
+				 (is_mirror ? 0 : (size_t)i * shard_size);
 
 	if (nonsys) {
 		for (int i = 0; i < k; i++)
@@ -2488,12 +2503,11 @@ retry_stripe:
 			guard = &ctx.ctx_read_guards[i];
 
 		if (ctx.ctx_ds_sess) {
-			ret = ec_chunk_write_observed(
-				&ctx, i,
-				base_block,
-				chunk_sz, src, wsz, ctx.ctx_cohort_id,
-				owner_id,
-				guard, write_observation);
+			ret = ec_chunk_write_observed(&ctx, i, base_block,
+						      chunk_sz, src, wsz,
+						      ctx.ctx_cohort_id,
+						      owner_id, guard,
+						      write_observation);
 		} else {
 			ret = ds_write(&ctx.ctx_conns[i], em->em_fh,
 				       em->em_fh_len, stripe_no * ds_stride,
@@ -2549,11 +2563,9 @@ retry_stripe:
 
 		if (ctx.ctx_ds_sess) {
 			ret = ec_chunk_write_observed(
-				&ctx, k + i,
-				base_block,
-				chunk_sz, parity_shards[i], wsz,
-				ctx.ctx_cohort_id, owner_id,
-				NULL, write_observation);
+				&ctx, k + i, base_block, chunk_sz,
+				parity_shards[i], wsz, ctx.ctx_cohort_id,
+				owner_id, NULL, write_observation);
 		} else {
 			ret = ds_write(&ctx.ctx_conns[k + i], em->em_fh,
 				       em->em_fh_len, stripe_no * ds_stride,
@@ -2614,8 +2626,8 @@ retry_stripe:
 						em->em_fh_len, base_block,
 						blocks_per_stripe,
 						ctx.ctx_cohort_id,
-						em->em_client_id,
-						owner_id, &em->em_data_stateid, creds);
+						em->em_client_id, owner_id,
+						&em->em_data_stateid, creds);
 		}
 		for (int i = 0; i < k + m && ret == 0; i++) {
 			struct ec_mirror *em = &ctx.ctx_layout.el_mirrors[i];
@@ -2641,8 +2653,8 @@ retry_stripe:
 			ret = ds_chunk_commit(
 				ctx.ctx_ds_sess[i], em->em_fh, em->em_fh_len,
 				base_block, blocks_per_stripe,
-				ctx.ctx_cohort_id, em->em_client_id,
-				owner_id, &em->em_data_stateid,
+				ctx.ctx_cohort_id, em->em_client_id, owner_id,
+				&em->em_data_stateid,
 				captured_verf ? NULL : first_verf, creds);
 			if (ret == 0 && !captured_verf)
 				captured_verf = true;
@@ -2661,9 +2673,9 @@ out_shards:
 	 * starts, some shards may already be durable and cannot be rolled back.
 	 */
 	if (ret && ctx.ctx_ds_sess && write_observation && !commit_started &&
-	    (successful_shards || (failed_mirror >= 0 &&
-				    write_observation->valid &&
-				    write_observation->accepted_count))) {
+	    (successful_shards ||
+	     (failed_mirror >= 0 && write_observation->valid &&
+	      write_observation->accepted_count))) {
 		uint32_t *indices = write_observation->accepted_indices;
 		int cleanup_error = 0;
 
@@ -2680,7 +2692,8 @@ out_shards:
 			int mirror, cleanup_ret;
 
 			if (i == (int)successful_shards) {
-				if (failed_mirror < 0 || !write_observation->valid ||
+				if (failed_mirror < 0 ||
+				    !write_observation->valid ||
 				    !write_observation->accepted_count)
 					continue;
 				mirror = failed_mirror;
@@ -2691,15 +2704,15 @@ out_shards:
 
 				mirror = i;
 				wsz = shard_write_size(ctx.ctx_encoding, mirror,
-							shard_size);
-				cleanup_ret = ds_chunk_write_plan(base_block,
-					chunk_sz, (uint32_t)wsz, owner_id,
-					&requested);
+						       shard_size);
+				cleanup_ret = ds_chunk_write_plan(
+					base_block, chunk_sz, (uint32_t)wsz,
+					owner_id, &requested);
 				if (cleanup_ret) {
 					ec_log("ec_write_stripe: stripe %llu mirror %d "
 					       "rollback plan failed: %d\n",
-					       (unsigned long long)stripe_no, mirror,
-					       cleanup_ret);
+					       (unsigned long long)stripe_no,
+					       mirror, cleanup_ret);
 					cleanup_error = -EIO;
 					continue;
 				}
@@ -2708,8 +2721,8 @@ out_shards:
 					indices[j] = j;
 			}
 			em = &ctx.ctx_layout.el_mirrors[mirror];
-			cleanup_ret = ec_chunk_auth(&ctx, em, &auth,
-						    &rollback_creds);
+			cleanup_ret =
+				ec_chunk_auth(&ctx, em, &auth, &rollback_creds);
 			if (!cleanup_ret)
 				cleanup_ret = ds_chunk_rollback_accepted(
 					ctx.ctx_ds_sess[mirror], em->em_fh,
@@ -2745,7 +2758,7 @@ out_shards:
 out_layout:
 	if (!shared_ctx) {
 		int return_ret = mds_layout_return(ms, &ctx.ctx_file, creds,
-						&ctx.ctx_layout);
+						   &ctx.ctx_layout);
 
 		if (!ret && return_ret)
 			ret = return_ret;
@@ -2874,8 +2887,8 @@ int ec_read_stripe_with_file(struct mds_session *ms, struct mds_file *mf,
 		if (ctx.ctx_ds_sess) {
 			uint32_t nblk;
 
-			ret = ec_checked_chunk_read_size(sz, rd_chunk_sz,
-						 &sz, &nblk);
+			ret = ec_checked_chunk_read_size(sz, rd_chunk_sz, &sz,
+							 &nblk);
 			if (ret)
 				goto out_shards;
 		}
@@ -2902,21 +2915,22 @@ int ec_read_stripe_with_file(struct mds_session *ms, struct mds_file *mf,
 			goto out_shards;
 	}
 
-retry_stripe_read: {
-	bool stale_seen = false;
-	guarded_data_shards = 0;
+retry_stripe_read:
+	{
+		bool stale_seen = false;
+		guarded_data_shards = 0;
 
-	for (int i = 0; i < total; i++) {
-		struct ec_mirror *em = &ctx.ctx_layout.el_mirrors[i];
-		uint32_t nread = 0;
-		uint32_t rsz = (uint32_t)shard_write_size(ctx.ctx_encoding, i,
-							  shard_size);
-		uint32_t err_opnum = OP_READ;
+		for (int i = 0; i < total; i++) {
+			struct ec_mirror *em = &ctx.ctx_layout.el_mirrors[i];
+			uint32_t nread = 0;
+			uint32_t rsz = (uint32_t)shard_write_size(
+				ctx.ctx_encoding, i, shard_size);
+			uint32_t err_opnum = OP_READ;
 
-		if (ctx.ctx_ds_sess) {
-			uint32_t nblk = rsz / rd_chunk_sz +
-				(rsz % rd_chunk_sz != 0);
-			/*
+			if (ctx.ctx_ds_sess) {
+				uint32_t nblk = rsz / rd_chunk_sz +
+						(rsz % rd_chunk_sz != 0);
+				/*
 			 * Capture the first block's chunk_owner4 per shard
 			 * when we have a shared ctx and the geometry fits.
 			 * That captured version becomes the cwa_guard the
@@ -2924,74 +2938,74 @@ retry_stripe_read: {
 			 * the corresponding data-shard CHUNK_WRITE. A multi-block
 			 * shard cannot be guarded by this one-guard-per-shard context.
 			 */
-			chunk_owner4 owner_capture = { 0 };
-			chunk_guard4 guard_capture = { 0 };
-			chunk_owner4 *capture_arg = NULL;
+				chunk_owner4 owner_capture = { 0 };
+				chunk_guard4 guard_capture = { 0 };
+				chunk_owner4 *capture_arg = NULL;
 
-			if (shared_ctx && nblk == 1 && i < EC_CTX_MAX_MIRRORS &&
-			    i < k)
-				capture_arg = &owner_capture;
+				if (shared_ctx && nblk == 1 &&
+				    i < EC_CTX_MAX_MIRRORS && i < k)
+					capture_arg = &owner_capture;
 
-			err_opnum = OP_CHUNK_READ;
-			ret = ec_chunk_read(
-				&ctx, i,
-				base_block,
-				nblk, shards[i], rd_chunk_sz, rsz, &nread,
-				capture_arg,
-				capture_arg ? &guard_capture : NULL);
-			present[i] = (ret == 0 && nread == nblk);
-			if (ret == FFV2_ERR_PAYLOAD_LOST)
-				goto out_shards;
+				err_opnum = OP_CHUNK_READ;
+				ret = ec_chunk_read(
+					&ctx, i, base_block, nblk, shards[i],
+					rd_chunk_sz, rsz, &nread, capture_arg,
+					capture_arg ? &guard_capture : NULL);
+				present[i] = (ret == 0 && nread == nblk);
+				if (ret == FFV2_ERR_PAYLOAD_LOST)
+					goto out_shards;
 
-			if (capture_arg && present[i]) {
-				ctx.ctx_read_owners[i] = owner_capture;
-				ctx.ctx_read_guards[i] = guard_capture;
-				guarded_data_shards++;
+				if (capture_arg && present[i]) {
+					ctx.ctx_read_owners[i] = owner_capture;
+					ctx.ctx_read_guards[i] = guard_capture;
+					guarded_data_shards++;
+				}
+			} else {
+				ret = ds_read(&ctx.ctx_conns[i], em->em_fh,
+					      em->em_fh_len,
+					      stripe_no * ds_stride, shards[i],
+					      rsz, &nread);
+				present[i] = (ret == 0 && nread == rsz);
 			}
-		} else {
-			ret = ds_read(&ctx.ctx_conns[i], em->em_fh,
-				      em->em_fh_len, stripe_no * ds_stride,
-				      shards[i], rsz, &nread);
-			present[i] = (ret == 0 && nread == rsz);
+			if (ret == -ESTALE)
+				stale_seen = true;
+			if (!present[i])
+				ec_report_ds_error(&ctx, i, err_opnum);
 		}
-		if (ret == -ESTALE)
-			stale_seen = true;
-		if (!present[i])
-			ec_report_ds_error(&ctx, i, err_opnum);
-	}
 
-	if (is_mirror &&
-	    ctx.ctx_layout.el_layout_type == LAYOUT4_FLEX_FILES_V2) {
-		ret = ec_replicated_read_consistent(shards, present, total,
-						    shard_size);
-		if (ret)
+		if (is_mirror &&
+		    ctx.ctx_layout.el_layout_type == LAYOUT4_FLEX_FILES_V2) {
+			ret = ec_replicated_read_consistent(shards, present,
+							    total, shard_size);
+			if (ret)
+				goto out_shards;
+		}
+		ret = ctx.ctx_encoding->ec_decode(ctx.ctx_encoding, shards,
+						  present, shard_size);
+		if (ret && stale_seen && outer_retry < EC_OUTER_RETRY_MAX) {
+			outer_retry++;
+			ec_log("ec_read_stripe: stripe %llu decode failed "
+			       "with stale shards, outer retry %d/%d "
+			       "(re-LAYOUTGET)\n",
+			       (unsigned long long)stripe_no, outer_retry,
+			       EC_OUTER_RETRY_MAX);
+			ret = ec_layout_refresh(&ctx, ms, layout_type,
+						LAYOUTIOMODE4_READ, creds,
+						outer_retry);
+			if (ret == 0)
+				goto retry_stripe_read;
+			ec_log("ec_read_stripe: stripe %llu refresh failed: "
+			       "%d\n",
+			       (unsigned long long)stripe_no, ret);
+			ret = -ESTALE;
 			goto out_shards;
+		}
+		if (ret) {
+			ec_log("ec_read_stripe: stripe %llu decode failed: %d\n",
+			       (unsigned long long)stripe_no, ret);
+			goto out_shards;
+		}
 	}
-	ret = ctx.ctx_encoding->ec_decode(ctx.ctx_encoding, shards, present,
-					  shard_size);
-	if (ret && stale_seen && outer_retry < EC_OUTER_RETRY_MAX) {
-		outer_retry++;
-		ec_log("ec_read_stripe: stripe %llu decode failed "
-		       "with stale shards, outer retry %d/%d "
-		       "(re-LAYOUTGET)\n",
-		       (unsigned long long)stripe_no, outer_retry,
-		       EC_OUTER_RETRY_MAX);
-		ret = ec_layout_refresh(&ctx, ms, layout_type,
-						LAYOUTIOMODE4_READ, creds, outer_retry);
-		if (ret == 0)
-			goto retry_stripe_read;
-		ec_log("ec_read_stripe: stripe %llu refresh failed: "
-		       "%d\n",
-		       (unsigned long long)stripe_no, ret);
-		ret = -ESTALE;
-		goto out_shards;
-	}
-	if (ret) {
-		ec_log("ec_read_stripe: stripe %llu decode failed: %d\n",
-		       (unsigned long long)stripe_no, ret);
-		goto out_shards;
-	}
-}
 
 	/* A replicated logical stripe collapses to one source block. */
 	for (int i = 0; i < (is_mirror ? 1 : k); i++)
@@ -3007,7 +3021,8 @@ retry_stripe_read: {
 	 */
 	if (shared_ctx) {
 		ctx.ctx_read_owners_valid = ctx.ctx_ds_sess &&
-			k <= EC_CTX_MAX_MIRRORS && guarded_data_shards == k;
+					    k <= EC_CTX_MAX_MIRRORS &&
+					    guarded_data_shards == k;
 		if (is_mirror && ctx.ctx_ds_sess) {
 			if (k > EC_CTX_MAX_MIRRORS)
 				ctx.ctx_read_owners_valid = false;
@@ -3021,7 +3036,8 @@ retry_stripe_read: {
 				for (int i = 1; i < k; i++)
 					if (memcmp(shards[0], shards[i],
 						   shard_size) != 0)
-						ctx.ctx_read_owners_valid = false;
+						ctx.ctx_read_owners_valid =
+							false;
 		}
 	}
 
@@ -3168,8 +3184,7 @@ int ec_read_encoding_with_file(struct mds_session *ms, struct mds_file *mf,
 	if (ret)
 		goto out_encoding;
 
-	ret = ec_layout_validate_request(&ctx.ctx_layout, k, m,
-					 encoding_type);
+	ret = ec_layout_validate_request(&ctx.ctx_layout, k, m, encoding_type);
 	if (ret) {
 		goto out_layout;
 	}
@@ -3229,8 +3244,8 @@ int ec_read_encoding_with_file(struct mds_session *ms, struct mds_file *mf,
 		if (ctx.ctx_ds_sess) {
 			uint32_t nblk;
 
-			ret = ec_checked_chunk_read_size(sz, rd_chunk_sz,
-						 &sz, &nblk);
+			ret = ec_checked_chunk_read_size(sz, rd_chunk_sz, &sz,
+							 &nblk);
 			if (ret)
 				goto out_free_shards;
 		}
@@ -3248,9 +3263,9 @@ int ec_read_encoding_with_file(struct mds_session *ms, struct mds_file *mf,
 		uint64_t stripe_block_offset = 0;
 
 		if (ctx.ctx_ds_sess) {
-			ret = ec_checked_read_block_offset(s, ds_stride,
-						   rd_chunk_sz,
-						   &stripe_block_offset);
+			ret = ec_checked_read_block_offset(
+				s, ds_stride, rd_chunk_sz,
+				&stripe_block_offset);
 			if (ret)
 				break;
 		}
@@ -3273,18 +3288,16 @@ retry_stripe_read:
 
 			if (ctx.ctx_ds_sess) {
 				uint32_t nblk = rsz / rd_chunk_sz +
-					(rsz % rd_chunk_sz != 0);
+						(rsz % rd_chunk_sz != 0);
 
 				err_opnum = OP_CHUNK_READ;
 				/* ec_read_encoding_with_file is the whole-file
 				 * read path; no RMW prefix, so no need to
 				 * capture chunk_owner4 for a guard. */
-				ret = ec_chunk_read(
-					&ctx, i,
-					stripe_block_offset,
-					nblk, shards[i], rd_chunk_sz, rsz,
-					&nread,
-					NULL, NULL);
+				ret = ec_chunk_read(&ctx, i,
+						    stripe_block_offset, nblk,
+						    shards[i], rd_chunk_sz, rsz,
+						    &nread, NULL, NULL);
 				present[i] = (ret == 0 && nread == nblk);
 				ec_log("ec_read: stripe %zu shard[%d] CHUNK_READ rsz=%u nblk=%u rd_chunk_sz=%u ret=%d nread=%u present=%d\n",
 				       s, i, rsz, nblk, rd_chunk_sz, ret, nread,
@@ -3325,8 +3338,8 @@ retry_stripe_read:
 			       "shards, outer retry %d/%d (re-LAYOUTGET)\n",
 			       s, outer_retry, EC_OUTER_RETRY_MAX);
 			ret = ec_layout_refresh(&ctx, ms, layout_type,
-						LAYOUTIOMODE4_READ,
-						creds, outer_retry);
+						LAYOUTIOMODE4_READ, creds,
+						outer_retry);
 			if (ret == 0)
 				goto retry_stripe_read;
 			ec_log("ec_read: stripe %zu refresh failed: %d, "
@@ -3377,7 +3390,7 @@ out_conns:
 out_layout:
 	{
 		int return_ret = mds_layout_return(ms, &ctx.ctx_file, creds,
-						&ctx.ctx_layout);
+						   &ctx.ctx_layout);
 
 		if (!ret && return_ret) {
 			ret = return_ret;
@@ -3431,16 +3444,15 @@ int ec_read_encoding(struct mds_session *ms, const char *path, uint8_t *buf,
  * in stripe `s`.  Always non-zero for any stripe in
  * [first_stripe, last_stripe].
  */
-void ec_range_stripe_overlap(uint64_t s, size_t stripe_data,
-			  uint64_t offset, size_t length,
-			  size_t *sub_off_in_stripe,
-			  size_t *sub_off_in_data, size_t *sub_len)
+void ec_range_stripe_overlap(uint64_t s, size_t stripe_data, uint64_t offset,
+			     size_t length, size_t *sub_off_in_stripe,
+			     size_t *sub_off_in_data, size_t *sub_len)
 {
 	uint64_t stripe_base = s * (uint64_t)stripe_data;
 	/* The mathematical stripe end may lie one past UINT64_MAX. */
-	uint64_t stripe_end =
-		stripe_base > UINT64_MAX - (uint64_t)stripe_data ?
-		UINT64_MAX : stripe_base + (uint64_t)stripe_data;
+	uint64_t stripe_end = stripe_base > UINT64_MAX - (uint64_t)stripe_data ?
+				      UINT64_MAX :
+				      stripe_base + (uint64_t)stripe_data;
 	uint64_t range_end = offset + (uint64_t)length;
 	uint64_t sub_start = stripe_base > offset ? stripe_base : offset;
 	uint64_t sub_endx = stripe_end < range_end ? stripe_end : range_end;
@@ -3528,8 +3540,7 @@ int ec_write_encoding_range(struct mds_session *ms, const char *path,
 		goto out_encoding;
 	}
 
-	ret = ec_layout_validate_request(&ctx.ctx_layout, k, m,
-					 encoding_type);
+	ret = ec_layout_validate_request(&ctx.ctx_layout, k, m, encoding_type);
 	if (ret) {
 		ec_log("ec_write_range: layout encoding/geometry mismatch\n");
 		goto out_layout;
@@ -3595,7 +3606,8 @@ int ec_write_encoding_range(struct mds_session *ms, const char *path,
 		int rmw_attempt = 0;
 
 		ec_range_stripe_overlap(s, stripe_data, offset, length,
-				     &sub_off_stripe, &sub_off_data, &sub_len);
+					&sub_off_stripe, &sub_off_data,
+					&sub_len);
 
 rmw_retry:
 		if (sub_off_stripe == 0 && sub_len == stripe_data) {
@@ -3701,18 +3713,15 @@ out_close:
 
 /* Context-owning wrapper below and the synthetic EC fixture share this
  * transaction core. The caller owns the prepared context and scratch. */
-int ec_rmw_stripe_with_context(struct ec_context *ctx,
-			       struct mds_session *ms, struct mds_file *mf,
-			       uint64_t stripe_no, uint8_t *scratch,
-			       size_t stripe_len, int k, int m,
-			       enum ec_encoding_type encoding_type,
-			       layouttype4 layout_type, size_t shard_size,
-			       const struct authunix_parms *creds,
-			       struct ps_listener_state *pls,
-			       ec_stripe_overlay_fn overlay, void *overlay_arg,
-			       uint8_t mds_verf_out[8], bool *mds_verf_set_out,
-			       unsigned int *read_attempts,
-			       unsigned int *read_failures, bool *write_attempted)
+int ec_rmw_stripe_with_context(
+	struct ec_context *ctx, struct mds_session *ms, struct mds_file *mf,
+	uint64_t stripe_no, uint8_t *scratch, size_t stripe_len, int k, int m,
+	enum ec_encoding_type encoding_type, layouttype4 layout_type,
+	size_t shard_size, const struct authunix_parms *creds,
+	struct ps_listener_state *pls, ec_stripe_overlay_fn overlay,
+	void *overlay_arg, uint8_t mds_verf_out[8], bool *mds_verf_set_out,
+	unsigned int *read_attempts, unsigned int *read_failures,
+	bool *write_attempted)
 {
 	int ret;
 
@@ -3803,10 +3812,9 @@ int ec_rmw_stripe_with_file(struct mds_session *ms, struct mds_file *mf,
 		*read_failures = 0;
 	if (write_attempted)
 		*write_attempted = false;
-	if (!ms || !mf || !overlay ||
-	    layout_type != LAYOUT4_FLEX_FILES_V2 ||
-	    k <= 0 || m < 0 || !shard_size ||
-	    shard_size % sizeof(uint64_t) || shard_size > EC_SHARD_SIZE_MAX ||
+	if (!ms || !mf || !overlay || layout_type != LAYOUT4_FLEX_FILES_V2 ||
+	    k <= 0 || m < 0 || !shard_size || shard_size % sizeof(uint64_t) ||
+	    shard_size > EC_SHARD_SIZE_MAX ||
 	    (size_t)k > SIZE_MAX / shard_size ||
 	    stripe_len != (size_t)k * shard_size)
 		return -EINVAL;
@@ -3829,12 +3837,11 @@ int ec_rmw_stripe_with_file(struct mds_session *ms, struct mds_file *mf,
 		ret = -EINVAL;
 		goto out_encoding;
 	}
-	ret = mds_layout_get(ms, &ctx.ctx_file, LAYOUTIOMODE4_RW,
-			     layout_type, creds, &ctx.ctx_layout);
+	ret = mds_layout_get(ms, &ctx.ctx_file, LAYOUTIOMODE4_RW, layout_type,
+			     creds, &ctx.ctx_layout);
 	if (ret)
 		goto out_encoding;
-	ret = ec_layout_validate_request(&ctx.ctx_layout, k, m,
-					 encoding_type);
+	ret = ec_layout_validate_request(&ctx.ctx_layout, k, m, encoding_type);
 	if (ret)
 		goto out_layout;
 	ret = ec_resolve_mirrors(&ctx);
@@ -3974,8 +3981,7 @@ int ec_read_encoding_range(struct mds_session *ms, const char *path,
 		goto out_encoding;
 	}
 
-	ret = ec_layout_validate_request(&ctx.ctx_layout, k, m,
-					 encoding_type);
+	ret = ec_layout_validate_request(&ctx.ctx_layout, k, m, encoding_type);
 	if (ret) {
 		ec_log("ec_read_range: layout encoding/geometry mismatch\n");
 		goto out_layout;
@@ -4013,7 +4019,8 @@ int ec_read_encoding_range(struct mds_session *ms, const char *path,
 		size_t sub_len;
 
 		ec_range_stripe_overlap(s, stripe_data, offset, length,
-				     &sub_off_stripe, &sub_off_data, &sub_len);
+					&sub_off_stripe, &sub_off_data,
+					&sub_len);
 
 		/* Reader path doesn't need per-shard owner capture --
 		 * subsequent CHUNK_WRITEs from this caller aren't a
@@ -4041,7 +4048,7 @@ out_disconnect:
 out_layout:
 	{
 		int return_ret = mds_layout_return(ms, &ctx.ctx_file, NULL,
-						&ctx.ctx_layout);
+						   &ctx.ctx_layout);
 
 		if (!ret && return_ret)
 			ret = return_ret;
@@ -4125,8 +4132,7 @@ int ec_repair_encoding(struct mds_session *ms, const char *path, int k, int m,
 	if (ret)
 		goto rc_encoding;
 
-	ret = ec_layout_validate_request(&ctx.ctx_layout, k, m,
-					 encoding_type);
+	ret = ec_layout_validate_request(&ctx.ctx_layout, k, m, encoding_type);
 	if (ret) {
 		goto rc_layout;
 	}
@@ -4159,8 +4165,7 @@ int ec_repair_encoding(struct mds_session *ms, const char *path, int k, int m,
 			ds_stride = sz;
 		uint32_t nblk;
 
-		ret = ec_checked_chunk_read_size(sz, rd_chunk_sz,
-						 &sz, &nblk);
+		ret = ec_checked_chunk_read_size(sz, rd_chunk_sz, &sz, &nblk);
 		if (ret)
 			goto rc_free_shards;
 		shards[i] = calloc(1, sz);
@@ -4183,8 +4188,8 @@ int ec_repair_encoding(struct mds_session *ms, const char *path, int k, int m,
 		for (int i = 0; i < total; i++) {
 			uint32_t rsz = (uint32_t)shard_write_size(
 				ctx.ctx_encoding, i, shard_size);
-			uint32_t nblk = rsz / rd_chunk_sz +
-				(rsz % rd_chunk_sz != 0);
+			uint32_t nblk =
+				rsz / rd_chunk_sz + (rsz % rd_chunk_sz != 0);
 			uint32_t nread = 0;
 
 			if (ec_shard_mask_has(shard_loss_mask, i)) {
@@ -4276,8 +4281,7 @@ rc_free_shards:
 		ret = ds_chunk_commit(ctx.ctx_ds_sess[i], em->em_fh,
 				      em->em_fh_len, 0, total_blocks,
 				      ctx.ctx_cohort_id, em->em_client_id, 0,
-				      &em->em_data_stateid,
-				      NULL, NULL);
+				      &em->em_data_stateid, NULL, NULL);
 	}
 	stats.total_commit_ns += repair_now_ns() - t_cmt;
 	if (ret)
@@ -4291,13 +4295,14 @@ rc_free_shards:
 
 rc_conns:
 	ec_disconnect_all(&ctx);
-rc_layout: {
-	uint64_t t_lr = repair_now_ns();
+rc_layout:
+	{
+		uint64_t t_lr = repair_now_ns();
 
-	mds_layout_return(ms, &ctx.ctx_file, NULL, &ctx.ctx_layout);
-	stats.layoutreturn_ns = repair_now_ns() - t_lr;
-	ec_layout_free(&ctx.ctx_layout);
-}
+		mds_layout_return(ms, &ctx.ctx_file, NULL, &ctx.ctx_layout);
+		stats.layoutreturn_ns = repair_now_ns() - t_lr;
+		ec_layout_free(&ctx.ctx_layout);
+	}
 rc_encoding:
 	ec_encoding_destroy(ctx.ctx_encoding);
 rc_close:

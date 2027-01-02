@@ -90,8 +90,8 @@ static bool escrow_range_equal(const struct chunk_escrow_range *a,
 
 /* Construct a deduplicated index without publishing it into the store. */
 static int chunk_store_build_escrows(const struct chunk_store *cs,
-				    struct chunk_escrow_range **out_ranges,
-				    uint32_t *out_count, uint32_t *out_cap)
+				     struct chunk_escrow_range **out_ranges,
+				     uint32_t *out_count, uint32_t *out_cap)
 {
 	struct chunk_escrow_range *ranges = NULL;
 	uint32_t nranges = 0;
@@ -404,8 +404,8 @@ struct chunk_store *chunk_store_get(struct inode *inode, const char *state_dir)
 	/* Try loading persisted metadata from disk. */
 	if (state_dir) {
 		struct chunk_store *cs = NULL;
-		int ret = chunk_store_load_checked(state_dir, inode->i_ino,
-						   &cs);
+		int ret =
+			chunk_store_load_checked(state_dir, inode->i_ino, &cs);
 
 		if (ret == 0) {
 			inode->i_chunk_store = cs;
@@ -556,7 +556,6 @@ int chunk_store_rollback(struct chunk_store *cs, uint64_t offset,
 			 enum chunk_state *prior_state)
 {
 	for (uint64_t off = 0; off < cs->cs_nblocks; off++) {
-
 		struct chunk_block *blk = &cs->cs_blocks[off];
 
 		if (blk->cb_state == CHUNK_STATE_EMPTY)
@@ -658,9 +657,8 @@ struct chunk_expiry_snapshot {
 };
 
 int chunk_store_rollback_for_client_checked(
-	struct chunk_store *cs, uint64_t writer_clientid,
-	const char *state_dir, uint64_t inode_ino,
-	struct chunk_expiry_outcome *outcome)
+	struct chunk_store *cs, uint64_t writer_clientid, const char *state_dir,
+	uint64_t inode_ino, struct chunk_expiry_outcome *outcome)
 {
 	struct chunk_expiry_snapshot *saved;
 	uint32_t selected = 0, at = 0;
@@ -673,7 +671,8 @@ int chunk_store_rollback_for_client_checked(
 	if (!cs || !state_dir)
 		return -EINVAL;
 	for (uint64_t off = 0; off < cs->cs_nblocks; off++)
-		if (chunk_expiry_changes_block(&cs->cs_blocks[off], writer_clientid))
+		if (chunk_expiry_changes_block(&cs->cs_blocks[off],
+					       writer_clientid))
 			selected++;
 	if (!selected)
 		return 0;

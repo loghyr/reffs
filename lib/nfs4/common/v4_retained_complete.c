@@ -44,7 +44,7 @@ static void close_partial_owner(struct reffs_v4_retained_owner *owner)
 }
 
 static int file_child_name(uint64_t inode_no, const uint8_t file_id[16],
-	char name[REFFS_V4_RETAINED_FILE_CHILD_NAME_LEN])
+			   char name[REFFS_V4_RETAINED_FILE_CHILD_NAME_LEN])
 {
 	static const char hex[] = "0123456789abcdef";
 	uint8_t any = 0;
@@ -75,7 +75,7 @@ static int lower_hex_digit(char c)
 }
 
 static int file_child_identity(const char *name,
-	struct reffs_v4_retained_file_identity *identity)
+			       struct reffs_v4_retained_file_identity *identity)
 {
 	struct reffs_v4_retained_file_identity parsed = { 0 };
 	char canonical[REFFS_V4_RETAINED_FILE_CHILD_NAME_LEN];
@@ -83,7 +83,7 @@ static int file_child_identity(const char *name,
 
 	if (!name || !identity ||
 	    strnlen(name, REFFS_V4_RETAINED_FILE_CHILD_NAME_LEN) !=
-		REFFS_V4_RETAINED_FILE_CHILD_NAME_LEN - 1 ||
+		    REFFS_V4_RETAINED_FILE_CHILD_NAME_LEN - 1 ||
 	    strncmp(name, "file-", 5) || name[21] != '-')
 		return -EBADMSG;
 	for (unsigned int i = 0; i < 16; i++) {
@@ -109,8 +109,8 @@ static int file_child_identity(const char *name,
 }
 
 int reffs_v4_retained_file_child_recheck(
-	const struct reffs_v4_native_root_owner *root,
-	const char *backend_path, const char *state_path,
+	const struct reffs_v4_native_root_owner *root, const char *backend_path,
+	const char *state_path,
 	const struct reffs_v4_retained_file_child *child)
 {
 	char expected[REFFS_V4_RETAINED_FILE_CHILD_NAME_LEN];
@@ -130,7 +130,8 @@ int reffs_v4_retained_file_child_recheck(
 	if (ret)
 		return ret;
 	if (fstatat(root->state_dirfd, expected, &selected,
-		    AT_SYMLINK_NOFOLLOW) || fstat(child->dirfd, &held))
+		    AT_SYMLINK_NOFOLLOW) ||
+	    fstat(child->dirfd, &held))
 		return -errno;
 	if (!S_ISDIR(selected.st_mode) || !S_ISDIR(held.st_mode) ||
 	    selected.st_dev != held.st_dev || selected.st_ino != held.st_ino)
@@ -139,10 +140,9 @@ int reffs_v4_retained_file_child_recheck(
 }
 
 int reffs_v4_retained_file_child_open(
-	const struct reffs_v4_native_root_owner *root,
-	const char *backend_path, const char *state_path,
-	uint64_t inode_no, const uint8_t file_id[16], uint32_t max_rows,
-	struct reffs_v4_retained_file_child *child)
+	const struct reffs_v4_native_root_owner *root, const char *backend_path,
+	const char *state_path, uint64_t inode_no, const uint8_t file_id[16],
+	uint32_t max_rows, struct reffs_v4_retained_file_child *child)
 {
 	struct reffs_v4_retained_file_child opened = { .dirfd = -1 };
 	struct reffs_v4_native_binding binding;
@@ -164,9 +164,9 @@ int reffs_v4_retained_file_child_open(
 	if (opened.dirfd < 0)
 		return -errno;
 	ret = reffs_v4_retained_complete_inspect_held_at(
-		backend_path, root->root_dirfd, root->state_dirfd,
-		opened.dirfd, "inode", inode_no, max_rows,
-		&binding, &opened.inode, &opened.manifest);
+		backend_path, root->root_dirfd, root->state_dirfd, opened.dirfd,
+		"inode", inode_no, max_rows, &binding, &opened.inode,
+		&opened.manifest);
 	if (ret)
 		goto out;
 	if (memcmp(binding.store_id, root->binding.store_id, 16) ||
@@ -177,7 +177,7 @@ int reffs_v4_retained_file_child_open(
 		goto out;
 	}
 	ret = reffs_v4_retained_file_child_recheck(root, backend_path,
-						  state_path, &opened);
+						   state_path, &opened);
 	if (ret)
 		goto out;
 	*child = opened;
@@ -189,10 +189,9 @@ out:
 }
 
 int reffs_v4_retained_file_child_open_handle(
-	const struct reffs_v4_native_root_owner *root,
-	const char *backend_path, const char *state_path,
-	const uint8_t *handle_bytes, size_t handle_len, uint32_t max_rows,
-	struct reffs_v4_retained_file_child *child)
+	const struct reffs_v4_native_root_owner *root, const char *backend_path,
+	const char *state_path, const uint8_t *handle_bytes, size_t handle_len,
+	uint32_t max_rows, struct reffs_v4_retained_file_child *child)
 {
 	struct reffs_v4_filehandle handle;
 	int ret;
@@ -205,8 +204,10 @@ int reffs_v4_retained_file_child_open_handle(
 	if (handle.sb_id != 1 ||
 	    memcmp(handle.filesystem_id, root->binding.super_id, 16))
 		return -EBADMSG;
-	return reffs_v4_retained_file_child_open(root, backend_path,
-		state_path, handle.inode_no, handle.file_id, max_rows, child);
+	return reffs_v4_retained_file_child_open(root, backend_path, state_path,
+						 handle.inode_no,
+						 handle.file_id, max_rows,
+						 child);
 }
 
 int reffs_v4_retained_file_child_close(
@@ -245,9 +246,8 @@ static int compare_file_inode(const void *left, const void *right)
 }
 
 int reffs_v4_retained_file_discover_store(
-	const struct reffs_v4_native_root_owner *root,
-	const char *backend_path, const char *state_path,
-	size_t max_entries, uint32_t max_rows,
+	const struct reffs_v4_native_root_owner *root, const char *backend_path,
+	const char *state_path, size_t max_entries, uint32_t max_rows,
 	struct reffs_v4_retained_file_identity *out, size_t capacity,
 	size_t *count)
 {
@@ -258,8 +258,8 @@ int reffs_v4_retained_file_discover_store(
 	int fd, ret;
 
 	if (!root || root->root_dirfd < 0 || root->state_dirfd < 0 ||
-	    root->binding.phase != REFFS_V4_NATIVE_ENABLED ||
-	    !backend_path || !state_path || !count || max_entries > 65536 ||
+	    root->binding.phase != REFFS_V4_NATIVE_ENABLED || !backend_path ||
+	    !state_path || !count || max_entries > 65536 ||
 	    max_rows > REFFS_V4_RETAINED_MAX_ROWS || capacity > 65536 ||
 	    (capacity && !out) || capacity > SIZE_MAX / sizeof(*staged))
 		return -EINVAL;
@@ -295,8 +295,7 @@ int reffs_v4_retained_file_discover_store(
 				ret = -errno;
 			break;
 		}
-		if (!strcmp(entry->d_name, ".") ||
-		    !strcmp(entry->d_name, ".."))
+		if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, ".."))
 			continue;
 		if (entries++ == max_entries) {
 			ret = -E2BIG;
@@ -318,9 +317,9 @@ int reffs_v4_retained_file_discover_store(
 			ret = -ENOSPC;
 			break;
 		}
-		ret = reffs_v4_retained_file_child_open(root, backend_path,
-			state_path, identity.inode_no, identity.file_id,
-			max_rows, &child);
+		ret = reffs_v4_retained_file_child_open(
+			root, backend_path, state_path, identity.inode_no,
+			identity.file_id, max_rows, &child);
 		if (ret)
 			break;
 		memcpy(identity.manifest_id, child.manifest->manifest_id,
@@ -328,7 +327,8 @@ int reffs_v4_retained_file_discover_store(
 		identity.manifest_sequence = child.manifest->sequence;
 		identity.high_water = child.manifest->high_water;
 		identity.nominal_stride = child.manifest->nominal_stride;
-		identity.checksum_algorithm = child.manifest->checksum_algorithm;
+		identity.checksum_algorithm =
+			child.manifest->checksum_algorithm;
 		close_ret = reffs_v4_retained_file_child_close(&child);
 		if (close_ret) {
 			ret = close_ret;
@@ -348,7 +348,7 @@ int reffs_v4_retained_file_discover_store(
 		qsort(staged, found, sizeof(*staged), compare_file_birth);
 		for (size_t i = 1; i < found; i++) {
 			if (!memcmp(staged[i - 1].file_id, staged[i].file_id,
-			    sizeof(staged[i].file_id))) {
+				    sizeof(staged[i].file_id))) {
 				ret = -EBADMSG;
 				goto out;
 			}
@@ -371,8 +371,8 @@ out:
 }
 
 int reffs_v4_retained_file_child_publish_empty_offline(
-	const struct reffs_v4_native_root_owner *root,
-	const char *backend_path, const char *state_path,
+	const struct reffs_v4_native_root_owner *root, const char *backend_path,
+	const char *state_path,
 	const struct reffs_v4_inode_record *preparing_inode,
 	const struct reffs_v4_retained_manifest *manifest,
 	bool *created_visible, struct reffs_v4_retained_file_child *child)
@@ -387,10 +387,9 @@ int reffs_v4_retained_file_child_publish_empty_offline(
 	if (created_visible)
 		*created_visible = false;
 	if (!root || root->state_dirfd < 0 || root->root_dirfd < 0 ||
-	    root->binding.phase != REFFS_V4_NATIVE_ENABLED ||
-	    !backend_path || !state_path || !preparing_inode || !manifest ||
-	    !created_visible || !child ||
-	    preparing_inode->phase != REFFS_V4_INODE_PREPARING ||
+	    root->binding.phase != REFFS_V4_NATIVE_ENABLED || !backend_path ||
+	    !state_path || !preparing_inode || !manifest || !created_visible ||
+	    !child || preparing_inode->phase != REFFS_V4_INODE_PREPARING ||
 	    manifest->count || manifest->high_water ||
 	    memcmp(preparing_inode->store_id, root->binding.store_id, 16) ||
 	    memcmp(preparing_inode->super_id, root->binding.super_id, 16) ||
@@ -400,12 +399,12 @@ int reffs_v4_retained_file_child_publish_empty_offline(
 	    manifest->inode_no != preparing_inode->inode_no)
 		return -EINVAL;
 	ret = file_child_name(preparing_inode->inode_no,
-		preparing_inode->file_id, name);
+			      preparing_inode->file_id, name);
 	if (ret)
 		return ret;
 	ret = reffs_v4_retained_manifest_encode(manifest, manifest_bytes,
-					       sizeof(manifest_bytes),
-					       &manifest_length);
+						sizeof(manifest_bytes),
+						&manifest_length);
 	if (ret)
 		return ret;
 	if (manifest_length != sizeof(manifest_bytes))
@@ -434,8 +433,7 @@ int reffs_v4_retained_file_child_publish_empty_offline(
 	if (fd < 0)
 		return -errno;
 	if (fstat(fd, &held) ||
-	    fstatat(root->state_dirfd, name, &selected,
-		    AT_SYMLINK_NOFOLLOW)) {
+	    fstatat(root->state_dirfd, name, &selected, AT_SYMLINK_NOFOLLOW)) {
 		ret = -errno;
 		goto out;
 	}
@@ -451,8 +449,8 @@ int reffs_v4_retained_file_child_publish_empty_offline(
 	ret = reffs_v4_retained_root_publish_initial_at(
 		fd, "inode", ".v4-manifest-initial", ".v4-current-initial",
 		root->binding.store_id, root->binding.super_id,
-		preparing_inode->inode_no, manifest_bytes,
-		manifest_length, &manifest_linked, &current_linked);
+		preparing_inode->inode_no, manifest_bytes, manifest_length,
+		&manifest_linked, &current_linked);
 	if (ret)
 		goto out;
 	ret = reffs_v4_inode_enable_empty_at(
@@ -463,15 +461,16 @@ out:
 		ret = -errno;
 	if (ret)
 		return ret;
-	return reffs_v4_retained_file_child_open(
-		root, backend_path, state_path, preparing_inode->inode_no,
-		preparing_inode->file_id, 0, child);
+	return reffs_v4_retained_file_child_open(root, backend_path, state_path,
+						 preparing_inode->inode_no,
+						 preparing_inode->file_id, 0,
+						 child);
 }
 
-int reffs_v4_retained_owner_open(
-	const char *backend_path, const char *state_path,
-	const char *inode_name, uint64_t inode_no, uint32_t max_rows,
-	struct reffs_v4_retained_owner *owner)
+int reffs_v4_retained_owner_open(const char *backend_path,
+				 const char *state_path, const char *inode_name,
+				 uint64_t inode_no, uint32_t max_rows,
+				 struct reffs_v4_retained_owner *owner)
 {
 	struct reffs_v4_retained_owner held = {
 		.native = {
@@ -490,20 +489,20 @@ int reffs_v4_retained_owner_open(
 		backend_path, store_id, super_id, &held.native.root_dirfd);
 	if (ret)
 		return ret;
-	held.native.backend_dirfd = open(backend_path,
-		O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+	held.native.backend_dirfd = open(
+		backend_path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
 	if (held.native.backend_dirfd < 0) {
 		ret = -errno;
 		goto out;
 	}
-	held.native.state_dirfd = open(state_path,
-		O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+	held.native.state_dirfd = open(
+		state_path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
 	if (held.native.state_dirfd < 0) {
 		ret = -errno;
 		goto out;
 	}
-	ret = reffs_v4_native_root_owner_recheck(&held.native,
-						 backend_path, state_path);
+	ret = reffs_v4_native_root_owner_recheck(&held.native, backend_path,
+						 state_path);
 	if (ret)
 		goto out;
 	ret = reffs_v4_retained_complete_inspect_held_at(
@@ -517,8 +516,8 @@ int reffs_v4_retained_owner_open(
 		ret = -EXDEV;
 		goto out;
 	}
-	ret = reffs_v4_native_root_owner_recheck(&held.native,
-						 backend_path, state_path);
+	ret = reffs_v4_native_root_owner_recheck(&held.native, backend_path,
+						 state_path);
 	if (ret)
 		goto out;
 	*owner = held;
@@ -561,7 +560,8 @@ find_row(const struct reffs_v4_retained_manifest *manifest, uint64_t index)
 			right = mid;
 	}
 	return left < manifest->count && manifest->rows[left].index == index ?
-		&manifest->rows[left] : NULL;
+		       &manifest->rows[left] :
+		       NULL;
 }
 
 static void read_batch_discard(struct reffs_v4_read_entry_plan *entries,
@@ -580,15 +580,17 @@ void reffs_v4_retained_read_batch_free(
 	if (!batch)
 		return;
 	read_batch_discard(batch->entries, batch->owned_bytes,
-		batch->prefix.count);
+			   batch->prefix.count);
 	memset(batch, 0, sizeof(*batch));
 }
 
-int reffs_v4_retained_read_batch_at(
-	const struct reffs_v4_retained_owner *owner,
-	const char *backend_path, const char *state_path, uint64_t offset,
-	uint32_t requested_count, uint64_t empty_response_bytes,
-	uint64_t response_limit, struct reffs_v4_retained_read_batch *result)
+int reffs_v4_retained_read_batch_at(const struct reffs_v4_retained_owner *owner,
+				    const char *backend_path,
+				    const char *state_path, uint64_t offset,
+				    uint32_t requested_count,
+				    uint64_t empty_response_bytes,
+				    uint64_t response_limit,
+				    struct reffs_v4_retained_read_batch *result)
 {
 	struct reffs_v4_read_entry_plan *entries = NULL;
 	struct reffs_v4_retained_read_batch staged = { 0 };
@@ -619,20 +621,20 @@ int reffs_v4_retained_read_batch_at(
 	    memcmp(manifest->file_id, owner->native.inode.file_id, 16) ||
 	    manifest->inode_no != owner->native.inode.inode_no)
 		return -EBADMSG;
-	ret = reffs_v4_native_root_owner_recheck(&owner->native,
-		backend_path, state_path);
+	ret = reffs_v4_native_root_owner_recheck(&owner->native, backend_path,
+						 state_path);
 	if (ret)
 		return ret;
-	ret = reffs_v4_checksum_plan_read_prefix(NULL, 0, offset,
-		requested_count, manifest->high_water,
+	ret = reffs_v4_checksum_plan_read_prefix(
+		NULL, 0, offset, requested_count, manifest->high_water,
 		manifest->checksum_algorithm, empty_response_bytes,
 		response_limit, &prefix);
 	if (ret)
 		return ret;
 	if (prefix.status != NFS4_OK || !requested_count ||
 	    offset >= manifest->high_water) {
-		ret = reffs_v4_native_root_owner_recheck(&owner->native,
-			backend_path, state_path);
+		ret = reffs_v4_native_root_owner_recheck(
+			&owner->native, backend_path, state_path);
 		if (ret)
 			return ret;
 		staged.prefix = prefix;
@@ -640,9 +642,10 @@ int reffs_v4_retained_read_batch_at(
 		return 0;
 	}
 	remaining = offset < manifest->high_water ?
-		manifest->high_water - offset : 0;
+			    manifest->high_water - offset :
+			    0;
 	available = remaining < requested_count ? (uint32_t)remaining :
-		requested_count;
+						  requested_count;
 	if (available) {
 		entries = calloc(available, sizeof(*entries));
 		owned = calloc(available, sizeof(*owned));
@@ -670,8 +673,9 @@ int reffs_v4_retained_read_batch_at(
 				&generation);
 			if (ret)
 				goto out;
-			ret = reffs_v4_checksum_plan_read_generation(&generation,
-				&current, manifest->checksum_algorithm, &entries[i]);
+			ret = reffs_v4_checksum_plan_read_generation(
+				&generation, &current,
+				manifest->checksum_algorithm, &entries[i]);
 		} else {
 			/* This provisional format has no rule proving whether a
 			 * predecessor-only row is globally visible. Do not turn an
@@ -696,10 +700,10 @@ int reffs_v4_retained_read_batch_at(
 		}
 		owned[i] = bytes;
 		retained = i + 1;
-		ret = reffs_v4_checksum_plan_read_prefix(entries, retained,
-			offset, requested_count, manifest->high_water,
-			manifest->checksum_algorithm, empty_response_bytes,
-			response_limit, &prefix);
+		ret = reffs_v4_checksum_plan_read_prefix(
+			entries, retained, offset, requested_count,
+			manifest->high_water, manifest->checksum_algorithm,
+			empty_response_bytes, response_limit, &prefix);
 		if (ret)
 			goto out;
 		if (prefix.count != retained) {
@@ -709,8 +713,8 @@ int reffs_v4_retained_read_batch_at(
 			break;
 		}
 	}
-	ret = reffs_v4_native_root_owner_recheck(&owner->native,
-		backend_path, state_path);
+	ret = reffs_v4_native_root_owner_recheck(&owner->native, backend_path,
+						 state_path);
 	if (ret)
 		goto out;
 	if (prefix.status != NFS4_OK) {
@@ -929,9 +933,9 @@ int reffs_v4_retained_write_manifest_stage_checked_at(
 	    !inputs->changed_count ||
 	    inputs->max_rows > REFFS_V4_RETAINED_MAX_ROWS)
 		return -EINVAL;
-	ret = reffs_v4_inode_read_at(
-		inputs->dirfd, inputs->inode_name, inputs->store_id,
-		inputs->super_id, inputs->inode_no, &inode);
+	ret = reffs_v4_inode_read_at(inputs->dirfd, inputs->inode_name,
+				     inputs->store_id, inputs->super_id,
+				     inputs->inode_no, &inode);
 	if (ret)
 		return ret;
 	if (inode.phase != REFFS_V4_INODE_ENABLED)
@@ -940,8 +944,8 @@ int reffs_v4_retained_write_manifest_stage_checked_at(
 		&inode, inputs->old_current, inputs->old_current_length,
 		inputs->old_manifest, inputs->old_manifest_length,
 		inputs->successor_manifest, inputs->successor_manifest_length,
-		inputs->max_rows, inputs->changed_indices, inputs->changed_count,
-		staged);
+		inputs->max_rows, inputs->changed_indices,
+		inputs->changed_count, staged);
 	if (ret)
 		return ret;
 	ret = reffs_v4_retained_manifest_decode(inputs->old_manifest,
@@ -970,8 +974,8 @@ int reffs_v4_retained_write_manifest_stage_checked_at(
 		inputs->old_current, inputs->old_current_length,
 		inputs->old_manifest, inputs->old_manifest_length,
 		inputs->successor_manifest, inputs->successor_manifest_length,
-		inputs->max_rows, inputs->changed_indices, inputs->changed_count,
-		manifest_linked, staged);
+		inputs->max_rows, inputs->changed_indices,
+		inputs->changed_count, manifest_linked, staged);
 	if (ret)
 		goto out;
 	ret = reffs_v4_retained_candidate_references_check_at(
@@ -1184,7 +1188,8 @@ static int write_result_checksum_statuses_check(
 	struct reffs_v4_write_request_check checked;
 	int ret;
 
-	ret = reffs_v4_checksum_write_request_check(request, algorithm, &checked);
+	ret = reffs_v4_checksum_write_request_check(request, algorithm,
+						    &checked);
 	if (ret)
 		return ret;
 	if (checked.count != count)
@@ -1204,10 +1209,12 @@ static int write_result_checksum_statuses_check(
 
 		if (length > request->cwa_chunk_size)
 			length = request->cwa_chunk_size;
-		ret = chunk_checksum_request_verify(checksum,
-			&request->cwa_guard, &owner, request->cwa_payload_id,
+		ret = chunk_checksum_request_verify(
+			checksum, &request->cwa_guard, &owner,
+			request->cwa_payload_id,
 			(const uint8_t *)request->cwa_chunks.cwa_chunks_val +
-				offset, length);
+				offset,
+			length);
 		if (ret == -EBADMSG && entries[i].status != NFS4ERR_IO)
 			return -EINVAL;
 		if (ret && ret != -EBADMSG)
@@ -1238,9 +1245,8 @@ int reffs_v4_retained_write_select_result_at(
 		*manifest_linked = false;
 	if (selection_visible)
 		*selection_visible = false;
-	if (!inputs || !request || !manifest_linked ||
-	    !selection_visible || !selected_current || !result || !verifier ||
-	    !current_temp_name ||
+	if (!inputs || !request || !manifest_linked || !selection_visible ||
+	    !selected_current || !result || !verifier || !current_temp_name ||
 	    (inputs->changed_count &&
 	     (!inputs->changed_indices || !inputs->owners)) ||
 	    inputs->changed_count > CHUNK_MAX_CHUNKS_PER_OP ||
@@ -1254,8 +1260,9 @@ int reffs_v4_retained_write_select_result_at(
 		(request->cwa_chunks.cwa_chunks_len % request->cwa_chunk_size !=
 		 0);
 	if (count > CHUNK_MAX_CHUNKS_PER_OP || count != entry_count ||
-	    (count && (!entries || !request->cwa_co_ids.cwa_co_ids_val ||
-		       request->cwa_offset > UINT64_MAX - (uint64_t)(count - 1))) ||
+	    (count &&
+	     (!entries || !request->cwa_co_ids.cwa_co_ids_val ||
+	      request->cwa_offset > UINT64_MAX - (uint64_t)(count - 1))) ||
 	    request->cwa_co_ids.cwa_co_ids_len != count)
 		return -EINVAL;
 	for (uint32_t i = 0; i < count; i++) {
@@ -1279,11 +1286,12 @@ int reffs_v4_retained_write_select_result_at(
 	if (accepted != inputs->changed_count)
 		return -EINVAL;
 	ret = reffs_v4_retained_manifest_decode(inputs->old_manifest,
-		inputs->old_manifest_length, inputs->max_rows, &prior);
+						inputs->old_manifest_length,
+						inputs->max_rows, &prior);
 	if (ret)
 		return ret;
 	ret = write_result_checksum_statuses_check(request, entries, count,
-		prior->checksum_algorithm);
+						   prior->checksum_algorithm);
 	reffs_v4_retained_manifest_free(prior);
 	if (ret)
 		return ret;
@@ -1302,26 +1310,28 @@ int reffs_v4_retained_write_select_result_at(
 			ret = -EINVAL;
 			goto out_staged;
 		}
-		ret = reffs_v4_retained_root_select_at(inputs->dirfd,
-			inputs->inode_name, inputs->store_id, inputs->super_id,
-			inputs->inode_no, inputs->max_rows, &selected_inode,
-			&selected);
+		ret = reffs_v4_retained_root_select_at(
+			inputs->dirfd, inputs->inode_name, inputs->store_id,
+			inputs->super_id, inputs->inode_no, inputs->max_rows,
+			&selected_inode, &selected);
 		if (ret)
 			goto out_staged;
-		ret = reffs_v4_retained_basis_check_at(inputs->dirfd,
-			inputs->old_current, inputs->old_current_length,
-			inputs->old_manifest, inputs->old_manifest_length);
+		ret = reffs_v4_retained_basis_check_at(
+			inputs->dirfd, inputs->old_current,
+			inputs->old_current_length, inputs->old_manifest,
+			inputs->old_manifest_length);
 		if (!ret)
 			ret = reffs_v4_retained_candidate_references_check_at(
 				inputs->dirfd, &selected_inode,
 				inputs->old_current, inputs->old_current_length,
-				inputs->old_manifest, inputs->old_manifest_length,
-				inputs->max_rows);
+				inputs->old_manifest,
+				inputs->old_manifest_length, inputs->max_rows);
 		if (!ret && selected->nominal_stride != request->cwa_chunk_size)
 			ret = -EINVAL;
 		if (!ret)
-			ret = reffs_v4_checksum_write_request_check(request,
-				selected->checksum_algorithm, &checked);
+			ret = reffs_v4_checksum_write_request_check(
+				request, selected->checksum_algorithm,
+				&checked);
 		reffs_v4_retained_manifest_free(selected);
 		if (ret)
 			goto out_staged;
@@ -1527,9 +1537,8 @@ out:
 
 static int retained_complete_inspect(
 	const char *backend_path, int root_dirfd, int state_dirfd,
-	int inode_dirfd,
-	const char *inode_name, uint64_t inode_no, uint32_t max_rows,
-	struct reffs_v4_native_binding *binding_result,
+	int inode_dirfd, const char *inode_name, uint64_t inode_no,
+	uint32_t max_rows, struct reffs_v4_native_binding *binding_result,
 	struct reffs_v4_inode_record *inode_result,
 	struct reffs_v4_retained_manifest **manifest_result)
 {
@@ -1546,8 +1555,8 @@ static int retained_complete_inspect(
 		ret = reffs_v4_native_binding_read_held_at(
 			backend_path, root_dirfd, state_dirfd, &binding);
 	else
-		ret = reffs_v4_native_binding_read_at(backend_path,
-						      state_dirfd, &binding);
+		ret = reffs_v4_native_binding_read_at(backend_path, state_dirfd,
+						      &binding);
 	if (ret)
 		return ret;
 	if (binding.phase != REFFS_V4_NATIVE_ENABLED)
@@ -1604,9 +1613,8 @@ int reffs_v4_retained_complete_inspect_held_at(
 
 static int retained_complete_resolve_handle(
 	const char *backend_path, int root_dirfd, int state_dirfd,
-	int inode_dirfd,
-	const char *inode_name, const uint8_t *handle_bytes, size_t handle_len,
-	uint64_t superblock_no, uint32_t max_rows,
+	int inode_dirfd, const char *inode_name, const uint8_t *handle_bytes,
+	size_t handle_len, uint64_t superblock_no, uint32_t max_rows,
 	struct reffs_v4_native_binding *binding_result,
 	struct reffs_v4_inode_record *inode_result,
 	struct reffs_v4_retained_manifest **manifest_result)
@@ -1625,9 +1633,10 @@ static int retained_complete_resolve_handle(
 		return ret;
 	if (handle.superblock_no != superblock_no)
 		return -EBADMSG;
-	ret = retained_complete_inspect(
-		backend_path, root_dirfd, state_dirfd, inode_dirfd, inode_name,
-		handle.inode_no, max_rows, &binding, &inode, &manifest);
+	ret = retained_complete_inspect(backend_path, root_dirfd, state_dirfd,
+					inode_dirfd, inode_name,
+					handle.inode_no, max_rows, &binding,
+					&inode, &manifest);
 	if (ret)
 		return ret;
 	if (memcmp(handle.store_id, binding.store_id, 16) ||
@@ -1650,12 +1659,10 @@ int reffs_v4_retained_complete_resolve_handle_at(
 	struct reffs_v4_inode_record *inode_result,
 	struct reffs_v4_retained_manifest **manifest_result)
 {
-	return retained_complete_resolve_handle(backend_path, -1, state_dirfd,
-						inode_dirfd, inode_name,
-						handle_bytes, handle_len,
-						superblock_no, max_rows,
-						binding_result, inode_result,
-						manifest_result);
+	return retained_complete_resolve_handle(
+		backend_path, -1, state_dirfd, inode_dirfd, inode_name,
+		handle_bytes, handle_len, superblock_no, max_rows,
+		binding_result, inode_result, manifest_result);
 }
 
 int reffs_v4_retained_complete_resolve_handle_held_at(
@@ -1668,10 +1675,8 @@ int reffs_v4_retained_complete_resolve_handle_held_at(
 {
 	if (root_dirfd < 0)
 		return -EINVAL;
-	return retained_complete_resolve_handle(backend_path, root_dirfd,
-						state_dirfd, inode_dirfd,
-						inode_name, handle_bytes,
-						handle_len, superblock_no,
-						max_rows, binding_result,
-						inode_result, manifest_result);
+	return retained_complete_resolve_handle(
+		backend_path, root_dirfd, state_dirfd, inode_dirfd, inode_name,
+		handle_bytes, handle_len, superblock_no, max_rows,
+		binding_result, inode_result, manifest_result);
 }

@@ -25,8 +25,8 @@ struct request_view {
 };
 
 static int plan(const struct request_view *v, uint32_t algorithm,
-	struct ps_v4_request_checksum *entries, size_t capacity,
-	size_t *entry_count)
+		struct ps_v4_request_checksum *entries, size_t capacity,
+		size_t *entry_count)
 {
 	struct ps_v4_request_checksum *staged;
 	uint32_t count;
@@ -35,8 +35,8 @@ static int plan(const struct request_view *v, uint32_t algorithm,
 	if (!v || !entry_count || !v->guard ||
 	    (v->guard->cwg_check != FALSE && v->guard->cwg_check != TRUE) ||
 	    !v->client_id || v->client_id == UINT32_MAX ||
-	    chunk_checksum_expected_len(algorithm) < 0 ||
-	    !v->chunk_size || v->chunk_size > CHUNK_MAX_PAYLOAD_BYTES ||
+	    chunk_checksum_expected_len(algorithm) < 0 || !v->chunk_size ||
+	    v->chunk_size > CHUNK_MAX_PAYLOAD_BYTES ||
 	    v->payload_len > CHUNK_MAX_PAYLOAD_BYTES ||
 	    (v->payload_len && !v->payload))
 		return -EINVAL;
@@ -67,9 +67,11 @@ static int plan(const struct request_view *v, uint32_t algorithm,
 
 		if (len > v->chunk_size)
 			len = v->chunk_size;
-		ret = chunk_checksum_request_digest(algorithm, v->guard,
-			&owner, v->payload_id, v->payload + offset, len,
-			staged[i].value, &staged[i].value_len);
+		ret = chunk_checksum_request_digest(algorithm, v->guard, &owner,
+						    v->payload_id,
+						    v->payload + offset, len,
+						    staged[i].value,
+						    &staged[i].value_len);
 		if (ret)
 			goto out;
 	}
@@ -81,14 +83,15 @@ out:
 }
 
 int ps_v4_request_checksums_write(const CHUNK_WRITE4args *args,
-	uint32_t algorithm, struct ps_v4_request_checksum *entries,
-	size_t capacity, size_t *entry_count)
+				  uint32_t algorithm,
+				  struct ps_v4_request_checksum *entries,
+				  size_t capacity, size_t *entry_count)
 {
 	struct request_view v;
 
 	if (!args)
 		return -EINVAL;
-	v = (struct request_view) {
+	v = (struct request_view){
 		.guard = &args->cwa_guard,
 		.cohort_id = args->cwa_cohort_id,
 		.client_id = args->cwa_client_id,
@@ -103,15 +106,16 @@ int ps_v4_request_checksums_write(const CHUNK_WRITE4args *args,
 }
 
 int ps_v4_request_checksums_repair(const CHUNK_WRITE_REPAIR4args *args,
-	uint32_t algorithm, struct ps_v4_request_checksum *entries,
-	size_t capacity, size_t *entry_count)
+				   uint32_t algorithm,
+				   struct ps_v4_request_checksum *entries,
+				   size_t capacity, size_t *entry_count)
 {
 	write_chunk_guard4 unchecked = { .cwg_check = FALSE };
 	struct request_view v;
 
 	if (!args)
 		return -EINVAL;
-	v = (struct request_view) {
+	v = (struct request_view){
 		.guard = &unchecked,
 		.cohort_id = args->cwra_cohort_id,
 		.client_id = args->cwra_client_id,
@@ -126,8 +130,8 @@ int ps_v4_request_checksums_repair(const CHUNK_WRITE_REPAIR4args *args,
 }
 
 static int wire_plan(const CHUNK_WRITE4args *write,
-	const CHUNK_WRITE_REPAIR4args *repair, uint32_t algorithm,
-	checksum4 **checksums, uint32_t *count)
+		     const CHUNK_WRITE_REPAIR4args *repair, uint32_t algorithm,
+		     checksum4 **checksums, uint32_t *count)
 {
 	struct ps_v4_request_checksum *raw = NULL;
 	checksum4 *staged = NULL;
@@ -140,12 +144,12 @@ static int wire_plan(const CHUNK_WRITE4args *write,
 		return -EINVAL;
 	chunk_size = write ? write->cwa_chunk_size : repair->cwra_chunk_size;
 	payload_len = write ? write->cwa_chunks.cwa_chunks_len :
-			       repair->cwra_chunks.cwra_chunks_len;
+			      repair->cwra_chunks.cwra_chunks_len;
 	if (!chunk_size || chunk_size > CHUNK_MAX_PAYLOAD_BYTES ||
 	    payload_len > CHUNK_MAX_PAYLOAD_BYTES)
 		return -EINVAL;
-	expected_count = payload_len / chunk_size +
-		(payload_len % chunk_size != 0);
+	expected_count =
+		payload_len / chunk_size + (payload_len % chunk_size != 0);
 	if (expected_count > CHUNK_MAX_CHUNKS_PER_OP)
 		return -EINVAL;
 	if (expected_count) {
@@ -154,9 +158,9 @@ static int wire_plan(const CHUNK_WRITE4args *write,
 			return -ENOMEM;
 	}
 	ret = write ? ps_v4_request_checksums_write(write, algorithm, raw,
-		expected_count, &planned) :
-		ps_v4_request_checksums_repair(repair, algorithm, raw,
-		expected_count, &planned);
+						    expected_count, &planned) :
+		      ps_v4_request_checksums_repair(repair, algorithm, raw,
+						     expected_count, &planned);
 	if (ret || !planned)
 		goto out;
 	staged = calloc(planned, sizeof(*staged));
@@ -184,19 +188,20 @@ out:
 }
 
 int ps_v4_request_checksums_wire_write(const CHUNK_WRITE4args *args,
-	uint32_t algorithm, checksum4 **checksums, uint32_t *count)
+				       uint32_t algorithm,
+				       checksum4 **checksums, uint32_t *count)
 {
 	return wire_plan(args, NULL, algorithm, checksums, count);
 }
 
 int ps_v4_request_checksums_wire_repair(const CHUNK_WRITE_REPAIR4args *args,
-	uint32_t algorithm, checksum4 **checksums, uint32_t *count)
+					uint32_t algorithm,
+					checksum4 **checksums, uint32_t *count)
 {
 	return wire_plan(NULL, args, algorithm, checksums, count);
 }
 
-void ps_v4_request_checksums_wire_free(checksum4 **checksums,
-	uint32_t *count)
+void ps_v4_request_checksums_wire_free(checksum4 **checksums, uint32_t *count)
 {
 	if (!checksums || !count)
 		return;

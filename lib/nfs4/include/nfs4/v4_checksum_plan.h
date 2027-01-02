@@ -25,14 +25,16 @@ struct reffs_v4_request_checksum {
  * route. No current V3 wire caller uses this helper. On failure, entries
  * and *entry_count are unchanged. An empty payload publishes count zero. */
 int reffs_v4_checksum_plan_request(const CHUNK_WRITE4args *args,
-	uint32_t algorithm, struct reffs_v4_request_checksum *entries,
-	size_t entry_capacity, size_t *entry_count);
+				   uint32_t algorithm,
+				   struct reffs_v4_request_checksum *entries,
+				   size_t entry_capacity, size_t *entry_count);
 
 /* CHUNK_WRITE_REPAIR has no guard field. Its canonical request form uses
  * cwg_check=FALSE, with the same geometry and publication rules. */
-int reffs_v4_checksum_plan_repair_request(const CHUNK_WRITE_REPAIR4args *args,
-	uint32_t algorithm, struct reffs_v4_request_checksum *entries,
-	size_t entry_capacity, size_t *entry_count);
+int reffs_v4_checksum_plan_repair_request(
+	const CHUNK_WRITE_REPAIR4args *args, uint32_t algorithm,
+	struct reffs_v4_request_checksum *entries, size_t entry_capacity,
+	size_t *entry_count);
 
 struct reffs_v4_checksum_entry {
 	nfsstat4 status;
@@ -52,15 +54,17 @@ struct reffs_v4_checksum_entry {
  * an authorization to write. An empty payload is a successful zero-entry
  * plan and permits NULL entry, guard, owner-ID and payload arrays. */
 int reffs_v4_checksum_plan_write(const CHUNK_WRITE4args *args,
-		const chunk_guard4 *accepted_guards, size_t guard_count,
-		uint32_t stored_algorithm, struct reffs_v4_checksum_entry *entries,
-		size_t entry_capacity, size_t *entry_count,
-		size_t *success_count);
+				 const chunk_guard4 *accepted_guards,
+				 size_t guard_count, uint32_t stored_algorithm,
+				 struct reffs_v4_checksum_entry *entries,
+				 size_t entry_capacity, size_t *entry_count,
+				 size_t *success_count);
 int reffs_v4_checksum_plan_repair(const CHUNK_WRITE_REPAIR4args *args,
-		const chunk_guard4 *accepted_guards, size_t guard_count,
-		uint32_t stored_algorithm, struct reffs_v4_checksum_entry *entries,
-		size_t entry_capacity, size_t *entry_count,
-		size_t *success_count);
+				  const chunk_guard4 *accepted_guards,
+				  size_t guard_count, uint32_t stored_algorithm,
+				  struct reffs_v4_checksum_entry *entries,
+				  size_t entry_capacity, size_t *entry_count,
+				  size_t *success_count);
 
 /* Compare one validated WRITE request entry to a joined immutable successor.
  * The caller must separately establish the selected root and assigned guard.
@@ -104,7 +108,7 @@ struct reffs_v4_write_result_entry {
  * it never changes a completed store outcome into a protocol error. Free
  * each successful materialized result below. */
 int reffs_v4_checksum_plan_write_wire_budget(size_t count,
-	uint64_t response_budget);
+					     uint64_t response_budget);
 int reffs_v4_checksum_plan_write_wire(
 	const struct reffs_v4_write_result_entry *entries, size_t count,
 	stable_how4 requested, stable_how4 committed,
@@ -139,8 +143,9 @@ int reffs_v4_checksum_plan_read_generation(
  * caller's payload buffer are unchanged. Session reply budgeting remains the
  * caller's responsibility. */
 int reffs_v4_checksum_plan_read_hole(uint32_t nominal_len,
-	uint32_t layout_algorithm, uint8_t *payload, size_t payload_capacity,
-	struct reffs_v4_read_entry_plan *result);
+				     uint32_t layout_algorithm,
+				     uint8_t *payload, size_t payload_capacity,
+				     struct reffs_v4_read_entry_plan *result);
 
 struct reffs_v4_read_prefix_plan {
 	nfsstat4 status;

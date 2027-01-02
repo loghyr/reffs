@@ -74,9 +74,10 @@ int reffs_v4_retained_write_manifest_stage_at(
  * exact files selected on disk. The caller serializes the directory across
  * this check and its decision; this neither changes selection nor grants
  * production admission. */
-int reffs_v4_retained_basis_check_at(int dirfd,
-	const uint8_t *old_current, size_t old_current_length,
-	const uint8_t *old_manifest, size_t old_manifest_length);
+int reffs_v4_retained_basis_check_at(int dirfd, const uint8_t *old_current,
+				     size_t old_current_length,
+				     const uint8_t *old_manifest,
+				     size_t old_manifest_length);
 
 /* Offline FINALIZE/COMMIT manifest stage with an exact old on-disk selector
  * basis. Only the immutable next manifest is linked and synced; CURRENT is

@@ -350,9 +350,8 @@ struct chunk_expiry_outcome {
  * directory-sync durability. No global client-expiry decision is made here.
  */
 int chunk_store_rollback_for_client_checked(
-	struct chunk_store *cs, uint64_t writer_clientid,
-	const char *state_dir, uint64_t inode_ino,
-	struct chunk_expiry_outcome *outcome);
+	struct chunk_store *cs, uint64_t writer_clientid, const char *state_dir,
+	uint64_t inode_ino, struct chunk_expiry_outcome *outcome);
 
 /*
  * chunk_store_persist -- write metadata to disk.

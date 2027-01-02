@@ -725,8 +725,8 @@ int main(int argc, char *argv[])
 			goto out;
 		}
 
-		r = ps_session_prepare_upstream_identity(ms, pmc->id,
-						pmc->ffv2_trust_stateid);
+		r = ps_session_prepare_upstream_identity(
+			ms, pmc->id, pmc->ffv2_trust_stateid);
 		if (r < 0) {
 			LOG("proxy_mds[%u]: upstream client identity refused: %s",
 			    i, strerror(-r));

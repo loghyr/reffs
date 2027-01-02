@@ -18,7 +18,7 @@
 #include "reffs/v4_rocksdb_birth.h"
 
 static_assert(REFFS_V4_FILEHANDLE_LEN <= DSTORE_MAX_FH,
-	"candidate handle exceeds local DS buffer");
+	      "candidate handle exceeds local DS buffer");
 
 static struct reffs_v4_filehandle fixture(void)
 {
@@ -36,7 +36,9 @@ static struct reffs_v4_filehandle fixture(void)
 START_TEST(test_opaque_filehandle_attribute_equality)
 {
 	struct network_file_handle legacy = {
-		.nfh_vers = FILEHANDLE_VERSION_1, .nfh_sb = 3, .nfh_ino = 41,
+		.nfh_vers = FILEHANDLE_VERSION_1,
+		.nfh_sb = 3,
+		.nfh_ino = 41,
 	};
 	struct network_file_handle changed = legacy;
 	struct reffs_v4_filehandle birth = fixture();
@@ -44,27 +46,27 @@ START_TEST(test_opaque_filehandle_attribute_equality)
 	uint8_t second[REFFS_V4_FILEHANDLE_LEN];
 
 	ck_assert(reffs_filehandle_bytes_equal(&legacy, sizeof(legacy),
-		&changed, sizeof(changed)));
+					       &changed, sizeof(changed)));
 	ck_assert(network_file_handles_equal(&legacy, &changed));
 	changed.nfh_vers++;
 	ck_assert(!reffs_filehandle_bytes_equal(&legacy, sizeof(legacy),
-		&changed, sizeof(changed)));
+						&changed, sizeof(changed)));
 	ck_assert(!network_file_handles_equal(&legacy, &changed));
 	changed = legacy;
 	changed.nfh_reserved_1 = 1;
 	ck_assert(!reffs_filehandle_bytes_equal(&legacy, sizeof(legacy),
-		&changed, sizeof(changed)));
+						&changed, sizeof(changed)));
 	ck_assert_int_eq(reffs_v4_filehandle_encode(&birth, first), 0);
-	ck_assert(reffs_filehandle_bytes_equal(first, sizeof(first),
-		first, sizeof(first)));
+	ck_assert(reffs_filehandle_bytes_equal(first, sizeof(first), first,
+					       sizeof(first)));
 	birth.file_id[0]++;
 	ck_assert_int_eq(reffs_v4_filehandle_encode(&birth, second), 0);
-	ck_assert(!reffs_filehandle_bytes_equal(first, sizeof(first),
-		second, sizeof(second)));
-	ck_assert(!reffs_filehandle_bytes_equal(first, sizeof(first),
-		second, sizeof(second) - 1));
-	ck_assert(!reffs_filehandle_bytes_equal(NULL, sizeof(first),
-		second, sizeof(second)));
+	ck_assert(!reffs_filehandle_bytes_equal(first, sizeof(first), second,
+						sizeof(second)));
+	ck_assert(!reffs_filehandle_bytes_equal(first, sizeof(first), second,
+						sizeof(second) - 1));
+	ck_assert(!reffs_filehandle_bytes_equal(NULL, sizeof(first), second,
+						sizeof(second)));
 }
 END_TEST
 
@@ -87,8 +89,8 @@ START_TEST(test_v4_filehandle_fixed_bytes_and_roundtrip)
 	ck_assert_mem_eq(bytes + 48, ino, sizeof(ino));
 	for (unsigned int i = 56; i < sizeof(bytes); i++)
 		ck_assert_uint_eq(bytes[i], 0);
-	ck_assert_int_eq(reffs_v4_filehandle_decode(bytes,
-		sizeof(bytes), &decoded), 0);
+	ck_assert_int_eq(
+		reffs_v4_filehandle_decode(bytes, sizeof(bytes), &decoded), 0);
 	ck_assert_mem_eq(&decoded, &original, sizeof(original));
 }
 END_TEST
@@ -110,20 +112,24 @@ START_TEST(test_v4_filehandle_refusal_keeps_outputs)
 	ck_assert_int_eq(reffs_v4_filehandle_encode(&record, bytes), 0);
 	memset(&result, 0xa5, sizeof(result));
 	sentinel = result;
-	ck_assert_int_eq(reffs_v4_filehandle_decode(bytes,
-		sizeof(bytes) - 1, &result), -EINVAL);
+	ck_assert_int_eq(reffs_v4_filehandle_decode(bytes, sizeof(bytes) - 1,
+						    &result),
+			 -EINVAL);
 	memcpy(damaged, bytes, sizeof(bytes));
 	damaged[5] = 3;
-	ck_assert_int_eq(reffs_v4_filehandle_decode(damaged,
-		sizeof(damaged), &result), -EBADMSG);
+	ck_assert_int_eq(reffs_v4_filehandle_decode(damaged, sizeof(damaged),
+						    &result),
+			 -EBADMSG);
 	memcpy(damaged, bytes, sizeof(bytes));
 	damaged[56] = 1;
-	ck_assert_int_eq(reffs_v4_filehandle_decode(damaged,
-		sizeof(damaged), &result), -EBADMSG);
+	ck_assert_int_eq(reffs_v4_filehandle_decode(damaged, sizeof(damaged),
+						    &result),
+			 -EBADMSG);
 	memcpy(damaged, bytes, sizeof(bytes));
 	memset(damaged + 8, 0, 16);
-	ck_assert_int_eq(reffs_v4_filehandle_decode(damaged,
-		sizeof(damaged), &result), -EBADMSG);
+	ck_assert_int_eq(reffs_v4_filehandle_decode(damaged, sizeof(damaged),
+						    &result),
+			 -EBADMSG);
 	ck_assert_mem_eq(&result, &sentinel, sizeof(result));
 }
 END_TEST
@@ -162,27 +168,34 @@ START_TEST(test_v4_filehandle_birth_joins_offline_inode)
 	birth.revision = 1;
 	birth.phase = REFFS_V4_ROCKSDB_BIRTH_PREPARING;
 	ck_assert_int_eq(reffs_v4_filehandle_encode(&original, bytes), 0);
-	ck_assert_int_eq(reffs_v4_filehandle_decode(bytes,
-		sizeof(bytes), &decoded), 0);
-	ck_assert_int_eq(reffs_v4_rocksdb_birth_encode(&birth,
-		birth_bytes), 0);
-	ck_assert_int_eq(reffs_v4_rocksdb_birth_decode(birth_bytes,
-		sizeof(birth_bytes), &read_birth), 0);
-	ck_assert_int_eq(reffs_v4_rocksdb_inode_identity_check(&ns, &sb,
-		decoded.sb_id, decoded.filesystem_id, decoded.inode_no,
-		decoded.file_id, &inode), 0);
-	ck_assert_int_eq(reffs_v4_rocksdb_birth_regular_file_join(&ns, &sb,
-		decoded.sb_id, decoded.filesystem_id, decoded.inode_no,
-		decoded.file_id, &read_birth, &inode), 0);
+	ck_assert_int_eq(
+		reffs_v4_filehandle_decode(bytes, sizeof(bytes), &decoded), 0);
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_encode(&birth, birth_bytes), 0);
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_decode(
+				 birth_bytes, sizeof(birth_bytes), &read_birth),
+			 0);
+	ck_assert_int_eq(reffs_v4_rocksdb_inode_identity_check(
+				 &ns, &sb, decoded.sb_id, decoded.filesystem_id,
+				 decoded.inode_no, decoded.file_id, &inode),
+			 0);
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_regular_file_join(
+				 &ns, &sb, decoded.sb_id, decoded.filesystem_id,
+				 decoded.inode_no, decoded.file_id, &read_birth,
+				 &inode),
+			 0);
 	decoded.file_id[0] ^= 1;
-	ck_assert_int_eq(reffs_v4_rocksdb_birth_regular_file_join(&ns, &sb,
-		decoded.sb_id, decoded.filesystem_id, decoded.inode_no,
-		decoded.file_id, &read_birth, &inode), -EBADMSG);
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_regular_file_join(
+				 &ns, &sb, decoded.sb_id, decoded.filesystem_id,
+				 decoded.inode_no, decoded.file_id, &read_birth,
+				 &inode),
+			 -EBADMSG);
 	decoded.file_id[0] ^= 1;
 	decoded.inode_no++;
-	ck_assert_int_eq(reffs_v4_rocksdb_birth_regular_file_join(&ns, &sb,
-		decoded.sb_id, decoded.filesystem_id, decoded.inode_no,
-		decoded.file_id, &read_birth, &inode), -EBADMSG);
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_regular_file_join(
+				 &ns, &sb, decoded.sb_id, decoded.filesystem_id,
+				 decoded.inode_no, decoded.file_id, &read_birth,
+				 &inode),
+			 -EBADMSG);
 }
 END_TEST
 
@@ -212,15 +225,17 @@ START_TEST(test_v4_directory_handle_joins_birth_sidecar)
 	birth.revision = 1;
 	birth.phase = REFFS_V4_ROCKSDB_BIRTH_PREPARING;
 	ck_assert_int_eq(reffs_v4_filehandle_encode(&handle, bytes), 0);
-	ck_assert_int_eq(reffs_v4_filehandle_decode(bytes,
-		sizeof(bytes), &decoded), 0);
-	ck_assert_int_eq(reffs_v4_rocksdb_birth_join(&ns, &sb,
-		decoded.sb_id, decoded.filesystem_id, decoded.inode_no,
-		decoded.file_id, &birth), 0);
+	ck_assert_int_eq(
+		reffs_v4_filehandle_decode(bytes, sizeof(bytes), &decoded), 0);
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_join(
+				 &ns, &sb, decoded.sb_id, decoded.filesystem_id,
+				 decoded.inode_no, decoded.file_id, &birth),
+			 0);
 	birth.sb_uuid[0] ^= 1;
-	ck_assert_int_eq(reffs_v4_rocksdb_birth_join(&ns, &sb,
-		decoded.sb_id, decoded.filesystem_id, decoded.inode_no,
-		decoded.file_id, &birth), -EBADMSG);
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_join(
+				 &ns, &sb, decoded.sb_id, decoded.filesystem_id,
+				 decoded.inode_no, decoded.file_id, &birth),
+			 -EBADMSG);
 }
 END_TEST
 

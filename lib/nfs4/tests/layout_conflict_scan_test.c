@@ -375,7 +375,7 @@ END_TEST
 #define MOCK_DS_ID 8861
 
 bool ffv2_chunk_devices_v42_available(const struct layout_segment *seg,
-					      uint32_t encoding);
+				      uint32_t encoding);
 
 /* Current device-address advertising requires every selected CHUNK DS to
  * be trusted and present. A REPLICATED spare outside ls_k is not selected. */
@@ -401,30 +401,30 @@ START_TEST(test_chunk_layout_selected_ds_capability)
 	first->dm_ds->ds_tight_coupled = true;
 	second->dm_ds->ds_tight_coupled = true;
 
-	ck_assert(ffv2_chunk_devices_v42_available(
-		&seg, FFV2_ENCODING_REPLICATED));
+	ck_assert(ffv2_chunk_devices_v42_available(&seg,
+						   FFV2_ENCODING_REPLICATED));
 	ck_assert(!ffv2_chunk_devices_v42_available(
 		&seg, FFV2_ENCODING_RS_VANDERMONDE));
 	files[0].ldf_dstore_id = 8874;
-	ck_assert(!ffv2_chunk_devices_v42_available(
-		&seg, FFV2_ENCODING_REPLICATED));
+	ck_assert(!ffv2_chunk_devices_v42_available(&seg,
+						    FFV2_ENCODING_REPLICATED));
 	files[0].ldf_dstore_id = 8871;
 	second->dm_ds->ds_tight_coupled = false;
-	ck_assert(!ffv2_chunk_devices_v42_available(
-		&seg, FFV2_ENCODING_REPLICATED));
+	ck_assert(!ffv2_chunk_devices_v42_available(&seg,
+						    FFV2_ENCODING_REPLICATED));
 	second->dm_ds->ds_tight_coupled = true;
 	atomic_store_explicit(&second->dm_ds->ds_drained, true,
 			      memory_order_release);
-	ck_assert(!ffv2_chunk_devices_v42_available(
-		&seg, FFV2_ENCODING_REPLICATED));
+	ck_assert(!ffv2_chunk_devices_v42_available(&seg,
+						    FFV2_ENCODING_REPLICATED));
 	atomic_store_explicit(&second->dm_ds->ds_drained, false,
 			      memory_order_release);
 	seg.ls_k = 4;
-	ck_assert(!ffv2_chunk_devices_v42_available(
-		&seg, FFV2_ENCODING_REPLICATED));
+	ck_assert(!ffv2_chunk_devices_v42_available(&seg,
+						    FFV2_ENCODING_REPLICATED));
 	seg.ls_k = 2;
-	ck_assert(!ffv2_chunk_devices_v42_available(
-		&seg, FFV2_ENCODING_PASSTHROUGH));
+	ck_assert(!ffv2_chunk_devices_v42_available(&seg,
+						    FFV2_ENCODING_PASSTHROUGH));
 
 	dstore_mock_free(second);
 	dstore_mock_free(first);

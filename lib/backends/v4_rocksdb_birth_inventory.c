@@ -26,7 +26,12 @@ struct birth_item {
 };
 
 static const char *const sb_families[] = {
-	"default", "inodes", "dirs", "symlinks", "layouts", "chunks",
+	"default",
+	"inodes",
+	"dirs",
+	"symlinks",
+	"layouts",
+	"chunks",
 	REFFS_V4_ROCKSDB_SB_FAMILY,
 };
 
@@ -78,23 +83,22 @@ int reffs_v4_rocksdb_birth_inventory_probe_offline(
 	int n, ret;
 
 	if (!backend_path || !*backend_path || !sb_id || !expected_sb_uuid ||
-	    !namespace_record ||
-	    !sb_record || !root_inode_no || !expected || !expected_count ||
-	    !max_records || !checked_count)
+	    !namespace_record || !sb_record || !root_inode_no || !expected ||
+	    !expected_count || !max_records || !checked_count)
 		return -EINVAL;
 	if (expected_count > max_records ||
 	    expected_count > SIZE_MAX / sizeof(*items) ||
 	    expected_count > SIZE_MAX / sizeof(*slices))
 		return -E2BIG;
 	ret = reffs_v4_rocksdb_sb_binding_join(namespace_record, sb_record,
-		sb_id, expected_sb_uuid);
+					       sb_id, expected_sb_uuid);
 	if (ret)
 		return ret;
 	ret = reffs_v4_rocksdb_sb_binding_encode(sb_record, sb_bytes);
 	if (ret)
 		return ret;
 	n = snprintf(path, sizeof(path), "%s/sb_%" PRIu64 "/md.rocksdb",
-		backend_path, sb_id);
+		     backend_path, sb_id);
 	if (n < 0 || (size_t)n >= sizeof(path))
 		return -ENAMETOOLONG;
 	items = calloc(expected_count, sizeof(*items));
@@ -111,8 +115,7 @@ int reffs_v4_rocksdb_birth_inventory_probe_offline(
 	}
 	rocksdb_options_set_create_if_missing(opts, 0);
 	rocksdb_options_set_create_missing_column_families(opts, 0);
-	listed = rocksdb_list_column_families(opts, path,
-		&listed_count, &err);
+	listed = rocksdb_list_column_families(opts, path, &listed_count, &err);
 	if (err || !listed) {
 		ret = -EIO;
 		goto out;
@@ -122,8 +125,8 @@ int reffs_v4_rocksdb_birth_inventory_probe_offline(
 		goto out;
 	for (size_t i = 0; i < 7; i++)
 		cf_opts[i] = opts;
-	db = rocksdb_open_for_read_only_column_families(opts, path, 7,
-		sb_families, cf_opts, handles, 0, &err);
+	db = rocksdb_open_for_read_only_column_families(
+		opts, path, 7, sb_families, cf_opts, handles, 0, &err);
 	if (err || !db) {
 		ret = -EIO;
 		goto out;
@@ -183,8 +186,8 @@ int reffs_v4_rocksdb_birth_inventory_probe_offline(
 			ret = -EBADMSG;
 			goto check_iter_errors;
 		}
-		ret = reffs_v4_rocksdb_birth_key_encode(
-			expected[i].inode_no, birth_key);
+		ret = reffs_v4_rocksdb_birth_key_encode(expected[i].inode_no,
+							birth_key);
 		if (ret)
 			goto check_iter_errors;
 		key = rocksdb_iter_key(birth_it, &key_len);
@@ -197,7 +200,7 @@ int reffs_v4_rocksdb_birth_inventory_probe_offline(
 		}
 		memcpy(items[i].key, key, key_len);
 		memcpy(items[i].value, value, value_len);
-		slices[i] = (struct reffs_v4_rocksdb_birth_slice) {
+		slices[i] = (struct reffs_v4_rocksdb_birth_slice){
 			.key = items[i].key,
 			.key_length = sizeof(items[i].key),
 			.value = items[i].value,
@@ -207,7 +210,8 @@ int reffs_v4_rocksdb_birth_inventory_probe_offline(
 		rocksdb_iter_next(birth_it);
 	}
 	ret = rocksdb_iter_valid(inode_it) || rocksdb_iter_valid(birth_it) ?
-		-EBADMSG : 0;
+		      -EBADMSG :
+		      0;
 check_iter_errors:
 	rocksdb_iter_get_error(inode_it, &err);
 	if (err) {
@@ -222,10 +226,10 @@ check_iter_errors:
 		ret = -EIO;
 	}
 	if (!ret)
-		ret = reffs_v4_rocksdb_birth_snapshot_check(namespace_record,
-			sb_record, sb_id, expected_sb_uuid, root_inode_no,
-			expected, expected_count, slices, expected_count,
-			max_records, checked_count);
+		ret = reffs_v4_rocksdb_birth_snapshot_check(
+			namespace_record, sb_record, sb_id, expected_sb_uuid,
+			root_inode_no, expected, expected_count, slices,
+			expected_count, max_records, checked_count);
 out:
 	if (inode_it)
 		rocksdb_iter_destroy(inode_it);

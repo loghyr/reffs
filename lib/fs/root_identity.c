@@ -45,13 +45,14 @@ __attribute__((weak)) int reffs_root_identity_sync_v2_file(int fd)
 
 /* The bounded record reader uses this seam for short-read/EINTR fixtures. */
 __attribute__((weak)) ssize_t reffs_root_identity_read_record(int fd, void *buf,
-						       size_t len)
+							      size_t len)
 {
 	return read(fd, buf, len);
 }
 
-__attribute__((weak)) int reffs_root_identity_replace_v2_record(
-	int dirfd, const char *temporary, const char *name)
+__attribute__((weak)) int
+reffs_root_identity_replace_v2_record(int dirfd, const char *temporary,
+				      const char *name)
 {
 	return renameat(dirfd, temporary, dirfd, name);
 }
@@ -99,9 +100,8 @@ static void encode(unsigned char *data, size_t len, uint32_t magic,
 	encode_version(data, len, magic, ID_VERSION, backend_uuid, root_uuid);
 }
 
-static int read_record_version(int dirfd, const char *name,
-			       unsigned char *data, size_t len,
-			       uint32_t magic, bool allow_v2,
+static int read_record_version(int dirfd, const char *name, unsigned char *data,
+			       size_t len, uint32_t magic, bool allow_v2,
 			       uint32_t *version)
 {
 	struct stat st;
@@ -125,7 +125,7 @@ static int read_record_version(int dirfd, const char *name,
 	}
 	while (offset < len) {
 		n = reffs_root_identity_read_record(fd, data + offset,
-						      len - offset);
+						    len - offset);
 		if (n < 0 && errno == EINTR)
 			continue;
 		if (n <= 0) {
@@ -252,7 +252,8 @@ out:
 	if (fd >= 0 && close(fd) && !ret)
 		ret = -errno;
 	if (ret && unlinkat(dirfd, temporary, 0) && errno != ENOENT)
-		LOG("POSIX V2 root identity temporary cleanup failed: %d", errno);
+		LOG("POSIX V2 root identity temporary cleanup failed: %d",
+		    errno);
 	return ret;
 }
 
@@ -339,8 +340,8 @@ static int probe_pair(const char *backend_path, uuid_t backend_uuid,
 		ret = errno == EWOULDBLOCK ? -EBUSY : -errno;
 		goto out;
 	}
-	ret = read_record_version(dirfd, ROOT_ID, root, sizeof(root), ROOT_MAGIC,
-				  allow_v2, &root_version);
+	ret = read_record_version(dirfd, ROOT_ID, root, sizeof(root),
+				  ROOT_MAGIC, allow_v2, &root_version);
 	if (ret == -ENOENT) {
 		if (fstatat(dirfd, BACKEND_ID, &marker, AT_SYMLINK_NOFOLLOW) ==
 		    0)
@@ -396,8 +397,7 @@ int reffs_root_identity_probe(const char *backend_path, uuid_t backend_uuid,
 }
 
 int reffs_root_identity_probe_version(const char *backend_path,
-				      uuid_t backend_uuid,
-				      uuid_t root_uuid,
+				      uuid_t backend_uuid, uuid_t root_uuid,
 				      uint32_t *version)
 {
 	return probe_pair(backend_path, backend_uuid, root_uuid, true, version,
@@ -414,8 +414,8 @@ int reffs_root_identity_probe_transition(
 			  transition);
 }
 
-int reffs_root_identity_plan_v2(
-	const char *backend_path, struct reffs_root_identity_v2_plan *plan)
+int reffs_root_identity_plan_v2(const char *backend_path,
+				struct reffs_root_identity_v2_plan *plan)
 {
 	struct reffs_root_identity_v2_plan staged;
 	uuid_t backend_uuid, root_uuid;
@@ -436,7 +436,8 @@ int reffs_root_identity_plan_v2(
 }
 
 int reffs_root_identity_publish_v2_offline(
-	const char *backend_path, const struct reffs_root_identity_v2_plan *plan)
+	const char *backend_path,
+	const struct reffs_root_identity_v2_plan *plan)
 {
 	unsigned char backend[ID_LEN], root[ID_LEN];
 	unsigned char expected_backend[ID_LEN], expected_root[ID_LEN];
@@ -470,8 +471,8 @@ int reffs_root_identity_publish_v2_offline(
 		goto out;
 	}
 	encode_version(expected_backend, sizeof(expected_backend),
-		       BACKEND_MAGIC, ID_CANDIDATE_VERSION,
-		       backend + 8, root + 24);
+		       BACKEND_MAGIC, ID_CANDIDATE_VERSION, backend + 8,
+		       root + 24);
 	encode_version(expected_root, sizeof(expected_root), ROOT_MAGIC,
 		       ID_CANDIDATE_VERSION, backend + 8, root + 24);
 	if (memcmp(plan->backend, expected_backend, sizeof(expected_backend)) ||
@@ -483,7 +484,7 @@ int reffs_root_identity_publish_v2_offline(
 				sizeof(plan->backend));
 	if (!ret)
 		ret = replace_record_v2(dirfd, ROOT_ID, plan->root,
-					 sizeof(plan->root));
+					sizeof(plan->root));
 out:
 	if (dirfd >= 0 && close(dirfd) && !ret)
 		ret = -errno;
@@ -493,8 +494,8 @@ out:
 }
 
 static int root_identity_load_or_create(const char *backend_path,
-				const char *state_dir, uuid_t root_uuid,
-				int *held_dirfd)
+					const char *state_dir, uuid_t root_uuid,
+					int *held_dirfd)
 {
 	unsigned char backend[ID_LEN], root[ID_LEN];
 	uuid_t backend_uuid, new_root;
@@ -656,9 +657,8 @@ int reffs_root_identity_read_v2_at(int sb_dirfd, uuid_t backend_uuid,
 }
 
 int reffs_root_identity_hold_v2_offline(const char *backend_path,
-					  uuid_t backend_uuid,
-					  uuid_t root_uuid,
-					  int *held_dirfd)
+					uuid_t backend_uuid, uuid_t root_uuid,
+					int *held_dirfd)
 {
 	uuid_t local_backend, local_root;
 	int parent = -1, dirfd = -1, ret;

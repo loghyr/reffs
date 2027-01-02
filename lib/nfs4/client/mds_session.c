@@ -161,7 +161,7 @@ static int mds_exchange_id(struct mds_session *ms)
 	EXCHANGE_ID4resok *resok = &eid_res->EXCHANGE_ID4res_u.eir_resok4;
 
 	if (!mds_session_exchange_features_valid(args->eia_flags,
-						  resok->eir_flags)) {
+						 resok->eir_flags)) {
 		mds_compound_fini(&mc);
 		return -EPROTO;
 	}
@@ -466,9 +466,9 @@ int mds_session_send_proxy_registration(struct mds_session *ms,
 	if (registration_id_len > PROXY_REGISTRATION_ID_MAX)
 		return -EINVAL;
 	if (!(ms->ms_exchgid_flags & EXCHGID4_FLAG_USE_PROXY_SERVER) ||
-	    (ms->ms_exchgid_flags & (EXCHGID4_FLAG_USE_NON_PNFS |
-				    EXCHGID4_FLAG_USE_PNFS_MDS |
-				    EXCHGID4_FLAG_USE_PNFS_DS)))
+	    (ms->ms_exchgid_flags &
+	     (EXCHGID4_FLAG_USE_NON_PNFS | EXCHGID4_FLAG_USE_PNFS_MDS |
+	      EXCHGID4_FLAG_USE_PNFS_DS)))
 		return -EPERM;
 
 	if (mds_compound_init(&mc, 2, "proxy_registration"))

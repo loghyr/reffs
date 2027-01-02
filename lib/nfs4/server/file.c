@@ -716,9 +716,11 @@ uint32_t nfs4_op_open(struct compound *compound)
 				memory_order_relaxed);
 			switch (how->mode) {
 			case UNCHECKED4:
-				ret = vfs_create_admitted(compound->c_inode, name, 0666,
-						 &compound->c_ap, &child,
-						 &dir_before, &dir_after);
+				ret = vfs_create_admitted(compound->c_inode,
+							  name, 0666,
+							  &compound->c_ap,
+							  &child, &dir_before,
+							  &dir_after);
 				if (ret == 0) {
 					new_file = true;
 					createattrs =
@@ -741,9 +743,11 @@ uint32_t nfs4_op_open(struct compound *compound)
 				break;
 
 			case GUARDED4:
-				ret = vfs_create_admitted(compound->c_inode, name, 0666,
-						 &compound->c_ap, &child,
-						 &dir_before, &dir_after);
+				ret = vfs_create_admitted(compound->c_inode,
+							  name, 0666,
+							  &compound->c_ap,
+							  &child, &dir_before,
+							  &dir_after);
 				if (ret == 0) {
 					new_file = true;
 					createattrs =
@@ -780,9 +784,11 @@ uint32_t nfs4_op_open(struct compound *compound)
 				memcpy(&verf_ts.tv_sec, v, 4);
 				memcpy(&verf_ts.tv_nsec, (uint8_t *)v + 4, 4);
 
-				ret = vfs_create_admitted(compound->c_inode, name, 0666,
-						 &compound->c_ap, &child,
-						 &dir_before, &dir_after);
+				ret = vfs_create_admitted(compound->c_inode,
+							  name, 0666,
+							  &compound->c_ap,
+							  &child, &dir_before,
+							  &dir_after);
 				if (ret == 0) {
 					new_file = true;
 					if (how->mode == EXCLUSIVE4_1)
@@ -945,7 +951,8 @@ uint32_t nfs4_op_open(struct compound *compound)
 	} else {
 		if (!inode_class_admission_acquire(class_target)) {
 			*status = inode_chunk_class_quarantined(class_target) ?
-					  NFS4ERR_IO : NFS4ERR_DELAY;
+					  NFS4ERR_IO :
+					  NFS4ERR_DELAY;
 			goto out;
 		}
 		class_target_admitted = true;
@@ -2380,8 +2387,7 @@ uint32_t nfs4_op_write(struct compound *compound)
 
 		/* Reject before SUID/SGID changes or any data write. */
 		if (lss->lss_count != 1 ||
-		    lss->lss_segs[0].ls_layout_type ==
-			    LAYOUT4_FLEX_FILES_V2 ||
+		    lss->lss_segs[0].ls_layout_type == LAYOUT4_FLEX_FILES_V2 ||
 		    lss->lss_segs[0].ls_nfiles != 1 ||
 		    !lss->lss_segs[0].ls_files) {
 			*status = NFS4ERR_IO;
@@ -2418,11 +2424,9 @@ uint32_t nfs4_op_write(struct compound *compound)
 	 */
 	if (inband_ds) {
 		ssize_t nw = dstore_data_file_write(
-			inband_ds, inband_ldf->ldf_fh,
-			inband_ldf->ldf_fh_len,
-			args->data.data_val, write_len,
-			args->offset, inband_ldf->ldf_uid,
-			inband_ldf->ldf_gid);
+			inband_ds, inband_ldf->ldf_fh, inband_ldf->ldf_fh_len,
+			args->data.data_val, write_len, args->offset,
+			inband_ldf->ldf_uid, inband_ldf->ldf_gid);
 		dstore_put(inband_ds);
 		inband_ds = NULL;
 
@@ -2445,8 +2449,7 @@ uint32_t nfs4_op_write(struct compound *compound)
 
 		resok->count = (uint32_t)nw;
 		resok->committed = FILE_SYNC4;
-		nfs4_write_verf(compound->c_server_state,
-				resok->writeverf);
+		nfs4_write_verf(compound->c_server_state, resok->writeverf);
 		inode_sync_to_disk(compound->c_inode);
 		goto out;
 	}

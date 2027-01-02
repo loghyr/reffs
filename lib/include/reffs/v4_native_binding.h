@@ -78,8 +78,7 @@ int reffs_v4_native_root_owner_open_selected(
 	struct reffs_v4_native_root_owner *owner);
 
 /* Close every held descriptor, releasing the root lock last. */
-int reffs_v4_native_root_owner_close(
-	struct reffs_v4_native_root_owner *owner);
+int reffs_v4_native_root_owner_close(struct reffs_v4_native_root_owner *owner);
 
 int reffs_v4_native_binding_encode(const struct reffs_v4_native_binding *record,
 				   uint8_t out[REFFS_V4_NATIVE_BINDING_LEN]);
@@ -96,9 +95,9 @@ int reffs_v4_native_binding_read_at(const char *backend_path, int state_dirfd,
 /* Offline variants use a caller-held, exclusively locked native sb_1 fd.
  * They check its backend path identity and do not acquire another root lock.
  * The caller retains the lock through the entire operation. */
-int reffs_v4_native_binding_read_held_at(
-	const char *backend_path, int root_dirfd, int state_dirfd,
-	struct reffs_v4_native_binding *record);
+int reffs_v4_native_binding_read_held_at(const char *backend_path,
+					 int root_dirfd, int state_dirfd,
+					 struct reffs_v4_native_binding *record);
 
 /* Offline cold inspection of one empty selected V4 root and its native
  * state binding. Both directories and the native root must be externally

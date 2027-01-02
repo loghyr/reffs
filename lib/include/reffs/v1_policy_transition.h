@@ -13,10 +13,9 @@
  * yields explicit EMPTY mode. A present exact sidecar yields SIDECAR mode and
  * a digest over the resulting V2 record. Outputs are unchanged on failure.
  * No production loader or migration command calls this helper. */
-int reffs_v1_policy_stage_at(
-	int dirfd, const struct sb_registry_entry *entry,
-	const uint8_t generation_id[16],
-	struct reffs_v2_policy_record *policy_out,
-	struct reffs_v2_registry_policy_ref *ref_out);
+int reffs_v1_policy_stage_at(int dirfd, const struct sb_registry_entry *entry,
+			     const uint8_t generation_id[16],
+			     struct reffs_v2_policy_record *policy_out,
+			     struct reffs_v2_registry_policy_ref *ref_out);
 
 #endif

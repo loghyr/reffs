@@ -46,25 +46,29 @@ START_TEST(test_birth_index_key_exact_shape)
 	uint8_t decoded[16], zero[16] = { 0 };
 
 	memset(key, 0xa5, sizeof(key));
-	ck_assert_int_eq(reffs_v4_rocksdb_birth_index_key_encode(zero,
-		key), -EINVAL);
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_index_key_encode(zero, key),
+			 -EINVAL);
 	for (size_t i = 0; i < sizeof(key); i++)
 		ck_assert_uint_eq(key[i], 0xa5);
-	ck_assert_int_eq(reffs_v4_rocksdb_birth_index_key_encode(
-		record.birth_id, key), 0);
+	ck_assert_int_eq(
+		reffs_v4_rocksdb_birth_index_key_encode(record.birth_id, key),
+		0);
 	ck_assert_mem_eq(key, "v4birth-id:", 11);
 	ck_assert_mem_eq(key + 11, record.birth_id, 16);
-	ck_assert_int_eq(reffs_v4_rocksdb_birth_index_key_decode(key,
-		sizeof(key), decoded), 0);
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_index_key_decode(
+				 key, sizeof(key), decoded),
+			 0);
 	ck_assert_mem_eq(decoded, record.birth_id, 16);
 	memset(decoded, 0xa5, sizeof(decoded));
 	key[0] ^= 1;
-	ck_assert_int_eq(reffs_v4_rocksdb_birth_index_key_decode(key,
-		sizeof(key), decoded), -EBADMSG);
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_index_key_decode(
+				 key, sizeof(key), decoded),
+			 -EBADMSG);
 	for (size_t i = 0; i < sizeof(decoded); i++)
 		ck_assert_uint_eq(decoded[i], 0xa5);
-	ck_assert_int_eq(reffs_v4_rocksdb_birth_index_key_decode(key,
-		sizeof(key) - 1, decoded), -EINVAL);
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_index_key_decode(
+				 key, sizeof(key) - 1, decoded),
+			 -EINVAL);
 }
 END_TEST
 
@@ -77,8 +81,8 @@ START_TEST(test_birth_index_roundtrip_all_states)
 	for (unsigned int phase = REFFS_V4_ROCKSDB_BIRTH_RESERVED;
 	     phase <= REFFS_V4_ROCKSDB_BIRTH_TOMBSTONED; phase++) {
 		record.phase = phase;
-		ck_assert_int_eq(reffs_v4_rocksdb_birth_index_encode(&record,
-			bytes), 0);
+		ck_assert_int_eq(
+			reffs_v4_rocksdb_birth_index_encode(&record, bytes), 0);
 		ck_assert_mem_eq(bytes, "R4BINDX1", 8);
 		ck_assert_uint_eq(bytes[9], 4);
 		ck_assert_uint_eq(bytes[11], phase);
@@ -86,15 +90,16 @@ START_TEST(test_birth_index_roundtrip_all_states)
 		ck_assert_uint_eq(bytes[71], 3);
 		ck_assert_uint_eq(bytes[79], 7);
 		ck_assert_uint_eq(bytes[87], 11);
-		ck_assert_int_eq(reffs_v4_rocksdb_birth_index_decode(bytes,
-			sizeof(bytes), &decoded), 0);
+		ck_assert_int_eq(reffs_v4_rocksdb_birth_index_decode(
+					 bytes, sizeof(bytes), &decoded),
+				 0);
 		ck_assert_mem_eq(decoded.store_id, record.store_id, 16);
 		ck_assert_mem_eq(decoded.sb_uuid, record.sb_uuid, 16);
 		ck_assert_mem_eq(decoded.birth_id, record.birth_id, 16);
 		ck_assert_uint_eq(decoded.sb_id, record.sb_id);
 		ck_assert_uint_eq(decoded.inode_no, record.inode_no);
 		ck_assert_uint_eq(decoded.allocation_serial,
-			record.allocation_serial);
+				  record.allocation_serial);
 		ck_assert_uint_eq(decoded.phase, record.phase);
 	}
 }
@@ -107,33 +112,37 @@ START_TEST(test_birth_index_refusal_preserves_result)
 	uint8_t bytes[REFFS_V4_ROCKSDB_BIRTH_INDEX_LEN];
 	uint8_t out[sizeof(bytes)];
 
-	ck_assert_int_eq(reffs_v4_rocksdb_birth_index_encode(&record,
-		bytes), 0);
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_index_encode(&record, bytes),
+			 0);
 	memset(&result, 0xa5, sizeof(result));
 	sentinel = result;
 	bytes[48] ^= 1;
-	ck_assert_int_eq(reffs_v4_rocksdb_birth_index_decode(bytes,
-		sizeof(bytes), &result), -EBADMSG);
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_index_decode(
+				 bytes, sizeof(bytes), &result),
+			 -EBADMSG);
 	ck_assert_mem_eq(&result, &sentinel, sizeof(result));
 	bytes[48] ^= 1;
 	bytes[11] = 4;
 	reseal(bytes);
-	ck_assert_int_eq(reffs_v4_rocksdb_birth_index_decode(bytes,
-		sizeof(bytes), &result), -EBADMSG);
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_index_decode(
+				 bytes, sizeof(bytes), &result),
+			 -EBADMSG);
 	ck_assert_mem_eq(&result, &sentinel, sizeof(result));
 	bytes[11] = REFFS_V4_ROCKSDB_BIRTH_RESERVED;
 	memset(bytes + 80, 0, 8);
 	reseal(bytes);
-	ck_assert_int_eq(reffs_v4_rocksdb_birth_index_decode(bytes,
-		sizeof(bytes), &result), -EBADMSG);
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_index_decode(
+				 bytes, sizeof(bytes), &result),
+			 -EBADMSG);
 	ck_assert_mem_eq(&result, &sentinel, sizeof(result));
-	ck_assert_int_eq(reffs_v4_rocksdb_birth_index_decode(bytes,
-		sizeof(bytes) - 1, &result), -EINVAL);
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_index_decode(
+				 bytes, sizeof(bytes) - 1, &result),
+			 -EINVAL);
 	ck_assert_mem_eq(&result, &sentinel, sizeof(result));
 	memset(out, 0xa5, sizeof(out));
 	record.allocation_serial = 0;
-	ck_assert_int_eq(reffs_v4_rocksdb_birth_index_encode(&record,
-		out), -EINVAL);
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_index_encode(&record, out),
+			 -EINVAL);
 	for (size_t i = 0; i < sizeof(out); i++)
 		ck_assert_uint_eq(out[i], 0xa5);
 }
@@ -166,29 +175,42 @@ START_TEST(test_birth_index_identity_join)
 	birth.inode_no = index.inode_no;
 	birth.revision = 1;
 	birth.phase = REFFS_V4_ROCKSDB_BIRTH_PREPARING;
-	ck_assert_int_eq(reffs_v4_rocksdb_birth_index_key_encode(
-		index.birth_id, key), 0);
-	ck_assert_int_eq(reffs_v4_rocksdb_birth_index_identity_join(&ns,
-		&sb, 3, index.sb_uuid, key, sizeof(key), &index, &birth), 0);
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_index_key_encode(index.birth_id,
+								 key),
+			 0);
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_index_identity_join(
+				 &ns, &sb, 3, index.sb_uuid, key, sizeof(key),
+				 &index, &birth),
+			 0);
 	/* A matching reservation remains identity evidence, not admission. */
 	index.phase = REFFS_V4_ROCKSDB_BIRTH_PUBLISHED;
-	ck_assert_int_eq(reffs_v4_rocksdb_birth_index_identity_join(&ns,
-		&sb, 3, index.sb_uuid, key, sizeof(key), &index, &birth), 0);
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_index_identity_join(
+				 &ns, &sb, 3, index.sb_uuid, key, sizeof(key),
+				 &index, &birth),
+			 0);
 	key[11] ^= 1;
-	ck_assert_int_eq(reffs_v4_rocksdb_birth_index_identity_join(&ns,
-		&sb, 3, index.sb_uuid, key, sizeof(key), &index, &birth), -EBADMSG);
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_index_identity_join(
+				 &ns, &sb, 3, index.sb_uuid, key, sizeof(key),
+				 &index, &birth),
+			 -EBADMSG);
 	key[11] ^= 1;
 	memcpy(wrong_uuid, index.sb_uuid, 16);
 	wrong_uuid[0] ^= 1;
-	ck_assert_int_eq(reffs_v4_rocksdb_birth_index_identity_join(&ns,
-		&sb, 3, wrong_uuid, key, sizeof(key), &index, &birth), -EBADMSG);
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_index_identity_join(
+				 &ns, &sb, 3, wrong_uuid, key, sizeof(key),
+				 &index, &birth),
+			 -EBADMSG);
 	birth.birth_id[0] ^= 1;
-	ck_assert_int_eq(reffs_v4_rocksdb_birth_index_identity_join(&ns,
-		&sb, 3, index.sb_uuid, key, sizeof(key), &index, &birth), -EBADMSG);
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_index_identity_join(
+				 &ns, &sb, 3, index.sb_uuid, key, sizeof(key),
+				 &index, &birth),
+			 -EBADMSG);
 	birth.birth_id[0] ^= 1;
 	index.allocation_serial = 0;
-	ck_assert_int_eq(reffs_v4_rocksdb_birth_index_identity_join(&ns,
-		&sb, 3, index.sb_uuid, key, sizeof(key), &index, &birth), -EBADMSG);
+	ck_assert_int_eq(reffs_v4_rocksdb_birth_index_identity_join(
+				 &ns, &sb, 3, index.sb_uuid, key, sizeof(key),
+				 &index, &birth),
+			 -EBADMSG);
 }
 END_TEST
 

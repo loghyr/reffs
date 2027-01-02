@@ -38,14 +38,14 @@ __attribute__((weak)) int reffs_v4_return_outcome_sync_directory(int dirfd)
 
 static bool hex_digit(char value)
 {
-	return (value >= '0' && value <= '9') ||
-	       (value >= 'a' && value <= 'f');
+	return (value >= '0' && value <= '9') || (value >= 'a' && value <= 'f');
 }
 
 static bool batch_name_valid(const char *name)
 {
-	if (!name || strnlen(name, REFFS_V4_IOERR_BATCH_NAME_LEN) !=
-		     REFFS_V4_IOERR_BATCH_NAME_LEN - 1 ||
+	if (!name ||
+	    strnlen(name, REFFS_V4_IOERR_BATCH_NAME_LEN) !=
+		    REFFS_V4_IOERR_BATCH_NAME_LEN - 1 ||
 	    memcmp(name, "batch-", 6) || memcmp(name + 70, ".rec", 4))
 		return false;
 	for (size_t i = 6; i < 70; i++)
@@ -70,7 +70,8 @@ static int seal(const uint8_t *bytes, uint8_t out[32])
 		return -ENOMEM;
 	if (EVP_DigestInit_ex(ctx, EVP_sha256(), NULL) == 1 &&
 	    EVP_DigestUpdate(ctx, domain, sizeof(domain)) == 1 &&
-	    EVP_DigestUpdate(ctx, bytes, REFFS_V4_RETURN_OUTCOME_LEN - 32) == 1 &&
+	    EVP_DigestUpdate(ctx, bytes, REFFS_V4_RETURN_OUTCOME_LEN - 32) ==
+		    1 &&
 	    EVP_DigestFinal_ex(ctx, out, &written) == 1 && written == 32)
 		ret = 0;
 	EVP_MD_CTX_free(ctx);
@@ -93,9 +94,8 @@ int reffs_v4_return_outcome_name(
 	return 0;
 }
 
-int reffs_v4_return_outcome_encode(
-	const struct reffs_v4_return_outcome *outcome,
-	uint8_t bytes[REFFS_V4_RETURN_OUTCOME_LEN])
+int reffs_v4_return_outcome_encode(const struct reffs_v4_return_outcome *outcome,
+				   uint8_t bytes[REFFS_V4_RETURN_OUTCOME_LEN])
 {
 	uint8_t staged[REFFS_V4_RETURN_OUTCOME_LEN] = { 0 };
 	int ret;
@@ -114,9 +114,8 @@ int reffs_v4_return_outcome_encode(
 	return ret;
 }
 
-int reffs_v4_return_outcome_decode(
-	const uint8_t *bytes, size_t length,
-	struct reffs_v4_return_outcome *outcome)
+int reffs_v4_return_outcome_decode(const uint8_t *bytes, size_t length,
+				   struct reffs_v4_return_outcome *outcome)
 {
 	struct reffs_v4_return_outcome staged = { 0 };
 	uint8_t expected[32];
@@ -126,8 +125,8 @@ int reffs_v4_return_outcome_decode(
 	    memcmp(bytes, magic, sizeof(magic)) || bytes[8] || bytes[9] ||
 	    bytes[10] || bytes[11] != 1 || bytes[12] || bytes[13] ||
 	    bytes[14] != REFFS_V4_RETURN_OUTCOME_LEN >> 8 ||
-	    bytes[15] != (uint8_t)REFFS_V4_RETURN_OUTCOME_LEN ||
-	    bytes[90] || bytes[91])
+	    bytes[15] != (uint8_t)REFFS_V4_RETURN_OUTCOME_LEN || bytes[90] ||
+	    bytes[91])
 		return -EINVAL;
 	ret = seal(bytes, expected);
 	if (ret)
@@ -143,8 +142,7 @@ int reffs_v4_return_outcome_decode(
 }
 
 static int read_record_at(int dirfd, const char *name,
-			  uint8_t bytes[REFFS_V4_RETURN_OUTCOME_LEN],
-			  bool sync)
+			  uint8_t bytes[REFFS_V4_RETURN_OUTCOME_LEN], bool sync)
 {
 	struct stat before, after;
 	uint8_t extra;
@@ -200,13 +198,14 @@ out:
 	return ret;
 }
 
-static int joined_outcome(
-	int dirfd, const char *batch_name,
-	const uint8_t store_id[16], const uint8_t super_id[16],
-	const uint8_t file_id[16], uint64_t inode_no, size_t max_batch_bytes,
-	struct reffs_v4_return_outcome *outcome,
-	struct reffs_v4_ioerr_batch *batch, uint8_t seals[MAX_RECEIPTS * 32],
-	struct reffs_v4_ioerr_receipt receipts[MAX_RECEIPTS])
+static int joined_outcome(int dirfd, const char *batch_name,
+			  const uint8_t store_id[16],
+			  const uint8_t super_id[16], const uint8_t file_id[16],
+			  uint64_t inode_no, size_t max_batch_bytes,
+			  struct reffs_v4_return_outcome *outcome,
+			  struct reffs_v4_ioerr_batch *batch,
+			  uint8_t seals[MAX_RECEIPTS * 32],
+			  struct reffs_v4_ioerr_receipt receipts[MAX_RECEIPTS])
 {
 	uint8_t encoded[MAX_BATCH_BYTES];
 	size_t written;
@@ -214,29 +213,31 @@ static int joined_outcome(
 
 	if (!batch_name_valid(batch_name))
 		return -EINVAL;
-	ret = reffs_v4_grant_return_recover_at(
-		dirfd, batch_name, store_id, super_id, file_id, inode_no,
-		max_batch_bytes, batch, seals, MAX_RECEIPTS * 32,
-		receipts, MAX_RECEIPTS);
+	ret = reffs_v4_grant_return_recover_at(dirfd, batch_name, store_id,
+					       super_id, file_id, inode_no,
+					       max_batch_bytes, batch, seals,
+					       MAX_RECEIPTS * 32, receipts,
+					       MAX_RECEIPTS);
 	if (ret)
 		return ret;
 	ret = reffs_v4_ioerr_batch_encode(batch, encoded, sizeof(encoded),
-					   &written);
+					  &written);
 	if (ret)
 		return ret;
 	if (written < 32)
 		return -EBADMSG;
-	memcpy(outcome->batch_name, batch_name,
-	       REFFS_V4_IOERR_BATCH_NAME_LEN);
+	memcpy(outcome->batch_name, batch_name, REFFS_V4_IOERR_BATCH_NAME_LEN);
 	memcpy(outcome->batch_seal, encoded + written - 32, 32);
 	return 0;
 }
 
-int reffs_v4_return_outcome_publish_at(
-	int dirfd, const char *temp_name, const char *batch_name,
-	const uint8_t store_id[16], const uint8_t super_id[16],
-	const uint8_t file_id[16], uint64_t inode_no,
-	size_t max_batch_bytes, bool *linked)
+int reffs_v4_return_outcome_publish_at(int dirfd, const char *temp_name,
+				       const char *batch_name,
+				       const uint8_t store_id[16],
+				       const uint8_t super_id[16],
+				       const uint8_t file_id[16],
+				       uint64_t inode_no,
+				       size_t max_batch_bytes, bool *linked)
 {
 	struct reffs_v4_ioerr_receipt receipts[MAX_RECEIPTS];
 	struct reffs_v4_ioerr_batch batch;
@@ -254,8 +255,8 @@ int reffs_v4_return_outcome_publish_at(
 	    !store_id || !super_id || !file_id || !inode_no || !linked)
 		return -EINVAL;
 	ret = joined_outcome(dirfd, batch_name, store_id, super_id, file_id,
-			     inode_no, max_batch_bytes, &outcome, &batch,
-			     seals, receipts);
+			     inode_no, max_batch_bytes, &outcome, &batch, seals,
+			     receipts);
 	if (ret)
 		return ret;
 	ret = reffs_v4_return_outcome_name(batch_name, name);
@@ -273,7 +274,7 @@ int reffs_v4_return_outcome_publish_at(
 		if (memcmp(existing, bytes, sizeof(bytes)))
 			return -EBADMSG;
 		return reffs_v4_return_outcome_sync_directory(dirfd) ? -errno :
-								 0;
+								       0;
 	}
 	if (errno != ENOENT)
 		return -errno;
@@ -307,14 +308,15 @@ close_temp:
 	return reffs_v4_return_outcome_sync_directory(dirfd) ? -errno : 0;
 }
 
-int reffs_v4_return_outcome_read_at(
-	int dirfd, const char *outcome_name,
-	const uint8_t store_id[16], const uint8_t super_id[16],
-	const uint8_t file_id[16], uint64_t inode_no,
-	size_t max_batch_bytes, struct reffs_v4_ioerr_batch *batch_out,
-	uint8_t *seals_out, size_t seals_capacity,
-	struct reffs_v4_ioerr_receipt *receipts_out,
-	size_t receipts_capacity)
+int reffs_v4_return_outcome_read_at(int dirfd, const char *outcome_name,
+				    const uint8_t store_id[16],
+				    const uint8_t super_id[16],
+				    const uint8_t file_id[16],
+				    uint64_t inode_no, size_t max_batch_bytes,
+				    struct reffs_v4_ioerr_batch *batch_out,
+				    uint8_t *seals_out, size_t seals_capacity,
+				    struct reffs_v4_ioerr_receipt *receipts_out,
+				    size_t receipts_capacity)
 {
 	struct reffs_v4_ioerr_receipt receipts[MAX_RECEIPTS];
 	struct reffs_v4_ioerr_batch batch;
@@ -338,8 +340,8 @@ int reffs_v4_return_outcome_read_at(
 	if (ret || strcmp(expected, outcome_name))
 		return -EBADMSG;
 	ret = joined_outcome(dirfd, saved.batch_name, store_id, super_id,
-			     file_id, inode_no, max_batch_bytes, &joined, &batch,
-			     seals, receipts);
+			     file_id, inode_no, max_batch_bytes, &joined,
+			     &batch, seals, receipts);
 	if (ret)
 		return ret;
 	if (CRYPTO_memcmp(saved.batch_seal, joined.batch_seal, 32))

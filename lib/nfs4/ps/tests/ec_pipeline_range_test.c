@@ -63,7 +63,8 @@ static size_t range_walk(uint64_t offset, size_t length, struct stripe_op *out,
 		size_t sub_off_stripe, sub_off_data, sub_len;
 
 		ec_range_stripe_overlap(s, STRIPE_DATA, offset, length,
-					&sub_off_stripe, &sub_off_data, &sub_len);
+					&sub_off_stripe, &sub_off_data,
+					&sub_len);
 
 		out[n].stripe_no = s;
 		out[n].sub_off_in_stripe = sub_off_stripe;

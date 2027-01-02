@@ -503,7 +503,8 @@ static size_t successor_bytes(struct reffs_v4_retained_manifest *successor,
 	size_t length = 0;
 
 	ck_assert_int_eq(reffs_v4_retained_manifest_encode(successor, bytes,
-		228, &length), 0);
+							   228, &length),
+			 0);
 	ck_assert_uint_eq(length, 228);
 	return length;
 }
@@ -526,18 +527,21 @@ START_TEST(test_successor_current_plan_joins_next_root)
 	successor->rows[0].guard_generation = 2;
 	next_len = successor_bytes(successor, next_manifest);
 	ck_assert_int_eq(reffs_v4_retained_successor_current_plan(
-		&inode, old_current, sizeof(old_current), old_manifest,
-		sizeof(old_manifest), next_manifest, next_len, 1,
-		next_current), 0);
-	ck_assert_int_eq(reffs_v4_retained_current_decode(next_current,
-		sizeof(next_current), &current), 0);
+				 &inode, old_current, sizeof(old_current),
+				 old_manifest, sizeof(old_manifest),
+				 next_manifest, next_len, 1, next_current),
+			 0);
+	ck_assert_int_eq(reffs_v4_retained_current_decode(
+				 next_current, sizeof(next_current), &current),
+			 0);
 	ck_assert_uint_eq(current.sequence, 3);
 	ck_assert_mem_eq(current.manifest_id, successor->manifest_id, 16);
 	ck_assert_ptr_nonnull(SHA256(next_manifest, next_len, digest));
 	ck_assert_mem_eq(current.manifest_digest, digest, sizeof(digest));
-	ck_assert_int_eq(reffs_v4_retained_root_join(&inode, next_current,
-		sizeof(next_current), next_manifest, next_len, 1,
-		&joined), 0);
+	ck_assert_int_eq(reffs_v4_retained_root_join(
+				 &inode, next_current, sizeof(next_current),
+				 next_manifest, next_len, 1, &joined),
+			 0);
 	ck_assert_uint_eq(joined->rows[0].guard_generation, 2);
 	reffs_v4_retained_manifest_free(joined);
 	free(successor);
@@ -559,13 +563,17 @@ START_TEST(test_successor_current_plan_refusals_preserve_output)
 	successor->manifest_id[0] ^= 1;
 	memset(out, 0xa5, sizeof(out));
 	memcpy(before, out, sizeof(out));
-#define PLAN_REFUSAL() do { \
-	next_len = successor_bytes(successor, next_manifest); \
-	ck_assert_int_ne(reffs_v4_retained_successor_current_plan( \
-		&inode, old_current, sizeof(old_current), old_manifest, \
-		sizeof(old_manifest), next_manifest, next_len, 1, out), 0); \
-	ck_assert_mem_eq(out, before, sizeof(out)); \
-} while (0)
+#define PLAN_REFUSAL()                                                        \
+	do {                                                                  \
+		next_len = successor_bytes(successor, next_manifest);         \
+		ck_assert_int_ne(reffs_v4_retained_successor_current_plan(    \
+					 &inode, old_current,                 \
+					 sizeof(old_current), old_manifest,   \
+					 sizeof(old_manifest), next_manifest, \
+					 next_len, 1, out),                   \
+				 0);                                          \
+		ck_assert_mem_eq(out, before, sizeof(out));                   \
+	} while (0)
 	successor->sequence = 4;
 	PLAN_REFUSAL();
 	successor->sequence = 3;
@@ -591,32 +599,44 @@ START_TEST(test_successor_current_plan_refusals_preserve_output)
 		size_t old_len = 0;
 
 		old->high_water = 2;
-		ck_assert_int_eq(reffs_v4_retained_manifest_encode(old,
-			old_manifest, sizeof(old_manifest), &old_len), 0);
+		ck_assert_int_eq(reffs_v4_retained_manifest_encode(
+					 old, old_manifest,
+					 sizeof(old_manifest), &old_len),
+				 0);
 		memcpy(selected.store_id, old->store_id, 16);
 		memcpy(selected.file_id, old->file_id, 16);
 		memcpy(selected.manifest_id, old->manifest_id, 16);
 		selected.sequence = old->sequence;
 		ck_assert_ptr_nonnull(SHA256(old_manifest, old_len,
-			selected.manifest_digest));
+					     selected.manifest_digest));
 		ck_assert_int_eq(reffs_v4_retained_current_encode(&selected,
-			old_current), 0);
+								  old_current),
+				 0);
 		next_len = successor_bytes(successor, next_manifest);
 		ck_assert_int_eq(reffs_v4_retained_successor_current_plan(
-			&inode, old_current, sizeof(old_current), old_manifest,
-			old_len, next_manifest, next_len, 1, out), -EBADMSG);
+					 &inode, old_current,
+					 sizeof(old_current), old_manifest,
+					 old_len, next_manifest, next_len, 1,
+					 out),
+				 -EBADMSG);
 		ck_assert_mem_eq(out, before, sizeof(out));
 		old->sequence = UINT64_MAX;
 		selected.sequence = UINT64_MAX;
-		ck_assert_int_eq(reffs_v4_retained_manifest_encode(old,
-			old_manifest, sizeof(old_manifest), &old_len), 0);
+		ck_assert_int_eq(reffs_v4_retained_manifest_encode(
+					 old, old_manifest,
+					 sizeof(old_manifest), &old_len),
+				 0);
 		ck_assert_ptr_nonnull(SHA256(old_manifest, old_len,
-			selected.manifest_digest));
+					     selected.manifest_digest));
 		ck_assert_int_eq(reffs_v4_retained_current_encode(&selected,
-			old_current), 0);
+								  old_current),
+				 0);
 		ck_assert_int_eq(reffs_v4_retained_successor_current_plan(
-			&inode, old_current, sizeof(old_current), old_manifest,
-			old_len, next_manifest, next_len, 1, out), -EBADMSG);
+					 &inode, old_current,
+					 sizeof(old_current), old_manifest,
+					 old_len, next_manifest, next_len, 1,
+					 out),
+				 -EBADMSG);
 		ck_assert_mem_eq(out, before, sizeof(out));
 		free(old);
 	}
@@ -637,22 +657,25 @@ START_TEST(test_write_delta_exact_overlay_and_insertion)
 	next->manifest_id[0] ^= 1;
 	next->rows[0].guard_generation++;
 	ck_assert_int_eq(reffs_v4_retained_write_delta_validate(old, next,
-		first, 1), -EBADMSG); /* A guard alone is not a WRITE. */
+								first, 1),
+			 -EBADMSG); /* A guard alone is not a WRITE. */
 	next->rows[0].successor_id[0] = 0x83;
 	next->rows[0].successor_phase = 1;
-	ck_assert_int_eq(reffs_v4_retained_write_delta_validate(old, next,
-		first, 1), 0);
+	ck_assert_int_eq(
+		reffs_v4_retained_write_delta_validate(old, next, first, 1), 0);
 	memcpy(next->rows[0].successor_id, old->rows[0].visible_id, 16);
 	ck_assert_int_eq(reffs_v4_retained_write_delta_validate(old, next,
-		first, 1), -EBADMSG); /* Re-selecting an old ID is not fresh. */
+								first, 1),
+			 -EBADMSG); /* Re-selecting an old ID is not fresh. */
 	memset(next->rows[0].successor_id, 0, 16);
 	next->rows[0].successor_id[0] = 0x83;
 	next->rows[1].guard_writer++;
 	next->rows[1].successor_id[0] = 0x84;
 	ck_assert_int_eq(reffs_v4_retained_write_delta_validate(old, next,
-		first, 1), -EBADMSG);
-	ck_assert_int_eq(reffs_v4_retained_write_delta_validate(old, next,
-		both, 2), 0);
+								first, 1),
+			 -EBADMSG);
+	ck_assert_int_eq(
+		reffs_v4_retained_write_delta_validate(old, next, both, 2), 0);
 	next->rows[1].guard_writer--;
 	next->rows[1].successor_id[0] = 0x81;
 	next->rows[0].guard_generation--;
@@ -663,15 +686,17 @@ START_TEST(test_write_delta_exact_overlay_and_insertion)
 	next->rows[2].index = 3;
 	next->rows[2].successor_id[0] = 0x82;
 	next->rows[2].successor_phase = 1;
-	ck_assert_int_eq(reffs_v4_retained_write_delta_validate(old, next,
-		added, 1), 0);
+	ck_assert_int_eq(
+		reffs_v4_retained_write_delta_validate(old, next, added, 1), 0);
 	next->high_water = 5; /* A WRITE cannot invent a trailing hole. */
 	ck_assert_int_eq(reffs_v4_retained_write_delta_validate(old, next,
-		added, 1), -EBADMSG);
+								added, 1),
+			 -EBADMSG);
 	next->high_water = 4;
 	next->count = 1; /* Removing a retained row is not a WRITE overlay. */
 	ck_assert_int_eq(reffs_v4_retained_write_delta_validate(old, next,
-		added, 1), -EBADMSG);
+								added, 1),
+			 -EBADMSG);
 	free(next);
 	free(old);
 }
@@ -688,37 +713,47 @@ START_TEST(test_write_delta_refuses_inexact_set_and_root_drift)
 	next->sequence++;
 	next->manifest_id[0] ^= 1;
 	ck_assert_int_eq(reffs_v4_retained_write_delta_validate(old, next,
-		first, 1), -EBADMSG); /* Listed row did not change. */
+								first, 1),
+			 -EBADMSG); /* Listed row did not change. */
 	next->rows[0].guard_generation++;
 	next->rows[0].successor_id[0] = 0x83;
 	next->rows[0].successor_phase = 1;
 	next->high_water = 4;
 	ck_assert_int_eq(reffs_v4_retained_write_delta_validate(old, next,
-		first, 1), -EBADMSG);
+								first, 1),
+			 -EBADMSG);
 	next->high_water = 3;
 	ck_assert_int_eq(reffs_v4_retained_write_delta_validate(old, next,
-		absent, 1), -EBADMSG);
+								absent, 1),
+			 -EBADMSG);
 	ck_assert_int_eq(reffs_v4_retained_write_delta_validate(old, next,
-		duplicate, 2), -EINVAL);
+								duplicate, 2),
+			 -EINVAL);
 	ck_assert_int_eq(reffs_v4_retained_write_delta_validate(old, next,
-		reversed, 2), -EINVAL);
+								reversed, 2),
+			 -EINVAL);
 	ck_assert_int_eq(reffs_v4_retained_write_delta_validate(old, next,
-		beyond, 1), -EINVAL);
+								beyond, 1),
+			 -EINVAL);
 	next->file_id[0] ^= 1;
 	ck_assert_int_eq(reffs_v4_retained_write_delta_validate(old, next,
-		first, 1), -EBADMSG);
+								first, 1),
+			 -EBADMSG);
 	next->file_id[0] ^= 1;
 	next->nominal_stride++;
 	ck_assert_int_eq(reffs_v4_retained_write_delta_validate(old, next,
-		first, 1), -EBADMSG);
+								first, 1),
+			 -EBADMSG);
 	next->nominal_stride--;
 	next->sequence++;
 	ck_assert_int_eq(reffs_v4_retained_write_delta_validate(old, next,
-		first, 1), -EBADMSG);
+								first, 1),
+			 -EBADMSG);
 	next->sequence--;
 	old->rows[1].index = 0; /* Invalid prior shape is not a basis. */
 	ck_assert_int_eq(reffs_v4_retained_write_delta_validate(old, next,
-		first, 1), -EINVAL);
+								first, 1),
+			 -EINVAL);
 	free(next);
 	free(old);
 }
@@ -736,17 +771,18 @@ START_TEST(test_write_current_plan_requires_exact_delta)
 	size_t old_len = 0, next_len = 0;
 
 	inode.phase = REFFS_V4_INODE_ENABLED;
-	ck_assert_int_eq(reffs_v4_retained_manifest_encode(old, old_bytes,
-		sizeof(old_bytes), &old_len), 0);
+	ck_assert_int_eq(reffs_v4_retained_manifest_encode(
+				 old, old_bytes, sizeof(old_bytes), &old_len),
+			 0);
 	ck_assert_uint_eq(old_len, sizeof(old_bytes));
 	memcpy(selected.store_id, old->store_id, 16);
 	memcpy(selected.file_id, old->file_id, 16);
 	memcpy(selected.manifest_id, old->manifest_id, 16);
 	selected.sequence = old->sequence;
-	ck_assert_ptr_nonnull(SHA256(old_bytes, old_len,
-		selected.manifest_digest));
+	ck_assert_ptr_nonnull(
+		SHA256(old_bytes, old_len, selected.manifest_digest));
 	ck_assert_int_eq(reffs_v4_retained_current_encode(&selected, current),
-		0);
+			 0);
 	next->sequence++;
 	next->manifest_id[0] ^= 1;
 	next->rows[0].guard_generation++;
@@ -754,51 +790,73 @@ START_TEST(test_write_current_plan_requires_exact_delta)
 	next->rows[0].successor_phase = 1;
 	next->rows[1].guard_writer++;
 	ck_assert_int_eq(reffs_v4_retained_manifest_encode(next, next_bytes,
-		sizeof(next_bytes), &next_len), 0);
-	ck_assert_int_eq(reffs_v4_retained_successor_current_plan(&inode,
-		current, sizeof(current), old_bytes, old_len, next_bytes,
-		next_len, 2, expected), 0);
+							   sizeof(next_bytes),
+							   &next_len),
+			 0);
+	ck_assert_int_eq(reffs_v4_retained_successor_current_plan(
+				 &inode, current, sizeof(current), old_bytes,
+				 old_len, next_bytes, next_len, 2, expected),
+			 0);
 	memset(out, 0xa5, sizeof(out));
 	memcpy(before, out, sizeof(out));
-	ck_assert_int_eq(reffs_v4_retained_write_current_plan(&inode,
-		current, sizeof(current), old_bytes, old_len, next_bytes,
-		next_len, 2, changed, 1, out), -EBADMSG);
+	ck_assert_int_eq(reffs_v4_retained_write_current_plan(
+				 &inode, current, sizeof(current), old_bytes,
+				 old_len, next_bytes, next_len, 2, changed, 1,
+				 out),
+			 -EBADMSG);
 	ck_assert_mem_eq(out, before, sizeof(out));
 	next->rows[1].guard_writer--;
 	next->rows[0].successor_id[0] = 0;
 	next->rows[0].successor_phase = 0;
 	ck_assert_int_eq(reffs_v4_retained_manifest_encode(next, next_bytes,
-		sizeof(next_bytes), &next_len), 0);
-	ck_assert_int_eq(reffs_v4_retained_write_current_plan(&inode,
-		current, sizeof(current), old_bytes, old_len, next_bytes,
-		next_len, 2, changed, 1, out), -EBADMSG);
+							   sizeof(next_bytes),
+							   &next_len),
+			 0);
+	ck_assert_int_eq(reffs_v4_retained_write_current_plan(
+				 &inode, current, sizeof(current), old_bytes,
+				 old_len, next_bytes, next_len, 2, changed, 1,
+				 out),
+			 -EBADMSG);
 	ck_assert_mem_eq(out, before, sizeof(out));
 	next->rows[0].successor_id[0] = 0x83;
 	next->rows[0].successor_phase = 1;
 	ck_assert_int_eq(reffs_v4_retained_manifest_encode(next, next_bytes,
-		sizeof(next_bytes), &next_len), 0);
-	ck_assert_int_eq(reffs_v4_retained_successor_current_plan(&inode,
-		current, sizeof(current), old_bytes, old_len, next_bytes,
-		next_len, 2, expected), 0);
-	ck_assert_int_eq(reffs_v4_retained_write_current_plan(&inode,
-		current, sizeof(current), old_bytes, old_len, next_bytes,
-		next_len, 2, changed, 1, out), 0);
+							   sizeof(next_bytes),
+							   &next_len),
+			 0);
+	ck_assert_int_eq(reffs_v4_retained_successor_current_plan(
+				 &inode, current, sizeof(current), old_bytes,
+				 old_len, next_bytes, next_len, 2, expected),
+			 0);
+	ck_assert_int_eq(reffs_v4_retained_write_current_plan(
+				 &inode, current, sizeof(current), old_bytes,
+				 old_len, next_bytes, next_len, 2, changed, 1,
+				 out),
+			 0);
 	ck_assert_mem_eq(out, expected, sizeof(out));
 	next->high_water++;
 	ck_assert_int_eq(reffs_v4_retained_manifest_encode(next, next_bytes,
-		sizeof(next_bytes), &next_len), 0);
+							   sizeof(next_bytes),
+							   &next_len),
+			 0);
 	memcpy(out, before, sizeof(out));
-	ck_assert_int_eq(reffs_v4_retained_write_current_plan(&inode,
-		current, sizeof(current), old_bytes, old_len, next_bytes,
-		next_len, 2, changed, 1, out), -EBADMSG);
+	ck_assert_int_eq(reffs_v4_retained_write_current_plan(
+				 &inode, current, sizeof(current), old_bytes,
+				 old_len, next_bytes, next_len, 2, changed, 1,
+				 out),
+			 -EBADMSG);
 	ck_assert_mem_eq(out, before, sizeof(out));
 	next->high_water--;
 	ck_assert_int_eq(reffs_v4_retained_manifest_encode(next, next_bytes,
-		sizeof(next_bytes), &next_len), 0);
+							   sizeof(next_bytes),
+							   &next_len),
+			 0);
 	next_bytes[next_len - 1] ^= 1;
-	ck_assert_int_ne(reffs_v4_retained_write_current_plan(&inode,
-		current, sizeof(current), old_bytes, old_len, next_bytes,
-		next_len, 2, changed, 1, out), 0);
+	ck_assert_int_ne(reffs_v4_retained_write_current_plan(
+				 &inode, current, sizeof(current), old_bytes,
+				 old_len, next_bytes, next_len, 2, changed, 1,
+				 out),
+			 0);
 	ck_assert_mem_eq(out, before, sizeof(out));
 	free(next);
 	free(old);
@@ -972,7 +1030,8 @@ int main(void)
 	tcase_add_test(cases,
 		       test_successor_current_plan_refusals_preserve_output);
 	tcase_add_test(cases, test_write_delta_exact_overlay_and_insertion);
-	tcase_add_test(cases, test_write_delta_refuses_inexact_set_and_root_drift);
+	tcase_add_test(cases,
+		       test_write_delta_refuses_inexact_set_and_root_drift);
 	tcase_add_test(cases, test_write_current_plan_requires_exact_delta);
 	tcase_add_test(cases, test_lifecycle_finalize_exact_row_and_selector);
 	tcase_add_test(cases,

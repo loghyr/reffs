@@ -99,18 +99,18 @@ static void literal(uint8_t out[171])
 	ck_assert_uint_eq(strlen(literal_hex), 342);
 	for (size_t i = 0; i < 171; i++)
 		out[i] = (hex_nibble(literal_hex[2 * i]) << 4) |
-			hex_nibble(literal_hex[2 * i + 1]);
+			 hex_nibble(literal_hex[2 * i + 1]);
 }
 
 static void reseal(uint8_t *bytes, size_t length);
 
-static void matching_manifest_bytes(const uint8_t *object,
-				    size_t object_length, uint8_t bytes[256])
+static void matching_manifest_bytes(const uint8_t *object, size_t object_length,
+				    uint8_t bytes[256])
 {
 	ck_assert_uint_eq(strlen(manifest_hex), 512);
 	for (size_t i = 0; i < 256; i++)
 		bytes[i] = (hex_nibble(manifest_hex[2 * i]) << 4) |
-			hex_nibble(manifest_hex[2 * i + 1]);
+			   hex_nibble(manifest_hex[2 * i + 1]);
 	ck_assert_ptr_nonnull(SHA256(object, object_length, bytes + 112));
 	reseal(bytes, 256);
 }
@@ -122,15 +122,15 @@ static struct reffs_v4_manifest *matching_manifest(const uint8_t *object,
 	struct reffs_v4_manifest *manifest = NULL;
 
 	matching_manifest_bytes(object, object_length, bytes);
-	ck_assert_int_eq(reffs_v4_manifest_decode(bytes, sizeof(bytes),
-						 &manifest), 0);
+	ck_assert_int_eq(
+		reffs_v4_manifest_decode(bytes, sizeof(bytes), &manifest), 0);
 	return manifest;
 }
 
 static void reseal(uint8_t *bytes, size_t length)
 {
 	ck_assert_ptr_nonnull(SHA256(bytes, length - SHA256_DIGEST_LENGTH,
-				bytes + length - SHA256_DIGEST_LENGTH));
+				     bytes + length - SHA256_DIGEST_LENGTH));
 }
 
 static void refuse_unchanged(const uint8_t *bytes, size_t length)
@@ -149,8 +149,8 @@ START_TEST(test_independent_crc32c_object)
 	struct reffs_v4_generation out = { 0 };
 
 	literal(bytes);
-	ck_assert_int_eq(reffs_v4_generation_decode(bytes, sizeof(bytes),
-						      &out), 0);
+	ck_assert_int_eq(reffs_v4_generation_decode(bytes, sizeof(bytes), &out),
+			 0);
 	ck_assert_uint_eq(out.store_id[0], 1);
 	ck_assert_uint_eq(out.super_id[15], 32);
 	ck_assert_uint_eq(out.file_id[15], 48);
@@ -178,7 +178,8 @@ static void encode_refuses_unchanged(const struct reffs_v4_generation *record,
 
 	memset(bytes, 0xa5, sizeof(bytes));
 	ck_assert_int_eq(reffs_v4_generation_encode(record, bytes, capacity,
-						     &length), expected);
+						    &length),
+			 expected);
 	ck_assert_uint_eq(length, 77);
 	for (size_t i = 0; i < sizeof(bytes); i++)
 		ck_assert_uint_eq(bytes[i], 0xa5);
@@ -192,9 +193,10 @@ START_TEST(test_encode_matches_independent_object)
 
 	literal(original);
 	ck_assert_int_eq(reffs_v4_generation_decode(original, sizeof(original),
-						      &record), 0);
+						    &record),
+			 0);
 	ck_assert_int_eq(reffs_v4_generation_encode(&record, encoded,
-						      sizeof(encoded), &length),
+						    sizeof(encoded), &length),
 			 0);
 	ck_assert_uint_eq(length, sizeof(original));
 	ck_assert_mem_eq(encoded, original, length);
@@ -218,7 +220,7 @@ START_TEST(test_encode_matches_independent_object)
 	reseal(original, 167);
 	ck_assert_int_eq(reffs_v4_generation_decode(original, 167, &record), 0);
 	ck_assert_int_eq(reffs_v4_generation_encode(&record, encoded,
-						      sizeof(encoded), &length),
+						    sizeof(encoded), &length),
 			 0);
 	ck_assert_uint_eq(length, 167);
 	ck_assert_mem_eq(encoded, original, length);
@@ -284,15 +286,16 @@ START_TEST(test_none_retains_sealed_payload)
 END_TEST
 
 static void join_refuse_unchanged(struct reffs_v4_manifest *manifest,
-				 uint64_t index,
-				 enum reffs_v4_generation_role role,
-				 const uint8_t *object, size_t length)
+				  uint64_t index,
+				  enum reffs_v4_generation_role role,
+				  const uint8_t *object, size_t length)
 {
 	struct reffs_v4_generation out = { .inode_no = 99,
 					   .payload = (const uint8_t *)0x1 };
 
-	ck_assert_int_ne(reffs_v4_generation_join(manifest, index, role,
-						  object, length, &out), 0);
+	ck_assert_int_ne(reffs_v4_generation_join(manifest, index, role, object,
+						  length, &out),
+			 0);
 	ck_assert_uint_eq(out.inode_no, 99);
 	ck_assert_ptr_eq(out.payload, (const uint8_t *)0x1);
 }
@@ -306,7 +309,9 @@ START_TEST(test_manifest_object_join)
 	literal(object);
 	manifest = matching_manifest(object, sizeof(object));
 	ck_assert_int_eq(reffs_v4_generation_join(manifest, 0,
-			REFFS_V4_COMMITTED, object, sizeof(object), &out), 0);
+						  REFFS_V4_COMMITTED, object,
+						  sizeof(object), &out),
+			 0);
 	ck_assert_uint_eq(out.generation_id, 7);
 	ck_assert_ptr_eq(out.payload, object + 136);
 	reffs_v4_manifest_free(manifest);
@@ -320,21 +325,21 @@ START_TEST(test_join_rejects_wrong_reference_and_missing_role)
 
 	literal(object);
 	manifest = matching_manifest(object, sizeof(object));
-	join_refuse_unchanged(manifest, 1, REFFS_V4_COMMITTED,
-			      object, sizeof(object));
-	join_refuse_unchanged(manifest, 0, REFFS_V4_PRIVATE,
-			      object, sizeof(object));
+	join_refuse_unchanged(manifest, 1, REFFS_V4_COMMITTED, object,
+			      sizeof(object));
+	join_refuse_unchanged(manifest, 0, REFFS_V4_PRIVATE, object,
+			      sizeof(object));
 	manifest->entries[0].committed.generation_id++;
-	join_refuse_unchanged(manifest, 0, REFFS_V4_COMMITTED,
-			      object, sizeof(object));
+	join_refuse_unchanged(manifest, 0, REFFS_V4_COMMITTED, object,
+			      sizeof(object));
 	manifest->entries[0].committed.generation_id--;
 	manifest->entries[0].index = 1;
-	join_refuse_unchanged(manifest, 1, REFFS_V4_COMMITTED,
-			      object, sizeof(object));
+	join_refuse_unchanged(manifest, 1, REFFS_V4_COMMITTED, object,
+			      sizeof(object));
 	manifest->entries[0].index = 0;
 	manifest->entries[0].committed.digest[0] ^= 1;
-	join_refuse_unchanged(manifest, 0, REFFS_V4_COMMITTED,
-			      object, sizeof(object));
+	join_refuse_unchanged(manifest, 0, REFFS_V4_COMMITTED, object,
+			      sizeof(object));
 	reffs_v4_manifest_free(manifest);
 }
 END_TEST
@@ -386,15 +391,16 @@ START_TEST(test_join_requires_valid_full_object)
 }
 END_TEST
 
-static void select_refuse_unchanged(
-		const struct reffs_v4_cold_slot slots[2],
-		const struct reffs_v4_cold_object *objects, size_t count)
+static void select_refuse_unchanged(const struct reffs_v4_cold_slot slots[2],
+				    const struct reffs_v4_cold_object *objects,
+				    size_t count)
 {
 	struct reffs_v4_manifest *result = (void *)0x1;
 	unsigned int selected = 99;
 
 	ck_assert_int_ne(reffs_v4_cold_select(slots, objects, count, &result,
-						      &selected), 0);
+					      &selected),
+			 0);
 	ck_assert_ptr_eq(result, (void *)0x1);
 	ck_assert_uint_eq(selected, 99);
 }
@@ -410,33 +416,33 @@ START_TEST(test_cold_select_one_and_two_valid_slots)
 	literal(object);
 	matching_manifest_bytes(object, sizeof(object), first);
 	memcpy(second, first, sizeof(second));
-	objects[0] = (struct reffs_v4_cold_object){ 0, 7, object,
-						       sizeof(object) };
+	objects[0] =
+		(struct reffs_v4_cold_object){ 0, 7, object, sizeof(object) };
 	slots[0] = (struct reffs_v4_cold_slot){ first, sizeof(first) };
 	slots[1] = (struct reffs_v4_cold_slot){ NULL, 0 };
-	ck_assert_int_eq(reffs_v4_cold_select(slots, objects, 1, &result,
-						      &selected), 0);
+	ck_assert_int_eq(
+		reffs_v4_cold_select(slots, objects, 1, &result, &selected), 0);
 	ck_assert_uint_eq(selected, 0);
 	ck_assert_uint_eq(result->sequence, 2);
 	reffs_v4_manifest_free(result);
 	result = NULL;
 	slots[1] = (struct reffs_v4_cold_slot){ second, sizeof(second) };
-	ck_assert_int_eq(reffs_v4_cold_select(slots, objects, 1, &result,
-						      &selected), 0);
+	ck_assert_int_eq(
+		reffs_v4_cold_select(slots, objects, 1, &result, &selected), 0);
 	ck_assert_uint_eq(selected, 0); /* identical equal-sequence slots */
 	reffs_v4_manifest_free(result);
 	result = NULL;
 	second[83] = 3; /* higher sequence, same complete reference */
 	reseal(second, sizeof(second));
-	ck_assert_int_eq(reffs_v4_cold_select(slots, objects, 1, &result,
-						      &selected), 0);
+	ck_assert_int_eq(
+		reffs_v4_cold_select(slots, objects, 1, &result, &selected), 0);
 	ck_assert_uint_eq(selected, 1);
 	ck_assert_uint_eq(result->sequence, 3);
 	reffs_v4_manifest_free(result);
 	result = NULL;
 	slots[0] = (struct reffs_v4_cold_slot){ NULL, 0 };
-	ck_assert_int_eq(reffs_v4_cold_select(slots, objects, 1, &result,
-						      &selected), 0);
+	ck_assert_int_eq(
+		reffs_v4_cold_select(slots, objects, 1, &result, &selected), 0);
 	ck_assert_uint_eq(selected, 1);
 	reffs_v4_manifest_free(result);
 }
@@ -451,8 +457,8 @@ START_TEST(test_cold_select_refuses_incomplete_or_invalid_present_slot)
 	literal(object);
 	matching_manifest_bytes(object, sizeof(object), first);
 	memcpy(second, first, sizeof(second));
-	object_ref = (struct reffs_v4_cold_object){ 0, 7, object,
-						       sizeof(object) };
+	object_ref =
+		(struct reffs_v4_cold_object){ 0, 7, object, sizeof(object) };
 	slots[0] = (struct reffs_v4_cold_slot){ first, sizeof(first) };
 	slots[1] = (struct reffs_v4_cold_slot){ second, sizeof(second) };
 	second[255] ^= 1; /* invalid lower/equal slot is not skipped */
@@ -476,8 +482,8 @@ START_TEST(test_cold_select_refuses_conflicting_slots)
 	literal(object);
 	matching_manifest_bytes(object, sizeof(object), first);
 	memcpy(second, first, sizeof(second));
-	object_ref = (struct reffs_v4_cold_object){ 0, 7, object,
-						       sizeof(object) };
+	object_ref =
+		(struct reffs_v4_cold_object){ 0, 7, object, sizeof(object) };
 	slots[0] = (struct reffs_v4_cold_slot){ first, sizeof(first) };
 	slots[1] = (struct reffs_v4_cold_slot){ second, sizeof(second) };
 	second[91] = 1; /* same sequence, different valid high-water */
@@ -500,8 +506,8 @@ START_TEST(test_cold_select_requires_unique_object_keys)
 
 	literal(object);
 	matching_manifest_bytes(object, sizeof(object), first);
-	objects[0] = (struct reffs_v4_cold_object){ 0, 7, object,
-						       sizeof(object) };
+	objects[0] =
+		(struct reffs_v4_cold_object){ 0, 7, object, sizeof(object) };
 	objects[1] = objects[0];
 	slots[0] = (struct reffs_v4_cold_slot){ first, sizeof(first) };
 	slots[1] = (struct reffs_v4_cold_slot){ NULL, 0 };
@@ -521,15 +527,16 @@ START_TEST(test_cold_select_checks_private_and_predecessor_refs)
 
 	literal(object);
 	matching_manifest_bytes(object, sizeof(object), first);
-	object_ref = (struct reffs_v4_cold_object){ 0, 7, object,
-						       sizeof(object) };
+	object_ref =
+		(struct reffs_v4_cold_object){ 0, 7, object, sizeof(object) };
 	slots[0] = (struct reffs_v4_cold_slot){ first, sizeof(first) };
 	slots[1] = (struct reffs_v4_cold_slot){ NULL, 0 };
 	memcpy(first + 144, first + 104, 40); /* private */
 	memcpy(first + 184, first + 104, 40); /* predecessor */
 	reseal(first, sizeof(first));
-	ck_assert_int_eq(reffs_v4_cold_select(slots, &object_ref, 1,
-						      &result, &selected), 0);
+	ck_assert_int_eq(reffs_v4_cold_select(slots, &object_ref, 1, &result,
+					      &selected),
+			 0);
 	reffs_v4_manifest_free(result);
 	first[152] ^= 1; /* private digest */
 	reseal(first, sizeof(first));
@@ -559,7 +566,8 @@ static struct reffs_v4_inode_record decoded_inode(void)
 	input.metadata.mode = S_IFREG | 0644;
 	input.metadata.size = 3;
 	ck_assert_int_eq(reffs_v4_inode_encode(&input, bytes, sizeof(bytes),
-						&written), 0);
+					       &written),
+			 0);
 	ck_assert_int_eq(reffs_v4_inode_decode(bytes, written, &output), 0);
 	return output;
 }
@@ -579,95 +587,83 @@ START_TEST(test_cold_file_format_selection)
 
 	literal(object);
 	matching_manifest_bytes(object, sizeof(object), manifest);
-	object_ref = (struct reffs_v4_cold_object) {
-		0, 7, object, sizeof(object)
-	};
-	ret = reffs_v4_file_format_select_offline(true, NULL, true, true,
-						    slots, NULL, 0, &selected);
+	object_ref =
+		(struct reffs_v4_cold_object){ 0, 7, object, sizeof(object) };
+	ret = reffs_v4_file_format_select_offline(true, NULL, true, true, slots,
+						  NULL, 0, &selected);
 	ck_assert_int_eq(ret, 0);
 	ck_assert_int_eq(selected.format, REFFS_V4_FILE_LEGACY);
 	ck_assert_ptr_null(selected.manifest);
 	ck_assert_uint_eq(selected.selected_slot, 0);
 
-	slots[0] = (struct reffs_v4_cold_slot) { manifest, sizeof(manifest) };
+	slots[0] = (struct reffs_v4_cold_slot){ manifest, sizeof(manifest) };
 	selected.manifest = (void *)0x1;
 	selected.selected_slot = 99;
 	ret = reffs_v4_file_format_select_offline(true, NULL, true, false,
-						    slots, NULL, 0, &selected);
+						  slots, NULL, 0, &selected);
 	ck_assert_int_eq(ret, -EBADMSG);
 	ck_assert_ptr_eq(selected.manifest, (void *)0x1);
 	ck_assert_uint_eq(selected.selected_slot, 99);
 
 	inode.phase = REFFS_V4_INODE_PREPARING;
-	ret = reffs_v4_file_format_select_offline(false, &inode, false,
-						    false, slots, &object_ref, 1,
-						    &selected);
+	ret = reffs_v4_file_format_select_offline(
+		false, &inode, false, false, slots, &object_ref, 1, &selected);
 	ck_assert_int_eq(ret, 0);
 	ck_assert_int_eq(selected.format, REFFS_V4_FILE_PREPARING);
 	ck_assert_ptr_null(selected.manifest);
 	ck_assert_uint_eq(selected.selected_slot, 0);
 	/* PREPARING remains nonadmitting even with no root yet. */
-	slots[0] = (struct reffs_v4_cold_slot) { NULL, 0 };
-	ret = reffs_v4_file_format_select_offline(false, &inode, false,
-						    false, slots, NULL, 0,
-						    &selected);
+	slots[0] = (struct reffs_v4_cold_slot){ NULL, 0 };
+	ret = reffs_v4_file_format_select_offline(false, &inode, false, false,
+						  slots, NULL, 0, &selected);
 	ck_assert_int_eq(ret, 0);
 	ck_assert_int_eq(selected.format, REFFS_V4_FILE_PREPARING);
-	ret = reffs_v4_file_format_select_offline(false, &inode, true,
-						    false, slots, NULL, 0,
-						    &selected);
+	ret = reffs_v4_file_format_select_offline(false, &inode, true, false,
+						  slots, NULL, 0, &selected);
 	ck_assert_int_eq(ret, -EBADMSG);
 	ck_assert_int_eq(selected.format, REFFS_V4_FILE_PREPARING);
 
 	inode.phase = REFFS_V4_INODE_ENABLED;
 	selected.manifest = (void *)0x1;
 	selected.selected_slot = 99;
-	ret = reffs_v4_file_format_select_offline(false, &inode, false,
-						    true, slots, NULL, 0,
-						    &selected);
+	ret = reffs_v4_file_format_select_offline(false, &inode, false, true,
+						  slots, NULL, 0, &selected);
 	ck_assert_int_eq(ret, -EBADMSG);
 	ck_assert_ptr_eq(selected.manifest, (void *)0x1);
-	ret = reffs_v4_file_format_select_offline(false, &inode, false,
-						    false, slots, NULL, 0,
-						    &selected);
+	ret = reffs_v4_file_format_select_offline(false, &inode, false, false,
+						  slots, NULL, 0, &selected);
 	ck_assert_int_eq(ret, -ENOENT);
 	ck_assert_ptr_eq(selected.manifest, (void *)0x1);
 	ck_assert_uint_eq(selected.selected_slot, 99);
-	slots[0] = (struct reffs_v4_cold_slot) { manifest, sizeof(manifest) };
+	slots[0] = (struct reffs_v4_cold_slot){ manifest, sizeof(manifest) };
 	inode.file_id[0] ^= 1;
-	ret = reffs_v4_file_format_select_offline(false, &inode, false,
-						    false, slots, &object_ref, 1,
-						    &selected);
+	ret = reffs_v4_file_format_select_offline(
+		false, &inode, false, false, slots, &object_ref, 1, &selected);
 	ck_assert_int_eq(ret, -EBADMSG);
 	ck_assert_ptr_eq(selected.manifest, (void *)0x1);
 	inode.file_id[0] ^= 1;
 	memcpy(conflicting, manifest, sizeof(conflicting));
 	conflicting[10] ^= 1; /* damage the second slot's sealed header */
-	slots[1] = (struct reffs_v4_cold_slot) {
-		conflicting, sizeof(conflicting)
-	};
-	ret = reffs_v4_file_format_select_offline(false, &inode, false,
-						    false, slots, &object_ref, 1,
-						    &selected);
+	slots[1] =
+		(struct reffs_v4_cold_slot){ conflicting, sizeof(conflicting) };
+	ret = reffs_v4_file_format_select_offline(
+		false, &inode, false, false, slots, &object_ref, 1, &selected);
 	ck_assert_int_ne(ret, 0);
 	ck_assert_ptr_eq(selected.manifest, (void *)0x1);
 	memcpy(conflicting, manifest, sizeof(conflicting));
 	conflicting[91] = 1; /* valid equal-sequence, divergent high-water */
 	reseal(conflicting, sizeof(conflicting));
-	ret = reffs_v4_file_format_select_offline(false, &inode, false,
-						    false, slots, &object_ref, 1,
-						    &selected);
+	ret = reffs_v4_file_format_select_offline(
+		false, &inode, false, false, slots, &object_ref, 1, &selected);
 	ck_assert_int_eq(ret, -EBADMSG);
 	ck_assert_ptr_eq(selected.manifest, (void *)0x1);
-	slots[1] = (struct reffs_v4_cold_slot) { NULL, 0 };
-	ret = reffs_v4_file_format_select_offline(false, &inode, false,
-						    false, slots, NULL, 0,
-						    &selected);
+	slots[1] = (struct reffs_v4_cold_slot){ NULL, 0 };
+	ret = reffs_v4_file_format_select_offline(false, &inode, false, false,
+						  slots, NULL, 0, &selected);
 	ck_assert_int_ne(ret, 0); /* missing referenced generation */
 	ck_assert_ptr_eq(selected.manifest, (void *)0x1);
-	ret = reffs_v4_file_format_select_offline(false, &inode, false,
-						    false, slots, &object_ref, 1,
-						    &selected);
+	ret = reffs_v4_file_format_select_offline(
+		false, &inode, false, false, slots, &object_ref, 1, &selected);
 	ck_assert_int_eq(ret, 0);
 	ck_assert_int_eq(selected.format, REFFS_V4_FILE_ENABLED);
 	ck_assert_ptr_nonnull(selected.manifest);
@@ -676,16 +672,18 @@ START_TEST(test_cold_file_format_selection)
 }
 END_TEST
 
-static void inode_join_refuse_unchanged(
-		const struct reffs_v4_inode_record *inode,
-		const struct reffs_v4_cold_slot slots[2],
-		const struct reffs_v4_cold_object *objects, size_t count)
+static void
+inode_join_refuse_unchanged(const struct reffs_v4_inode_record *inode,
+			    const struct reffs_v4_cold_slot slots[2],
+			    const struct reffs_v4_cold_object *objects,
+			    size_t count)
 {
 	struct reffs_v4_manifest *result = (void *)0x1;
 	unsigned int slot = 99;
 
-	ck_assert_int_ne(reffs_v4_cold_inode_join(inode, slots, objects,
-					count, &result, &slot), 0);
+	ck_assert_int_ne(reffs_v4_cold_inode_join(inode, slots, objects, count,
+						  &result, &slot),
+			 0);
 	ck_assert_ptr_eq(result, (void *)0x1);
 	ck_assert_uint_eq(slot, 99);
 }
@@ -701,12 +699,13 @@ START_TEST(test_cold_inode_enabled_exact_root)
 
 	literal(object);
 	matching_manifest_bytes(object, sizeof(object), manifest);
-	object_ref = (struct reffs_v4_cold_object){ 0, 7, object,
-						       sizeof(object) };
+	object_ref =
+		(struct reffs_v4_cold_object){ 0, 7, object, sizeof(object) };
 	slots[0] = (struct reffs_v4_cold_slot){ manifest, sizeof(manifest) };
 	slots[1] = (struct reffs_v4_cold_slot){ NULL, 0 };
-	ck_assert_int_eq(reffs_v4_cold_inode_join(&inode, slots, &object_ref,
-						  1, &result, &slot), 0);
+	ck_assert_int_eq(reffs_v4_cold_inode_join(&inode, slots, &object_ref, 1,
+						  &result, &slot),
+			 0);
 	ck_assert_uint_eq(slot, 0);
 	ck_assert_uint_eq(result->inode_no, inode.inode_no);
 	reffs_v4_manifest_free(result);
@@ -731,8 +730,9 @@ START_TEST(test_cold_inode_none_generation_uses_internal_integrity)
 	object_ref = (struct reffs_v4_cold_object){ 0, 7, object, 167 };
 	slots[0] = (struct reffs_v4_cold_slot){ manifest, sizeof(manifest) };
 	slots[1] = (struct reffs_v4_cold_slot){ NULL, 0 };
-	ck_assert_int_eq(reffs_v4_cold_inode_join(&inode, slots, &object_ref,
-					  1, &result, &slot), 0);
+	ck_assert_int_eq(reffs_v4_cold_inode_join(&inode, slots, &object_ref, 1,
+						  &result, &slot),
+			 0);
 	ck_assert_uint_eq(slot, 0);
 	reffs_v4_manifest_free(result);
 	object[166] ^= 1; /* damaged object seal still refuses */
@@ -749,8 +749,8 @@ START_TEST(test_cold_inode_preparing_never_selects)
 
 	literal(object);
 	matching_manifest_bytes(object, sizeof(object), manifest);
-	object_ref = (struct reffs_v4_cold_object){ 0, 7, object,
-						       sizeof(object) };
+	object_ref =
+		(struct reffs_v4_cold_object){ 0, 7, object, sizeof(object) };
 	slots[0] = (struct reffs_v4_cold_slot){ manifest, sizeof(manifest) };
 	slots[1] = (struct reffs_v4_cold_slot){ NULL, 0 };
 	inode.phase = REFFS_V4_INODE_PREPARING;
@@ -769,8 +769,8 @@ START_TEST(test_cold_inode_all_identity_components_required)
 
 	literal(object);
 	matching_manifest_bytes(object, sizeof(object), manifest);
-	object_ref = (struct reffs_v4_cold_object){ 0, 7, object,
-						       sizeof(object) };
+	object_ref =
+		(struct reffs_v4_cold_object){ 0, 7, object, sizeof(object) };
 	slots[0] = (struct reffs_v4_cold_slot){ manifest, sizeof(manifest) };
 	slots[1] = (struct reffs_v4_cold_slot){ NULL, 0 };
 	inode.store_id[0] ^= 1;
@@ -796,8 +796,8 @@ START_TEST(test_cold_inode_enabled_requires_complete_root)
 
 	literal(object);
 	matching_manifest_bytes(object, sizeof(object), manifest);
-	object_ref = (struct reffs_v4_cold_object){ 0, 7, object,
-						       sizeof(object) };
+	object_ref =
+		(struct reffs_v4_cold_object){ 0, 7, object, sizeof(object) };
 	slots[0] = (struct reffs_v4_cold_slot){ manifest, sizeof(manifest) };
 	slots[1] = (struct reffs_v4_cold_slot){ NULL, 0 };
 	inode_join_refuse_unchanged(&inode, slots, NULL, 0);
@@ -819,9 +819,8 @@ struct stream_fixture {
 	bool missing;
 };
 
-static int stream_fetch(void *context, uint64_t index,
-			uint64_t generation_id, const uint8_t digest[32],
-			const uint8_t **bytes,
+static int stream_fetch(void *context, uint64_t index, uint64_t generation_id,
+			const uint8_t digest[32], const uint8_t **bytes,
 			size_t *length)
 {
 	struct stream_fixture *fixture = context;
@@ -829,7 +828,8 @@ static int stream_fetch(void *context, uint64_t index,
 	ck_assert_uint_eq(index, 0);
 	ck_assert_uint_eq(generation_id, 7);
 	ck_assert_int_eq(memcmp(digest, fixture->expected_digest,
-					  sizeof(fixture->expected_digest)), 0);
+				sizeof(fixture->expected_digest)),
+			 0);
 	ck_assert_uint_eq(fixture->active, 0);
 	fixture->fetches++;
 	if (fixture->missing)
@@ -842,8 +842,7 @@ static int stream_fetch(void *context, uint64_t index,
 	return 0;
 }
 
-static void stream_release(void *context, const uint8_t *bytes,
-			   size_t length)
+static void stream_release(void *context, const uint8_t *bytes, size_t length)
 {
 	struct stream_fixture *fixture = context;
 
@@ -860,9 +859,10 @@ static void stream_refuse_unchanged(const struct reffs_v4_cold_slot slots[2],
 	struct reffs_v4_manifest *result = (void *)0x1;
 	unsigned int selected = 99;
 
-	ck_assert_int_ne(reffs_v4_cold_select_stream(
-				 slots, fixture, stream_fetch, stream_release,
-				 &result, &selected), 0);
+	ck_assert_int_ne(
+		reffs_v4_cold_select_stream(slots, fixture, stream_fetch,
+					    stream_release, &result, &selected),
+		0);
 	ck_assert_ptr_eq(result, (void *)0x1);
 	ck_assert_uint_eq(selected, 99);
 	ck_assert_uint_eq(fixture->active, 0);
@@ -885,11 +885,12 @@ START_TEST(test_cold_stream_bounds_live_object_and_selects)
 	slots[1] = (struct reffs_v4_cold_slot){ second, sizeof(second) };
 	fixture.object = object;
 	fixture.length = sizeof(object);
-	ck_assert_ptr_nonnull(SHA256(object, sizeof(object),
-					       fixture.expected_digest));
-	ck_assert_int_eq(reffs_v4_cold_select_stream(
-				slots, &fixture, stream_fetch, stream_release,
-				&result, &selected), 0);
+	ck_assert_ptr_nonnull(
+		SHA256(object, sizeof(object), fixture.expected_digest));
+	ck_assert_int_eq(
+		reffs_v4_cold_select_stream(slots, &fixture, stream_fetch,
+					    stream_release, &result, &selected),
+		0);
 	ck_assert_uint_eq(selected, 1);
 	ck_assert_uint_eq(result->sequence, 3);
 	ck_assert_uint_eq(fixture.fetches, 2);
@@ -913,8 +914,8 @@ START_TEST(test_cold_stream_release_on_refusal)
 	slots[1] = (struct reffs_v4_cold_slot){ second, sizeof(second) };
 	fixture.object = object;
 	fixture.length = sizeof(object);
-	ck_assert_ptr_nonnull(SHA256(object, sizeof(object),
-					       fixture.expected_digest));
+	ck_assert_ptr_nonnull(
+		SHA256(object, sizeof(object), fixture.expected_digest));
 	second[255] ^= 1; /* first object released before second slot fails */
 	stream_refuse_unchanged(slots, &fixture);
 	ck_assert_uint_eq(fixture.fetches, 1);
@@ -946,19 +947,21 @@ START_TEST(test_cold_inode_stream_phase_and_identity)
 	slots[1] = (struct reffs_v4_cold_slot){ NULL, 0 };
 	fixture.object = object;
 	fixture.length = sizeof(object);
-	ck_assert_ptr_nonnull(SHA256(object, sizeof(object),
-					       fixture.expected_digest));
+	ck_assert_ptr_nonnull(
+		SHA256(object, sizeof(object), fixture.expected_digest));
 	inode.phase = REFFS_V4_INODE_PREPARING;
 	ck_assert_int_ne(reffs_v4_cold_inode_join_stream(
-			&inode, slots, &fixture, stream_fetch, stream_release,
-			&result, &selected), 0);
+				 &inode, slots, &fixture, stream_fetch,
+				 stream_release, &result, &selected),
+			 0);
 	ck_assert_uint_eq(fixture.fetches, 0);
 	ck_assert_ptr_eq(result, (void *)0x1);
 	ck_assert_uint_eq(selected, 99);
 	inode.phase = REFFS_V4_INODE_ENABLED;
 	ck_assert_int_eq(reffs_v4_cold_inode_join_stream(
-			&inode, slots, &fixture, stream_fetch, stream_release,
-			&result, &selected), 0);
+				 &inode, slots, &fixture, stream_fetch,
+				 stream_release, &result, &selected),
+			 0);
 	ck_assert_uint_eq(fixture.fetches, 1);
 	ck_assert_uint_eq(fixture.releases, 1);
 	ck_assert_uint_eq(selected, 0);
@@ -967,8 +970,9 @@ START_TEST(test_cold_inode_stream_phase_and_identity)
 	selected = 99;
 	inode.file_id[0] ^= 1;
 	ck_assert_int_ne(reffs_v4_cold_inode_join_stream(
-			&inode, slots, &fixture, stream_fetch, stream_release,
-			&result, &selected), 0);
+				 &inode, slots, &fixture, stream_fetch,
+				 stream_release, &result, &selected),
+			 0);
 	ck_assert_uint_eq(fixture.fetches, 2);
 	ck_assert_uint_eq(fixture.releases, 2);
 	ck_assert_ptr_eq(result, (void *)0x1);
@@ -991,12 +995,13 @@ START_TEST(test_cold_preparing_stream_validates_without_admission)
 	slots[1] = (struct reffs_v4_cold_slot){ NULL, 0 };
 	fixture.object = object;
 	fixture.length = sizeof(object);
-	ck_assert_ptr_nonnull(SHA256(object, sizeof(object),
-					       fixture.expected_digest));
+	ck_assert_ptr_nonnull(
+		SHA256(object, sizeof(object), fixture.expected_digest));
 	inode.phase = REFFS_V4_INODE_PREPARING;
 	ck_assert_int_eq(reffs_v4_cold_preparing_validate_stream(
-		&inode, slots, &fixture, stream_fetch, stream_release,
-		&result, &selected), 0);
+				 &inode, slots, &fixture, stream_fetch,
+				 stream_release, &result, &selected),
+			 0);
 	ck_assert_uint_eq(selected, 0);
 	ck_assert_uint_eq(inode.phase, REFFS_V4_INODE_PREPARING);
 	ck_assert_uint_eq(fixture.fetches, 1);
@@ -1005,34 +1010,39 @@ START_TEST(test_cold_preparing_stream_validates_without_admission)
 	result = (void *)0x1;
 	selected = 99;
 	ck_assert_int_eq(reffs_v4_cold_inode_join_stream(
-		&inode, slots, &fixture, stream_fetch, stream_release,
-		&result, &selected), -EACCES);
+				 &inode, slots, &fixture, stream_fetch,
+				 stream_release, &result, &selected),
+			 -EACCES);
 	ck_assert_ptr_eq(result, (void *)0x1);
 	ck_assert_uint_eq(selected, 99);
 	inode.file_id[0] ^= 1;
 	ck_assert_int_eq(reffs_v4_cold_preparing_validate_stream(
-		&inode, slots, &fixture, stream_fetch, stream_release,
-		&result, &selected), -EBADMSG);
+				 &inode, slots, &fixture, stream_fetch,
+				 stream_release, &result, &selected),
+			 -EBADMSG);
 	ck_assert_ptr_eq(result, (void *)0x1);
 	ck_assert_uint_eq(selected, 99);
 	inode.file_id[0] ^= 1;
 	manifest[255] ^= 1;
 	ck_assert_int_eq(reffs_v4_cold_preparing_validate_stream(
-		&inode, slots, &fixture, stream_fetch, stream_release,
-		&result, &selected), -EBADMSG);
+				 &inode, slots, &fixture, stream_fetch,
+				 stream_release, &result, &selected),
+			 -EBADMSG);
 	ck_assert_ptr_eq(result, (void *)0x1);
 	ck_assert_uint_eq(selected, 99);
 	manifest[255] ^= 1;
 	fixture.missing = true;
 	ck_assert_int_eq(reffs_v4_cold_preparing_validate_stream(
-		&inode, slots, &fixture, stream_fetch, stream_release,
-		&result, &selected), -ENOENT);
+				 &inode, slots, &fixture, stream_fetch,
+				 stream_release, &result, &selected),
+			 -ENOENT);
 	ck_assert_ptr_eq(result, (void *)0x1);
 	ck_assert_uint_eq(selected, 99);
 	inode.phase = REFFS_V4_INODE_ENABLED;
 	ck_assert_int_eq(reffs_v4_cold_preparing_validate_stream(
-		&inode, slots, &fixture, stream_fetch, stream_release,
-		&result, &selected), -EACCES);
+				 &inode, slots, &fixture, stream_fetch,
+				 stream_release, &result, &selected),
+			 -EACCES);
 	ck_assert_ptr_eq(result, (void *)0x1);
 	ck_assert_uint_eq(selected, 99);
 }
@@ -1053,8 +1063,8 @@ static void fixture_object_name(const uint8_t *object, size_t length,
 	name[68] = '\0';
 }
 
-static void put_object_file(int dirfd, const char *name,
-			    const uint8_t *bytes, size_t length)
+static void put_object_file(int dirfd, const char *name, const uint8_t *bytes,
+			    size_t length)
 {
 	int fd = openat(dirfd, name, O_WRONLY | O_CREAT | O_EXCL, 0600);
 
@@ -1197,38 +1207,44 @@ START_TEST(test_initial_slot_publish_and_preparing_reopen)
 	matching_manifest_bytes(object, sizeof(object), raw_manifest);
 	ck_assert_int_eq(reffs_v4_cold_file_publish_generation_at(
 				 dirfd, "stage-object", object, sizeof(object),
-				 digest, &linked), 0);
+				 digest, &linked),
+			 0);
 	ck_assert(linked);
 	ck_assert_int_eq(reffs_v4_cold_file_publish_initial_slot_at(
 				 dirfd, "stage-slot", "slot0", raw_manifest,
-				 sizeof(raw_manifest), &linked), 0);
+				 sizeof(raw_manifest), &linked),
+			 0);
 	ck_assert(linked);
 	inode.phase = REFFS_V4_INODE_PREPARING;
-	ck_assert_int_eq(reffs_v4_inode_publish_preparing_at(
-				 dirfd, "stage-inode", "inode", &inode,
-				 &linked), 0);
+	ck_assert_int_eq(
+		reffs_v4_inode_publish_preparing_at(dirfd, "stage-inode",
+						    "inode", &inode, &linked),
+		0);
 	ck_assert(linked);
 	ck_assert_int_eq(close(dirfd), 0);
 	dirfd = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
 	ck_assert_int_ge(dirfd, 0);
 	ck_assert_int_eq(reffs_v4_cold_file_validate_preparing_at(
-				 dirfd, "inode", "slot0", "slot1", inode.store_id,
-				 inode.super_id, inode.inode_no, &joined,
-				 &result, &selected), 0);
+				 dirfd, "inode", "slot0", "slot1",
+				 inode.store_id, inode.super_id, inode.inode_no,
+				 &joined, &result, &selected),
+			 0);
 	ck_assert_uint_eq(joined.phase, REFFS_V4_INODE_PREPARING);
 	ck_assert_uint_eq(selected, 0);
 	reffs_v4_manifest_free(result);
 	result = (void *)0x1;
 	selected = 99;
 	ck_assert_int_eq(reffs_v4_cold_file_join_at(
-				 dirfd, "inode", "slot0", "slot1", inode.store_id,
-				 inode.super_id, inode.inode_no, &joined,
-				 &result, &selected), -EACCES);
+				 dirfd, "inode", "slot0", "slot1",
+				 inode.store_id, inode.super_id, inode.inode_no,
+				 &joined, &result, &selected),
+			 -EACCES);
 	ck_assert_ptr_eq(result, (void *)0x1);
 	linked = true;
 	ck_assert_int_eq(reffs_v4_cold_file_publish_initial_slot_at(
 				 dirfd, "stage-retry", "slot0", raw_manifest,
-				 sizeof(raw_manifest), &linked), 0);
+				 sizeof(raw_manifest), &linked),
+			 0);
 	ck_assert(!linked);
 	ck_assert_int_ne(faccessat(dirfd, "stage-retry", F_OK, 0), 0);
 	fd = openat(dirfd, "slot0", O_WRONLY | O_CLOEXEC | O_NOFOLLOW);
@@ -1237,7 +1253,8 @@ START_TEST(test_initial_slot_publish_and_preparing_reopen)
 	ck_assert_int_eq(close(fd), 0);
 	ck_assert_int_eq(reffs_v4_cold_file_publish_initial_slot_at(
 				 dirfd, "stage-conflict", "slot0", raw_manifest,
-				 sizeof(raw_manifest), &linked), -EBADMSG);
+				 sizeof(raw_manifest), &linked),
+			 -EBADMSG);
 	ck_assert(!linked);
 	ck_assert_int_ne(faccessat(dirfd, "stage-conflict", F_OK, 0), 0);
 	ck_assert_int_eq(unlinkat(dirfd, "inode", 0), 0);
@@ -1263,28 +1280,33 @@ START_TEST(test_initial_slot_publish_sync_cuts)
 	raw_manifest[0] ^= 1;
 	ck_assert_int_eq(reffs_v4_cold_file_publish_initial_slot_at(
 				 dirfd, "stage-bad", "slot0", raw_manifest,
-				 sizeof(raw_manifest), &linked), -EBADMSG);
+				 sizeof(raw_manifest), &linked),
+			 -EBADMSG);
 	ck_assert(!linked);
 	ck_assert_int_ne(faccessat(dirfd, "stage-bad", F_OK, 0), 0);
 	raw_manifest[0] ^= 1;
 	ck_assert_int_eq(symlinkat("missing-target", dirfd, "slot0"), 0);
 	ck_assert_int_eq(reffs_v4_cold_file_publish_initial_slot_at(
 				 dirfd, "stage-symlink", "slot0", raw_manifest,
-				 sizeof(raw_manifest), &linked), -ELOOP);
+				 sizeof(raw_manifest), &linked),
+			 -ELOOP);
 	ck_assert(!linked);
 	ck_assert_int_ne(faccessat(dirfd, "stage-symlink", F_OK, 0), 0);
 	ck_assert_int_eq(unlinkat(dirfd, "slot0", 0), 0);
-	ck_assert_int_eq(symlinkat("missing-target", dirfd, "stage-existing"), 0);
+	ck_assert_int_eq(symlinkat("missing-target", dirfd, "stage-existing"),
+			 0);
 	ck_assert_int_eq(reffs_v4_cold_file_publish_initial_slot_at(
 				 dirfd, "stage-existing", "slot0", raw_manifest,
-				 sizeof(raw_manifest), &linked), -EEXIST);
+				 sizeof(raw_manifest), &linked),
+			 -EEXIST);
 	ck_assert(!linked);
 	ck_assert_int_ne(faccessat(dirfd, "slot0", F_OK, 0), 0);
 	ck_assert_int_eq(unlinkat(dirfd, "stage-existing", 0), 0);
 	fail_slot_file_sync = true;
 	ck_assert_int_eq(reffs_v4_cold_file_publish_initial_slot_at(
 				 dirfd, "stage-file", "slot0", raw_manifest,
-				 sizeof(raw_manifest), &linked), -EIO);
+				 sizeof(raw_manifest), &linked),
+			 -EIO);
 	fail_slot_file_sync = false;
 	ck_assert(!linked);
 	ck_assert_int_eq(faccessat(dirfd, "stage-file", F_OK, 0), 0);
@@ -1293,14 +1315,16 @@ START_TEST(test_initial_slot_publish_sync_cuts)
 	fail_slot_directory_sync = true;
 	ck_assert_int_eq(reffs_v4_cold_file_publish_initial_slot_at(
 				 dirfd, "stage-dir", "slot0", raw_manifest,
-				 sizeof(raw_manifest), &linked), -EIO);
+				 sizeof(raw_manifest), &linked),
+			 -EIO);
 	fail_slot_directory_sync = false;
 	ck_assert(linked);
 	ck_assert_int_eq(faccessat(dirfd, "slot0", F_OK, 0), 0);
 	ck_assert_int_ne(faccessat(dirfd, "stage-dir", F_OK, 0), 0);
 	ck_assert_int_eq(reffs_v4_cold_file_publish_initial_slot_at(
 				 dirfd, "stage-retry", "slot0", raw_manifest,
-				 sizeof(raw_manifest), &linked), 0);
+				 sizeof(raw_manifest), &linked),
+			 0);
 	ck_assert(!linked);
 	ck_assert_int_eq(unlinkat(dirfd, "slot0", 0), 0);
 	ck_assert_int_eq(close(dirfd), 0);
@@ -1335,9 +1359,11 @@ START_TEST(test_cold_file_provider_exact_and_changed_object)
 	slots[0] = (struct reffs_v4_cold_slot){ manifest, sizeof(manifest) };
 	slots[1] = (struct reffs_v4_cold_slot){ NULL, 0 };
 	put_object_file(dirfd, name, object, object_len);
-	ck_assert_int_eq(reffs_v4_cold_inode_join_stream(
+	ck_assert_int_eq(
+		reffs_v4_cold_inode_join_stream(
 			&inode, slots, &context, reffs_v4_cold_file_fetch,
-			reffs_v4_cold_file_release, &result, &selected), 0);
+			reffs_v4_cold_file_release, &result, &selected),
+		0);
 	ck_assert_uint_eq(selected, 0);
 	reffs_v4_manifest_free(result);
 	result = (void *)0x1;
@@ -1345,13 +1371,14 @@ START_TEST(test_cold_file_provider_exact_and_changed_object)
 	ck_assert_int_eq(unlinkat(dirfd, name, 0), 0);
 	object[132] ^= 1;
 	reseal(object, object_len); /* valid object, wrong named digest */
-	ck_assert_int_eq(reffs_v4_generation_decode(object, object_len,
-						     &changed), 0);
+	ck_assert_int_eq(
+		reffs_v4_generation_decode(object, object_len, &changed), 0);
 	put_object_file(dirfd, name, object, object_len);
-	ck_assert_int_eq(reffs_v4_cold_inode_join_stream(
+	ck_assert_int_eq(
+		reffs_v4_cold_inode_join_stream(
 			&inode, slots, &context, reffs_v4_cold_file_fetch,
 			reffs_v4_cold_file_release, &result, &selected),
-			-EBADMSG);
+		-EBADMSG);
 	ck_assert_ptr_eq(result, (void *)0x1);
 	ck_assert_uint_eq(selected, 99);
 	ck_assert_int_eq(unlinkat(dirfd, name, 0), 0);
@@ -1377,19 +1404,16 @@ START_TEST(test_cold_file_provider_missing_short_and_symlink)
 	literal(object);
 	fixture_object_name(object, sizeof(object), name);
 	ck_assert_ptr_nonnull(SHA256(object, sizeof(object), digest));
-	ret = reffs_v4_cold_file_fetch(&context, 0, 7, digest,
-					   &bytes, &length);
+	ret = reffs_v4_cold_file_fetch(&context, 0, 7, digest, &bytes, &length);
 	ck_assert_int_eq(ret, -ENOENT);
 	put_object_file(dirfd, name, object, 10);
-	ret = reffs_v4_cold_file_fetch(&context, 0, 7, digest,
-					   &bytes, &length);
+	ret = reffs_v4_cold_file_fetch(&context, 0, 7, digest, &bytes, &length);
 	ck_assert_int_eq(ret, -EBADMSG);
 	ck_assert_ptr_eq(bytes, (void *)0x1);
 	ck_assert_uint_eq(length, 99);
 	ck_assert_int_eq(unlinkat(dirfd, name, 0), 0);
 	ck_assert_int_eq(symlinkat("missing-target", dirfd, name), 0);
-	ret = reffs_v4_cold_file_fetch(&context, 0, 7, digest,
-					   &bytes, &length);
+	ret = reffs_v4_cold_file_fetch(&context, 0, 7, digest, &bytes, &length);
 	ck_assert_int_eq(ret, -ELOOP);
 	ck_assert_ptr_eq(bytes, (void *)0x1);
 	ck_assert_uint_eq(length, 99);
@@ -1421,7 +1445,9 @@ START_TEST(test_cold_slot_file_reopen_and_phase_gate)
 	fixture_object_name(object, sizeof(object), object_name);
 	matching_manifest_bytes(object, sizeof(object), raw_manifest);
 	ck_assert_int_eq(reffs_v4_inode_encode(&inode, raw_inode,
-					 sizeof(raw_inode), &inode_length), 0);
+					       sizeof(raw_inode),
+					       &inode_length),
+			 0);
 	put_object_file(dirfd, "inode", raw_inode, inode_length);
 	put_object_file(dirfd, "slot0", raw_manifest, sizeof(raw_manifest));
 	put_object_file(dirfd, object_name, object, sizeof(object));
@@ -1430,9 +1456,10 @@ START_TEST(test_cold_slot_file_reopen_and_phase_gate)
 	ck_assert_int_ge(dirfd, 0);
 	context.dirfd = dirfd;
 	ck_assert_int_eq(reffs_v4_cold_file_join_at(
-			dirfd, "inode", "slot0", "slot1", inode.store_id,
-			inode.super_id, inode.inode_no, &joined, &result,
-			&selected), 0);
+				 dirfd, "inode", "slot0", "slot1",
+				 inode.store_id, inode.super_id, inode.inode_no,
+				 &joined, &result, &selected),
+			 0);
 	ck_assert_uint_eq(joined.inode_no, inode.inode_no);
 	ck_assert_uint_eq(selected, 0);
 	reffs_v4_manifest_free(result);
@@ -1440,24 +1467,29 @@ START_TEST(test_cold_slot_file_reopen_and_phase_gate)
 	result = (void *)0x1;
 	selected = 99;
 	ck_assert_int_eq(reffs_v4_cold_file_validate_preparing_at(
-			dirfd, "inode", "slot0", "slot1", inode.store_id,
-			inode.super_id, inode.inode_no, &joined, &result,
-			&selected), -EACCES);
+				 dirfd, "inode", "slot0", "slot1",
+				 inode.store_id, inode.super_id, inode.inode_no,
+				 &joined, &result, &selected),
+			 -EACCES);
 	ck_assert_uint_eq(joined.inode_no, 99);
 	ck_assert_ptr_eq(result, (void *)0x1);
 	ck_assert_uint_eq(selected, 99);
-	ck_assert_int_eq(reffs_v4_inode_read_at(dirfd, "inode",
-				  inode.store_id, inode.super_id,
-				  inode.inode_no, &loaded), 0);
+	ck_assert_int_eq(reffs_v4_inode_read_at(dirfd, "inode", inode.store_id,
+						inode.super_id, inode.inode_no,
+						&loaded),
+			 0);
 	ck_assert_int_eq(reffs_v4_cold_file_read_slot_at(
-				  dirfd, "slot0", &slot_bytes, &slot_length), 0);
+				 dirfd, "slot0", &slot_bytes, &slot_length),
+			 0);
 	slots[0] = (struct reffs_v4_cold_slot){ slot_bytes, slot_length };
 	ck_assert_int_eq(reffs_v4_cold_file_read_slot_at(
-				  dirfd, "slot1", &slot_bytes, &slot_length),
-			-ENOENT);
-	ck_assert_int_eq(reffs_v4_cold_inode_join_stream(
+				 dirfd, "slot1", &slot_bytes, &slot_length),
+			 -ENOENT);
+	ck_assert_int_eq(
+		reffs_v4_cold_inode_join_stream(
 			&loaded, slots, &context, reffs_v4_cold_file_fetch,
-			reffs_v4_cold_file_release, &result, &selected), 0);
+			reffs_v4_cold_file_release, &result, &selected),
+		0);
 	ck_assert_uint_eq(selected, 0);
 	reffs_v4_manifest_free(result);
 	reffs_v4_cold_file_release(&context, slots[0].bytes, slots[0].length);
@@ -1470,48 +1502,54 @@ START_TEST(test_cold_slot_file_reopen_and_phase_gate)
 	result = (void *)0x1;
 	selected = 99;
 	ck_assert_int_eq(reffs_v4_cold_file_join_at(
-			dirfd, "inode", "slot0", "slot1", inode.store_id,
-			inode.super_id, inode.inode_no, &joined, &result,
-			&selected), -EBADMSG);
+				 dirfd, "inode", "slot0", "slot1",
+				 inode.store_id, inode.super_id, inode.inode_no,
+				 &joined, &result, &selected),
+			 -EBADMSG);
 	ck_assert_uint_eq(joined.inode_no, 99);
 	ck_assert_ptr_eq(result, (void *)0x1);
 	ck_assert_uint_eq(selected, 99);
 	ck_assert_int_eq(unlinkat(dirfd, "slot1", 0), 0);
 	ck_assert_int_eq(unlinkat(dirfd, object_name, 0), 0);
 	ck_assert_int_eq(reffs_v4_cold_file_join_at(
-			dirfd, "inode", "slot0", "slot1", inode.store_id,
-			inode.super_id, inode.inode_no, &joined, &result,
-			&selected), -EBADMSG);
+				 dirfd, "inode", "slot0", "slot1",
+				 inode.store_id, inode.super_id, inode.inode_no,
+				 &joined, &result, &selected),
+			 -EBADMSG);
 	ck_assert_uint_eq(joined.inode_no, 99);
 	ck_assert_ptr_eq(result, (void *)0x1);
 	ck_assert_uint_eq(selected, 99);
 	put_object_file(dirfd, object_name, object, sizeof(object));
 	ck_assert_int_eq(unlinkat(dirfd, "slot0", 0), 0);
 	ck_assert_int_eq(reffs_v4_cold_file_join_at(
-			dirfd, "inode", "slot0", "slot1", inode.store_id,
-			inode.super_id, inode.inode_no, &joined, &result,
-			&selected), -EBADMSG);
+				 dirfd, "inode", "slot0", "slot1",
+				 inode.store_id, inode.super_id, inode.inode_no,
+				 &joined, &result, &selected),
+			 -EBADMSG);
 	ck_assert_uint_eq(joined.inode_no, 99);
 	ck_assert_ptr_eq(result, (void *)0x1);
 	ck_assert_uint_eq(selected, 99);
 	raw_manifest[255] ^= 1; /* named slot is present but seal is damaged */
 	put_object_file(dirfd, "slot0", raw_manifest, sizeof(raw_manifest));
 	ck_assert_int_eq(reffs_v4_cold_file_read_slot_at(
-				  dirfd, "slot0", &slot_bytes, &slot_length), 0);
+				 dirfd, "slot0", &slot_bytes, &slot_length),
+			 0);
 	slots[0] = (struct reffs_v4_cold_slot){ slot_bytes, slot_length };
 	result = (void *)0x1;
 	selected = 99;
-	ck_assert_int_eq(reffs_v4_cold_inode_join_stream(
+	ck_assert_int_eq(
+		reffs_v4_cold_inode_join_stream(
 			&loaded, slots, &context, reffs_v4_cold_file_fetch,
 			reffs_v4_cold_file_release, &result, &selected),
-			-EBADMSG);
+		-EBADMSG);
 	ck_assert_ptr_eq(result, (void *)0x1);
 	ck_assert_uint_eq(selected, 99);
 	reffs_v4_cold_file_release(&context, slots[0].bytes, slots[0].length);
 	ck_assert_int_eq(reffs_v4_cold_file_join_at(
-			dirfd, "inode", "slot0", "slot1", inode.store_id,
-			inode.super_id, inode.inode_no, &joined, &result,
-			&selected), -EBADMSG);
+				 dirfd, "inode", "slot0", "slot1",
+				 inode.store_id, inode.super_id, inode.inode_no,
+				 &joined, &result, &selected),
+			 -EBADMSG);
 	ck_assert_uint_eq(joined.inode_no, 99);
 	ck_assert_ptr_eq(result, (void *)0x1);
 	ck_assert_uint_eq(selected, 99);
@@ -1521,23 +1559,27 @@ START_TEST(test_cold_slot_file_reopen_and_phase_gate)
 	ck_assert_int_eq(unlinkat(dirfd, "inode", 0), 0);
 	inode.phase = REFFS_V4_INODE_PREPARING;
 	ck_assert_int_eq(reffs_v4_inode_encode(&inode, raw_inode,
-					 sizeof(raw_inode), &inode_length), 0);
+					       sizeof(raw_inode),
+					       &inode_length),
+			 0);
 	put_object_file(dirfd, "inode", raw_inode, inode_length);
 	ck_assert_int_eq(close(dirfd), 0);
 	dirfd = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
 	ck_assert_int_ge(dirfd, 0);
 	context.dirfd = dirfd;
 	ck_assert_int_eq(reffs_v4_cold_file_join_at(
-			dirfd, "inode", "slot0", "slot1", inode.store_id,
-			inode.super_id, inode.inode_no, &joined, &result,
-			&selected), -EACCES);
+				 dirfd, "inode", "slot0", "slot1",
+				 inode.store_id, inode.super_id, inode.inode_no,
+				 &joined, &result, &selected),
+			 -EACCES);
 	ck_assert_uint_eq(joined.inode_no, 99);
 	ck_assert_ptr_eq(result, (void *)0x1);
 	ck_assert_uint_eq(selected, 99);
 	ck_assert_int_eq(reffs_v4_cold_file_validate_preparing_at(
-			dirfd, "inode", "slot0", "slot1", inode.store_id,
-			inode.super_id, inode.inode_no, &joined, &result,
-			&selected), 0);
+				 dirfd, "inode", "slot0", "slot1",
+				 inode.store_id, inode.super_id, inode.inode_no,
+				 &joined, &result, &selected),
+			 0);
 	ck_assert_uint_eq(joined.phase, REFFS_V4_INODE_PREPARING);
 	ck_assert_uint_eq(selected, 0);
 	reffs_v4_manifest_free(result);
@@ -1546,33 +1588,38 @@ START_TEST(test_cold_slot_file_reopen_and_phase_gate)
 	selected = 99;
 	ck_assert_int_eq(unlinkat(dirfd, object_name, 0), 0);
 	ck_assert_int_eq(reffs_v4_cold_file_validate_preparing_at(
-			dirfd, "inode", "slot0", "slot1", inode.store_id,
-			inode.super_id, inode.inode_no, &joined, &result,
-			&selected), -EBADMSG);
+				 dirfd, "inode", "slot0", "slot1",
+				 inode.store_id, inode.super_id, inode.inode_no,
+				 &joined, &result, &selected),
+			 -EBADMSG);
 	ck_assert_uint_eq(joined.inode_no, 99);
 	ck_assert_ptr_eq(result, (void *)0x1);
 	ck_assert_uint_eq(selected, 99);
 	put_object_file(dirfd, object_name, object, sizeof(object));
-	ck_assert_int_eq(reffs_v4_inode_read_at(dirfd, "inode",
-				  inode.store_id, inode.super_id,
-				  inode.inode_no, &loaded), 0);
+	ck_assert_int_eq(reffs_v4_inode_read_at(dirfd, "inode", inode.store_id,
+						inode.super_id, inode.inode_no,
+						&loaded),
+			 0);
 	ck_assert_int_eq(reffs_v4_cold_file_read_slot_at(
-				  dirfd, "slot0", &slot_bytes, &slot_length), 0);
+				 dirfd, "slot0", &slot_bytes, &slot_length),
+			 0);
 	slots[0] = (struct reffs_v4_cold_slot){ slot_bytes, slot_length };
 	result = (void *)0x1;
 	selected = 99;
-	ck_assert_int_eq(reffs_v4_cold_inode_join_stream(
+	ck_assert_int_eq(
+		reffs_v4_cold_inode_join_stream(
 			&loaded, slots, &context, reffs_v4_cold_file_fetch,
 			reffs_v4_cold_file_release, &result, &selected),
-			-EACCES);
+		-EACCES);
 	ck_assert_ptr_eq(result, (void *)0x1);
 	ck_assert_uint_eq(selected, 99);
 	reffs_v4_cold_file_release(&context, slots[0].bytes, slots[0].length);
 	ck_assert_int_eq(unlinkat(dirfd, "inode", 0), 0);
 	ck_assert_int_eq(reffs_v4_cold_file_join_at(
-			dirfd, "inode", "slot0", "slot1", inode.store_id,
-			inode.super_id, inode.inode_no, &joined, &result,
-			&selected), -ENOENT);
+				 dirfd, "inode", "slot0", "slot1",
+				 inode.store_id, inode.super_id, inode.inode_no,
+				 &joined, &result, &selected),
+			 -ENOENT);
 	ck_assert_uint_eq(joined.inode_no, 99);
 	ck_assert_ptr_eq(result, (void *)0x1);
 	ck_assert_uint_eq(selected, 99);
@@ -1593,24 +1640,24 @@ START_TEST(test_cold_slot_file_missing_short_and_symlink)
 	ck_assert_ptr_nonnull(mkdtemp(path));
 	dirfd = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
 	ck_assert_int_ge(dirfd, 0);
-	ck_assert_int_eq(reffs_v4_cold_file_read_slot_at(
-				  dirfd, "../slot0", &bytes, &length),
-			-EINVAL);
-	ck_assert_int_eq(reffs_v4_cold_file_read_slot_at(
-				  dirfd, "slot0/child", &bytes, &length),
-			-EINVAL);
-	ck_assert_int_eq(reffs_v4_cold_file_read_slot_at(
-				  dirfd, "slot0", &bytes, &length),
-			-ENOENT);
+	ck_assert_int_eq(reffs_v4_cold_file_read_slot_at(dirfd, "../slot0",
+							 &bytes, &length),
+			 -EINVAL);
+	ck_assert_int_eq(reffs_v4_cold_file_read_slot_at(dirfd, "slot0/child",
+							 &bytes, &length),
+			 -EINVAL);
+	ck_assert_int_eq(reffs_v4_cold_file_read_slot_at(dirfd, "slot0", &bytes,
+							 &length),
+			 -ENOENT);
 	put_object_file(dirfd, "slot0", (const uint8_t *)"short", 5);
-	ck_assert_int_eq(reffs_v4_cold_file_read_slot_at(
-				  dirfd, "slot0", &bytes, &length),
-			-EBADMSG);
+	ck_assert_int_eq(reffs_v4_cold_file_read_slot_at(dirfd, "slot0", &bytes,
+							 &length),
+			 -EBADMSG);
 	ck_assert_int_eq(unlinkat(dirfd, "slot0", 0), 0);
 	ck_assert_int_eq(symlinkat("missing-target", dirfd, "slot0"), 0);
-	ck_assert_int_eq(reffs_v4_cold_file_read_slot_at(
-				  dirfd, "slot0", &bytes, &length),
-			-ELOOP);
+	ck_assert_int_eq(reffs_v4_cold_file_read_slot_at(dirfd, "slot0", &bytes,
+							 &length),
+			 -ELOOP);
 	ck_assert_ptr_eq(bytes, (void *)0x1);
 	ck_assert_uint_eq(length, 99);
 	ck_assert_int_eq(unlinkat(dirfd, "slot0", 0), 0);
@@ -1636,20 +1683,25 @@ int main(void)
 	tcase_add_test(tc, test_join_rejects_all_parent_identity_mismatches);
 	tcase_add_test(tc, test_join_requires_valid_full_object);
 	tcase_add_test(tc, test_cold_select_one_and_two_valid_slots);
-	tcase_add_test(tc, test_cold_select_refuses_incomplete_or_invalid_present_slot);
+	tcase_add_test(
+		tc,
+		test_cold_select_refuses_incomplete_or_invalid_present_slot);
 	tcase_add_test(tc, test_cold_select_refuses_conflicting_slots);
 	tcase_add_test(tc, test_cold_select_requires_unique_object_keys);
-	tcase_add_test(tc, test_cold_select_checks_private_and_predecessor_refs);
+	tcase_add_test(tc,
+		       test_cold_select_checks_private_and_predecessor_refs);
 	tcase_add_test(tc, test_cold_inode_enabled_exact_root);
 	tcase_add_test(tc, test_cold_file_format_selection);
-	tcase_add_test(tc, test_cold_inode_none_generation_uses_internal_integrity);
+	tcase_add_test(tc,
+		       test_cold_inode_none_generation_uses_internal_integrity);
 	tcase_add_test(tc, test_cold_inode_preparing_never_selects);
 	tcase_add_test(tc, test_cold_inode_all_identity_components_required);
 	tcase_add_test(tc, test_cold_inode_enabled_requires_complete_root);
 	tcase_add_test(tc, test_cold_stream_bounds_live_object_and_selects);
 	tcase_add_test(tc, test_cold_stream_release_on_refusal);
 	tcase_add_test(tc, test_cold_inode_stream_phase_and_identity);
-	tcase_add_test(tc, test_cold_preparing_stream_validates_without_admission);
+	tcase_add_test(tc,
+		       test_cold_preparing_stream_validates_without_admission);
 	tcase_add_test(tc, test_cold_file_provider_exact_and_changed_object);
 	tcase_add_test(tc, test_generation_publish_reopen_and_retry);
 	tcase_add_test(tc, test_generation_publish_sync_cuts_and_bad_input);

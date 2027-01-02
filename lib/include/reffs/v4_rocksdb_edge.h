@@ -35,17 +35,20 @@ struct reffs_v4_rocksdb_edge {
 /* Key: "v4edge:" + parent birth UUID + BE64(cookie), cookie >= 4.
  * Refusal preserves caller outputs. */
 int reffs_v4_rocksdb_edge_key_encode(const uint8_t parent_birth_id[16],
-	uint64_t cookie, uint8_t out[REFFS_V4_ROCKSDB_EDGE_KEY_LEN]);
+				     uint64_t cookie,
+				     uint8_t out[REFFS_V4_ROCKSDB_EDGE_KEY_LEN]);
 int reffs_v4_rocksdb_edge_key_decode(const uint8_t *key, size_t length,
-	uint8_t parent_birth_id[16], uint64_t *cookie);
+				     uint8_t parent_birth_id[16],
+				     uint64_t *cookie);
 
 /* Fixed 112-byte prefix, exact name bytes (1..255), then SHA-256 seal.
  * The caller retains name bytes and length separately; no NUL terminator is
  * encoded. Refusal preserves out/written or the decoded record. */
 int reffs_v4_rocksdb_edge_encode(const struct reffs_v4_rocksdb_edge *record,
-	uint8_t *out, size_t capacity, size_t *written);
+				 uint8_t *out, size_t capacity,
+				 size_t *written);
 int reffs_v4_rocksdb_edge_decode(const uint8_t *bytes, size_t length,
-	struct reffs_v4_rocksdb_edge *record);
+				 struct reffs_v4_rocksdb_edge *record);
 
 /* Identity-only join. The namespace child index and expected parent birth
  * must come from independently validated sources. A match neither proves a

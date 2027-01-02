@@ -42,7 +42,7 @@ static uint64_t get_u64(const uint8_t *src)
 }
 
 int reffs_v4_filehandle_encode(const struct reffs_v4_filehandle *record,
-	uint8_t out[REFFS_V4_FILEHANDLE_LEN])
+			       uint8_t out[REFFS_V4_FILEHANDLE_LEN])
 {
 	uint8_t bytes[REFFS_V4_FILEHANDLE_LEN] = { 0 };
 
@@ -60,15 +60,15 @@ int reffs_v4_filehandle_encode(const struct reffs_v4_filehandle *record,
 }
 
 int reffs_v4_filehandle_decode(const uint8_t *bytes, size_t length,
-	struct reffs_v4_filehandle *record)
+			       struct reffs_v4_filehandle *record)
 {
 	struct reffs_v4_filehandle staged = { 0 };
 	uint8_t reserved = 0;
 
 	if (!bytes || !record || length != REFFS_V4_FILEHANDLE_LEN)
 		return -EINVAL;
-	if (memcmp(bytes, "R4FH", 4) || bytes[4] || bytes[5] != 2 ||
-	    bytes[6] || bytes[7] != REFFS_V4_FILEHANDLE_LEN)
+	if (memcmp(bytes, "R4FH", 4) || bytes[4] || bytes[5] != 2 || bytes[6] ||
+	    bytes[7] != REFFS_V4_FILEHANDLE_LEN)
 		return -EBADMSG;
 	for (unsigned int i = 56; i < REFFS_V4_FILEHANDLE_LEN; i++)
 		reserved |= bytes[i];

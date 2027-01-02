@@ -1767,7 +1767,8 @@ Suite *config_suite(void)
 	tcase_add_test(tc_load, test_config_default_coding_absent);
 	tcase_add_test(tc_load, test_config_default_coding_passthrough);
 	tcase_add_test(tc_load, test_config_default_coding_mirrored);
-	tcase_add_test(tc_load, test_config_default_coding_single_copy_replicated);
+	tcase_add_test(tc_load,
+		       test_config_default_coding_single_copy_replicated);
 	tcase_add_test(tc_load, test_config_default_coding_xor_parity_shape);
 	tcase_add_test(tc_load, test_config_default_coding_mirrored_invalid);
 	tcase_add_test(tc_load, test_config_default_coding_rs_4_2);

@@ -37,7 +37,7 @@
 #define LAYOUT_SEG_V2_TAG_SIZE sizeof(uint32_t)
 #define LAYOUT_ROCKSDB_V2_MARKER "FFV2LAY2"
 #define LAYOUT_ROCKSDB_V2_MARKER_SIZE 8
-#define LAYOUT_ROCKSDB_V2_PREFIX_SIZE \
+#define LAYOUT_ROCKSDB_V2_PREFIX_SIZE                           \
 	(3 * sizeof(uint32_t) + LAYOUT_ROCKSDB_V2_MARKER_SIZE + \
 	 sizeof(uint64_t))
 

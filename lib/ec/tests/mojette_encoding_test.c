@@ -101,8 +101,8 @@ END_TEST
 START_TEST(test_sys_split_direction_bytes_and_recovery)
 {
 	static const uint8_t expected[TEST_M][5] = {
-		{7, 13, 5, 5, 2},
-		{1, 1, 1, 1, 8},
+		{ 7, 13, 5, 5, 2 },
+		{ 1, 1, 1, 1, 8 },
 	};
 	struct ec_encoding *split = ec_mojette_sys_create_split(TEST_K, TEST_M);
 	struct ec_encoding *legacy = ec_mojette_sys_create(TEST_K, TEST_M);
@@ -756,17 +756,17 @@ static void gd_encoding_teardown(void)
 START_TEST(test_nonsys_split_projection_bytes)
 {
 	static const uint8_t expected[TEST_K + TEST_M][11] = {
-		{7, 8, 0, 5, 6, 0, 3, 4, 0, 1, 2},
-		{7, 8, 5, 6, 3, 4, 1, 2},
-		{7, 13, 5, 5, 2},
-		{1, 1, 1, 1, 8},
-		{1, 2, 3, 4, 5, 6, 7, 8},
-		{1, 2, 0, 3, 4, 0, 5, 6, 0, 7, 8},
+		{ 7, 8, 0, 5, 6, 0, 3, 4, 0, 1, 2 },
+		{ 7, 8, 5, 6, 3, 4, 1, 2 },
+		{ 7, 13, 5, 5, 2 },
+		{ 1, 1, 1, 1, 8 },
+		{ 1, 2, 3, 4, 5, 6, 7, 8 },
+		{ 1, 2, 0, 3, 4, 0, 5, 6, 0, 7, 8 },
 	};
-	static const size_t bins[TEST_K + TEST_M] = {11, 8, 5, 5, 8, 11};
+	static const size_t bins[TEST_K + TEST_M] = { 11, 8, 5, 5, 8, 11 };
 	struct ec_encoding *c = ec_mojette_nonsys_create(TEST_K, TEST_M);
-	uint8_t *data[TEST_K] = {0};
-	uint8_t *parity[TEST_M] = {0};
+	uint8_t *data[TEST_K] = { 0 };
+	uint8_t *parity[TEST_M] = { 0 };
 
 	ck_assert_ptr_nonnull(c);
 	for (int i = 0; i < TEST_K; i++) {
@@ -783,14 +783,16 @@ START_TEST(test_nonsys_split_projection_bytes)
 			 0);
 
 	for (int i = 0; i < TEST_K + TEST_M; i++) {
-		const uint8_t *shard = i < TEST_K ? data[i] : parity[i - TEST_K];
+		const uint8_t *shard = i < TEST_K ? data[i] :
+						    parity[i - TEST_K];
 
 		ck_assert_uint_eq(c->ec_shard_size(c, i, 2 * sizeof(uint64_t)),
 				  bins[i] * sizeof(uint64_t));
 		for (size_t b = 0; b < bins[i]; b++) {
 			for (size_t byte = 0; byte < sizeof(uint64_t) - 1;
 			     byte++)
-				ck_assert_uint_eq(shard[b * sizeof(uint64_t) + byte], 0);
+				ck_assert_uint_eq(
+					shard[b * sizeof(uint64_t) + byte], 0);
 			ck_assert_uint_eq(shard[(b + 1) * sizeof(uint64_t) - 1],
 					  expected[i][b]);
 		}

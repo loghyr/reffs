@@ -89,10 +89,10 @@ START_TEST(test_proxy_trust_identity_is_opted_in_and_distinct)
 			 -EINVAL);
 	ck_assert_int_eq(ps_session_prepare_upstream_identity(&opted, 0, true),
 			 -EINVAL);
-	ck_assert_int_eq(ps_session_prepare_upstream_identity(&legacy, 7,
-								 false), 0);
+	ck_assert_int_eq(
+		ps_session_prepare_upstream_identity(&legacy, 7, false), 0);
 	ck_assert_uint_eq(legacy.ms_exchgid_flags,
-			 EXCHGID4_FLAG_USE_PROXY_SERVER);
+			  EXCHGID4_FLAG_USE_PROXY_SERVER);
 	len = strlen(legacy.ms_owner);
 	ck_assert(len >= strlen(":reffs-ps-7"));
 	ck_assert_str_eq(legacy.ms_owner + len - strlen(":reffs-ps-7"),
@@ -103,21 +103,23 @@ START_TEST(test_proxy_trust_identity_is_opted_in_and_distinct)
 	pls = ps_state_find(7);
 	ck_assert_ptr_nonnull(pls);
 	ck_assert(pls->pls_ffv2_trust_stateid);
-	ck_assert_int_eq(ps_session_prepare_upstream_identity(&opted, cfg.id,
-						  cfg.ffv2_trust_stateid), 0);
-	ck_assert_int_eq(ps_session_prepare_upstream_identity(&renewed,
-				pls->pls_listener_id, pls->pls_ffv2_trust_stateid), 0);
+	ck_assert_int_eq(ps_session_prepare_upstream_identity(
+				 &opted, cfg.id, cfg.ffv2_trust_stateid),
+			 0);
+	ck_assert_int_eq(ps_session_prepare_upstream_identity(
+				 &renewed, pls->pls_listener_id,
+				 pls->pls_ffv2_trust_stateid),
+			 0);
 	ck_assert_str_eq(opted.ms_owner, renewed.ms_owner);
 	ck_assert_str_ne(opted.ms_owner, legacy.ms_owner);
 	ck_assert_uint_eq(opted.ms_exchgid_flags,
-			 EXCHGID4_FLAG_USE_PROXY_SERVER |
-			 EXCHGID4_FLAG_USE_TRUST_STATEID);
-	ck_assert_uint_eq(renewed.ms_exchgid_flags,
-			     opted.ms_exchgid_flags);
+			  EXCHGID4_FLAG_USE_PROXY_SERVER |
+				  EXCHGID4_FLAG_USE_TRUST_STATEID);
+	ck_assert_uint_eq(renewed.ms_exchgid_flags, opted.ms_exchgid_flags);
 	ck_assert_uint_eq(opted.ms_exchgid_ack_flags, 0);
 	len = strlen(opted.ms_owner);
 	ck_assert_str_eq(opted.ms_owner + len -
-			 strlen(":reffs-ps-7-ffv2-trust"),
+				 strlen(":reffs-ps-7-ffv2-trust"),
 			 ":reffs-ps-7-ffv2-trust");
 }
 END_TEST

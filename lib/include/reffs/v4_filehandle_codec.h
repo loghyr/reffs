@@ -21,8 +21,8 @@ struct reffs_v4_filehandle {
  * output remains unchanged. This is a format check, not authentication or
  * permission to resolve a production filehandle. */
 int reffs_v4_filehandle_encode(const struct reffs_v4_filehandle *record,
-	uint8_t out[REFFS_V4_FILEHANDLE_LEN]);
+			       uint8_t out[REFFS_V4_FILEHANDLE_LEN]);
 int reffs_v4_filehandle_decode(const uint8_t *bytes, size_t length,
-	struct reffs_v4_filehandle *record);
+			       struct reffs_v4_filehandle *record);
 
 #endif

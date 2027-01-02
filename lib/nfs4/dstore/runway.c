@@ -149,8 +149,8 @@ struct runway *runway_create(struct dstore *ds, uint32_t count)
 		return NULL;
 	ret = runway_load_seq(ds, &saved_seq);
 	if (ret < 0) {
-		LOG("runway: dstore[%u] sequence unavailable: %s",
-		    ds->ds_id, strerror(-ret));
+		LOG("runway: dstore[%u] sequence unavailable: %s", ds->ds_id,
+		    strerror(-ret));
 		return NULL;
 	}
 

@@ -188,7 +188,8 @@ int ds_write(struct ds_conn *dc, const uint8_t *fh, uint32_t fh_len,
 
 	/* A short write or a weaker stability promise is not completion. */
 	if (ok->count != len || ok->committed != FILE_SYNC) {
-		fprintf(stderr, "ds_write: incomplete receipt: count=%u requested=%u committed=%d\n",
+		fprintf(stderr,
+			"ds_write: incomplete receipt: count=%u requested=%u committed=%d\n",
 			ok->count, len, ok->committed);
 		xdr_free((xdrproc_t)xdr_WRITE3res, (caddr_t)&res);
 		return -EIO;
@@ -232,7 +233,8 @@ int ds_read(struct ds_conn *dc, const uint8_t *fh, uint32_t fh_len,
 		args.count = want;
 		rpc_stat = clnt_call(dc->dc_clnt, NFSPROC3_READ,
 				     (xdrproc_t)xdr_READ3args, (caddr_t)&args,
-				     (xdrproc_t)xdr_READ3res, (caddr_t)&res, tv);
+				     (xdrproc_t)xdr_READ3res, (caddr_t)&res,
+				     tv);
 		if (rpc_stat != RPC_SUCCESS) {
 			xdr_free((xdrproc_t)xdr_READ3res, (caddr_t)&res);
 			return -EIO;

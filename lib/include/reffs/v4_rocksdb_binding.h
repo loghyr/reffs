@@ -54,9 +54,8 @@ struct reffs_v4_rocksdb_record_slice {
 int reffs_v4_rocksdb_binding_encode(
 	const struct reffs_v4_rocksdb_binding *record,
 	uint8_t out[REFFS_V4_ROCKSDB_BINDING_LEN]);
-int reffs_v4_rocksdb_binding_decode(
-	const uint8_t *bytes, size_t length,
-	struct reffs_v4_rocksdb_binding *record);
+int reffs_v4_rocksdb_binding_decode(const uint8_t *bytes, size_t length,
+				    struct reffs_v4_rocksdb_binding *record);
 
 int reffs_v4_rocksdb_sb_binding_encode(
 	const struct reffs_v4_rocksdb_sb_binding *record,
@@ -85,8 +84,8 @@ int reffs_v4_rocksdb_sb_binding_set_check(
  * pin is performed. A successful decoded result is not service admission. */
 int reffs_v4_rocksdb_snapshot_validate(
 	const uint8_t *namespace_bytes, size_t namespace_length,
-	const struct reffs_v4_rocksdb_record_slice *sb_bytes,
-	size_t sb_count, const struct reffs_v4_rocksdb_expected_sb *expected,
+	const struct reffs_v4_rocksdb_record_slice *sb_bytes, size_t sb_count,
+	const struct reffs_v4_rocksdb_expected_sb *expected,
 	size_t expected_count, struct reffs_v4_rocksdb_binding *result);
 
 /* Identity-only join for one decoded V4 regular-file inode. The expected

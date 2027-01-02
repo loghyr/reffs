@@ -222,10 +222,9 @@ bool ps_dirty_stripe_byte_is_dirty(const struct ps_dirty_stripe *ds,
 				   uint32_t byte_offset);
 
 /* Overlay accepted bytes on a stripe read from storage; caller holds pwb_mutex. */
-int ps_dirty_stripe_overlay(const struct ps_dirty_stripe *ds,
-			    uint8_t *stripe, size_t stripe_size,
-			    const uint8_t *buffered, size_t buffered_capacity,
-			    size_t stripe_base);
+int ps_dirty_stripe_overlay(const struct ps_dirty_stripe *ds, uint8_t *stripe,
+			    size_t stripe_size, const uint8_t *buffered,
+			    size_t buffered_capacity, size_t stripe_base);
 
 /*
  * Remove a single stripe entry from the buffer's dirty hash

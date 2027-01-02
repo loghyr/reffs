@@ -191,7 +191,8 @@ static int rns_flatfile_registry_absent(const char *state_dir)
 	struct stat st;
 	int dirfd, ret;
 
-	dirfd = open(state_dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+	dirfd = open(state_dir,
+		     O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
 	if (dirfd < 0)
 		return -errno;
 	ret = fstatat(dirfd, SB_REGISTRY_FILE, &st, AT_SYMLINK_NOFOLLOW);
@@ -230,7 +231,8 @@ static uint64_t rns_registry_alloc_id(void *ctx)
 	struct sb_registry_header hdr;
 	if (val) {
 		if (vlen != sizeof(hdr)) {
-			LOG("rocksdb_ns: invalid registry header length %zu", vlen);
+			LOG("rocksdb_ns: invalid registry header length %zu",
+			    vlen);
 			rocksdb_free(val);
 			goto out;
 		}

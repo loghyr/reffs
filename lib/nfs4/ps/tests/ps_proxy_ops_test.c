@@ -820,10 +820,11 @@ static uint32_t write_seen_count;
 static stable_how write_seen_stability;
 static unsigned int write_calls;
 
-static enum clnt_stat synthetic_write_call(CLIENT *cl __attribute__((unused)),
-					   rpcproc_t proc, xdrproc_t xargs __attribute__((unused)),
-					   void *arg, xdrproc_t xres __attribute__((unused)),
-					   void *result, struct timeval timeout __attribute__((unused)))
+static enum clnt_stat
+synthetic_write_call(CLIENT *cl __attribute__((unused)), rpcproc_t proc,
+		     xdrproc_t xargs __attribute__((unused)), void *arg,
+		     xdrproc_t xres __attribute__((unused)), void *result,
+		     struct timeval timeout __attribute__((unused)))
 {
 	WRITE3args *request = arg;
 	WRITE3res *reply = result;
@@ -867,35 +868,36 @@ static int synthetic_ds_write(uint32_t count, stable_how stability,
 
 START_TEST(test_ds_write_exact_file_sync_receipt)
 {
-	ck_assert_int_eq(synthetic_ds_write(4, FILE_SYNC, NFS3_OK,
-					    RPC_SUCCESS), 0);
+	ck_assert_int_eq(synthetic_ds_write(4, FILE_SYNC, NFS3_OK, RPC_SUCCESS),
+			 0);
 }
 END_TEST
 
 START_TEST(test_ds_write_rejects_count_mismatch)
 {
-	ck_assert_int_eq(synthetic_ds_write(3, FILE_SYNC, NFS3_OK,
-					    RPC_SUCCESS), -EIO);
-	ck_assert_int_eq(synthetic_ds_write(5, FILE_SYNC, NFS3_OK,
-					    RPC_SUCCESS), -EIO);
+	ck_assert_int_eq(synthetic_ds_write(3, FILE_SYNC, NFS3_OK, RPC_SUCCESS),
+			 -EIO);
+	ck_assert_int_eq(synthetic_ds_write(5, FILE_SYNC, NFS3_OK, RPC_SUCCESS),
+			 -EIO);
 }
 END_TEST
 
 START_TEST(test_ds_write_rejects_weak_stability)
 {
-	ck_assert_int_eq(synthetic_ds_write(4, DATA_SYNC, NFS3_OK,
-					    RPC_SUCCESS), -EIO);
-	ck_assert_int_eq(synthetic_ds_write(4, UNSTABLE, NFS3_OK,
-					    RPC_SUCCESS), -EIO);
+	ck_assert_int_eq(synthetic_ds_write(4, DATA_SYNC, NFS3_OK, RPC_SUCCESS),
+			 -EIO);
+	ck_assert_int_eq(synthetic_ds_write(4, UNSTABLE, NFS3_OK, RPC_SUCCESS),
+			 -EIO);
 }
 END_TEST
 
 START_TEST(test_ds_write_rejects_rpc_and_nfs_errors)
 {
 	ck_assert_int_eq(synthetic_ds_write(4, FILE_SYNC, NFS3ERR_IO,
-					    RPC_SUCCESS), -EIO);
-	ck_assert_int_eq(synthetic_ds_write(4, FILE_SYNC, NFS3_OK,
-					    RPC_TIMEDOUT), -EIO);
+					    RPC_SUCCESS),
+			 -EIO);
+	ck_assert_int_eq(
+		synthetic_ds_write(4, FILE_SYNC, NFS3_OK, RPC_TIMEDOUT), -EIO);
 }
 END_TEST
 
@@ -913,13 +915,11 @@ static const struct read_step *read_steps;
 static size_t read_nsteps;
 static size_t read_call;
 
-static enum clnt_stat synthetic_read_call(CLIENT *cl __attribute__((unused)),
-					  rpcproc_t proc,
-					  xdrproc_t xargs __attribute__((unused)),
-					  void *arg,
-					  xdrproc_t xres __attribute__((unused)),
-					  void *result,
-					  struct timeval timeout __attribute__((unused)))
+static enum clnt_stat
+synthetic_read_call(CLIENT *cl __attribute__((unused)), rpcproc_t proc,
+		    xdrproc_t xargs __attribute__((unused)), void *arg,
+		    xdrproc_t xres __attribute__((unused)), void *result,
+		    struct timeval timeout __attribute__((unused)))
 {
 	READ3args *request = arg;
 	READ3res *reply = result;
@@ -1021,11 +1021,10 @@ START_TEST(test_ds_read_rejects_inconsistent_lengths)
 	uint8_t data[4] = { 0 };
 	uint32_t nread = 99;
 
-	ck_assert_int_eq(synthetic_ds_read(mismatch, 1, 7, data, 4,
-					 &nread), -EIO);
+	ck_assert_int_eq(synthetic_ds_read(mismatch, 1, 7, data, 4, &nread),
+			 -EIO);
 	ck_assert_uint_eq(nread, 0);
-	ck_assert_int_eq(synthetic_ds_read(over, 1, 7, data, 4,
-					 &nread), -EIO);
+	ck_assert_int_eq(synthetic_ds_read(over, 1, 7, data, 4, &nread), -EIO);
 	ck_assert_uint_eq(nread, 0);
 }
 END_TEST
@@ -1044,14 +1043,13 @@ START_TEST(test_ds_read_rejects_zero_progress_and_errors)
 	uint8_t data[4] = { 0 };
 	uint32_t nread = 99;
 
-	ck_assert_int_eq(synthetic_ds_read(zero, 1, 7, data, 4,
-					 &nread), -EIO);
+	ck_assert_int_eq(synthetic_ds_read(zero, 1, 7, data, 4, &nread), -EIO);
 	ck_assert_uint_eq(nread, 0);
-	ck_assert_int_eq(synthetic_ds_read(nfs_error, 1, 7, data, 4,
-					 &nread), -EIO);
+	ck_assert_int_eq(synthetic_ds_read(nfs_error, 1, 7, data, 4, &nread),
+			 -EIO);
 	ck_assert_uint_eq(nread, 0);
-	ck_assert_int_eq(synthetic_ds_read(rpc_error, 1, 7, data, 4,
-					 &nread), -EIO);
+	ck_assert_int_eq(synthetic_ds_read(rpc_error, 1, 7, data, 4, &nread),
+			 -EIO);
 	ck_assert_uint_eq(nread, 0);
 }
 END_TEST
@@ -1065,8 +1063,7 @@ START_TEST(test_ds_read_partial_then_error_reports_no_count)
 	uint8_t data[4] = { 0 };
 	uint32_t nread = 99;
 
-	ck_assert_int_eq(synthetic_ds_read(steps, 2, 7, data, 4,
-					 &nread), -EIO);
+	ck_assert_int_eq(synthetic_ds_read(steps, 2, 7, data, 4, &nread), -EIO);
 	ck_assert_uint_eq(nread, 0);
 }
 END_TEST
@@ -1080,7 +1077,8 @@ START_TEST(test_ds_read_continuation_offset_overflow)
 	uint32_t nread = 99;
 
 	ck_assert_int_eq(synthetic_ds_read(steps, 1, UINT64_MAX, data, 4,
-					 &nread), -EOVERFLOW);
+					   &nread),
+			 -EOVERFLOW);
 	ck_assert_uint_eq(nread, 0);
 }
 END_TEST
@@ -1136,8 +1134,10 @@ static Suite *ps_proxy_ops_suite(void)
 	tcase_add_test(tc_ds_read, test_ds_read_short_non_eof_continues);
 	tcase_add_test(tc_ds_read, test_ds_read_short_eof_is_final);
 	tcase_add_test(tc_ds_read, test_ds_read_rejects_inconsistent_lengths);
-	tcase_add_test(tc_ds_read, test_ds_read_rejects_zero_progress_and_errors);
-	tcase_add_test(tc_ds_read, test_ds_read_partial_then_error_reports_no_count);
+	tcase_add_test(tc_ds_read,
+		       test_ds_read_rejects_zero_progress_and_errors);
+	tcase_add_test(tc_ds_read,
+		       test_ds_read_partial_then_error_reports_no_count);
 	tcase_add_test(tc_ds_read, test_ds_read_continuation_offset_overflow);
 	suite_add_tcase(s, tc_ds_read);
 	return s;

@@ -45,8 +45,8 @@ int reffs_v4_generation_join(const struct reffs_v4_manifest *manifest,
 	if (!entry)
 		return -ENOENT;
 	ref = role == REFFS_V4_COMMITTED ? &entry->committed :
-	      role == REFFS_V4_PRIVATE ? &entry->private_ref :
-					  &entry->predecessor;
+	      role == REFFS_V4_PRIVATE	 ? &entry->private_ref :
+					   &entry->predecessor;
 	if (!ref->generation_id)
 		return -ENOENT;
 	ret = reffs_v4_generation_decode(object_bytes, object_length, &tmp);

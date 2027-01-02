@@ -77,7 +77,7 @@ __attribute__((weak)) int sb_registry_load_client_rules(const char *state_dir,
 }
 
 static bool registry_layout_policy_valid(uint32_t types, uint32_t checksum,
-					const struct reffs_coding_spec *coding)
+					 const struct reffs_coding_spec *coding)
 {
 	const uint32_t known_types = SB_LAYOUT_FILE | SB_LAYOUT_FLEX_FILES |
 				     SB_LAYOUT_FLEX_FILES_V2;
@@ -190,10 +190,10 @@ static int sb_registry_save_locked(const char *state_dir)
 		}
 		if (!sb->sb_path ||
 		    strnlen(sb->sb_path, SB_REGISTRY_MAX_PATH) >=
-			SB_REGISTRY_MAX_PATH ||
+			    SB_REGISTRY_MAX_PATH ||
 		    (sb->sb_backend_path &&
 		     strnlen(sb->sb_backend_path, SB_REGISTRY_MAX_PATH) >=
-			SB_REGISTRY_MAX_PATH)) {
+			     SB_REGISTRY_MAX_PATH)) {
 			invalid_path = true;
 			break;
 		}
@@ -211,33 +211,28 @@ static int sb_registry_save_locked(const char *state_dir)
 		}
 		entries[i].sre_id = sb->sb_id;
 		entries[i].sre_state = (uint32_t)sb->sb_lifecycle;
-		entries[i].sre_storage_type =
-			(uint32_t)sb->sb_storage_type;
+		entries[i].sre_storage_type = (uint32_t)sb->sb_storage_type;
 		uuid_copy(entries[i].sre_uuid, sb->sb_uuid);
 		if (sb->sb_path)
 			strncpy(entries[i].sre_path, sb->sb_path,
 				SB_REGISTRY_MAX_PATH - 1);
 		if (sb->sb_backend_path)
 			strncpy(entries[i].sre_backend_path,
-					sb->sb_backend_path,
-					SB_REGISTRY_MAX_PATH - 1);
+				sb->sb_backend_path, SB_REGISTRY_MAX_PATH - 1);
 		entries[i].sre_layout_types = sb->sb_layout_types;
 		/* Persist the all-flavors union for human-readable display. */
 		entries[i].sre_nflavors = sb->sb_nall_flavors;
-		for (unsigned int f = 0; f < sb->sb_nall_flavors &&
-					 f < SB_REGISTRY_MAX_FLAVORS;
+		for (unsigned int f = 0;
+		     f < sb->sb_nall_flavors && f < SB_REGISTRY_MAX_FLAVORS;
 		     f++)
 			entries[i].sre_flavors[f] =
 				(uint32_t)sb->sb_all_flavors[f];
 		entries[i].sre_ndstores = sb->sb_ndstores;
 		for (uint32_t d = 0;
-		     d < sb->sb_ndstores && d < SB_REGISTRY_MAX_DSTORES;
-		     d++)
-			entries[i].sre_dstore_ids[d] =
-				sb->sb_dstore_ids[d];
+		     d < sb->sb_ndstores && d < SB_REGISTRY_MAX_DSTORES; d++)
+			entries[i].sre_dstore_ids[d] = sb->sb_dstore_ids[d];
 		entries[i].sre_stripe_unit = sb->sb_stripe_unit;
-		entries[i].sre_checksum_algorithm =
-			sb->sb_checksum_algorithm;
+		entries[i].sre_checksum_algorithm = sb->sb_checksum_algorithm;
 		entries[i].sre_default_coding = sb->sb_default_coding;
 		i++;
 	}
@@ -411,8 +406,8 @@ int sb_registry_save(const char *state_dir)
 static bool sb_registry_same_native(const struct sb_registry_entry *entry,
 				    const struct super_block *sb)
 {
-	const char *saved_backend = entry->sre_backend_path[0] ?
-		entry->sre_backend_path : NULL;
+	const char *saved_backend =
+		entry->sre_backend_path[0] ? entry->sre_backend_path : NULL;
 
 	if (uuid_compare(entry->sre_uuid, sb->sb_uuid) ||
 	    strcmp(entry->sre_path, sb->sb_path) ||
@@ -472,8 +467,8 @@ int sb_registry_load(const char *state_dir)
 	}
 
 	size_t entries_sz = hdr.srh_count * sizeof(struct sb_registry_entry);
-	struct sb_registry_entry *entries = hdr.srh_count ?
-		calloc(hdr.srh_count, sizeof(*entries)) : NULL;
+	struct sb_registry_entry *entries =
+		hdr.srh_count ? calloc(hdr.srh_count, sizeof(*entries)) : NULL;
 
 	if (hdr.srh_count && !entries) {
 		close(fd);
@@ -538,9 +533,9 @@ int sb_registry_load(const char *state_dir)
 			return -EINVAL;
 		}
 		if (!registry_layout_policy_valid(
-				entries[i].sre_layout_types,
-				entries[i].sre_checksum_algorithm,
-				&entries[i].sre_default_coding)) {
+			    entries[i].sre_layout_types,
+			    entries[i].sre_checksum_algorithm,
+			    &entries[i].sre_default_coding)) {
 			free(entries);
 			return -EINVAL;
 		}
@@ -548,7 +543,8 @@ int sb_registry_load(const char *state_dir)
 			super_block_find_for_listener(entries[i].sre_id, 0);
 
 		if (existing) {
-			bool same = sb_registry_same_native(&entries[i], existing);
+			bool same =
+				sb_registry_same_native(&entries[i], existing);
 
 			super_block_put(existing);
 			if (!same) {
@@ -678,8 +674,8 @@ int sb_registry_load(const char *state_dir)
 /* ------------------------------------------------------------------ */
 
 static int sb_client_rules_save_values(const char *state_dir, uint64_t sb_id,
-			      const struct sb_client_rule *rules,
-			      unsigned int nrules)
+				       const struct sb_client_rule *rules,
+				       unsigned int nrules)
 {
 	char path[PATH_MAX];
 	char tmp[PATH_MAX];
@@ -769,9 +765,8 @@ int sb_client_rules_save(const char *state_dir, uint64_t sb_id,
 {
 	if (!sb)
 		return -EINVAL;
-	return sb_client_rules_save_values(state_dir, sb_id,
-					   sb->sb_client_rules,
-					   sb->sb_nclient_rules);
+	return sb_client_rules_save_values(
+		state_dir, sb_id, sb->sb_client_rules, sb->sb_nclient_rules);
 }
 
 int sb_client_rules_persist_and_apply(const char *state_dir, uint64_t sb_id,

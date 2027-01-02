@@ -30,7 +30,7 @@ static void literal(uint8_t out[REFFS_FILEHANDLE_V2_LEN])
 	ck_assert_uint_eq(strlen(literal_hex), REFFS_FILEHANDLE_V2_LEN * 2);
 	for (size_t i = 0; i < REFFS_FILEHANDLE_V2_LEN; i++)
 		out[i] = (hex_nibble(literal_hex[2 * i]) << 4) |
-			hex_nibble(literal_hex[2 * i + 1]);
+			 hex_nibble(literal_hex[2 * i + 1]);
 }
 
 static struct reffs_filehandle_v2 fixture(void)
@@ -67,11 +67,13 @@ START_TEST(test_independent_literal)
 	size_t written = 0;
 	literal(expected);
 	ck_assert_int_eq(reffs_filehandle_v2_encode(&original, bytes,
-						  sizeof(bytes), &written), 0);
+						    sizeof(bytes), &written),
+			 0);
 	ck_assert_uint_eq(written, sizeof(bytes));
 	ck_assert_int_eq(memcmp(bytes, expected, sizeof(bytes)), 0);
-	ck_assert_int_eq(reffs_filehandle_v2_decode(expected,
-						  sizeof(expected), &decoded), 0);
+	ck_assert_int_eq(reffs_filehandle_v2_decode(expected, sizeof(expected),
+						    &decoded),
+			 0);
 	ck_assert_int_eq(memcmp(&original, &decoded, sizeof(original)), 0);
 }
 END_TEST
@@ -106,12 +108,14 @@ START_TEST(test_encode_refusal_does_not_publish)
 	memset(bytes, 0xa5, sizeof(bytes));
 	size_t written = 99;
 	ck_assert_int_eq(reffs_filehandle_v2_encode(&h, bytes,
-					 REFFS_FILEHANDLE_V2_LEN - 1,
-					 &written), -ENOSPC);
+						    REFFS_FILEHANDLE_V2_LEN - 1,
+						    &written),
+			 -ENOSPC);
 	ck_assert_uint_eq(written, 99);
 	memset(h.filesystem_id, 0, sizeof(h.filesystem_id));
-	ck_assert_int_eq(reffs_filehandle_v2_encode(&h, bytes,
-					 sizeof(bytes), &written), -EINVAL);
+	ck_assert_int_eq(reffs_filehandle_v2_encode(&h, bytes, sizeof(bytes),
+						    &written),
+			 -EINVAL);
 	ck_assert_uint_eq(written, 99);
 	for (unsigned i = 0; i < sizeof(bytes); i++)
 		ck_assert_uint_eq(bytes[i], 0xa5);

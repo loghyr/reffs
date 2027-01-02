@@ -80,8 +80,7 @@ START_TEST(test_compose_ram_ram)
 	ck_assert_int_eq(data_block_sync(&db), -EOPNOTSUPP);
 	ck_assert_int_eq(data_block_sync(NULL), -EINVAL);
 	ck_assert(ops->inode_sync_checked == NULL);
-	ck_assert_int_eq(inode_sync_to_disk_checked(&inode, NULL),
-			 -EOPNOTSUPP);
+	ck_assert_int_eq(inode_sync_to_disk_checked(&inode, NULL), -EOPNOTSUPP);
 	ck_assert_int_eq(inode_sync_to_disk_checked(NULL, NULL), -EINVAL);
 
 	reffs_backend_free_ops(ops);
@@ -135,8 +134,8 @@ START_TEST(test_super_block_selected_data_axis)
 	struct super_block *sb;
 	const struct reffs_storage_ops *selected_ops;
 
-	sb = super_block_alloc(240, "/compose_axis_ram",
-			       REFFS_STORAGE_RAM, NULL);
+	sb = super_block_alloc(240, "/compose_axis_ram", REFFS_STORAGE_RAM,
+			       NULL);
 	ck_assert_ptr_nonnull(sb);
 	ck_assert_int_eq(sb->sb_md_type, REFFS_MD_RAM);
 	ck_assert_int_eq(sb->sb_data_type, REFFS_DATA_RAM);
@@ -149,8 +148,8 @@ START_TEST(test_super_block_selected_data_axis)
 	ck_assert_ptr_eq(sb->sb_ops, selected_ops);
 	super_block_put(sb);
 
-	sb = super_block_alloc(241, "/compose_axis_posix",
-			       REFFS_STORAGE_POSIX, state_dir);
+	sb = super_block_alloc(241, "/compose_axis_posix", REFFS_STORAGE_POSIX,
+			       state_dir);
 	ck_assert_ptr_nonnull(sb);
 	ck_assert_int_eq(sb->sb_md_type, REFFS_MD_POSIX);
 	ck_assert_int_eq(sb->sb_data_type, REFFS_DATA_POSIX);
@@ -221,8 +220,9 @@ START_TEST(test_compose_posix_chunked_flag_reload)
 	bool renamed = false;
 
 	ck_assert_ptr_nonnull(sb);
-	ck_assert_int_eq(super_block_dirent_create(
-		sb, NULL, reffs_life_action_birth), 0);
+	ck_assert_int_eq(super_block_dirent_create(sb, NULL,
+						   reffs_life_action_birth),
+			 0);
 	inode = inode_alloc(sb, 0);
 	ck_assert_ptr_nonnull(inode);
 	inode->i_mode = S_IFREG | 0644;
@@ -247,28 +247,32 @@ END_TEST
 START_TEST(test_compose_posix_v4_inode_refused_without_replacement)
 {
 	struct reffs_v4_inode_record record = {
-		.store_id = { 1 }, .super_id = { 2 }, .file_id = { 3 },
-		.inode_no = 17, .revision = 2,
+		.store_id = { 1 },
+		.super_id = { 2 },
+		.file_id = { 3 },
+		.inode_no = 17,
+		.revision = 2,
 		.phase = REFFS_V4_INODE_ENABLED,
-		.metadata = { .nlink = 1, .mode = S_IFREG | 0640,
+		.metadata = { .nlink = 1,
+			      .mode = S_IFREG | 0640,
 			      .attr_flags = INODE_CHUNKED_ATTR_PRESENT |
 					    INODE_IS_CHUNKED_DATA_FILE },
 	};
 	struct super_block *sb = super_block_alloc(
-		206, "/compose_v4_refusal", REFFS_STORAGE_POSIX,
-		state_dir);
+		206, "/compose_v4_refusal", REFFS_STORAGE_POSIX, state_dir);
 	uint8_t encoded[REFFS_V4_INODE_MAX_LEN], readback[sizeof(encoded)];
 	char path[512];
 	size_t length = 0, done = 0;
 	int fd, n;
 
 	ck_assert_ptr_nonnull(sb);
-	ck_assert_int_eq(super_block_dirent_create(
-		sb, NULL, reffs_life_action_birth), 0);
-	ck_assert_int_eq(reffs_v4_inode_encode(
-		&record, encoded, sizeof(encoded), &length), 0);
-	n = snprintf(path, sizeof(path), "%s/sb_206/ino_17.meta",
-		     state_dir);
+	ck_assert_int_eq(super_block_dirent_create(sb, NULL,
+						   reffs_life_action_birth),
+			 0);
+	ck_assert_int_eq(reffs_v4_inode_encode(&record, encoded,
+					       sizeof(encoded), &length),
+			 0);
+	n = snprintf(path, sizeof(path), "%s/sb_206/ino_17.meta", state_dir);
 	ck_assert(n > 0 && (size_t)n < sizeof(path));
 	fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
 	ck_assert_int_ge(fd, 0);
@@ -317,8 +321,9 @@ START_TEST(test_compose_posix_checked_layout_sync)
 	FILE *file;
 
 	ck_assert_ptr_nonnull(sb);
-	ck_assert_int_eq(super_block_dirent_create(
-		sb, NULL, reffs_life_action_birth), 0);
+	ck_assert_int_eq(super_block_dirent_create(sb, NULL,
+						   reffs_life_action_birth),
+			 0);
 	inode = inode_alloc(sb, 0);
 	ck_assert_ptr_nonnull(inode);
 	inode->i_mode = S_IFREG | 0644;
@@ -335,8 +340,8 @@ START_TEST(test_compose_posix_checked_layout_sync)
 	renamed = false;
 	ck_assert_int_eq(inode_sync_to_disk_checked(inode, &renamed), 0);
 	ck_assert(renamed);
-	snprintf(path, sizeof(path), "%s/sb_204/ino_%lu.layouts",
-		 state_dir, (unsigned long)inode->i_ino);
+	snprintf(path, sizeof(path), "%s/sb_204/ino_%lu.layouts", state_dir,
+		 (unsigned long)inode->i_ino);
 	file = fopen(path, "rb");
 	ck_assert_ptr_nonnull(file);
 	ck_assert_int_eq(fread(&hdr, 1, sizeof(hdr), file), sizeof(hdr));
@@ -382,8 +387,11 @@ START_TEST(test_compose_posix_checked_layout_sync)
 	ck_assert(renamed); /* metadata rename preceded layout refusal */
 	file = fopen(path, "rb");
 	ck_assert_ptr_nonnull(file);
-	ck_assert_int_eq(fseek(file, sizeof(hdr) + sizeof(count) +
-					 sizeof(gen) + sizeof(saved), SEEK_SET), 0);
+	ck_assert_int_eq(
+		fseek(file,
+		      sizeof(hdr) + sizeof(count) + sizeof(gen) + sizeof(saved),
+		      SEEK_SET),
+		0);
 	struct layout_data_file_disk saved_file;
 
 	ck_assert_int_eq(fread(&saved_file, 1, sizeof(saved_file), file),
@@ -634,7 +642,8 @@ static Suite *compose_suite(void)
 	tcase_add_checked_fixture(tc, compose_setup, compose_teardown);
 	tcase_add_test(tc, test_compose_posix_inode_roundtrip);
 	tcase_add_test(tc, test_compose_posix_chunked_flag_reload);
-	tcase_add_test(tc, test_compose_posix_v4_inode_refused_without_replacement);
+	tcase_add_test(tc,
+		       test_compose_posix_v4_inode_refused_without_replacement);
 	tcase_add_test(tc, test_compose_posix_checked_layout_sync);
 	tcase_add_test(tc, test_compose_posix_data_roundtrip);
 	tcase_add_test(tc, test_compose_inode_free_cleans_both);

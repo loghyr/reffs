@@ -52,8 +52,7 @@ START_TEST(test_root_roundtrip_and_bytes)
 		0xa7, 0x91, 0xeb, 0x02, 0xaf, 0xba, 0xb5, 0x0c,
 	};
 
-	ck_assert_int_eq(reffs_v4_rocksdb_root_inode_encode(&root,
-		bytes), 0);
+	ck_assert_int_eq(reffs_v4_rocksdb_root_inode_encode(&root, bytes), 0);
 	ck_assert_mem_eq(bytes, "R4ROOTI1", 8);
 	ck_assert_uint_eq(bytes[9], 4);
 	ck_assert_uint_eq(bytes[11], REFFS_V4_ROCKSDB_ROOT_ENABLED);
@@ -62,8 +61,9 @@ START_TEST(test_root_roundtrip_and_bytes)
 	ck_assert_uint_eq(bytes[79], 7);
 	ck_assert_uint_eq(bytes[87], 2);
 	ck_assert_mem_eq(bytes + 112, digest, sizeof(digest));
-	ck_assert_int_eq(reffs_v4_rocksdb_root_inode_decode(bytes,
-		sizeof(bytes), &read), 0);
+	ck_assert_int_eq(
+		reffs_v4_rocksdb_root_inode_decode(bytes, sizeof(bytes), &read),
+		0);
 	ck_assert_mem_eq(&read, &root, sizeof(root));
 }
 END_TEST
@@ -78,33 +78,35 @@ START_TEST(test_root_refusals_preserve_output)
 	memset(bytes, 0xa5, sizeof(bytes));
 	memcpy(old_bytes, bytes, sizeof(bytes));
 	root.nlink = 1;
-	ck_assert_int_eq(reffs_v4_rocksdb_root_inode_encode(&root,
-		bytes), -EINVAL);
+	ck_assert_int_eq(reffs_v4_rocksdb_root_inode_encode(&root, bytes),
+			 -EINVAL);
 	ck_assert_mem_eq(bytes, old_bytes, sizeof(bytes));
 	root = fixture();
 	root.mode = S_IFREG | 0600;
-	ck_assert_int_eq(reffs_v4_rocksdb_root_inode_encode(&root,
-		bytes), -EINVAL);
+	ck_assert_int_eq(reffs_v4_rocksdb_root_inode_encode(&root, bytes),
+			 -EINVAL);
 	root = fixture();
-	ck_assert_int_eq(reffs_v4_rocksdb_root_inode_encode(&root,
-		bytes), 0);
+	ck_assert_int_eq(reffs_v4_rocksdb_root_inode_encode(&root, bytes), 0);
 	memset(&read, 0xa5, sizeof(read));
 	sentinel = read;
 	bytes[143] ^= 1;
-	ck_assert_int_eq(reffs_v4_rocksdb_root_inode_decode(bytes,
-		sizeof(bytes), &read), -EBADMSG);
+	ck_assert_int_eq(
+		reffs_v4_rocksdb_root_inode_decode(bytes, sizeof(bytes), &read),
+		-EBADMSG);
 	ck_assert_mem_eq(&read, &sentinel, sizeof(read));
 	bytes[143] ^= 1;
 	bytes[79] = 8;
 	reseal(bytes);
-	ck_assert_int_eq(reffs_v4_rocksdb_root_inode_decode(bytes,
-		sizeof(bytes), &read), -EBADMSG);
+	ck_assert_int_eq(
+		reffs_v4_rocksdb_root_inode_decode(bytes, sizeof(bytes), &read),
+		-EBADMSG);
 	ck_assert_mem_eq(&read, &sentinel, sizeof(read));
 	bytes[79] = 7;
 	bytes[96] = 1;
 	reseal(bytes);
-	ck_assert_int_eq(reffs_v4_rocksdb_root_inode_decode(bytes,
-		sizeof(bytes), &read), -EBADMSG);
+	ck_assert_int_eq(
+		reffs_v4_rocksdb_root_inode_decode(bytes, sizeof(bytes), &read),
+		-EBADMSG);
 	ck_assert_mem_eq(&read, &sentinel, sizeof(read));
 }
 END_TEST
@@ -134,19 +136,22 @@ START_TEST(test_root_identity_join)
 	parent.inode_no = root.inode_no;
 	parent.allocation_serial = 1;
 	parent.phase = REFFS_V4_ROCKSDB_BIRTH_PUBLISHED;
-	ck_assert_int_eq(reffs_v4_rocksdb_root_inode_join(&ns, &sb,
-		&parent, &root), 0);
+	ck_assert_int_eq(
+		reffs_v4_rocksdb_root_inode_join(&ns, &sb, &parent, &root), 0);
 	root.birth_id[0] ^= 1;
-	ck_assert_int_eq(reffs_v4_rocksdb_root_inode_join(&ns, &sb,
-		&parent, &root), -EBADMSG);
+	ck_assert_int_eq(reffs_v4_rocksdb_root_inode_join(&ns, &sb, &parent,
+							  &root),
+			 -EBADMSG);
 	root.birth_id[0] ^= 1;
 	parent.phase = REFFS_V4_ROCKSDB_BIRTH_RESERVED;
-	ck_assert_int_eq(reffs_v4_rocksdb_root_inode_join(&ns, &sb,
-		&parent, &root), -EBADMSG);
+	ck_assert_int_eq(reffs_v4_rocksdb_root_inode_join(&ns, &sb, &parent,
+							  &root),
+			 -EBADMSG);
 	parent.phase = REFFS_V4_ROCKSDB_BIRTH_PUBLISHED;
 	parent.store_id[0] ^= 1;
-	ck_assert_int_eq(reffs_v4_rocksdb_root_inode_join(&ns, &sb,
-		&parent, &root), -EBADMSG);
+	ck_assert_int_eq(reffs_v4_rocksdb_root_inode_join(&ns, &sb, &parent,
+							  &root),
+			 -EBADMSG);
 }
 END_TEST
 

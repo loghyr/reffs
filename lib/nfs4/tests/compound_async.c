@@ -156,7 +156,8 @@ static bool token_op_error;
 static uint32_t token_async_op(struct compound *compound)
 {
 	token_op_called = true;
-	compound->c_rt->rt_next_action = token_op_error ? err_action : ok_action;
+	compound->c_rt->rt_next_action = token_op_error ? err_action :
+							  ok_action;
 	return NFS4_OP_FLAG_ASYNC;
 }
 

@@ -44,8 +44,8 @@ static bool handle_valid(const struct reffs_filehandle_v2 *h)
 {
 	return nonzero(h->store_id, sizeof(h->store_id)) &&
 	       nonzero(h->filesystem_id, sizeof(h->filesystem_id)) &&
-	       nonzero(h->birth_id, sizeof(h->birth_id)) &&
-	       h->superblock_no && h->inode_no;
+	       nonzero(h->birth_id, sizeof(h->birth_id)) && h->superblock_no &&
+	       h->inode_no;
 }
 
 static int digest_prefix(const uint8_t *prefix, uint8_t digest[32])
@@ -86,8 +86,8 @@ int reffs_filehandle_v2_decode(const uint8_t *bytes, size_t length,
 	if (!bytes || !handle || length != REFFS_FILEHANDLE_V2_LEN)
 		return -EINVAL;
 	if (memcmp(bytes, magic, sizeof(magic)) || bytes[8] || bytes[9] != 2 ||
-	    bytes[10] || bytes[11] != REFFS_FILEHANDLE_V2_LEN ||
-	    bytes[12] || bytes[13] || bytes[14] || bytes[15])
+	    bytes[10] || bytes[11] != REFFS_FILEHANDLE_V2_LEN || bytes[12] ||
+	    bytes[13] || bytes[14] || bytes[15])
 		return -EBADMSG;
 	uint8_t digest[SHA256_DIGEST_LENGTH];
 	int ret = digest_prefix(bytes, digest);

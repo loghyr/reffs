@@ -36,13 +36,13 @@ static void literal(uint8_t out[256])
 	ck_assert_uint_eq(strlen(literal_hex), 512);
 	for (size_t i = 0; i < 256; i++)
 		out[i] = (hex_nibble(literal_hex[2 * i]) << 4) |
-			hex_nibble(literal_hex[2 * i + 1]);
+			 hex_nibble(literal_hex[2 * i + 1]);
 }
 
 static void reseal(uint8_t *bytes, size_t length)
 {
 	ck_assert_ptr_nonnull(SHA256(bytes, length - SHA256_DIGEST_LENGTH,
-				bytes + length - SHA256_DIGEST_LENGTH));
+				     bytes + length - SHA256_DIGEST_LENGTH));
 }
 
 static void refuse_unchanged(const uint8_t *bytes, size_t length)
@@ -58,7 +58,8 @@ START_TEST(test_literal_success)
 	uint8_t bytes[256];
 	struct reffs_v4_manifest *out = NULL;
 	literal(bytes);
-	ck_assert_int_eq(reffs_v4_manifest_decode(bytes, sizeof(bytes), &out), 0);
+	ck_assert_int_eq(reffs_v4_manifest_decode(bytes, sizeof(bytes), &out),
+			 0);
 	ck_assert_ptr_nonnull(out);
 	ck_assert_uint_eq(out->inode_no, 17);
 	ck_assert_uint_eq(out->sequence, 2);
@@ -82,7 +83,8 @@ static void encode_refuses_unchanged(const struct reffs_v4_manifest *manifest,
 
 	memset(bytes, 0xa5, sizeof(bytes));
 	ck_assert_int_eq(reffs_v4_manifest_encode(manifest, bytes, capacity,
-						   &length), expected);
+						  &length),
+			 expected);
 	ck_assert_uint_eq(length, 77);
 	for (size_t i = 0; i < sizeof(bytes); i++)
 		ck_assert_uint_eq(bytes[i], 0xa5);
@@ -96,9 +98,11 @@ START_TEST(test_encode_matches_independent_manifest)
 
 	literal(original);
 	ck_assert_int_eq(reffs_v4_manifest_decode(original, sizeof(original),
-						    &manifest), 0);
+						  &manifest),
+			 0);
 	ck_assert_int_eq(reffs_v4_manifest_encode(manifest, encoded,
-						    sizeof(encoded), &length), 0);
+						  sizeof(encoded), &length),
+			 0);
 	ck_assert_uint_eq(length, sizeof(original));
 	ck_assert_mem_eq(encoded, original, length);
 	encode_refuses_unchanged(manifest, sizeof(encoded) - 1, -ENOSPC);
@@ -149,7 +153,10 @@ START_TEST(test_reference_and_order_refusals)
 	reseal(bytes, 256);
 	refuse_unchanged(bytes, 256);
 	literal(bytes);
-	bytes[92] = 0; bytes[93] = 0; bytes[94] = 0; bytes[95] = 2;
+	bytes[92] = 0;
+	bytes[93] = 0;
+	bytes[94] = 0;
+	bytes[95] = 2;
 	memcpy(bytes + 224, bytes + 96, 128); /* duplicate index */
 	reseal(bytes, sizeof(bytes));
 	refuse_unchanged(bytes, sizeof(bytes));
@@ -167,8 +174,9 @@ START_TEST(test_empty_and_two_entry_success)
 	ck_assert_uint_eq(out->count, 0);
 	uint8_t encoded[384];
 	size_t length = 0;
-	ck_assert_int_eq(reffs_v4_manifest_encode(out, encoded,
-						    sizeof(encoded), &length), 0);
+	ck_assert_int_eq(reffs_v4_manifest_encode(out, encoded, sizeof(encoded),
+						  &length),
+			 0);
 	ck_assert_uint_eq(length, 128);
 	ck_assert_mem_eq(encoded, bytes, length);
 	reffs_v4_manifest_free(out);
@@ -181,13 +189,15 @@ START_TEST(test_empty_and_two_entry_success)
 	bytes[224 + 48 + 7] = 8;
 	memset(bytes + 224 + 56, 0x77, 32);
 	reseal(bytes, sizeof(bytes));
-	ck_assert_int_eq(reffs_v4_manifest_decode(bytes, sizeof(bytes), &out), 0);
+	ck_assert_int_eq(reffs_v4_manifest_decode(bytes, sizeof(bytes), &out),
+			 0);
 	ck_assert_uint_eq(out->count, 2);
 	ck_assert_uint_eq(out->entries[1].index, 1);
 	ck_assert_uint_eq(out->entries[1].committed.generation_id, 0);
 	ck_assert_uint_eq(out->entries[1].private_ref.generation_id, 8);
-	ck_assert_int_eq(reffs_v4_manifest_encode(out, encoded,
-						    sizeof(encoded), &length), 0);
+	ck_assert_int_eq(reffs_v4_manifest_encode(out, encoded, sizeof(encoded),
+						  &length),
+			 0);
 	ck_assert_uint_eq(length, sizeof(bytes));
 	ck_assert_mem_eq(encoded, bytes, length);
 	out->entries[1].index = out->entries[0].index;
@@ -204,7 +214,8 @@ START_TEST(test_chunk_high_water_bounds_rows)
 	memset(bytes + 84, 0, 8);
 	bytes[91] = 1; /* one chunk: index zero is valid */
 	reseal(bytes, sizeof(bytes));
-	ck_assert_int_eq(reffs_v4_manifest_decode(bytes, sizeof(bytes), &out), 0);
+	ck_assert_int_eq(reffs_v4_manifest_decode(bytes, sizeof(bytes), &out),
+			 0);
 	ck_assert_uint_eq(out->high_water, 1);
 	reffs_v4_manifest_free(out);
 	memset(bytes + 84, 0, 8); /* same row is now beyond EOF */

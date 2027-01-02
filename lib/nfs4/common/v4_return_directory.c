@@ -118,8 +118,8 @@ static int compare_return_child(const void *left, const void *right)
 }
 
 int reffs_v4_return_directory_discover_store(
-	const struct reffs_v4_native_root_owner *root,
-	const char *backend_path, const char *state_path, size_t max_entries,
+	const struct reffs_v4_native_root_owner *root, const char *backend_path,
+	const char *state_path, size_t max_entries,
 	struct reffs_v4_return_child *out, size_t capacity, size_t *count)
 {
 	struct reffs_v4_return_child *staged = NULL;
@@ -130,10 +130,9 @@ int reffs_v4_return_directory_discover_store(
 
 	if (!root || root->backend_dirfd < 0 || root->root_dirfd < 0 ||
 	    root->state_dirfd < 0 ||
-	    root->binding.phase != REFFS_V4_NATIVE_ENABLED ||
-	    !backend_path || !state_path || !count ||
-	    max_entries > 65536 || capacity > 65536 || (capacity && !out) ||
-	    capacity > SIZE_MAX / sizeof(*staged))
+	    root->binding.phase != REFFS_V4_NATIVE_ENABLED || !backend_path ||
+	    !state_path || !count || max_entries > 65536 || capacity > 65536 ||
+	    (capacity && !out) || capacity > SIZE_MAX / sizeof(*staged))
 		return -EINVAL;
 	if (capacity) {
 		staged = calloc(capacity, sizeof(*staged));
@@ -145,8 +144,7 @@ int reffs_v4_return_directory_discover_store(
 	if (ret)
 		goto out;
 	/* A fresh description does not alter the held state directory offset. */
-	fd = openat(root->state_dirfd, ".",
-		    O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	fd = openat(root->state_dirfd, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
 	if (fd < 0) {
 		ret = -errno;
 		goto out;
@@ -208,11 +206,10 @@ int reffs_v4_return_directory_discover_store(
 		if (!ret)
 			ret = reffs_v4_return_scope_read_at(
 				child, root->binding.store_id,
-				root->binding.super_id,
-				root->binding.state_id,
+				root->binding.super_id, root->binding.state_id,
 				file_id, inode_no, &staged[found].scope);
-		if (!ret && fstatat(root->state_dirfd, entry->d_name,
-					 &after, AT_SYMLINK_NOFOLLOW))
+		if (!ret && fstatat(root->state_dirfd, entry->d_name, &after,
+				    AT_SYMLINK_NOFOLLOW))
 			ret = -errno;
 		if (!ret && (after.st_dev != held.st_dev ||
 			     after.st_ino != held.st_ino))
@@ -243,20 +240,21 @@ out:
 }
 
 int reffs_v4_return_directory_discover(
-	const struct reffs_v4_retained_owner *owner,
-	const char *backend_path, const char *state_path, size_t max_entries,
+	const struct reffs_v4_retained_owner *owner, const char *backend_path,
+	const char *state_path, size_t max_entries,
 	struct reffs_v4_return_child *out, size_t capacity, size_t *count)
 {
 	if (!owner_valid(owner))
 		return -EINVAL;
 	return reffs_v4_return_directory_discover_store(&owner->native,
-		backend_path, state_path, max_entries, out, capacity, count);
+							backend_path,
+							state_path, max_entries,
+							out, capacity, count);
 }
 
 int reffs_v4_return_directory_recheck_joined(
-	const struct reffs_v4_native_root_owner *root,
-	const char *backend_path, const char *state_path,
-	const struct reffs_v4_retained_file_child *file,
+	const struct reffs_v4_native_root_owner *root, const char *backend_path,
+	const char *state_path, const struct reffs_v4_retained_file_child *file,
 	const struct reffs_v4_return_child *discovered,
 	const struct reffs_v4_return_directory *directory)
 {
@@ -271,7 +269,7 @@ int reffs_v4_return_directory_recheck_joined(
 	    file->inode.phase != REFFS_V4_INODE_ENABLED)
 		return -EINVAL;
 	ret = reffs_v4_retained_file_child_recheck(root, backend_path,
-						 state_path, file);
+						   state_path, file);
 	if (ret)
 		return ret;
 	if (memcmp(file->inode.store_id, root->binding.store_id, 16) ||
@@ -292,34 +290,32 @@ int reffs_v4_return_directory_recheck_joined(
 	expected.inode_no = file->inode.inode_no;
 	if (!scope_equal(&discovered->scope, &expected))
 		return -EXDEV;
-	if (fstatat(root->state_dirfd, name, &selected,
-		    AT_SYMLINK_NOFOLLOW) || fstat(directory->dirfd, &held))
+	if (fstatat(root->state_dirfd, name, &selected, AT_SYMLINK_NOFOLLOW) ||
+	    fstat(directory->dirfd, &held))
 		return -errno;
 	if (!S_ISDIR(selected.st_mode) || !S_ISDIR(held.st_mode) ||
 	    selected.st_dev != held.st_dev || selected.st_ino != held.st_ino)
 		return -EXDEV;
-	ret = reffs_v4_return_scope_read_at(directory->dirfd,
-		root->binding.store_id, root->binding.super_id,
-		root->binding.state_id, file->inode.file_id,
-		file->inode.inode_no, &actual);
+	ret = reffs_v4_return_scope_read_at(
+		directory->dirfd, root->binding.store_id,
+		root->binding.super_id, root->binding.state_id,
+		file->inode.file_id, file->inode.inode_no, &actual);
 	if (ret)
 		return ret;
 	if (!scope_equal(&actual, &discovered->scope))
 		return -EXDEV;
-	if (fstatat(root->state_dirfd, name, &selected,
-		    AT_SYMLINK_NOFOLLOW))
+	if (fstatat(root->state_dirfd, name, &selected, AT_SYMLINK_NOFOLLOW))
 		return -errno;
 	if (!S_ISDIR(selected.st_mode) || selected.st_dev != held.st_dev ||
 	    selected.st_ino != held.st_ino)
 		return -EXDEV;
 	return reffs_v4_retained_file_child_recheck(root, backend_path,
-						 state_path, file);
+						    state_path, file);
 }
 
 int reffs_v4_return_directory_open_joined(
-	const struct reffs_v4_native_root_owner *root,
-	const char *backend_path, const char *state_path,
-	const struct reffs_v4_retained_file_child *file,
+	const struct reffs_v4_native_root_owner *root, const char *backend_path,
+	const char *state_path, const struct reffs_v4_retained_file_child *file,
 	const struct reffs_v4_return_child *discovered,
 	struct reffs_v4_return_directory *directory)
 {
@@ -332,15 +328,15 @@ int reffs_v4_return_directory_open_joined(
 	if (memcmp(discovered->name, opened.name, sizeof(opened.name)))
 		return -EXDEV;
 	ret = reffs_v4_retained_file_child_recheck(root, backend_path,
-						 state_path, file);
+						   state_path, file);
 	if (ret)
 		return ret;
 	opened.dirfd = openat(root->state_dirfd, opened.name,
 			      O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
 	if (opened.dirfd < 0)
 		return -errno;
-	ret = reffs_v4_return_directory_recheck_joined(root, backend_path,
-		state_path, file, discovered, &opened);
+	ret = reffs_v4_return_directory_recheck_joined(
+		root, backend_path, state_path, file, discovered, &opened);
 	if (ret) {
 		close(opened.dirfd);
 		return ret;
@@ -361,8 +357,8 @@ int reffs_v4_return_directory_recheck(
 	if (!owner_valid(owner) || !backend_path || !state_path || !directory ||
 	    directory->dirfd < 0)
 		return -EINVAL;
-	return_name(owner->native.inode.inode_no,
-		    owner->native.inode.file_id, expected);
+	return_name(owner->native.inode.inode_no, owner->native.inode.file_id,
+		    expected);
 	if (strcmp(directory->name, expected))
 		return -EXDEV;
 	ret = reffs_v4_native_root_owner_recheck(&owner->native, backend_path,
@@ -403,8 +399,8 @@ int reffs_v4_return_directory_open(const struct reffs_v4_retained_owner *owner,
 						 state_path);
 	if (ret)
 		return ret;
-	return_name(owner->native.inode.inode_no,
-		    owner->native.inode.file_id, opened.name);
+	return_name(owner->native.inode.inode_no, owner->native.inode.file_id,
+		    opened.name);
 	if (create && mkdirat(owner->native.state_dirfd, opened.name, 0700)) {
 		if (errno != EEXIST)
 			return -errno;
@@ -525,11 +521,10 @@ int reffs_v4_return_directory_obligations(
 	size_t found = 0, used = 0, staged_capacity;
 	int ret;
 
-	if (!count || !max_entries || max_entries > 1024 ||
-	    (capacity && !out))
+	if (!count || !max_entries || max_entries > 1024 || (capacity && !out))
 		return -EINVAL;
 	staged_capacity = capacity < max_entries * 32 ? capacity :
-						 max_entries * 32;
+							max_entries * 32;
 	names = calloc(max_entries, sizeof(*names));
 	accepted = calloc(max_entries, sizeof(*accepted));
 	if (staged_capacity)
@@ -538,9 +533,9 @@ int reffs_v4_return_directory_obligations(
 		ret = -ENOMEM;
 		goto out_free;
 	}
-	ret = reffs_v4_return_directory_inventory(owner, backend_path,
-		state_path, directory, max_entries, max_batch_bytes,
-		names, accepted, max_entries, &found);
+	ret = reffs_v4_return_directory_inventory(
+		owner, backend_path, state_path, directory, max_entries,
+		max_batch_bytes, names, accepted, max_entries, &found);
 	if (ret)
 		goto out_free;
 	for (size_t i = 0; i < found; i++) {
@@ -554,8 +549,9 @@ int reffs_v4_return_directory_obligations(
 		ret = reffs_v4_return_outcome_name(names[i], outcome);
 		if (ret)
 			goto out_free;
-		ret = reffs_v4_return_outcome_read_at(directory->dirfd,
-			outcome, owner->native.binding.store_id,
+		ret = reffs_v4_return_outcome_read_at(
+			directory->dirfd, outcome,
+			owner->native.binding.store_id,
 			owner->native.binding.super_id,
 			owner->native.inode.file_id,
 			owner->native.inode.inode_no, max_batch_bytes, &batch,
@@ -574,8 +570,8 @@ int reffs_v4_return_directory_obligations(
 			staged[used++].report = reports[j];
 		}
 	}
-	ret = reffs_v4_return_directory_recheck(owner, backend_path,
-						 state_path, directory);
+	ret = reffs_v4_return_directory_recheck(owner, backend_path, state_path,
+						directory);
 	if (ret)
 		goto out_free;
 	if (used)
@@ -589,9 +585,8 @@ out_free:
 }
 
 int reffs_v4_return_directory_obligations_joined(
-	const struct reffs_v4_native_root_owner *root,
-	const char *backend_path, const char *state_path,
-	const struct reffs_v4_retained_file_child *file,
+	const struct reffs_v4_native_root_owner *root, const char *backend_path,
+	const char *state_path, const struct reffs_v4_retained_file_child *file,
 	const struct reffs_v4_return_child *discovered,
 	const struct reffs_v4_return_directory *directory, size_t max_entries,
 	size_t max_batch_bytes, struct reffs_v4_repair_obligation *out,
@@ -607,14 +602,14 @@ int reffs_v4_return_directory_obligations_joined(
 	    capacity > SIZE_MAX / sizeof(*staged))
 		return -EINVAL;
 	staged_capacity = capacity < max_entries * 32 ? capacity :
-						 max_entries * 32;
+							max_entries * 32;
 	if (staged_capacity) {
 		staged = calloc(staged_capacity, sizeof(*staged));
 		if (!staged)
 			return -ENOMEM;
 	}
-	ret = reffs_v4_return_directory_recheck_joined(root, backend_path,
-		state_path, file, discovered, directory);
+	ret = reffs_v4_return_directory_recheck_joined(
+		root, backend_path, state_path, file, discovered, directory);
 	if (ret)
 		goto out_free;
 	selected.native = *root;
@@ -625,8 +620,8 @@ int reffs_v4_return_directory_obligations_joined(
 		max_batch_bytes, staged, staged_capacity, &found);
 	if (ret)
 		goto out_free;
-	ret = reffs_v4_return_directory_recheck_joined(root, backend_path,
-		state_path, file, discovered, directory);
+	ret = reffs_v4_return_directory_recheck_joined(
+		root, backend_path, state_path, file, discovered, directory);
 	if (ret)
 		goto out_free;
 	if (found)
@@ -638,10 +633,9 @@ out_free:
 }
 
 int reffs_v4_return_directory_obligations_store(
-	const struct reffs_v4_native_root_owner *root,
-	const char *backend_path, const char *state_path,
-	size_t max_state_entries, size_t max_children, uint32_t max_rows,
-	size_t max_child_entries, size_t max_batch_bytes,
+	const struct reffs_v4_native_root_owner *root, const char *backend_path,
+	const char *state_path, size_t max_state_entries, size_t max_children,
+	uint32_t max_rows, size_t max_child_entries, size_t max_batch_bytes,
 	struct reffs_v4_store_obligation *out, size_t capacity, size_t *count)
 {
 	struct reffs_v4_return_child *children = NULL;
@@ -681,9 +675,10 @@ int reffs_v4_return_directory_obligations_store(
 			max_rows, &file);
 		if (ret)
 			goto out_free;
-		ret = reffs_v4_return_directory_open_joined(
-			root, backend_path, state_path, &file, &children[i],
-			&directory);
+		ret = reffs_v4_return_directory_open_joined(root, backend_path,
+							    state_path, &file,
+							    &children[i],
+							    &directory);
 		if (ret)
 			goto close_file;
 		ret = reffs_v4_return_directory_obligations_joined(
@@ -729,14 +724,12 @@ static bool output_spans_overlap(struct output_span a, struct output_span b)
 
 	if (!a.length || !b.length)
 		return false;
-	if (a.length > UINTPTR_MAX - first ||
-	    b.length > UINTPTR_MAX - second)
+	if (a.length > UINTPTR_MAX - first || b.length > UINTPTR_MAX - second)
 		return true;
 	return first < second + b.length && second < first + a.length;
 }
 
-static bool output_spans_conflict(const struct output_span *spans,
-				  size_t count)
+static bool output_spans_conflict(const struct output_span *spans, size_t count)
 {
 	for (size_t i = 0; i < count; i++)
 		for (size_t j = i + 1; j < count; j++)
@@ -746,9 +739,8 @@ static bool output_spans_conflict(const struct output_span *spans,
 }
 
 int reffs_v4_store_cold_inventory(
-	const struct reffs_v4_native_root_owner *root,
-	const char *backend_path, const char *state_path,
-	const struct reffs_v4_store_cold_limits *limits,
+	const struct reffs_v4_native_root_owner *root, const char *backend_path,
+	const char *state_path, const struct reffs_v4_store_cold_limits *limits,
 	struct reffs_v4_retained_file_identity *files, size_t file_capacity,
 	size_t *file_count, struct reffs_v4_store_obligation *obligations,
 	size_t obligation_capacity, size_t *obligation_count)
@@ -761,11 +753,9 @@ int reffs_v4_store_cold_inventory(
 	if (!root || !backend_path || !state_path || !limits || !file_count ||
 	    !obligation_count || file_count == obligation_count ||
 	    (file_capacity && !files) ||
-	    (obligation_capacity && !obligations) ||
-	    file_capacity > 65536 || obligation_capacity > 65536 ||
-	    limits->max_file_children > 65536 ||
-	    !limits->max_return_children ||
-	    limits->max_return_children > 1024)
+	    (obligation_capacity && !obligations) || file_capacity > 65536 ||
+	    obligation_capacity > 65536 || limits->max_file_children > 65536 ||
+	    !limits->max_return_children || limits->max_return_children > 1024)
 		return -EINVAL;
 	const struct output_span spans[] = {
 		{ files, file_capacity * sizeof(*files) },
@@ -777,7 +767,8 @@ int reffs_v4_store_cold_inventory(
 	if (output_spans_conflict(spans, sizeof(spans) / sizeof(spans[0])))
 		return -EINVAL;
 	file_slots = file_capacity < limits->max_file_children ?
-		file_capacity : limits->max_file_children;
+			     file_capacity :
+			     limits->max_file_children;
 	if (file_slots) {
 		staged_files = calloc(file_slots, sizeof(*staged_files));
 		if (!staged_files)
@@ -821,11 +812,10 @@ out:
 }
 
 int reffs_v4_store_grants_cold_inventory(
-	const struct reffs_v4_native_root_owner *root,
-	const char *backend_path, const char *state_path,
-	const struct reffs_v4_store_cold_limits *limits,
-	struct reffs_v4_store_grant *out, size_t capacity,
-	uint8_t *body_slots, size_t body_bytes, size_t *count)
+	const struct reffs_v4_native_root_owner *root, const char *backend_path,
+	const char *state_path, const struct reffs_v4_store_cold_limits *limits,
+	struct reffs_v4_store_grant *out, size_t capacity, uint8_t *body_slots,
+	size_t body_bytes, size_t *count)
 {
 	struct reffs_v4_return_child *children = NULL;
 	struct reffs_v4_issued_layout *grants = NULL;
@@ -838,10 +828,10 @@ int reffs_v4_store_grants_cold_inventory(
 
 	if (!root || !backend_path || !state_path || !limits || !count ||
 	    !limits->max_state_entries || !limits->max_return_children ||
-	    limits->max_return_children > 1024 ||
-	    !limits->max_return_entries || limits->max_return_entries > 1024 ||
-	    limits->max_rows > REFFS_V4_RETAINED_MAX_ROWS ||
-	    capacity > 1024 || (capacity && (!out || !body_slots)))
+	    limits->max_return_children > 1024 || !limits->max_return_entries ||
+	    limits->max_return_entries > 1024 ||
+	    limits->max_rows > REFFS_V4_RETAINED_MAX_ROWS || capacity > 1024 ||
+	    (capacity && (!out || !body_slots)))
 		return -EINVAL;
 	if (body_bytes < capacity * REFFS_V4_ISSUED_LAYOUT_MAX_BODY)
 		return -ENOSPC;
@@ -866,9 +856,9 @@ int reffs_v4_store_grants_cold_inventory(
 		ret = -ENOMEM;
 		goto out_free;
 	}
-	ret = reffs_v4_return_directory_discover_store(root, backend_path,
-		state_path, limits->max_state_entries, children,
-		limits->max_return_children, &found);
+	ret = reffs_v4_return_directory_discover_store(
+		root, backend_path, state_path, limits->max_state_entries,
+		children, limits->max_return_children, &found);
 	if (ret)
 		goto out_free;
 	for (size_t i = 0; i < found; i++) {
@@ -877,13 +867,16 @@ int reffs_v4_store_grants_cold_inventory(
 		size_t batches = 0, reported = 0;
 		int close_ret;
 
-		ret = reffs_v4_retained_file_child_open(root, backend_path,
-			state_path, children[i].scope.inode_no,
-			children[i].scope.file_id, limits->max_rows, &file);
+		ret = reffs_v4_retained_file_child_open(
+			root, backend_path, state_path,
+			children[i].scope.inode_no, children[i].scope.file_id,
+			limits->max_rows, &file);
 		if (ret)
 			goto out_free;
-		ret = reffs_v4_return_directory_open_joined(root,
-			backend_path, state_path, &file, &children[i], &directory);
+		ret = reffs_v4_return_directory_open_joined(root, backend_path,
+							    state_path, &file,
+							    &children[i],
+							    &directory);
 		if (ret)
 			goto close_file;
 		{
@@ -893,25 +886,29 @@ int reffs_v4_store_grants_cold_inventory(
 			};
 
 			selected.native.inode = file.inode;
-			ret = reffs_v4_return_directory_inventory(&selected,
-				backend_path, state_path, &directory,
+			ret = reffs_v4_return_directory_inventory(
+				&selected, backend_path, state_path, &directory,
 				limits->max_return_entries,
 				limits->max_batch_bytes, names, accepted,
 				limits->max_return_entries, &batches);
 		}
 		if (!ret)
-			ret = reffs_v4_issued_layout_scan_at(directory.dirfd,
-				root->binding.store_id, root->binding.super_id,
-				file.inode.file_id, file.inode.inode_no,
+			ret = reffs_v4_issued_layout_scan_at(
+				directory.dirfd, root->binding.store_id,
+				root->binding.super_id, file.inode.file_id,
+				file.inode.inode_no,
 				grants ? grants + used : NULL, capacity - used,
-				bodies ? bodies +
-					used * REFFS_V4_ISSUED_LAYOUT_MAX_BODY : NULL,
-				(capacity - used) * REFFS_V4_ISSUED_LAYOUT_MAX_BODY,
+				bodies ?
+					bodies +
+						used * REFFS_V4_ISSUED_LAYOUT_MAX_BODY :
+					NULL,
+				(capacity - used) *
+					REFFS_V4_ISSUED_LAYOUT_MAX_BODY,
 				&reported);
 		if (!ret)
-			ret = reffs_v4_return_directory_recheck_joined(root,
-				backend_path, state_path, &file, &children[i],
-				&directory);
+			ret = reffs_v4_return_directory_recheck_joined(
+				root, backend_path, state_path, &file,
+				&children[i], &directory);
 		close_ret = reffs_v4_return_directory_close(&directory);
 		if (!ret && close_ret)
 			ret = close_ret;
@@ -926,12 +923,12 @@ close_file:
 		used += reported;
 	}
 	ret = reffs_v4_native_root_owner_recheck(root, backend_path,
-		state_path);
+						 state_path);
 	if (ret)
 		goto out_free;
 	for (size_t i = 0; i < used; i++) {
-		uint8_t *slot = body_slots +
-			i * REFFS_V4_ISSUED_LAYOUT_MAX_BODY;
+		uint8_t *slot =
+			body_slots + i * REFFS_V4_ISSUED_LAYOUT_MAX_BODY;
 
 		memcpy(slot, grants[i].body, grants[i].body_len);
 		out[i].scope = scopes[i];
@@ -950,15 +947,13 @@ out_free:
 }
 
 int reffs_v4_store_cold_snapshot(
-	const struct reffs_v4_native_root_owner *root,
-	const char *backend_path, const char *state_path,
-	const struct reffs_v4_store_cold_limits *limits,
+	const struct reffs_v4_native_root_owner *root, const char *backend_path,
+	const char *state_path, const struct reffs_v4_store_cold_limits *limits,
 	struct reffs_v4_retained_file_identity *files, size_t file_capacity,
 	size_t *file_count, struct reffs_v4_store_obligation *obligations,
 	size_t obligation_capacity, size_t *obligation_count,
 	struct reffs_v4_store_grant *grants, size_t grant_capacity,
-	uint8_t *grant_body_slots, size_t grant_body_bytes,
-	size_t *grant_count)
+	uint8_t *grant_body_slots, size_t grant_body_bytes, size_t *grant_count)
 {
 	struct reffs_v4_retained_file_identity *staged_files = NULL;
 	struct reffs_v4_store_obligation *staged_obligations = NULL;
@@ -969,15 +964,13 @@ int reffs_v4_store_cold_snapshot(
 
 	if (!file_count || !obligation_count || !grant_count ||
 	    file_count == obligation_count || file_count == grant_count ||
-	    obligation_count == grant_count ||
-	    file_capacity > 65536 || obligation_capacity > 65536 ||
-	    grant_capacity > 1024 ||
+	    obligation_count == grant_count || file_capacity > 65536 ||
+	    obligation_capacity > 65536 || grant_capacity > 1024 ||
 	    (file_capacity && !files) ||
 	    (obligation_capacity && !obligations) ||
 	    (grant_capacity && (!grants || !grant_body_slots)))
 		return -EINVAL;
-	if (grant_body_bytes <
-	    grant_capacity * REFFS_V4_ISSUED_LAYOUT_MAX_BODY)
+	if (grant_body_bytes < grant_capacity * REFFS_V4_ISSUED_LAYOUT_MAX_BODY)
 		return -ENOSPC;
 	const struct output_span spans[] = {
 		{ files, file_capacity * sizeof(*files) },
@@ -998,8 +991,8 @@ int reffs_v4_store_cold_snapshot(
 					    sizeof(*staged_obligations));
 	if (grant_capacity) {
 		staged_grants = calloc(grant_capacity, sizeof(*staged_grants));
-		staged_bodies = calloc(grant_capacity,
-			REFFS_V4_ISSUED_LAYOUT_MAX_BODY);
+		staged_bodies =
+			calloc(grant_capacity, REFFS_V4_ISSUED_LAYOUT_MAX_BODY);
 	}
 	if ((file_capacity && !staged_files) ||
 	    (obligation_capacity && !staged_obligations) ||
@@ -1008,19 +1001,21 @@ int reffs_v4_store_cold_snapshot(
 		goto out_free;
 	}
 	ret = reffs_v4_store_cold_inventory(root, backend_path, state_path,
-		limits, staged_files, file_capacity, &found_files,
-		staged_obligations, obligation_capacity, &found_obligations);
+					    limits, staged_files, file_capacity,
+					    &found_files, staged_obligations,
+					    obligation_capacity,
+					    &found_obligations);
 	if (ret)
 		goto out_free;
-	ret = reffs_v4_store_grants_cold_inventory(root, backend_path,
-		state_path, limits, staged_grants, grant_capacity,
-		staged_bodies,
+	ret = reffs_v4_store_grants_cold_inventory(
+		root, backend_path, state_path, limits, staged_grants,
+		grant_capacity, staged_bodies,
 		grant_capacity * REFFS_V4_ISSUED_LAYOUT_MAX_BODY,
 		&found_grants);
 	if (ret)
 		goto out_free;
 	ret = reffs_v4_native_root_owner_recheck(root, backend_path,
-		state_path);
+						 state_path);
 	if (ret)
 		goto out_free;
 	if (found_files)
@@ -1029,8 +1024,8 @@ int reffs_v4_store_cold_snapshot(
 		memcpy(obligations, staged_obligations,
 		       found_obligations * sizeof(*obligations));
 	for (size_t i = 0; i < found_grants; i++) {
-		uint8_t *slot = grant_body_slots +
-			i * REFFS_V4_ISSUED_LAYOUT_MAX_BODY;
+		uint8_t *slot =
+			grant_body_slots + i * REFFS_V4_ISSUED_LAYOUT_MAX_BODY;
 
 		memcpy(slot, staged_grants[i].grant.body,
 		       staged_grants[i].grant.body_len);
@@ -1085,9 +1080,8 @@ int reffs_v4_return_directory_publish_scope(
 }
 
 int reffs_v4_return_directory_publish_scope_file_offline(
-	const struct reffs_v4_native_root_owner *root,
-	const char *backend_path, const char *state_path,
-	const struct reffs_v4_retained_file_child *file,
+	const struct reffs_v4_native_root_owner *root, const char *backend_path,
+	const char *state_path, const struct reffs_v4_retained_file_child *file,
 	const struct reffs_v4_return_directory *directory,
 	const char *temp_name, bool *linked)
 {
@@ -1099,23 +1093,24 @@ int reffs_v4_return_directory_publish_scope_file_offline(
 	if (!root || !file || !file->manifest || !directory || !linked)
 		return -EINVAL;
 	ret = reffs_v4_retained_file_child_recheck(root, backend_path,
-		state_path, file);
+						   state_path, file);
 	if (ret)
 		return ret;
 	selected.native = *root;
 	selected.native.inode = file->inode;
 	selected.manifest = file->manifest;
-	ret = reffs_v4_return_directory_publish_scope(&selected,
-		backend_path, state_path, directory, temp_name, linked);
+	ret = reffs_v4_return_directory_publish_scope(&selected, backend_path,
+						      state_path, directory,
+						      temp_name, linked);
 	if (ret)
 		return ret;
 	return reffs_v4_retained_file_child_recheck(root, backend_path,
-		state_path, file);
+						    state_path, file);
 }
 
 int reffs_v4_return_directory_publish_grant_offline(
-	const struct reffs_v4_retained_owner *owner,
-	const char *backend_path, const char *state_path,
+	const struct reffs_v4_retained_owner *owner, const char *backend_path,
+	const char *state_path,
 	const struct reffs_v4_return_directory *directory,
 	const char *temp_name, const struct reffs_v4_issued_layout *grant,
 	size_t max_entries, bool *linked)
@@ -1132,9 +1127,9 @@ int reffs_v4_return_directory_publish_grant_offline(
 
 	if (linked)
 		*linked = false;
-	if (!owner_valid(owner) || !backend_path || !state_path ||
-	    !directory || !temp_name || !grant || !linked ||
-	    !max_entries || max_entries > 1024 ||
+	if (!owner_valid(owner) || !backend_path || !state_path || !directory ||
+	    !temp_name || !grant || !linked || !max_entries ||
+	    max_entries > 1024 ||
 	    memcmp(grant->store_id, owner->native.binding.store_id, 16) ||
 	    memcmp(grant->super_id, owner->native.binding.super_id, 16) ||
 	    memcmp(grant->file_id, owner->native.inode.file_id, 16) ||
@@ -1143,12 +1138,12 @@ int reffs_v4_return_directory_publish_grant_offline(
 	ret = reffs_v4_issued_layout_body_supported(grant);
 	if (ret)
 		return ret;
-	ret = reffs_v4_issued_layout_encode(grant, expected,
-					    sizeof(expected), &expected_len);
+	ret = reffs_v4_issued_layout_encode(grant, expected, sizeof(expected),
+					    &expected_len);
 	if (ret)
 		return ret;
 	ret = reffs_v4_issued_layout_name(grant, grant_name,
-						 sizeof(grant_name));
+					  sizeof(grant_name));
 	if (ret)
 		return ret;
 	names = calloc(max_entries, sizeof(*names));
@@ -1157,24 +1152,25 @@ int reffs_v4_return_directory_publish_grant_offline(
 		ret = -ENOMEM;
 		goto out;
 	}
-	ret = reffs_v4_return_directory_inventory(owner, backend_path,
-		state_path, directory, max_entries,
-		REFFS_V4_IOERR_BATCH_FIXED_LEN + 32 * 32,
-		names, accepted, max_entries, &found);
+	ret = reffs_v4_return_directory_inventory(
+		owner, backend_path, state_path, directory, max_entries,
+		REFFS_V4_IOERR_BATCH_FIXED_LEN + 32 * 32, names, accepted,
+		max_entries, &found);
 	if (ret)
 		goto out;
-	ret = reffs_v4_issued_layout_publish_at(directory->dirfd,
-						temp_name, grant, linked);
+	ret = reffs_v4_issued_layout_publish_at(directory->dirfd, temp_name,
+						grant, linked);
 	if (ret)
 		goto out;
-	ret = reffs_v4_issued_layout_read_at(directory->dirfd,
-		grant_name, grant->store_id, grant->super_id, grant->file_id,
-		grant->inode_no, grant->grant_serial, &joined, body,
-		sizeof(body));
+	ret = reffs_v4_issued_layout_read_at(directory->dirfd, grant_name,
+					     grant->store_id, grant->super_id,
+					     grant->file_id, grant->inode_no,
+					     grant->grant_serial, &joined, body,
+					     sizeof(body));
 	if (ret)
 		goto out;
-	ret = reffs_v4_issued_layout_encode(&joined, actual,
-					  sizeof(actual), &actual_len);
+	ret = reffs_v4_issued_layout_encode(&joined, actual, sizeof(actual),
+					    &actual_len);
 	if (ret)
 		goto out;
 	if (actual_len != expected_len ||
@@ -1182,10 +1178,10 @@ int reffs_v4_return_directory_publish_grant_offline(
 		ret = -EBADMSG;
 		goto out;
 	}
-	ret = reffs_v4_return_directory_inventory(owner, backend_path,
-		state_path, directory, max_entries,
-		REFFS_V4_IOERR_BATCH_FIXED_LEN + 32 * 32,
-		names, accepted, max_entries, &found);
+	ret = reffs_v4_return_directory_inventory(
+		owner, backend_path, state_path, directory, max_entries,
+		REFFS_V4_IOERR_BATCH_FIXED_LEN + 32 * 32, names, accepted,
+		max_entries, &found);
 out:
 	free(accepted);
 	free(names);
@@ -1193,9 +1189,8 @@ out:
 }
 
 int reffs_v4_return_directory_publish_grant_joined_offline(
-	const struct reffs_v4_native_root_owner *root,
-	const char *backend_path, const char *state_path,
-	const struct reffs_v4_retained_file_child *file,
+	const struct reffs_v4_native_root_owner *root, const char *backend_path,
+	const char *state_path, const struct reffs_v4_retained_file_child *file,
 	const struct reffs_v4_return_child *discovered,
 	const struct reffs_v4_return_directory *directory,
 	const char *temp_name, const struct reffs_v4_issued_layout *grant,
@@ -1209,30 +1204,28 @@ int reffs_v4_return_directory_publish_grant_joined_offline(
 	if (!root || !file || !file->manifest || !discovered || !directory ||
 	    !linked)
 		return -EINVAL;
-	ret = reffs_v4_return_directory_recheck_joined(root, backend_path,
-		state_path, file, discovered, directory);
+	ret = reffs_v4_return_directory_recheck_joined(
+		root, backend_path, state_path, file, discovered, directory);
 	if (ret)
 		return ret;
 	selected.native = *root;
 	selected.native.inode = file->inode;
 	selected.manifest = file->manifest;
-	ret = reffs_v4_return_directory_publish_grant_offline(&selected,
-		backend_path, state_path, directory, temp_name, grant,
-		max_entries, linked);
+	ret = reffs_v4_return_directory_publish_grant_offline(
+		&selected, backend_path, state_path, directory, temp_name,
+		grant, max_entries, linked);
 	if (ret)
 		return ret;
-	return reffs_v4_return_directory_recheck_joined(root, backend_path,
-		state_path, file, discovered, directory);
+	return reffs_v4_return_directory_recheck_joined(
+		root, backend_path, state_path, file, discovered, directory);
 }
 
 int reffs_v4_return_directory_next_grant_serial_joined(
-	const struct reffs_v4_native_root_owner *root,
-	const char *backend_path, const char *state_path,
-	const struct reffs_v4_retained_file_child *file,
+	const struct reffs_v4_native_root_owner *root, const char *backend_path,
+	const char *state_path, const struct reffs_v4_retained_file_child *file,
 	const struct reffs_v4_return_child *discovered,
-	const struct reffs_v4_return_directory *directory,
-	size_t max_entries, size_t max_batch_bytes, size_t max_grants,
-	uint64_t *next_serial)
+	const struct reffs_v4_return_directory *directory, size_t max_entries,
+	size_t max_batch_bytes, size_t max_grants, uint64_t *next_serial)
 {
 	struct reffs_v4_retained_owner selected;
 	struct reffs_v4_issued_layout *grants = NULL;
@@ -1244,8 +1237,8 @@ int reffs_v4_return_directory_next_grant_serial_joined(
 	int ret;
 
 	if (!root || !file || !file->manifest || !discovered || !directory ||
-	    !next_serial || !max_entries || max_entries > 1024 ||
-	    !max_grants || max_grants > 1024)
+	    !next_serial || !max_entries || max_entries > 1024 || !max_grants ||
+	    max_grants > 1024)
 		return -EINVAL;
 	names = calloc(max_entries, sizeof(*names));
 	accepted = calloc(max_entries, sizeof(*accepted));
@@ -1255,22 +1248,22 @@ int reffs_v4_return_directory_next_grant_serial_joined(
 		ret = -ENOMEM;
 		goto out_free;
 	}
-	ret = reffs_v4_return_directory_recheck_joined(root, backend_path,
-		state_path, file, discovered, directory);
+	ret = reffs_v4_return_directory_recheck_joined(
+		root, backend_path, state_path, file, discovered, directory);
 	if (ret)
 		goto out_free;
 	selected.native = *root;
 	selected.native.inode = file->inode;
 	selected.manifest = file->manifest;
-	ret = reffs_v4_return_directory_inventory(&selected, backend_path,
-		state_path, directory, max_entries, max_batch_bytes,
-		names, accepted, max_entries, &batches);
+	ret = reffs_v4_return_directory_inventory(
+		&selected, backend_path, state_path, directory, max_entries,
+		max_batch_bytes, names, accepted, max_entries, &batches);
 	if (ret)
 		goto out_free;
-	ret = reffs_v4_issued_layout_scan_at(directory->dirfd,
-		root->binding.store_id, root->binding.super_id,
-		file->inode.file_id, file->inode.inode_no,
-		grants, max_grants, bodies,
+	ret = reffs_v4_issued_layout_scan_at(
+		directory->dirfd, root->binding.store_id,
+		root->binding.super_id, file->inode.file_id,
+		file->inode.inode_no, grants, max_grants, bodies,
 		max_grants * REFFS_V4_ISSUED_LAYOUT_MAX_BODY, &found);
 	if (ret)
 		goto out_free;
@@ -1279,8 +1272,8 @@ int reffs_v4_return_directory_next_grant_serial_joined(
 		goto out_free;
 	}
 	planned = found ? grants[found - 1].grant_serial + 1 : 1;
-	ret = reffs_v4_return_directory_recheck_joined(root, backend_path,
-		state_path, file, discovered, directory);
+	ret = reffs_v4_return_directory_recheck_joined(
+		root, backend_path, state_path, file, discovered, directory);
 	if (!ret)
 		*next_serial = planned;
 out_free:
@@ -1292,15 +1285,14 @@ out_free:
 }
 
 int reffs_v4_return_directory_accept_offline(
-	const struct reffs_v4_retained_owner *owner,
-	const char *backend_path, const char *state_path,
+	const struct reffs_v4_retained_owner *owner, const char *backend_path,
+	const char *state_path,
 	const struct reffs_v4_return_directory *directory,
 	const char *temp_prefix, const char *outcome_temp_name,
-	const struct reffs_v4_ioerr_batch *proposed,
-	const uint8_t *raw_body, size_t raw_body_len,
-	size_t max_entries, size_t max_grants,
-	struct reffs_v4_return_acceptance *acceptance,
-	bool *batch_linked, bool *outcome_linked)
+	const struct reffs_v4_ioerr_batch *proposed, const uint8_t *raw_body,
+	size_t raw_body_len, size_t max_entries, size_t max_grants,
+	struct reffs_v4_return_acceptance *acceptance, bool *batch_linked,
+	bool *outcome_linked)
 {
 	struct reffs_v4_return_acceptance staged = { 0 };
 	struct reffs_v4_ioerr_receipt receipts[32], recovered[32];
@@ -1320,26 +1312,25 @@ int reffs_v4_return_directory_accept_offline(
 		*batch_linked = false;
 	if (outcome_linked)
 		*outcome_linked = false;
-	if (!owner_valid(owner) || !backend_path || !state_path ||
-	    !directory || !temp_prefix || !outcome_temp_name || !proposed ||
-	    !raw_body || !raw_body_len || !acceptance || !batch_linked ||
-	    !outcome_linked || !max_entries || max_entries > 1024 ||
-	    !max_grants || max_grants > 32 || proposed->grant_serial ||
+	if (!owner_valid(owner) || !backend_path || !state_path || !directory ||
+	    !temp_prefix || !outcome_temp_name || !proposed || !raw_body ||
+	    !raw_body_len || !acceptance || !batch_linked || !outcome_linked ||
+	    !max_entries || max_entries > 1024 || !max_grants ||
+	    max_grants > 32 || proposed->grant_serial ||
 	    memcmp(proposed->store_id, owner->native.binding.store_id, 16) ||
 	    memcmp(proposed->super_id, owner->native.binding.super_id, 16) ||
 	    memcmp(proposed->file_id, owner->native.inode.file_id, 16) ||
 	    proposed->inode_no != owner->native.inode.inode_no)
 		return -EINVAL;
-	ret = reffs_v4_return_directory_recheck(owner, backend_path,
-						state_path, directory);
+	ret = reffs_v4_return_directory_recheck(owner, backend_path, state_path,
+						directory);
 	if (ret)
 		return ret;
-	ret = reffs_v4_return_scope_read_at(directory->dirfd,
-		owner->native.binding.store_id,
-		owner->native.binding.super_id,
-		owner->native.binding.state_id,
-		owner->native.inode.file_id,
-		owner->native.inode.inode_no, &scope);
+	ret = reffs_v4_return_scope_read_at(
+		directory->dirfd, owner->native.binding.store_id,
+		owner->native.binding.super_id, owner->native.binding.state_id,
+		owner->native.inode.file_id, owner->native.inode.inode_no,
+		&scope);
 	if (ret)
 		return ret;
 	names = calloc(max_entries, sizeof(*names));
@@ -1350,51 +1341,46 @@ int reffs_v4_return_directory_accept_offline(
 		ret = -ENOMEM;
 		goto out;
 	}
-	ret = reffs_v4_return_directory_inventory(owner, backend_path,
-		state_path, directory, max_entries,
-		REFFS_V4_IOERR_BATCH_FIXED_LEN + 32 * 32,
-		names, accepted, max_entries, &found);
+	ret = reffs_v4_return_directory_inventory(
+		owner, backend_path, state_path, directory, max_entries,
+		REFFS_V4_IOERR_BATCH_FIXED_LEN + 32 * 32, names, accepted,
+		max_entries, &found);
 	if (ret)
 		goto out;
-	ret = reffs_v4_issued_layout_scan_at(directory->dirfd,
-		owner->native.binding.store_id,
-		owner->native.binding.super_id,
-		owner->native.inode.file_id,
-		owner->native.inode.inode_no,
-		grants, max_grants, bodies,
+	ret = reffs_v4_issued_layout_scan_at(
+		directory->dirfd, owner->native.binding.store_id,
+		owner->native.binding.super_id, owner->native.inode.file_id,
+		owner->native.inode.inode_no, grants, max_grants, bodies,
 		max_grants * REFFS_V4_ISSUED_LAYOUT_MAX_BODY, &grant_count);
 	if (ret)
 		goto out;
 	candidate = *proposed;
-	ret = reffs_v4_grant_return_prepare_stage_at(directory->dirfd,
-		temp_prefix, grants, grant_count, raw_body, raw_body_len,
-		&candidate, receipts, 32, seals, sizeof(seals), batch_linked);
+	ret = reffs_v4_grant_return_prepare_stage_at(
+		directory->dirfd, temp_prefix, grants, grant_count, raw_body,
+		raw_body_len, &candidate, receipts, 32, seals, sizeof(seals),
+		batch_linked);
 	if (ret)
 		goto out;
 	ret = reffs_v4_ioerr_batch_name(&candidate, staged.batch_name,
-					 sizeof(staged.batch_name));
+					sizeof(staged.batch_name));
 	if (ret)
 		goto out;
-	ret = reffs_v4_return_outcome_publish_at(directory->dirfd,
-		outcome_temp_name, staged.batch_name,
-		owner->native.binding.store_id,
-		owner->native.binding.super_id,
-		owner->native.inode.file_id,
-		owner->native.inode.inode_no,
+	ret = reffs_v4_return_outcome_publish_at(
+		directory->dirfd, outcome_temp_name, staged.batch_name,
+		owner->native.binding.store_id, owner->native.binding.super_id,
+		owner->native.inode.file_id, owner->native.inode.inode_no,
 		REFFS_V4_IOERR_BATCH_FIXED_LEN + 32 * 32, outcome_linked);
 	if (ret)
 		goto out;
 	ret = reffs_v4_return_outcome_name(staged.batch_name, outcome_name);
 	if (ret)
 		goto out;
-	ret = reffs_v4_return_outcome_read_at(directory->dirfd,
-		outcome_name, owner->native.binding.store_id,
-		owner->native.binding.super_id,
-		owner->native.inode.file_id,
+	ret = reffs_v4_return_outcome_read_at(
+		directory->dirfd, outcome_name, owner->native.binding.store_id,
+		owner->native.binding.super_id, owner->native.inode.file_id,
 		owner->native.inode.inode_no,
-		REFFS_V4_IOERR_BATCH_FIXED_LEN + 32 * 32,
-		&joined, joined_seals, sizeof(joined_seals),
-		recovered, 32);
+		REFFS_V4_IOERR_BATCH_FIXED_LEN + 32 * 32, &joined, joined_seals,
+		sizeof(joined_seals), recovered, 32);
 	if (ret)
 		goto out;
 	if (joined.grant_serial != candidate.grant_serial ||
@@ -1404,10 +1390,10 @@ int reffs_v4_return_directory_accept_offline(
 		ret = -EBADMSG;
 		goto out;
 	}
-	ret = reffs_v4_return_directory_inventory(owner, backend_path,
-		state_path, directory, max_entries,
-		REFFS_V4_IOERR_BATCH_FIXED_LEN + 32 * 32,
-		names, accepted, max_entries, &found);
+	ret = reffs_v4_return_directory_inventory(
+		owner, backend_path, state_path, directory, max_entries,
+		REFFS_V4_IOERR_BATCH_FIXED_LEN + 32 * 32, names, accepted,
+		max_entries, &found);
 	if (ret)
 		goto out;
 	for (size_t i = 0; i < found; i++)
@@ -1429,17 +1415,15 @@ out:
 }
 
 int reffs_v4_return_directory_accept_joined_offline(
-	const struct reffs_v4_native_root_owner *root,
-	const char *backend_path, const char *state_path,
-	const struct reffs_v4_retained_file_child *file,
+	const struct reffs_v4_native_root_owner *root, const char *backend_path,
+	const char *state_path, const struct reffs_v4_retained_file_child *file,
 	const struct reffs_v4_return_child *discovered,
 	const struct reffs_v4_return_directory *directory,
 	const char *temp_prefix, const char *outcome_temp_name,
-	const struct reffs_v4_ioerr_batch *proposed,
-	const uint8_t *raw_body, size_t raw_body_len,
-	size_t max_entries, size_t max_grants,
-	struct reffs_v4_return_acceptance *acceptance,
-	bool *batch_linked, bool *outcome_linked)
+	const struct reffs_v4_ioerr_batch *proposed, const uint8_t *raw_body,
+	size_t raw_body_len, size_t max_entries, size_t max_grants,
+	struct reffs_v4_return_acceptance *acceptance, bool *batch_linked,
+	bool *outcome_linked)
 {
 	struct reffs_v4_return_acceptance staged;
 	struct reffs_v4_retained_owner selected;
@@ -1452,8 +1436,8 @@ int reffs_v4_return_directory_accept_joined_offline(
 	if (!root || !file || !file->manifest || !discovered || !directory ||
 	    !acceptance || !batch_linked || !outcome_linked)
 		return -EINVAL;
-	ret = reffs_v4_return_directory_recheck_joined(root, backend_path,
-		state_path, file, discovered, directory);
+	ret = reffs_v4_return_directory_recheck_joined(
+		root, backend_path, state_path, file, discovered, directory);
 	if (ret)
 		return ret;
 	selected.native = *root;
@@ -1465,8 +1449,8 @@ int reffs_v4_return_directory_accept_joined_offline(
 		max_entries, max_grants, &staged, batch_linked, outcome_linked);
 	if (ret)
 		return ret;
-	ret = reffs_v4_return_directory_recheck_joined(root, backend_path,
-		state_path, file, discovered, directory);
+	ret = reffs_v4_return_directory_recheck_joined(
+		root, backend_path, state_path, file, discovered, directory);
 	if (ret)
 		return ret;
 	*acceptance = staged;

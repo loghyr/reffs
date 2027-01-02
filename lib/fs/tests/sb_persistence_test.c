@@ -83,8 +83,8 @@ void sb_registry_after_count(void)
 	if (!grow_registry_after_count)
 		return;
 	grow_registry_after_count = false;
-	grown_registry_child = super_block_alloc(35,
-		(char *)"/registry_growth", REFFS_STORAGE_RAM, NULL);
+	grown_registry_child = super_block_alloc(35, (char *)"/registry_growth",
+						 REFFS_STORAGE_RAM, NULL);
 }
 
 int sb_registry_load_client_rules(const char *directory, uint64_t id,
@@ -199,16 +199,18 @@ START_TEST(test_registry_counter_covers_saved_native_ids)
 	int fd;
 
 	ck_assert_int_eq(reffs_fs_mkdir("/high_native_id", 0755), 0);
-	struct super_block *child = super_block_alloc(saved_id,
-		(char *)"/high_native_id", REFFS_STORAGE_RAM, NULL);
+	struct super_block *child = super_block_alloc(
+		saved_id, (char *)"/high_native_id", REFFS_STORAGE_RAM, NULL);
 
 	ck_assert_ptr_nonnull(child);
 	ck_assert_int_eq(super_block_dirent_create(child, NULL,
-						   reffs_life_action_birth), 0);
+						   reffs_life_action_birth),
+			 0);
 	ck_assert_int_eq(super_block_mount(child, "/high_native_id"), 0);
 	ck_assert_int_eq(sb_registry_save(state_dir), 0);
 	ck_assert_int_lt(snprintf(path, sizeof(path), "%s/%s", state_dir,
-					  SB_REGISTRY_FILE), (int)sizeof(path));
+				  SB_REGISTRY_FILE),
+			 (int)sizeof(path));
 	fd = open(path, O_RDWR);
 	ck_assert_int_ge(fd, 0);
 	ck_assert_int_eq(read(fd, &hdr, sizeof(hdr)), sizeof(hdr));
@@ -257,15 +259,18 @@ START_TEST(test_registry_refuses_duplicate_saved_native_ids)
 	for (size_t i = 0; i < 2; i++) {
 		ck_assert_int_eq(reffs_fs_mkdir(paths[i], 0755), 0);
 		children[i] = super_block_alloc(ids[i], (char *)paths[i],
-						 REFFS_STORAGE_RAM, NULL);
+						REFFS_STORAGE_RAM, NULL);
 		ck_assert_ptr_nonnull(children[i]);
-		ck_assert_int_eq(super_block_dirent_create(children[i], NULL,
-						   reffs_life_action_birth), 0);
+		ck_assert_int_eq(
+			super_block_dirent_create(children[i], NULL,
+						  reffs_life_action_birth),
+			0);
 		ck_assert_int_eq(super_block_mount(children[i], paths[i]), 0);
 	}
 	ck_assert_int_eq(sb_registry_save(state_dir), 0);
 	ck_assert_int_lt(snprintf(path, sizeof(path), "%s/%s", state_dir,
-					  SB_REGISTRY_FILE), (int)sizeof(path));
+				  SB_REGISTRY_FILE),
+			 (int)sizeof(path));
 	fd = open(path, O_RDWR);
 	ck_assert_int_ge(fd, 0);
 	ck_assert_int_eq(read(fd, &hdr, sizeof(hdr)), sizeof(hdr));
@@ -281,13 +286,13 @@ START_TEST(test_registry_refuses_duplicate_saved_native_ids)
 	duplicate = entries[1];
 	duplicate.sre_id = entries[0].sre_id;
 	ck_assert_int_eq(pwrite(fd, &duplicate, sizeof(duplicate),
-				    sizeof(hdr) + sizeof(entries[0])),
+				sizeof(hdr) + sizeof(entries[0])),
 			 sizeof(duplicate));
 	ck_assert_int_eq(sb_registry_load(state_dir), -EINVAL);
 	for (size_t i = 0; i < 2; i++)
 		ck_assert_ptr_null(super_block_find_for_listener(ids[i], 0));
 	ck_assert_int_eq(pwrite(fd, &entries[1], sizeof(entries[1]),
-				    sizeof(hdr) + sizeof(entries[0])),
+				sizeof(hdr) + sizeof(entries[0])),
 			 sizeof(entries[1]));
 	ck_assert_int_eq(close(fd), 0);
 	ck_assert_int_eq(sb_registry_load(state_dir), 0);
@@ -321,11 +326,13 @@ START_TEST(test_registry_refuses_reserved_saved_native_ids)
 				  REFFS_STORAGE_RAM, NULL);
 	ck_assert_ptr_nonnull(child);
 	ck_assert_int_eq(super_block_dirent_create(child, NULL,
-						   reffs_life_action_birth), 0);
+						   reffs_life_action_birth),
+			 0);
 	ck_assert_int_eq(super_block_mount(child, "/reserved_id"), 0);
 	ck_assert_int_eq(sb_registry_save(state_dir), 0);
 	ck_assert_int_lt(snprintf(path, sizeof(path), "%s/%s", state_dir,
-					  SB_REGISTRY_FILE), (int)sizeof(path));
+				  SB_REGISTRY_FILE),
+			 (int)sizeof(path));
 	fd = open(path, O_RDWR);
 	ck_assert_int_ge(fd, 0);
 	ck_assert_int_eq(read(fd, &hdr, sizeof(hdr)), sizeof(hdr));
@@ -341,7 +348,8 @@ START_TEST(test_registry_refuses_reserved_saved_native_ids)
 		changed = entry;
 		changed.sre_id = reserved[i];
 		ck_assert_int_eq(pwrite(fd, &changed, sizeof(changed),
-					   sizeof(hdr)), sizeof(changed));
+					sizeof(hdr)),
+				 sizeof(changed));
 		ck_assert_int_eq(sb_registry_load(state_dir), -EINVAL);
 		ck_assert_ptr_null(super_block_find_for_listener(saved_id, 0));
 	}
@@ -373,11 +381,13 @@ START_TEST(test_registry_refuses_unbounded_saved_paths)
 				  REFFS_STORAGE_RAM, NULL);
 	ck_assert_ptr_nonnull(child);
 	ck_assert_int_eq(super_block_dirent_create(child, NULL,
-						   reffs_life_action_birth), 0);
+						   reffs_life_action_birth),
+			 0);
 	ck_assert_int_eq(super_block_mount(child, "/bounded_path"), 0);
 	ck_assert_int_eq(sb_registry_save(state_dir), 0);
 	ck_assert_int_lt(snprintf(path, sizeof(path), "%s/%s", state_dir,
-					  SB_REGISTRY_FILE), (int)sizeof(path));
+				  SB_REGISTRY_FILE),
+			 (int)sizeof(path));
 	fd = open(path, O_RDWR);
 	ck_assert_int_ge(fd, 0);
 	ck_assert_int_eq(read(fd, &hdr, sizeof(hdr)), sizeof(hdr));
@@ -396,8 +406,7 @@ START_TEST(test_registry_refuses_unbounded_saved_paths)
 	ck_assert_ptr_null(super_block_find_for_listener(saved_id, 0));
 
 	changed = entry;
-	memset(changed.sre_backend_path, 'x',
-	       sizeof(changed.sre_backend_path));
+	memset(changed.sre_backend_path, 'x', sizeof(changed.sre_backend_path));
 	ck_assert_int_eq(pwrite(fd, &changed, sizeof(changed), sizeof(hdr)),
 			 sizeof(changed));
 	ck_assert_int_eq(sb_registry_load(state_dir), -EINVAL);
@@ -437,7 +446,8 @@ START_TEST(test_registry_refuses_live_native_identity_collision)
 	uuid_generate(saved->sb_uuid);
 	uuid_copy(saved_uuid, saved->sb_uuid);
 	ck_assert_int_eq(super_block_dirent_create(saved, NULL,
-						   reffs_life_action_birth), 0);
+						   reffs_life_action_birth),
+			 0);
 	ck_assert_int_eq(super_block_mount(saved, "/saved_identity"), 0);
 	ck_assert_int_eq(sb_registry_save(state_dir), 0);
 	/* A repeated load of the same live identity remains idempotent. */
@@ -498,11 +508,13 @@ START_TEST(test_registry_refuses_unrepresentable_array_counts)
 				  REFFS_STORAGE_RAM, NULL);
 	ck_assert_ptr_nonnull(child);
 	ck_assert_int_eq(super_block_dirent_create(child, NULL,
-						   reffs_life_action_birth), 0);
+						   reffs_life_action_birth),
+			 0);
 	ck_assert_int_eq(super_block_mount(child, "/bounded_arrays"), 0);
 	ck_assert_int_eq(sb_registry_save(state_dir), 0);
 	ck_assert_int_lt(snprintf(path, sizeof(path), "%s/%s", state_dir,
-					  SB_REGISTRY_FILE), (int)sizeof(path));
+				  SB_REGISTRY_FILE),
+			 (int)sizeof(path));
 	ck_assert_int_eq(stat(path, &before), 0);
 
 	child->sb_nall_flavors = SB_REGISTRY_MAX_FLAVORS + 1;
@@ -570,7 +582,8 @@ START_TEST(test_registry_save_refuses_truncated_paths)
 	over[0] = '/';
 	over[sizeof(over) - 1] = '\0';
 	ck_assert_int_lt(snprintf(path, sizeof(path), "%s/%s", state_dir,
-					  SB_REGISTRY_FILE), (int)sizeof(path));
+				  SB_REGISTRY_FILE),
+			 (int)sizeof(path));
 	child = super_block_alloc(46, fit, REFFS_STORAGE_RAM, NULL);
 	ck_assert_ptr_nonnull(child);
 	ck_assert_int_eq(sb_registry_save(state_dir), 0);
@@ -631,15 +644,18 @@ START_TEST(test_registry_preflights_saved_state_and_storage)
 	for (size_t i = 0; i < 2; i++) {
 		ck_assert_int_eq(reffs_fs_mkdir(paths[i], 0755), 0);
 		children[i] = super_block_alloc(ids[i], (char *)paths[i],
-						 REFFS_STORAGE_RAM, NULL);
+						REFFS_STORAGE_RAM, NULL);
 		ck_assert_ptr_nonnull(children[i]);
-		ck_assert_int_eq(super_block_dirent_create(children[i], NULL,
-						   reffs_life_action_birth), 0);
+		ck_assert_int_eq(
+			super_block_dirent_create(children[i], NULL,
+						  reffs_life_action_birth),
+			0);
 		ck_assert_int_eq(super_block_mount(children[i], paths[i]), 0);
 	}
 	ck_assert_int_eq(sb_registry_save(state_dir), 0);
 	ck_assert_int_lt(snprintf(path, sizeof(path), "%s/%s", state_dir,
-					  SB_REGISTRY_FILE), (int)sizeof(path));
+				  SB_REGISTRY_FILE),
+			 (int)sizeof(path));
 	fd = open(path, O_RDWR);
 	ck_assert_int_ge(fd, 0);
 	ck_assert_int_eq(read(fd, &hdr, sizeof(hdr)), sizeof(hdr));
@@ -655,7 +671,7 @@ START_TEST(test_registry_preflights_saved_state_and_storage)
 	changed = entries[1];
 	changed.sre_state = SB_DESTROYED;
 	ck_assert_int_eq(pwrite(fd, &changed, sizeof(changed),
-				    sizeof(hdr) + sizeof(entries[0])),
+				sizeof(hdr) + sizeof(entries[0])),
 			 sizeof(changed));
 	ck_assert_int_eq(sb_registry_load(state_dir), -EINVAL);
 	for (size_t i = 0; i < 2; i++)
@@ -664,14 +680,14 @@ START_TEST(test_registry_preflights_saved_state_and_storage)
 	changed = entries[1];
 	changed.sre_storage_type = REFFS_STORAGE_FUSE;
 	ck_assert_int_eq(pwrite(fd, &changed, sizeof(changed),
-				    sizeof(hdr) + sizeof(entries[0])),
+				sizeof(hdr) + sizeof(entries[0])),
 			 sizeof(changed));
 	ck_assert_int_eq(sb_registry_load(state_dir), -EINVAL);
 	for (size_t i = 0; i < 2; i++)
 		ck_assert_ptr_null(super_block_find_for_listener(ids[i], 0));
 
 	ck_assert_int_eq(pwrite(fd, &entries[1], sizeof(entries[1]),
-				    sizeof(hdr) + sizeof(entries[0])),
+				sizeof(hdr) + sizeof(entries[0])),
 			 sizeof(entries[1]));
 	ck_assert_int_eq(close(fd), 0);
 	ck_assert_int_eq(sb_registry_load(state_dir), 0);
@@ -702,7 +718,8 @@ START_TEST(test_registry_save_refuses_reserved_native_ids)
 	/* The pre-existing root is intentionally absent from this snapshot. */
 	ck_assert_int_eq(sb_registry_save(state_dir), 0);
 	ck_assert_int_lt(snprintf(path, sizeof(path), "%s/%s", state_dir,
-					  SB_REGISTRY_FILE), (int)sizeof(path));
+				  SB_REGISTRY_FILE),
+			 (int)sizeof(path));
 	ck_assert_int_eq(stat(path, &before), 0);
 	for (size_t i = 0; i < sizeof(reserved) / sizeof(reserved[0]); i++) {
 		child = super_block_alloc(reserved[i],
@@ -716,8 +733,8 @@ START_TEST(test_registry_save_refuses_reserved_native_ids)
 		super_block_put(child);
 	}
 	child = super_block_alloc(SB_REGISTRY_FIRST_ID - 1,
-				  (char *)"/proxy_reserved",
-				  REFFS_STORAGE_RAM, NULL);
+				  (char *)"/proxy_reserved", REFFS_STORAGE_RAM,
+				  NULL);
 	ck_assert_ptr_nonnull(child);
 	child->sb_listener_id = 1;
 	ck_assert_int_eq(sb_registry_save(state_dir), 0);
@@ -729,8 +746,7 @@ START_TEST(test_registry_save_refuses_reserved_native_ids)
 	ck_assert_int_eq(super_block_destroy(child), 0);
 	super_block_put(child);
 
-	child = super_block_alloc(SB_REGISTRY_FIRST_ID,
-				  (char *)"/first_native",
+	child = super_block_alloc(SB_REGISTRY_FIRST_ID, (char *)"/first_native",
 				  REFFS_STORAGE_RAM, NULL);
 	ck_assert_ptr_nonnull(child);
 	ck_assert_int_eq(sb_registry_save(state_dir), 0);
@@ -768,11 +784,13 @@ START_TEST(test_registry_preflights_layout_policy)
 	child->sb_checksum_algorithm = LAYOUT_CHECKSUM_ALG_CRC32;
 	ck_assert_int_eq(super_block_set_default_coding(child, &coding), 0);
 	ck_assert_int_eq(super_block_dirent_create(child, NULL,
-						   reffs_life_action_birth), 0);
+						   reffs_life_action_birth),
+			 0);
 	ck_assert_int_eq(super_block_mount(child, "/policy_saved"), 0);
 	ck_assert_int_eq(sb_registry_save(state_dir), 0);
 	ck_assert_int_lt(snprintf(path, sizeof(path), "%s/%s", state_dir,
-					  SB_REGISTRY_FILE), (int)sizeof(path));
+				  SB_REGISTRY_FILE),
+			 (int)sizeof(path));
 	ck_assert_int_eq(stat(path, &before), 0);
 
 	child->sb_layout_types |= 1U << 31;
@@ -847,7 +865,8 @@ START_TEST(test_registry_save_refuses_duplicate_live_native_ids)
 
 	ck_assert_int_eq(sb_registry_save(state_dir), 0);
 	ck_assert_int_lt(snprintf(path, sizeof(path), "%s/%s", state_dir,
-					  SB_REGISTRY_FILE), (int)sizeof(path));
+				  SB_REGISTRY_FILE),
+			 (int)sizeof(path));
 	fd = open(path, O_RDONLY);
 	ck_assert_int_ge(fd, 0);
 	ck_assert_int_eq(fstat(fd, &st), 0);
@@ -961,7 +980,8 @@ START_TEST(test_registry_v1_writer_preserves_newer_version)
 
 	ck_assert_int_eq(sb_registry_save(state_dir), 0);
 	ck_assert_int_lt(snprintf(path, sizeof(path), "%s/%s", state_dir,
-					  SB_REGISTRY_FILE), (int)sizeof(path));
+				  SB_REGISTRY_FILE),
+			 (int)sizeof(path));
 	fd = open(path, O_RDWR);
 	ck_assert_int_ge(fd, 0);
 	ck_assert_int_eq(read(fd, &original, sizeof(original)),
@@ -1000,7 +1020,8 @@ START_TEST(test_registry_refuses_growth_between_snapshot_passes)
 
 	ck_assert_int_eq(sb_registry_save(state_dir), 0);
 	ck_assert_int_lt(snprintf(path, sizeof(path), "%s/%s", state_dir,
-					  SB_REGISTRY_FILE), (int)sizeof(path));
+				  SB_REGISTRY_FILE),
+			 (int)sizeof(path));
 	ck_assert_int_eq(stat(path, &before), 0);
 	grow_registry_after_count = true;
 	ck_assert_int_eq(sb_registry_save(state_dir), -EAGAIN);
@@ -1028,7 +1049,8 @@ START_TEST(test_registry_empty_file_refuses_trailing_bytes)
 
 	ck_assert_int_eq(sb_registry_save(state_dir), 0);
 	ck_assert_int_lt(snprintf(path, sizeof(path), "%s/%s", state_dir,
-					  SB_REGISTRY_FILE), (int)sizeof(path));
+				  SB_REGISTRY_FILE),
+			 (int)sizeof(path));
 	int fd = open(path, O_RDWR);
 
 	ck_assert_int_ge(fd, 0);
@@ -1058,7 +1080,8 @@ START_TEST(test_registry_entries_refuse_trailing_bytes)
 				  REFFS_STORAGE_RAM, NULL);
 	ck_assert_ptr_nonnull(child);
 	ck_assert_int_eq(super_block_dirent_create(child, NULL,
-					   reffs_life_action_birth), 0);
+						   reffs_life_action_birth),
+			 0);
 	ck_assert_int_eq(super_block_mount(child, "/registry_extra"), 0);
 	ck_assert_int_eq(sb_registry_save(state_dir), 0);
 	super_block_unmount(child);
@@ -1068,7 +1091,8 @@ START_TEST(test_registry_entries_refuse_trailing_bytes)
 	rcu_barrier();
 
 	ck_assert_int_lt(snprintf(path, sizeof(path), "%s/%s", state_dir,
-					  SB_REGISTRY_FILE), (int)sizeof(path));
+				  SB_REGISTRY_FILE),
+			 (int)sizeof(path));
 	int fd = open(path, O_RDWR);
 
 	ck_assert_int_ge(fd, 0);
@@ -1227,20 +1251,22 @@ START_TEST(test_client_rules_load_requires_exact_file)
 	const char extra = 'x';
 
 	strncpy(wanted.scr_match, "wanted", sizeof(wanted.scr_match) - 1);
-	strncpy(sentinel.scr_match, "sentinel",
-		sizeof(sentinel.scr_match) - 1);
+	strncpy(sentinel.scr_match, "sentinel", sizeof(sentinel.scr_match) - 1);
 	ck_assert_int_lt(snprintf(path, sizeof(path), "%s/sb_42.clients",
-					  state_dir), (int)sizeof(path));
+				  state_dir),
+			 (int)sizeof(path));
 	for (unsigned int n = 0; n <= 1; n++) {
 		super_block_set_client_rules(&source, &wanted, n);
-		ck_assert_int_eq(sb_client_rules_save(state_dir, 42, &source), 0);
+		ck_assert_int_eq(sb_client_rules_save(state_dir, 42, &source),
+				 0);
 		int fd = open(path, O_RDWR);
 
 		ck_assert_int_ge(fd, 0);
 		off_t exact_size = lseek(fd, 0, SEEK_END);
 
 		ck_assert_int_ge(exact_size, 0);
-		ck_assert_int_eq(write(fd, &extra, sizeof(extra)), sizeof(extra));
+		ck_assert_int_eq(write(fd, &extra, sizeof(extra)),
+				 sizeof(extra));
 		ck_assert_int_eq(close(fd), 0);
 
 		super_block_set_client_rules(&loaded, &sentinel, 1);
@@ -1254,7 +1280,8 @@ START_TEST(test_client_rules_load_requires_exact_file)
 		ck_assert_int_ge(fd, 0);
 		ck_assert_int_eq(ftruncate(fd, exact_size), 0);
 		ck_assert_int_eq(close(fd), 0);
-		ck_assert_int_eq(sb_client_rules_load(state_dir, 42, &loaded), 0);
+		ck_assert_int_eq(sb_client_rules_load(state_dir, 42, &loaded),
+				 0);
 		ck_assert_uint_eq(loaded.sb_nclient_rules, n);
 		if (n)
 			ck_assert_str_eq(loaded.sb_client_rules[0].scr_match,
@@ -1279,7 +1306,8 @@ START_TEST(test_client_rules_flavor_count_is_exact)
 		source.sb_client_rules[0].scr_flavors[i] = REFFS_AUTH_SYS;
 	ck_assert_int_eq(sb_client_rules_save(state_dir, 42, &source), 0);
 	ck_assert_int_lt(snprintf(path, sizeof(path), "%s/sb_42.clients",
-					  state_dir), (int)sizeof(path));
+				  state_dir),
+			 (int)sizeof(path));
 	ck_assert_int_eq(stat(path, &before), 0);
 	source.sb_client_rules[0].scr_nflavors = SB_REGISTRY_MAX_FLAVORS + 1;
 	ck_assert_int_eq(sb_client_rules_save(state_dir, 42, &source), -EINVAL);
@@ -1292,7 +1320,8 @@ START_TEST(test_client_rules_flavor_count_is_exact)
 			 sizeof(saved));
 	changed = saved;
 	changed.srcr_nflavors = SB_REGISTRY_MAX_FLAVORS + 1;
-	ck_assert_int_eq(pwrite(fd, &changed, sizeof(changed), sizeof(uint32_t)),
+	ck_assert_int_eq(pwrite(fd, &changed, sizeof(changed),
+				sizeof(uint32_t)),
 			 sizeof(changed));
 	loaded.sb_nclient_rules = 1;
 	strncpy(loaded.sb_client_rules[0].scr_match, "prior",
@@ -1323,18 +1352,19 @@ START_TEST(test_client_rules_persist_before_live_apply)
 	strncpy(next_rule.scr_match, "next", sizeof(next_rule.scr_match) - 1);
 	super_block_set_client_rules(&live, &old_rule, 1);
 	ck_assert_int_lt(snprintf(path, sizeof(path), "%s/sb_42.clients",
-					  state_dir), (int)sizeof(path));
+				  state_dir),
+			 (int)sizeof(path));
 
 	fail_registry_directory_sync = true;
-	ck_assert_int_eq(sb_client_rules_persist_and_apply(state_dir, 42,
-							  &live, &next_rule, 1),
+	ck_assert_int_eq(sb_client_rules_persist_and_apply(state_dir, 42, &live,
+							   &next_rule, 1),
 			 -EIO);
 	ck_assert_str_eq(live.sb_client_rules[0].scr_match, "old");
 	ck_assert_int_eq(access(path, F_OK), 0);
 
 	fail_registry_directory_sync = false;
-	ck_assert_int_eq(sb_client_rules_persist_and_apply(state_dir, 42,
-							  &live, &next_rule, 1),
+	ck_assert_int_eq(sb_client_rules_persist_and_apply(state_dir, 42, &live,
+							   &next_rule, 1),
 			 0);
 	ck_assert_str_eq(live.sb_client_rules[0].scr_match, "next");
 	ck_assert_int_eq(sb_client_rules_load(state_dir, 42, &reloaded), 0);
@@ -1354,7 +1384,8 @@ START_TEST(test_registry_propagates_client_rules_save_failure)
 				  REFFS_STORAGE_RAM, NULL);
 	ck_assert_ptr_nonnull(child);
 	ck_assert_int_eq(super_block_dirent_create(child, NULL,
-					   reffs_life_action_birth), 0);
+						   reffs_life_action_birth),
+			 0);
 	ck_assert_int_eq(super_block_mount(child, "/rules_save_error"), 0);
 	strncpy(rule.scr_match, "*", sizeof(rule.scr_match) - 1);
 	super_block_set_client_rules(child, &rule, 1);
@@ -1370,7 +1401,8 @@ START_TEST(test_registry_propagates_client_rules_save_failure)
 		      child->sb_nclient_rules);
 	ck_assert_uint_eq(registry_directory_sync_calls, 2);
 	ck_assert_int_lt(snprintf(path, sizeof(path), "%s/sb_33.clients",
-					  state_dir), (int)sizeof(path));
+				  state_dir),
+			 (int)sizeof(path));
 	ck_assert_int_eq(access(path, F_OK), 0);
 
 	fail_directory_sync_on_call = 0;
@@ -1398,7 +1430,8 @@ START_TEST(test_registry_saves_more_than_256_client_rule_files)
 	ck_assert_ptr_nonnull(children);
 	strncpy(rule.scr_match, "*", sizeof(rule.scr_match) - 1);
 	for (unsigned int i = 0; i < RULE_EXPORTS; i++) {
-		children[i] = super_block_alloc(1000 + i, (char *)"/rule_snapshot",
+		children[i] = super_block_alloc(1000 + i,
+						(char *)"/rule_snapshot",
 						REFFS_STORAGE_RAM, NULL);
 		ck_assert_ptr_nonnull(children[i]);
 		super_block_set_client_rules(children[i], &rule, 1);
@@ -1409,11 +1442,12 @@ START_TEST(test_registry_saves_more_than_256_client_rule_files)
 		struct super_block loaded = { 0 };
 
 		ck_assert_int_lt(snprintf(path, sizeof(path),
-					  "%s/sb_%u.clients", state_dir, 1000 + i),
+					  "%s/sb_%u.clients", state_dir,
+					  1000 + i),
 				 (int)sizeof(path));
 		ck_assert_int_eq(access(path, F_OK), 0);
-		ck_assert_int_eq(sb_client_rules_load(state_dir, 1000 + i,
-						  &loaded), 0);
+		ck_assert_int_eq(
+			sb_client_rules_load(state_dir, 1000 + i, &loaded), 0);
 		ck_assert_uint_eq(loaded.sb_nclient_rules, 1);
 		ck_assert_str_eq(loaded.sb_client_rules[0].scr_match, "*");
 	}
@@ -1463,11 +1497,11 @@ END_TEST
 START_TEST(test_registry_refuses_unusable_child_root_layout)
 {
 	struct super_block *child = super_block_alloc(
-		31, (char *)"/failed_layout", REFFS_STORAGE_POSIX,
-		state_dir);
+		31, (char *)"/failed_layout", REFFS_STORAGE_POSIX, state_dir);
 	ck_assert_ptr_nonnull(child);
-	ck_assert_int_eq(super_block_dirent_create(
-		child, NULL, reffs_life_action_birth), 0);
+	ck_assert_int_eq(super_block_dirent_create(child, NULL,
+						   reffs_life_action_birth),
+			 0);
 	inode_sync_to_disk(child->sb_dirent->rd_inode);
 	ck_assert_int_eq(sb_registry_save(state_dir), 0);
 	super_block_release_dirents(child);
@@ -1771,8 +1805,8 @@ START_TEST(test_set_default_coding_xor_parity_shape)
 	};
 
 	ck_assert_int_eq(reffs_fs_mkdir("/coding_xor", 0755), 0);
-	sb = super_block_alloc(27, (char *)"/coding_xor",
-			       REFFS_STORAGE_RAM, NULL);
+	sb = super_block_alloc(27, (char *)"/coding_xor", REFFS_STORAGE_RAM,
+			       NULL);
 	ck_assert_ptr_nonnull(sb);
 	uuid_generate(sb->sb_uuid);
 	ck_assert_int_eq(super_block_set_default_coding(sb, &valid), 0);
@@ -2230,17 +2264,20 @@ static Suite *sb_persistence_suite(void)
 	tcase_add_test(tc, test_registry_refuses_duplicate_saved_native_ids);
 	tcase_add_test(tc, test_registry_refuses_reserved_saved_native_ids);
 	tcase_add_test(tc, test_registry_refuses_unbounded_saved_paths);
-	tcase_add_test(tc, test_registry_refuses_live_native_identity_collision);
+	tcase_add_test(tc,
+		       test_registry_refuses_live_native_identity_collision);
 	tcase_add_test(tc, test_registry_refuses_unrepresentable_array_counts);
 	tcase_add_test(tc, test_registry_save_refuses_truncated_paths);
 	tcase_add_test(tc, test_registry_preflights_saved_state_and_storage);
 	tcase_add_test(tc, test_registry_save_refuses_reserved_native_ids);
 	tcase_add_test(tc, test_registry_preflights_layout_policy);
-	tcase_add_test(tc, test_registry_save_refuses_duplicate_live_native_ids);
+	tcase_add_test(tc,
+		       test_registry_save_refuses_duplicate_live_native_ids);
 	tcase_add_test(tc, test_registry_ignores_proxy_id_overlap);
 	tcase_add_test(tc, test_registry_empty_round_trip);
 	tcase_add_test(tc, test_registry_v1_writer_preserves_newer_version);
-	tcase_add_test(tc, test_registry_refuses_growth_between_snapshot_passes);
+	tcase_add_test(tc,
+		       test_registry_refuses_growth_between_snapshot_passes);
 	tcase_add_test(tc, test_registry_empty_file_refuses_trailing_bytes);
 	tcase_add_test(tc, test_registry_entries_refuse_trailing_bytes);
 	tcase_add_test(tc, test_registry_post_rename_sync_failure);

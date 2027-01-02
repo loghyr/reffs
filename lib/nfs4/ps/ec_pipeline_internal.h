@@ -99,18 +99,15 @@ int ec_resolve_mirrors(struct ec_context *ctx);
 
 /* Prepared-context transaction core for the PS guarded RMW wrapper and
  * focused synthetic controls. It does not own or close ctx or scratch. */
-int ec_rmw_stripe_with_context(struct ec_context *ctx,
-			       struct mds_session *ms, struct mds_file *mf,
-			       uint64_t stripe_no, uint8_t *scratch,
-			       size_t stripe_len, int k, int m,
-			       enum ec_encoding_type encoding_type,
-			       layouttype4 layout_type, size_t shard_size,
-			       const struct authunix_parms *creds,
-			       struct ps_listener_state *pls,
-			       ec_stripe_overlay_fn overlay, void *overlay_arg,
-			       uint8_t mds_verf_out[8], bool *mds_verf_set_out,
-			       unsigned int *read_attempts,
-			       unsigned int *read_failures, bool *write_attempted);
+int ec_rmw_stripe_with_context(
+	struct ec_context *ctx, struct mds_session *ms, struct mds_file *mf,
+	uint64_t stripe_no, uint8_t *scratch, size_t stripe_len, int k, int m,
+	enum ec_encoding_type encoding_type, layouttype4 layout_type,
+	size_t shard_size, const struct authunix_parms *creds,
+	struct ps_listener_state *pls, ec_stripe_overlay_fn overlay,
+	void *overlay_arg, uint8_t mds_verf_out[8], bool *mds_verf_set_out,
+	unsigned int *read_attempts, unsigned int *read_failures,
+	bool *write_attempted);
 
 /* One FFv2 PASSTHROUGH stable-write pass over every selected mirror.
  * Tests supply resolved sessions without opening network connections. */
@@ -122,8 +119,8 @@ int ec_v2_plain_read_mirrors(struct ec_context *ctx, uint8_t *buf,
 			     size_t buf_len, size_t *out_len);
 
 /* Checked stripe count and optional padded byte length. */
-int ec_stripe_round_up(size_t length, size_t stripe_size,
-		       size_t *stripe_count, size_t *padded_length);
+int ec_stripe_round_up(size_t length, size_t stripe_size, size_t *stripe_count,
+		       size_t *padded_length);
 
 /* Exact CHUNK read reply capacity and wire block count, with no overflow. */
 int ec_checked_chunk_read_size(size_t shard_bytes, uint32_t chunk_size,
@@ -148,9 +145,9 @@ int ec_checked_read_block_offset(uint64_t stripe_no, size_t ds_stride,
 
 /* Byte overlap for a validated stripe and request range. */
 void ec_range_stripe_overlap(uint64_t stripe_no, size_t stripe_data,
-			  uint64_t offset, size_t length,
-			  size_t *sub_off_in_stripe,
-			  size_t *sub_off_in_data, size_t *sub_len);
+			     uint64_t offset, size_t length,
+			     size_t *sub_off_in_stripe, size_t *sub_off_in_data,
+			     size_t *sub_len);
 
 /* Validate the file-info stateid for the selected v2 coupling tuple. */
 bool ec_v2_data_stateid_matches_coupling(const stateid4 *stateid,
@@ -182,13 +179,11 @@ int ec_chunk_write_observed(struct ec_context *ctx, int mirror_idx,
 			    struct ps_chunk_write_observation *observation);
 
 /* Internal whole-file pre-COMMIT discharge, exposed to the mock fixture. */
-int ec_rollback_whole_file_known(struct ec_context *ctx,
-				 size_t completed_stripes,
-				 unsigned int successful_shards,
-				 int failed_mirror,
-				 uint32_t blocks_per_stripe,
-				 uint32_t chunk_sz, size_t shard_size,
-				 struct ps_chunk_write_observation *observation);
+int ec_rollback_whole_file_known(
+	struct ec_context *ctx, size_t completed_stripes,
+	unsigned int successful_shards, int failed_mirror,
+	uint32_t blocks_per_stripe, uint32_t chunk_sz, size_t shard_size,
+	struct ps_chunk_write_observation *observation);
 
 /* Retry eligibility before any accepted shard in this write attempt. */
 bool ec_write_stripe_retry_safe(size_t earlier_stripes,
@@ -204,9 +199,8 @@ bool ec_write_stripe_retry_safe(size_t earlier_stripes,
  */
 int ec_chunk_read(struct ec_context *ctx, int mirror_idx, uint64_t block_offset,
 		  uint32_t nblk, uint8_t *shard, uint32_t rd_chunk_sz,
-		  uint32_t expected_bytes,
-		  uint32_t *nread, chunk_owner4 *out_owners,
-		  chunk_guard4 *out_guards);
+		  uint32_t expected_bytes, uint32_t *nread,
+		  chunk_owner4 *out_owners, chunk_guard4 *out_guards);
 
 /* Select a repair write's data authorization, or refuse an unsupported pair. */
 int ec_repair_data_stateid(const struct ec_context *ctx, int mirror_idx,

@@ -442,8 +442,9 @@ START_TEST(test_persist_load_maximum_valid_files_and_handles)
 		ck_assert_uint_eq(loaded->ls_files[i].ldf_dstore_id, 100 + i);
 		ck_assert_uint_eq(loaded->ls_files[i].ldf_fh_len,
 				  LAYOUT_SEG_MAX_FH);
-		ck_assert_int_eq(memcmp(loaded->ls_files[i].ldf_fh,
-					expected, sizeof(expected)), 0);
+		ck_assert_int_eq(memcmp(loaded->ls_files[i].ldf_fh, expected,
+					sizeof(expected)),
+				 0);
 	}
 	inode_active_put(inode);
 }
@@ -899,39 +900,48 @@ START_TEST(test_versioned_encoding_roundtrip)
 		inode->i_layout_segments = lss;
 		ck_assert_int_eq(layout_segments_disk_format(lss),
 				 REFFS_DISK_VERSION_2);
-		ck_assert_int_eq(inode_sync_to_disk_checked(inode, &renamed), 0);
+		ck_assert_int_eq(inode_sync_to_disk_checked(inode, &renamed),
+				 0);
 		ck_assert(renamed);
 		ck_assert_uint_eq(lss->lss_disk_version, REFFS_DISK_VERSION_2);
 		uint32_t grant_encoding = LAYOUT_ENCODING_UNKNOWN;
 
 		ck_assert_int_eq(layout_segments_ffv2_grant_ready(
-					  inode, &grant_encoding), 0);
+					 inode, &grant_encoding),
+				 0);
 		ck_assert_uint_eq(grant_encoding, cases[i].encoding);
 
 		snprintf(path, sizeof(path), "%s/sb_1/ino_%lu.layouts",
 			 g_tmpdir, (unsigned long)inode->i_ino);
 		file = fopen(path, "rb");
 		ck_assert_ptr_nonnull(file);
-		ck_assert_int_eq(fread(&hdr, 1, sizeof(hdr), file), sizeof(hdr));
-		ck_assert_int_eq(fread(&count, 1, sizeof(count), file), sizeof(count));
-		ck_assert_int_eq(fread(&gen, 1, sizeof(gen), file), sizeof(gen));
-		ck_assert_int_eq(fread(&lsd, 1, sizeof(lsd), file), sizeof(lsd));
-		ck_assert_int_eq(fread(&tag, 1, sizeof(tag), file), sizeof(tag));
+		ck_assert_int_eq(fread(&hdr, 1, sizeof(hdr), file),
+				 sizeof(hdr));
+		ck_assert_int_eq(fread(&count, 1, sizeof(count), file),
+				 sizeof(count));
+		ck_assert_int_eq(fread(&gen, 1, sizeof(gen), file),
+				 sizeof(gen));
+		ck_assert_int_eq(fread(&lsd, 1, sizeof(lsd), file),
+				 sizeof(lsd));
+		ck_assert_int_eq(fread(&tag, 1, sizeof(tag), file),
+				 sizeof(tag));
 		ck_assert_uint_eq(hdr.rdh_magic, REFFS_DISK_MAGIC_LAY);
 		ck_assert_uint_eq(hdr.rdh_version, REFFS_DISK_VERSION_2);
 		ck_assert_uint_eq(count, 1);
 		ck_assert_uint_eq(lsd.ls_nfiles, cases[i].nfiles);
 		ck_assert_uint_eq(tag, cases[i].encoding);
 		ck_assert_int_eq(fseek(file, 0, SEEK_END), 0);
-		ck_assert_int_eq(ftell(file), sizeof(hdr) + sizeof(count) +
-				 sizeof(gen) + sizeof(lsd) + sizeof(tag) +
-				 cases[i].nfiles *
-				 sizeof(struct layout_data_file_disk));
+		ck_assert_int_eq(
+			ftell(file),
+			sizeof(hdr) + sizeof(count) + sizeof(gen) +
+				sizeof(lsd) + sizeof(tag) +
+				cases[i].nfiles *
+					sizeof(struct layout_data_file_disk));
 		ck_assert_int_eq(fclose(file), 0);
 		if (i == 0 && getenv("REFFS_V2_POSIX_CAPTURE")) {
 			FILE *in = fopen(path, "rb");
-			FILE *out = fopen(getenv("REFFS_V2_POSIX_CAPTURE"),
-					  "wbx");
+			FILE *out =
+				fopen(getenv("REFFS_V2_POSIX_CAPTURE"), "wbx");
 			char bytes[4096];
 			size_t n;
 
@@ -960,7 +970,8 @@ START_TEST(test_versioned_encoding_roundtrip)
 				REFFS_ENCODING_RS_VANDERMONDE;
 			grant_encoding = LAYOUT_ENCODING_UNKNOWN;
 			ck_assert_int_eq(layout_segments_ffv2_grant_ready(
-						  inode, &grant_encoding), 0);
+						 inode, &grant_encoding),
+					 0);
 			ck_assert_uint_eq(grant_encoding, cases[i].encoding);
 			g_posix_sb->sb_default_coding = saved;
 		}
@@ -970,7 +981,7 @@ START_TEST(test_versioned_encoding_roundtrip)
 		lss->lss_segs[0].ls_encoding_type = cases[i].encoding;
 		if (i == sizeof(cases) / sizeof(cases[0]) - 1) {
 			long tag_offset = sizeof(hdr) + sizeof(count) +
-					sizeof(gen) + sizeof(lsd);
+					  sizeof(gen) + sizeof(lsd);
 			uint32_t bad = 0;
 
 			file = fopen(path, "r+b");
@@ -999,14 +1010,16 @@ START_TEST(test_versioned_encoding_roundtrip)
 			ck_assert_int_eq(fwrite(&tag, 1, sizeof(tag), file),
 					 sizeof(tag));
 			ck_assert_int_eq(fclose(file), 0);
-			ck_assert_int_eq(g_posix_sb->sb_ops->inode_alloc(inode), 0);
+			ck_assert_int_eq(g_posix_sb->sb_ops->inode_alloc(inode),
+					 0);
 			layout_segments_free(inode->i_layout_segments);
 			inode->i_layout_segments = NULL;
 
 			bad = 3;
 			file = fopen(path, "r+b");
 			ck_assert_ptr_nonnull(file);
-			ck_assert_int_eq(fseek(file, sizeof(uint32_t), SEEK_SET), 0);
+			ck_assert_int_eq(
+				fseek(file, sizeof(uint32_t), SEEK_SET), 0);
 			ck_assert_int_eq(fwrite(&bad, 1, sizeof(bad), file),
 					 sizeof(bad));
 			ck_assert_int_eq(fclose(file), 0);
@@ -1014,7 +1027,8 @@ START_TEST(test_versioned_encoding_roundtrip)
 					 -EOPNOTSUPP);
 			file = fopen(path, "r+b");
 			ck_assert_ptr_nonnull(file);
-			ck_assert_int_eq(fseek(file, sizeof(uint32_t), SEEK_SET), 0);
+			ck_assert_int_eq(
+				fseek(file, sizeof(uint32_t), SEEK_SET), 0);
 			bad = REFFS_DISK_VERSION_2;
 			ck_assert_int_eq(fwrite(&bad, 1, sizeof(bad), file),
 					 sizeof(bad));
