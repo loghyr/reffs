@@ -233,9 +233,13 @@ static uint64_t past_expire_ns(void)
 
 static struct super_block *g_sb;
 static struct inode *g_inode;
+static const struct reffs_storage_ops *g_saved_sb_ops;
+static const struct reffs_storage_ops *g_saved_db_ops;
 
 static void repair_setup(void)
 {
+	g_saved_sb_ops = NULL;
+	g_saved_db_ops = NULL;
 	nfs4_test_setup();
 	g_sb = super_block_find(SUPER_BLOCK_ROOT_ID);
 	ck_assert_ptr_nonnull(g_sb);
@@ -249,6 +253,12 @@ static void repair_setup(void)
 
 static void repair_teardown(void)
 {
+	if (g_saved_db_ops && g_inode && g_inode->i_db)
+		g_inode->i_db->db_ops = g_saved_db_ops;
+	g_saved_db_ops = NULL;
+	if (g_saved_sb_ops && g_sb)
+		g_sb->sb_ops = g_saved_sb_ops;
+	g_saved_sb_ops = NULL;
 	if (g_inode) {
 		inode_active_put(g_inode);
 		g_inode = NULL;
@@ -1192,6 +1202,7 @@ START_TEST(test_repair_short_backend_write_is_not_success)
 	saved_ops = g_inode->i_db->db_ops;
 	short_ops = *saved_ops;
 	short_ops.db_write = short_repair_db_write;
+	g_saved_db_ops = saved_ops;
 	g_inode->i_db->db_ops = &short_ops;
 	cm_reset_slot(cm, 0);
 	set_repair_args(cm, &stid, buf, sizeof(buf), CHUNK_SZ, 1, NULL, 0);
@@ -1200,6 +1211,7 @@ START_TEST(test_repair_short_backend_write_is_not_success)
 					.nfs_resop4_u.opchunk_write_repair;
 	ck_assert_int_eq(res->cwrr_status, NFS4ERR_IO);
 	g_inode->i_db->db_ops = saved_ops;
+	g_saved_db_ops = NULL;
 	ck_assert_int_eq(g_inode->i_size, CHUNK_SZ);
 	ck_assert_ptr_null(chunk_store_lookup(g_inode->i_chunk_store, 1));
 	free_repair_args(cm);
@@ -1242,6 +1254,7 @@ START_TEST(test_repair_initial_alloc_error_status)
 	register_trust(&stid, g_inode->i_ino, 0xDEAD0001, LAYOUTIOMODE4_RW,
 		       future_expire_ns());
 	fail_ops.db_alloc = failing_repair_db_alloc;
+	g_saved_sb_ops = saved_ops;
 	g_sb->sb_ops = &fail_ops;
 	for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
 		injected_repair_alloc_error = cases[i].error;
@@ -1263,6 +1276,7 @@ START_TEST(test_repair_initial_alloc_error_status)
 		free_repair_args(cm);
 	}
 	g_sb->sb_ops = saved_ops;
+	g_saved_sb_ops = NULL;
 	trust_stateid_revoke(&stid);
 	cm_free(cm);
 }
