@@ -2915,22 +2915,21 @@ int ec_read_stripe_with_file(struct mds_session *ms, struct mds_file *mf,
 			goto out_shards;
 	}
 
-retry_stripe_read:
-	{
-		bool stale_seen = false;
-		guarded_data_shards = 0;
+retry_stripe_read: {
+	bool stale_seen = false;
+	guarded_data_shards = 0;
 
-		for (int i = 0; i < total; i++) {
-			struct ec_mirror *em = &ctx.ctx_layout.el_mirrors[i];
-			uint32_t nread = 0;
-			uint32_t rsz = (uint32_t)shard_write_size(
-				ctx.ctx_encoding, i, shard_size);
-			uint32_t err_opnum = OP_READ;
+	for (int i = 0; i < total; i++) {
+		struct ec_mirror *em = &ctx.ctx_layout.el_mirrors[i];
+		uint32_t nread = 0;
+		uint32_t rsz = (uint32_t)shard_write_size(ctx.ctx_encoding, i,
+							  shard_size);
+		uint32_t err_opnum = OP_READ;
 
-			if (ctx.ctx_ds_sess) {
-				uint32_t nblk = rsz / rd_chunk_sz +
-						(rsz % rd_chunk_sz != 0);
-				/*
+		if (ctx.ctx_ds_sess) {
+			uint32_t nblk =
+				rsz / rd_chunk_sz + (rsz % rd_chunk_sz != 0);
+			/*
 			 * Capture the first block's chunk_owner4 per shard
 			 * when we have a shared ctx and the geometry fits.
 			 * That captured version becomes the cwa_guard the
@@ -2938,74 +2937,72 @@ retry_stripe_read:
 			 * the corresponding data-shard CHUNK_WRITE. A multi-block
 			 * shard cannot be guarded by this one-guard-per-shard context.
 			 */
-				chunk_owner4 owner_capture = { 0 };
-				chunk_guard4 guard_capture = { 0 };
-				chunk_owner4 *capture_arg = NULL;
+			chunk_owner4 owner_capture = { 0 };
+			chunk_guard4 guard_capture = { 0 };
+			chunk_owner4 *capture_arg = NULL;
 
-				if (shared_ctx && nblk == 1 &&
-				    i < EC_CTX_MAX_MIRRORS && i < k)
-					capture_arg = &owner_capture;
+			if (shared_ctx && nblk == 1 && i < EC_CTX_MAX_MIRRORS &&
+			    i < k)
+				capture_arg = &owner_capture;
 
-				err_opnum = OP_CHUNK_READ;
-				ret = ec_chunk_read(
-					&ctx, i, base_block, nblk, shards[i],
-					rd_chunk_sz, rsz, &nread, capture_arg,
-					capture_arg ? &guard_capture : NULL);
-				present[i] = (ret == 0 && nread == nblk);
-				if (ret == FFV2_ERR_PAYLOAD_LOST)
-					goto out_shards;
-
-				if (capture_arg && present[i]) {
-					ctx.ctx_read_owners[i] = owner_capture;
-					ctx.ctx_read_guards[i] = guard_capture;
-					guarded_data_shards++;
-				}
-			} else {
-				ret = ds_read(&ctx.ctx_conns[i], em->em_fh,
-					      em->em_fh_len,
-					      stripe_no * ds_stride, shards[i],
-					      rsz, &nread);
-				present[i] = (ret == 0 && nread == rsz);
-			}
-			if (ret == -ESTALE)
-				stale_seen = true;
-			if (!present[i])
-				ec_report_ds_error(&ctx, i, err_opnum);
-		}
-
-		if (is_mirror &&
-		    ctx.ctx_layout.el_layout_type == LAYOUT4_FLEX_FILES_V2) {
-			ret = ec_replicated_read_consistent(shards, present,
-							    total, shard_size);
-			if (ret)
+			err_opnum = OP_CHUNK_READ;
+			ret = ec_chunk_read(
+				&ctx, i, base_block, nblk, shards[i],
+				rd_chunk_sz, rsz, &nread, capture_arg,
+				capture_arg ? &guard_capture : NULL);
+			present[i] = (ret == 0 && nread == nblk);
+			if (ret == FFV2_ERR_PAYLOAD_LOST)
 				goto out_shards;
+
+			if (capture_arg && present[i]) {
+				ctx.ctx_read_owners[i] = owner_capture;
+				ctx.ctx_read_guards[i] = guard_capture;
+				guarded_data_shards++;
+			}
+		} else {
+			ret = ds_read(&ctx.ctx_conns[i], em->em_fh,
+				      em->em_fh_len, stripe_no * ds_stride,
+				      shards[i], rsz, &nread);
+			present[i] = (ret == 0 && nread == rsz);
 		}
-		ret = ctx.ctx_encoding->ec_decode(ctx.ctx_encoding, shards,
-						  present, shard_size);
-		if (ret && stale_seen && outer_retry < EC_OUTER_RETRY_MAX) {
-			outer_retry++;
-			ec_log("ec_read_stripe: stripe %llu decode failed "
-			       "with stale shards, outer retry %d/%d "
-			       "(re-LAYOUTGET)\n",
-			       (unsigned long long)stripe_no, outer_retry,
-			       EC_OUTER_RETRY_MAX);
-			ret = ec_layout_refresh(&ctx, ms, layout_type,
-						LAYOUTIOMODE4_READ, creds,
-						outer_retry);
-			if (ret == 0)
-				goto retry_stripe_read;
-			ec_log("ec_read_stripe: stripe %llu refresh failed: "
-			       "%d\n",
-			       (unsigned long long)stripe_no, ret);
-			ret = -ESTALE;
-			goto out_shards;
-		}
-		if (ret) {
-			ec_log("ec_read_stripe: stripe %llu decode failed: %d\n",
-			       (unsigned long long)stripe_no, ret);
-			goto out_shards;
-		}
+		if (ret == -ESTALE)
+			stale_seen = true;
+		if (!present[i])
+			ec_report_ds_error(&ctx, i, err_opnum);
 	}
+
+	if (is_mirror &&
+	    ctx.ctx_layout.el_layout_type == LAYOUT4_FLEX_FILES_V2) {
+		ret = ec_replicated_read_consistent(shards, present, total,
+						    shard_size);
+		if (ret)
+			goto out_shards;
+	}
+	ret = ctx.ctx_encoding->ec_decode(ctx.ctx_encoding, shards, present,
+					  shard_size);
+	if (ret && stale_seen && outer_retry < EC_OUTER_RETRY_MAX) {
+		outer_retry++;
+		ec_log("ec_read_stripe: stripe %llu decode failed "
+		       "with stale shards, outer retry %d/%d "
+		       "(re-LAYOUTGET)\n",
+		       (unsigned long long)stripe_no, outer_retry,
+		       EC_OUTER_RETRY_MAX);
+		ret = ec_layout_refresh(&ctx, ms, layout_type,
+					LAYOUTIOMODE4_READ, creds, outer_retry);
+		if (ret == 0)
+			goto retry_stripe_read;
+		ec_log("ec_read_stripe: stripe %llu refresh failed: "
+		       "%d\n",
+		       (unsigned long long)stripe_no, ret);
+		ret = -ESTALE;
+		goto out_shards;
+	}
+	if (ret) {
+		ec_log("ec_read_stripe: stripe %llu decode failed: %d\n",
+		       (unsigned long long)stripe_no, ret);
+		goto out_shards;
+	}
+}
 
 	/* A replicated logical stripe collapses to one source block. */
 	for (int i = 0; i < (is_mirror ? 1 : k); i++)
@@ -3387,17 +3384,16 @@ out_free_shards:
 
 out_conns:
 	ec_disconnect_all(&ctx);
-out_layout:
-	{
-		int return_ret = mds_layout_return(ms, &ctx.ctx_file, creds,
-						   &ctx.ctx_layout);
+out_layout: {
+	int return_ret =
+		mds_layout_return(ms, &ctx.ctx_file, creds, &ctx.ctx_layout);
 
-		if (!ret && return_ret) {
-			ret = return_ret;
-			if (out_len)
-				*out_len = 0;
-		}
+	if (!ret && return_ret) {
+		ret = return_ret;
+		if (out_len)
+			*out_len = 0;
 	}
+}
 	ec_layout_free(&ctx.ctx_layout);
 out_encoding:
 	ec_encoding_destroy(ctx.ctx_encoding);
@@ -4045,14 +4041,13 @@ int ec_read_encoding_range(struct mds_session *ms, const char *path,
 out_disconnect:
 	if (ctx_built)
 		ec_disconnect_all(&ctx);
-out_layout:
-	{
-		int return_ret = mds_layout_return(ms, &ctx.ctx_file, NULL,
-						   &ctx.ctx_layout);
+out_layout: {
+	int return_ret =
+		mds_layout_return(ms, &ctx.ctx_file, NULL, &ctx.ctx_layout);
 
-		if (!ret && return_ret)
-			ret = return_ret;
-	}
+	if (!ret && return_ret)
+		ret = return_ret;
+}
 	ec_layout_free(&ctx.ctx_layout);
 out_encoding:
 	ec_encoding_destroy(ctx.ctx_encoding);
@@ -4295,14 +4290,13 @@ rc_free_shards:
 
 rc_conns:
 	ec_disconnect_all(&ctx);
-rc_layout:
-	{
-		uint64_t t_lr = repair_now_ns();
+rc_layout: {
+	uint64_t t_lr = repair_now_ns();
 
-		mds_layout_return(ms, &ctx.ctx_file, NULL, &ctx.ctx_layout);
-		stats.layoutreturn_ns = repair_now_ns() - t_lr;
-		ec_layout_free(&ctx.ctx_layout);
-	}
+	mds_layout_return(ms, &ctx.ctx_file, NULL, &ctx.ctx_layout);
+	stats.layoutreturn_ns = repair_now_ns() - t_lr;
+	ec_layout_free(&ctx.ctx_layout);
+}
 rc_encoding:
 	ec_encoding_destroy(ctx.ctx_encoding);
 rc_close:

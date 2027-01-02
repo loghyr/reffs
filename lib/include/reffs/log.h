@@ -97,8 +97,8 @@ extern FILE *reffs_log_file;
 		strftime(time_str, 20, "%Y-%m-%d %H:%M:%S", tm_info);      \
 		fprintf(reffs_log_file ? reffs_log_file : stdout,          \
 			"[%s.%09ld] [%d:%d] (%s:%d): " fmt "\n", time_str, \
-			ts.tv_nsec, getpid(), tid, __func__,               \
-			__LINE__, ##__VA_ARGS__);                          \
+			ts.tv_nsec, getpid(), tid, __func__, __LINE__,     \
+			##__VA_ARGS__);                                    \
 		reffs_trace_event(REFFS_TRACE_CAT_LOG, __func__, __LINE__, \
 				  fmt, ##__VA_ARGS__);                     \
 	} while (0)
@@ -116,14 +116,14 @@ void reffs_trace(const char *function, int line, const char *msg, ...);
 
 // Use reffs_trace_event for high-volume events to avoid console spam
 #include "reffs/trace/common.h"
-#define TRACE(fmt, ...)                                           \
-	reffs_trace_event(REFFS_TRACE_CAT_FS, __func__, __LINE__, \
-			  fmt, ##__VA_ARGS__)
+#define TRACE(fmt, ...)                                                \
+	reffs_trace_event(REFFS_TRACE_CAT_FS, __func__, __LINE__, fmt, \
+			  ##__VA_ARGS__)
 
 // TRC is for high-priority trace events that should always be emitted to the trace file
-#define TRC(fmt, ...)                                             \
-	reffs_trace_event(REFFS_TRACE_CAT_FS, __func__, __LINE__, \
-			  fmt, ##__VA_ARGS__)
+#define TRC(fmt, ...)                                                  \
+	reffs_trace_event(REFFS_TRACE_CAT_FS, __func__, __LINE__, fmt, \
+			  ##__VA_ARGS__)
 
 #ifdef __clang__
 #pragma clang diagnostic pop
