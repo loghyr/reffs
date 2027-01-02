@@ -76,7 +76,7 @@ jobs:
       run: |
         mkdir -p build_ci
         cd build_ci
-        ../configure --enable-asan --enable-ubsan
+        ../configure --enable-asan --enable-ubsan --without-jemalloc
 
     - name: Build
       run: make -C build_ci -j$(nproc)
