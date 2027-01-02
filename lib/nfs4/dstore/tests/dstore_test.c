@@ -39,6 +39,7 @@
 #include "reffs/dstore.h"
 #include "reffs/dstore_ops.h"
 #include "reffs/layout_segment.h"
+#include "reffs/runway.h"
 #include "reffs/super_block.h"
 #include "nfs4_test_harness.h"
 
@@ -54,6 +55,56 @@ enum create_reply_case {
 
 static enum create_reply_case create_reply_case;
 static unsigned int create_calls;
+
+static uint64_t runway_saved_size;
+static bool runway_getattr_fails;
+static unsigned int runway_pool_creates;
+static unsigned int runway_truncates;
+
+static int runway_fake_create(struct dstore *ds, const uint8_t *dir_fh,
+			      uint32_t dir_fh_len, const char *name,
+			      uint8_t *out_fh, uint32_t *out_fh_len)
+{
+	(void)ds;
+	(void)dir_fh;
+	(void)dir_fh_len;
+	if (strcmp(name, "pool_seq.dat"))
+		runway_pool_creates++;
+	out_fh[0] = 0x31;
+	*out_fh_len = 1;
+	return 0;
+}
+
+static int runway_fake_getattr(struct dstore *ds, const uint8_t *fh,
+			       uint32_t fh_len, struct layout_data_file *ldf)
+{
+	(void)ds;
+	(void)fh;
+	(void)fh_len;
+	if (runway_getattr_fails)
+		return -EIO;
+	ldf->ldf_size = runway_saved_size;
+	return 0;
+}
+
+static int runway_fake_truncate(struct dstore *ds, const uint8_t *fh,
+				 uint32_t fh_len, uint64_t size,
+				 struct dstore_wcc *wcc)
+{
+	(void)ds;
+	(void)fh;
+	(void)fh_len;
+	(void)size;
+	(void)wcc;
+	runway_truncates++;
+	return 0;
+}
+
+static const struct dstore_ops runway_fake_ops = {
+	.create = runway_fake_create,
+	.getattr = runway_fake_getattr,
+	.truncate = runway_fake_truncate,
+};
 
 static enum clnt_stat create_reply_call(CLIENT *client, rpcproc_t proc,
 				       xdrproc_t xargs, void *args,
@@ -732,6 +783,54 @@ START_TEST(test_nfsv3_create_requires_usable_filehandle)
 }
 END_TEST
 
+START_TEST(test_runway_refuses_unreadable_or_exhausted_sequence)
+{
+	struct dstore *ds = dstore_alloc(778, FAKE_DS_ADDR, 0, 0,
+		FAKE_DS_PATH, REFFS_DS_PROTO_NFSV3, false, false);
+	struct runway *rw;
+	uint8_t fh[RUNWAY_MAX_FH];
+	uint32_t fh_len = 0;
+
+	ck_assert_ptr_nonnull(ds);
+	ds->ds_ops = &runway_fake_ops;
+	runway_getattr_fails = true;
+	runway_pool_creates = 0;
+	runway_truncates = 0;
+	ck_assert_ptr_null(runway_create(ds, 2));
+	ck_assert_uint_eq(runway_pool_creates, 0);
+	ck_assert_uint_eq(runway_truncates, 0);
+
+	runway_getattr_fails = false;
+	runway_saved_size = (uint64_t)UINT32_MAX + 1;
+	ck_assert_ptr_null(runway_create(ds, 2));
+	ck_assert_uint_eq(runway_pool_creates, 0);
+	runway_saved_size = UINT32_MAX;
+	ck_assert_ptr_null(runway_create(ds, 2));
+	ck_assert_uint_eq(runway_pool_creates, 0);
+
+	runway_saved_size = 0;
+	rw = runway_create(ds, 2);
+	ck_assert_ptr_nonnull(rw);
+	ck_assert_uint_eq(rw->rw_next_seq, 3);
+	ck_assert_uint_eq(runway_pool_creates, 2);
+	ck_assert_uint_eq(runway_truncates, 1);
+	runway_destroy(rw);
+
+	runway_pool_creates = 0;
+	runway_saved_size = UINT32_MAX - 1;
+	rw = runway_create(ds, 2);
+	ck_assert_ptr_nonnull(rw);
+	ck_assert_uint_eq(rw->rw_next_seq, UINT32_MAX);
+	ck_assert_uint_eq(runway_pool_creates, 1);
+	ck_assert_int_eq(runway_pop(rw, fh, &fh_len), 0);
+	ck_assert_uint_eq(fh_len, 1);
+	ck_assert_int_eq(runway_pop(rw, fh, &fh_len), -EAGAIN);
+	ck_assert_uint_eq(runway_pool_creates, 1);
+	runway_destroy(rw);
+	dstore_put(ds);
+}
+END_TEST
+
 /* ------------------------------------------------------------------ */
 /* Suite                                                               */
 /* ------------------------------------------------------------------ */
@@ -763,6 +862,7 @@ Suite *dstore_suite(void)
 	tcase_add_test(tc_vtable, test_explicit_port_forces_remote);
 	tcase_add_test(tc_vtable, test_explicit_port_alone_forces_remote);
 	tcase_add_test(tc_vtable, test_nfsv3_create_requires_usable_filehandle);
+	tcase_add_test(tc_vtable, test_runway_refuses_unreadable_or_exhausted_sequence);
 	suite_add_tcase(s, tc_vtable);
 
 	TCase *tc_drain = tcase_create("drain");
