@@ -3540,15 +3540,19 @@ START_TEST(test_chunk_read_short_projection_end_is_not_payload_lost)
 	static char projection[CHUNK_SZ / 2];
 	chunk_owner4 owner = { .co_client_id = 0xBEEF, .co_id = 99 };
 	struct cm_ctx *cm = cm_alloc(1);
+	uint32_t crc;
 
 	memset(projection, 0x5a, sizeof(projection));
+	crc = (uint32_t)crc32(0L, (const Bytef *)projection,
+			      sizeof(projection));
 	cm_set_inode(cm, g_inode);
-	set_write_args(cm, projection, sizeof(projection), CHUNK_SZ, 0, NULL,
-		       0);
+	set_write_args(cm, projection, sizeof(projection), CHUNK_SZ, 0, &crc,
+		       1);
 	nfs4_op_chunk_write(cm->compound);
 	ck_assert_int_eq(cm->compound->c_res->resarray.resarray_val[0]
 				 .nfs_resop4_u.opchunk_write.cwr_status,
 			 NFS4_OK);
+	free_write_args(cm);
 	free_write_res(cm);
 
 	cm_reset_slot(cm, 0);
@@ -3586,11 +3590,20 @@ START_TEST(test_chunk_read_short_projection_end_is_not_payload_lost)
 	ck_assert_uint_eq(chunk->cr_chunk.cr_chunk_len, sizeof(projection));
 	ck_assert_mem_eq(chunk->cr_chunk.cr_chunk_val, projection,
 			 sizeof(projection));
-	ck_assert_int_eq(chunk_checksum_verify(
-				 &chunk->cr_checksum,
-				 (const uint8_t *)chunk->cr_chunk.cr_chunk_val,
-				 sizeof(projection)),
+	ck_assert_int_eq(chunk_checksum_read_entry_verify(chunk, CHUNK_SZ), 0);
+	ck_assert_int_ne(chunk_checksum_verify(&chunk->cr_checksum,
+					       (const uint8_t *)projection,
+					       sizeof(projection)),
 			 0);
+	chunk->cr_guard.cg_gen_id++;
+	ck_assert_int_eq(chunk_checksum_read_entry_verify(chunk, CHUNK_SZ),
+			 -EBADMSG);
+	chunk->cr_guard.cg_gen_id--;
+	chunk->cr_chunk.cr_chunk_val[0] ^= 1;
+	ck_assert_int_eq(chunk_checksum_read_entry_verify(chunk, CHUNK_SZ),
+			 -EBADMSG);
+	chunk->cr_chunk.cr_chunk_val[0] ^= 1;
+	ck_assert_int_eq(chunk_checksum_read_entry_verify(chunk, CHUNK_SZ), 0);
 	free_read_res(cm);
 
 	cm_reset_slot(cm, 0);
@@ -3615,14 +3628,16 @@ END_TEST
 START_TEST(test_chunk_read_hole_before_eof_is_synthetic_zero)
 {
 	static char buf[CHUNK_SZ];
+	uint32_t crc = (uint32_t)crc32(0L, (const Bytef *)buf, CHUNK_SZ);
 	struct cm_ctx *cm = cm_alloc(1);
 
 	cm_set_inode(cm, g_inode);
-	set_write_args(cm, buf, CHUNK_SZ, CHUNK_SZ, 4, NULL, 0);
+	set_write_args(cm, buf, CHUNK_SZ, CHUNK_SZ, 4, &crc, 1);
 	nfs4_op_chunk_write(cm->compound);
 	ck_assert_int_eq(cm->compound->c_res->resarray.resarray_val[0]
 				 .nfs_resop4_u.opchunk_write.cwr_status,
 			 NFS4_OK);
+	free_write_args(cm);
 	free_write_res(cm);
 	ck_assert_uint_eq(g_inode->i_chunk_store->cs_high_water, 5);
 
@@ -3650,11 +3665,19 @@ START_TEST(test_chunk_read_hole_before_eof_is_synthetic_zero)
 			  CHUNK_GUARD_CLIENT_ID_NONE);
 	ck_assert_uint_eq(hole->cr_chunk.cr_chunk_len, CHUNK_SZ);
 	ck_assert_int_eq(memcmp(hole->cr_chunk.cr_chunk_val, buf, CHUNK_SZ), 0);
-	ck_assert_int_eq(chunk_checksum_verify(
-				 &hole->cr_checksum,
-				 (const uint8_t *)hole->cr_chunk.cr_chunk_val,
-				 CHUNK_SZ),
+	ck_assert_int_eq(chunk_checksum_read_entry_verify(hole, CHUNK_SZ), 0);
+	ck_assert_int_ne(chunk_checksum_verify(&hole->cr_checksum,
+					       (const uint8_t *)buf, CHUNK_SZ),
 			 0);
+	hole->cr_guard.cg_gen_id++;
+	ck_assert_int_eq(chunk_checksum_read_entry_verify(hole, CHUNK_SZ),
+			 -EBADMSG);
+	hole->cr_guard.cg_gen_id--;
+	hole->cr_chunk.cr_chunk_val[0] = 1;
+	ck_assert_int_eq(chunk_checksum_read_entry_verify(hole, CHUNK_SZ),
+			 -EBADMSG);
+	hole->cr_chunk.cr_chunk_val[0] = 0;
+	ck_assert_int_eq(chunk_checksum_read_entry_verify(hole, CHUNK_SZ), 0);
 	free_read_res(cm);
 	cm_free(cm);
 }
