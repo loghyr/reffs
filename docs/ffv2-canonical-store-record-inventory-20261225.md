@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # Canonical checksum cutover: current record inventory
 
 Read-only input to `ds-8a65b`. Sources: Reffs `e25f098f7d8992c1de273b67dcf752b131ec84b7`, Linux NFSD StGit `af551f77546e743d3da0e46ce530cb9913723911`, Chunks `e597788be5336d9e013981427cf61ff0fec32e61`. This inventories the existing private formats; it assigns no new disk bytes or format authority.

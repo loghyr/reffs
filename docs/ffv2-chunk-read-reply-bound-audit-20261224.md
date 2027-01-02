@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # FFv2 CHUNK_READ reply-bound audit
 
 Date: 2026-12-24. Bead: `ds-cf9ca`. Read-only source review at Reffs

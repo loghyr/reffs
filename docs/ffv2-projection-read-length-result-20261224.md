@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # FFv2 projection CHUNK_READ length result
 
 Bead `ds-0khj2`; 2026-12-24. Reffs client-only offline patch. No Mojette direction switch, DS mutation, or runtime test.

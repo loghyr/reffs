@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # Split Proxy progress and terminal-operation boundary
 
 Date: 2026-12-24. Bead: `ds-ms90a`. Read-only comparison of the Proxy

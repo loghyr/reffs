@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # Reffs server CHUNK_READ integrity result
 
 Date: 2026-12-24. Bead: `ds-q638b`. Compared the server handler with

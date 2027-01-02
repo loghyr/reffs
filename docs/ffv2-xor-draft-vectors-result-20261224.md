@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # XOR parity draft-vector check (2026-12-24)
 
 Source baseline: Reffs `c20078eaf99f49aa2d51eac7f45a51aa874783e1`.

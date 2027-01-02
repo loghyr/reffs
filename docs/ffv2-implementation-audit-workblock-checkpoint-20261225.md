@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # FFv2 implementation-audit work block checkpoint
 
 Checkpoint at 2026-12-25 05:53:58 UTC. The requested eight-hour block began at 01:44:44 UTC; elapsed at this checkpoint is 4h 09m 14s. **43 Beads have closed during the block**. This is a progress receipt, not a claim that the eight-hour window completed.

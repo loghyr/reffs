@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # CHUNK_READ empty-reply session preflight
 
 Bead `ds-h0et5`. Source commit `fac5205d4b81dea8f3f6592d477cd8e6c7edc4fa`, read back at the exact hash from private GitHub branch `ffv2-chunk-read-empty-preflight-20261225`.

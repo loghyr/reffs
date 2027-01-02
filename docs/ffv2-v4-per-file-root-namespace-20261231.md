@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # V4 per-file root namespace and return recovery join
 
 Design checkpoint, 2026-12-31, for `ds-tktxv.133`. This is an offline

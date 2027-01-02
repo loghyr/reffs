@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # Reffs CHUNK_READ error effective-length result
 
 Date: 2026-12-25. Bead `ds-6zbei`. Source commit `784255a5c28c7d33087383fc145beb4a96615987` was pushed and read back on private GitHub branch `ffv2-read-error-effective-length-20261225`.

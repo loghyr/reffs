@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # Proxy assignment delivery and lease lifecycle: source-grounded design
 
 Date: 2026-12-24. Bead: `ds-2kvc8`. Inputs: the split Proxy Server

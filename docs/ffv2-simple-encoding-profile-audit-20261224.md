@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # FFv2 PASSTHROUGH and REPLICATED implementation audit
 
 Date: 2026-12-24. Scope: read-only comparison of Reffs at `90abc5e0` with

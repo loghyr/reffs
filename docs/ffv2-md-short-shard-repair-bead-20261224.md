@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # Repair Reffs Linux-md short-shard encoding and recovery
 
 The Reffs Linux-md RAID wrapper at branch

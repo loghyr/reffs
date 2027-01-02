@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # Non-systematic Mojette split vector result
 
 Date: 2026-12-24. Bead: `ds-7dc7n`. This follows the

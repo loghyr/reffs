@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # CHUNK_ESCROW_ENUMERATE reply-room result
 
 Date: 2026-12-24. Bead: `ds-jjsm1`. This patch starts from Reffs

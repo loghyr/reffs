@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # FFv2 repair transport and store patch review
 
 Date: 2026-12-24. Bead: `ds-p2fj6`. Reviewed the eight Reffs commits

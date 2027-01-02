@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # Isolated V4 PREPARING inode publication
 
 `reffs_v4_inode_publish_preparing_at()` publishes only a validated experimental V4 PREPARING regular-file record beneath a caller-owned directory descriptor. It checks two distinct basenames and the record before creating a file. It creates the caller-named temporary file exclusively, writes the complete encoded record, checks its file sync and close, links it to an absent final name without replacement, removes the temporary name and checks the directory sync. The caller serializes the directory and supplies authoritative store/filesystem/file-birth identities.

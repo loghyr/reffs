@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # Canonical Fletcher4 length correction
 
 Date: 2026-12-24 Pacific / 2026-12-25 UTC. Beads `ds-kwfgt` (audit)

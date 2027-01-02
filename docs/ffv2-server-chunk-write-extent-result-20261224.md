@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # Reffs server CHUNK_WRITE extent validation
 
 Date: 2026-12-24. Bead: `ds-7i7pv`. This is an ordinary CHUNK_WRITE

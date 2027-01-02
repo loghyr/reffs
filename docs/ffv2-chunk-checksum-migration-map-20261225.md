@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # Split CHUNK checksum migration map
 
 Read-only audit for `ds-vwwz6`, 2026-12-25. Source pins: split Chunks draft `e597788be5336d9e013981427cf61ff0fec32e61`, Reffs `aea087d082b640ecb9a9b88683a28d5916e67fdd`, Linux NFSD `bdfb3f6b60652a681fa300d760cf631114003489`. No source, build, or runtime change belongs to this audit.

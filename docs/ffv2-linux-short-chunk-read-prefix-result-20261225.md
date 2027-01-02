@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # Linux NFSD CHUNK_READ short-prefix result
 
 Date: 2026-12-25. Bead `ds-j1hka`. The final private StGit patch `ffv2-read-short-prefix` is Linux commit `5256a53d5f13ba4c38f1176ef02aba4c3dfdd84e`, backed up and read back on the private GitLab branch `ffv2-read-short-prefix-final-20261225`. Earlier patch versions `7bf86394366753edb35cd0e956b765ae89de069f` and `0770ba0a1eef6f6e07d17194d9b71b5023b8343c` remain on separate backup branches.

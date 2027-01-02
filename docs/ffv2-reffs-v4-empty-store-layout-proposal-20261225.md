@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # Reffs V4 empty-store layout proposal
 
 Design-only candidate for `ds-8a65b`, based on Reffs `e25f098f7d8992c1de273b67dcf752b131ec84b7` and Chunks `e597788be5336d9e013981427cf61ff0fec32e61`. **Every number and field below is provisional.** No writer, decoder, disk image, build, test, service or accepted ref was changed. V3 metadata and its in-place payload remain preserved in a separate root.

@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # Migrate Reffs proxy registration to the split Proxy session role
 
 The current Proxy draft at `/home/loghyr/Documents/ietf/flexfiles-v2-proxy-server`

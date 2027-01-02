@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # Reject invalid V3 CHUNK block records on cold load
 
 Date: 2026-12-24. Bead: `ds-w2isi`. This closes the narrow finding in the

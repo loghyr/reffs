@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # FFv2 range overlap at the address limit
 
 Date: 2026-12-24. Bead: `ds-2bj1a`. The range overlap helper now

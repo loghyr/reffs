@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # Initial CHUNK data-block allocation error result
 
 Date: 2026-12-24. Bead: `ds-1zgys`.

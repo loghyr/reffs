@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # Linux NFSD canonical CHUNK record proposal for a new empty root
 
 Design-only proposal for blocked `ds-8a65b`. Source pins: Linux NFSD StGit `af551f77546e743d3da0e46ce530cb9913723911`, Chunks `e597788be5336d9e013981427cf61ff0fec32e61`. Proposed values below are private-format candidates for review, **not assigned or implemented**. No source, disk, build, test, service or accepted ref changes were made.

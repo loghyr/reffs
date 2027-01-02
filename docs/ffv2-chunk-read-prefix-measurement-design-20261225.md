@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # Reffs CHUNK_READ prefix measurement design
 
 Date: 2026-12-25. Bead `ds-f66t1`. Read-only at Reffs `e6c718dba10f2c637b1eeacfe46b273bae27d293`. The split draft's 4 MiB concatenated response-payload ceiling is distinct from the negotiated session response size. Tom has approved short successful prefixes, including zero when no chunk is ready, and `NFS4ERR_REP_TOO_BIG` for a session `ca_maxresponsesize` overflow. The retained V3 oversized nominal-stride case remains an author decision.

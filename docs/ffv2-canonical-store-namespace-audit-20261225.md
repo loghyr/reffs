@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # Canonical CHUNK checksum store namespace and old-reader boundary
 
 Read-only audit, 2026-12-25. Bead `ds-pb4se`. Source tips: Reffs `6e9445d7a0f27bc6e4b2c19c664f3070a12f75bd` and Linux NFSD `2aded5e850ced218808ddebcbfe0552f3c726a65`; Chunks `e597788be5336d9e013981427cf61ff0fec32e61`. These source tips add only pure Linux checksum helpers to the earlier format audits. No store, process, build, format or runtime state changed for this audit.

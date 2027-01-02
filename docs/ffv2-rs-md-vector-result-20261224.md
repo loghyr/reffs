@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # RS and Linux-md draft-vector result
 
 Source branch `ffv2-rs-md-vectors-20261224` starts from the FFv2 split

@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # Offline canonical CHUNK checksum digest qualification
 
 **Later correction:** the unaligned Fletcher4 case below was inconsistent

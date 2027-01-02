@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # CHUNK operation XDR field audit (2026-12-24)
 
 Bead `ds-w67la`. Compared the Chunks draft

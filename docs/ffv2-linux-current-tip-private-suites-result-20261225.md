@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # Linux FFv2 current-tip private UML suites
 
 Date: 2026-12-25. Bead `ds-d7ytf`. Clean Linux private StGit tip

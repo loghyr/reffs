@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # Reffs V4 initial file-admission state
 
 Design-only refinement of the [V4 empty-store proposal](ffv2-reffs-v4-empty-store-layout-proposal-20261225.md) for blocked `ds-8a65b`. Source pin for the original audit: Reffs `e25f098f7d8992c1de273b67dcf752b131ec84b7`. The byte encoding and production API below are not assigned or implemented.

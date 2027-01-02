@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # Experimental V4 fixture versus proposed retained format
 
 Source pin: Reffs `c7160c0a642a8107bd9c8479cdb9a6468e7091c5`. Compared `scripts/chunk_v4_model.py`, `scripts/chunk_v4_publication_model.py`, the isolated `lib/fs/v4_manifest_codec.c`, and [the provisional empty-store layout](ffv2-reffs-v4-empty-store-layout-proposal-20261225.md). This is an accounting of existing bytes, not an assigned production format.

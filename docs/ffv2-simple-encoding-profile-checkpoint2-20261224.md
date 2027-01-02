@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # Split passthrough, replicated, and XOR profile checkpoint
 
 Date: 2026-12-24. Bead: `ds-pzd5k`. Draft inputs: Passthrough

@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # Canonical CHUNK checksum: empty private-store format candidate
 
 Read-only design for `ds-8a65b`, 2026-12-25. Inspected Reffs `1d41937ad4494c2db96138620feb1e21b6b46c36`, Linux NFSD StGit `af551f77546e743d3da0e46ce530cb9913723911`, and published split Chunks `e597788be5336d9e013981427cf61ff0fec32e61`. This proposes a first empty, exclusive prototype store. It does not change either format writer, kernel source, on-disk bytes, service or accepted ref.

@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # FFv2 data-token and CHUNK coupling audit
 
 Date: 2026-12-24. Read-only comparison at Reffs `e1aec4bd4c2c` and Linux NFSD `cc7b60d2c5c1`. No loose CHUNK path, control operation, or runtime behavior was enabled or tested.

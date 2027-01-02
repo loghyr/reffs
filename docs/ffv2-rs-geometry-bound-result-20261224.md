@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # RS constructor geometry bound
 
 Date: 2026-12-24. Bead: `ds-7xp63`. The split RS draft caps `k+m` at

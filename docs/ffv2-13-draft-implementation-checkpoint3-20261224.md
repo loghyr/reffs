@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # FFv2 split implementation checkpoint after repair transport and response work
 
 Date: 2026-12-24. Bead: `ds-szjs6`. This extends the

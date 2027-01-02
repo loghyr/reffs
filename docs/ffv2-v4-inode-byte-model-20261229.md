@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # Experimental FFv2 V4 inode byte model
 
 Bead `ds-v81yy`. `scripts/chunk_v4_inode_model.py` is a pure, portable

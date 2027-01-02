@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # Reffs PS CHUNK_READ result publication
 
 Bead `ds-3b7kx`, 2026-12-28. `ds_chunk_read()` now validates every entry in one returned CHUNK_READ reply, including its status, geometry, synthetic-hole fields and checksum, and then checks short EOF before copying payload and owner/guard values into caller buffers. The existing test-only wire perturbation acts on the reply bytes before verification; it no longer writes directly into the caller buffer. A failed reply leaves `nread` at zero and its caller buffers unchanged. A valid short prefix can still be published and continued by a later RPC; this patch does not promise all-or-nothing output across the entire multi-RPC continuation.

@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # Reffs V4 local length and CHUNK EOF: design correction
 
 Read-only correction for blocked `ds-8a65b`, 2026-12-25. Inputs: split Chunks `e597788be5336d9e013981427cf61ff0fec32e61`, Reffs `e25f098f7d8992c1de273b67dcf752b131ec84b7`, and the earlier [retained-generation design](ffv2-retained-generation-publication-design-20261224.md). No source, draft, format or runtime changed.

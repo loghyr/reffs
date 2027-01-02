@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # Retained CHUNK payload generations and publication design
 
 Date: 2026-12-24. Bead: `ds-5ofm9`. This is an offline design from the

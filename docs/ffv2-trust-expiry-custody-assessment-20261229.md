@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # Trusted-stateid expiry custody: current source assessment
 
 Read-only assessment at Reffs `be27e5da6be818006ce54f39f293f0e96fa76e2c`.

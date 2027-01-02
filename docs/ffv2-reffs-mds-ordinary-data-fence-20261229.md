@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # Reffs FFv2 ordinary MDS data-operation fence
 
 Source checkpoint: Reffs `54adc25d7fba239cc1106ae3dea190e2436c4369`, followed by the `ds-ds77v` patch in this branch. This is a source and host-test result, not live NFS or canonical V4 admission evidence.

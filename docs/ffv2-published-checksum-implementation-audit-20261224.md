@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # Published split checksum rules: implementation audit
 
 Date: 2026-12-24. Bead: `ds-pyir9`. Source tips: Chunks

@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # CHUNK_READ reply and PS continuation: bounded follow-up plan
 
 Date: 2026-12-24. Open Beads: `ds-pmi4f` (implementation) and

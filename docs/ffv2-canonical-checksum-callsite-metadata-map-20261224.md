@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # Canonical CHUNK checksum callsite and metadata map
 
 Date: 2026-12-24. Bead: `ds-wbju3`. Published Chunks draft

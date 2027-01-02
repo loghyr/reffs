@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # Pure canonical CHUNK checksum-input encoder
 
 Date: 2026-12-24. Bead: `ds-gh6n9`. Source baseline: Reffs

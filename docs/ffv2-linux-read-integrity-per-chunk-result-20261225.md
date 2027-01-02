@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # Linux NFSD CHUNK_READ per-chunk integrity result
 
 Date: 2026-12-25. Bead `ds-6z572`. The split Chunks draft at `e597788be533` says checksum and data-header fields in per-chunk error entries do not identify verified data and clients must ignore them. This resolves the earlier fixture-value blocker recorded in [the source audit](ffv2-linux-read-integrity-boundary-20261224.md) without choosing new canonical checksum bytes.

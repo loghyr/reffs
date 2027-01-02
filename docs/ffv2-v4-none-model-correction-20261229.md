@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # Experimental V4 model: NONE validation correction
 
 `ds-uf15w` corrects the isolated Python model at source base `f61b44f1a1a1556e51984aa868a790fb51b026b4`. `CHECKSUM_ALG_NONE` carries no protocol checksum value. A cold reader can still validate the exact object framing, internal SHA-256 trailer, manifest reference digest, file identity and generation identity before selecting it. A response or synthetic hole using NONE returns an empty checksum value; it does not claim a protocol-level data checksum.

@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # Split CHUNK_READ source comparison
 
 Date: 2026-12-24. Bead: `ds-6yuo5`. Read-only comparison of the Chunks

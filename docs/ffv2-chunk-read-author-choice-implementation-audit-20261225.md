@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # CHUNK_READ implementation audit after author choices
 
 Date: 2026-12-25. Bead: `ds-6whle`. Read-only source review at Reffs `8b92c4fc758c7f90babec784ffaa8d380184b73b` and Linux NFSD `2aded5e850ced218808ddebcbfe0552f3c726a65`. No source or draft changed for this audit.

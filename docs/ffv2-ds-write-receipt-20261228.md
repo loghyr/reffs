@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # Reffs NFSv3 DS WRITE receipt validation
 
 Date: 2026-12-28. Bead: `ds-z4kv7`.

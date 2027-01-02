@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # Independent FFv2 canonical checksum vector corpus
 
 **Later correction:** the unaligned Fletcher4 vector below was

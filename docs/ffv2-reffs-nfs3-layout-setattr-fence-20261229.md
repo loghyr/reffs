@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # Reffs NFSv3 size changes on layout-backed files
 
 At source `8a3f76d2779a37bc468de6a36ff4d606cc4d10ed`, NFSv3 READ and WRITE already refused local data I/O for FFv2 layouts. NFSv3 SETATTR converted `size` and called `vfs_setattr()` directly; that routine can create or resize the local data block. NFSv3 had no DS truncate fan-out on this path. The `ds-7q8li` change refuses the complete SETATTR request with `NFS3ERR_IO` when it requests a size change on any inode with layout segments. It makes this decision before `vfs_setattr()` can apply other attributes or mutate local data. A metadata-only SETATTR remains available.

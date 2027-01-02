@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # Reffs V4 CHUNK_READ selection and response budget
 
 Design-only read planner for blocked `ds-8a65b`, 2026-12-25. Inputs: Chunks `e597788be5336d9e013981427cf61ff0fec32e61`, Reffs `e25f098f7d8992c1de273b67dcf752b131ec84b7`, [V4 manifest proposal](ffv2-reffs-v4-empty-store-layout-proposal-20261225.md), and Tom's [read-budget/status decisions](ffv2-chunk-draft-geometry-result-packet-20261225.md). The draft prose still needs its author edit. This note constructs rules only; it runs no reader, test or store operation.

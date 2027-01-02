@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # FFv2 Chunks: five-commit implementation delta (2026-12-29)
 
 Read-only source audit for Bead `ds-3teyt`. This compares Chunks draft

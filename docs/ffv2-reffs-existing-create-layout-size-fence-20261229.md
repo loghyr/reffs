@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # Reffs existing-file create attributes and layout-backed size
 
 Source base `a430999717f4af5ce75a3c49af383f75f183bde6`, Bead `ds-6q5zf`. NFSv3 UNCHECKED CREATE may find an existing inode and then pass its requested attributes to `vfs_setattr()`. NFSv4 UNCHECKED OPEN(CREATE) similarly applies create attributes to an existing target through `nfs4_apply_createattrs()`. A size attribute on either route previously bypassed the NFSv3 SETATTR layout fence or NFSv4 SETATTR DS fan-out and could mutate the MDS-local data block.

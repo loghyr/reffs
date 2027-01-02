@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # Reffs CHUNK current-tip sanitizer result
 
 Date: 2026-12-25. Bead `ds-nlw7u`. Clean source tip before this report:

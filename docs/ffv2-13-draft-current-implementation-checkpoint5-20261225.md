@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # FFv2 split-draft implementation checkpoint 5
 
 Read-only audit for Bead `ds-7ihgf`, 2026-12-25. Reffs source is clean at `b6370ffaa348faef693af4ff400e63ff82afb94e`; Linux NFSD is clean at StGit tip `68482f5c8d68e170d696f669a6d8738f0e5d1093`. All thirteen local draft checkouts are clean and retain the exact tips recorded in the [current 13-draft audit](ffv2-13-draft-current-implementation-audit-20261225.md). This is an implementation delta from that audit, not a new interoperability run.

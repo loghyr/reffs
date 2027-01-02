@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # Linux FFv2 canonical input encoder — ds-s48yd
 
 Status: complete for the pure-input scope; production checksum and retained format unchanged.

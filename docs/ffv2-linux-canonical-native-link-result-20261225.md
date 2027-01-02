@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # Offline native vmlinux link — ds-c9p0b
 
 Linux private StGit tip `2aded5e850ced218808ddebcbfe0552f3c726a65` and worktree clean before and after. Existing regenerable output slot: `/home/loghyr/obj/ffv2-spec-split-kernel-20261224/native`. Its `.config` SHA-256 remained `fa26ae941d9afcb56c4cf122646f1189176fdff8c7965c0f36917bbe3e0954ba`; `CONFIG_NFSD_FFV2=y` and `CONFIG_CRYPTO_LIB_SHA512=y`. No active owner/build job was observed before starting.

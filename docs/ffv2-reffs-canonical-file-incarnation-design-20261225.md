@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # Reffs CHUNK file-incarnation binding: design prerequisite
 
 Date: 2026-12-25. Bead `ds-njj0z`. Read-only design against Reffs source

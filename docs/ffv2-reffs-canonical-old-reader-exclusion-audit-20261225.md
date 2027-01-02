@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # Reffs canonical CHUNK format: old-reader exclusion audit
 
 Date: 2026-12-25 UTC. Bead: `ds-rnzdz`. Read-only source baseline:

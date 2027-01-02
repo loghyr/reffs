@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # FFv2 checksum capability audit (2026-12-25)
 
 Scope: read-only source audit for Bead `ds-d5o28`. Reffs source tip before this

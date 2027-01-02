@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # Split escrow enumeration contract: source audit
 
 Date: 2026-12-24. Bead: `ds-pzhxx`. Read-only comparison of the Chunks

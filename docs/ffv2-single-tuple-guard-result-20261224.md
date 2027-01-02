@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # FFv2 single-tuple guard: offline result
 
 Bead `ds-xxsdb`; 2026-12-24. Reffs client-only change. No Linux source, data server, or live runtime changed.

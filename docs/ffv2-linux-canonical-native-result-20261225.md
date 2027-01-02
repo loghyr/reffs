@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # Native NFSD object build of canonical helpers — ds-7dv1s
 
 At clean Linux StGit tip `2aded5e850ced218808ddebcbfe0552f3c726a65`, the existing x86_64 native object slot `/home/loghyr/obj/ffv2-spec-split-kernel-20261224/native` was idle and had 18,455,117,824 bytes free on `/home` before the build. The 6 GiB free-space floor held. Its `.config` SHA-256 was `fa26ae941d9afcb56c4cf122646f1189176fdff8c7965c0f36917bbe3e0954ba` before and after; `CONFIG_NFSD_FFV2=y` and `CONFIG_CRYPTO_LIB_SHA512=y`.

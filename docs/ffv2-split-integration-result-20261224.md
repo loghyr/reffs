@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # FFv2 split-audit branch integration (2026-12-24)
 
 The Reffs branch `ffv2-split-integrated-20261224` starts at

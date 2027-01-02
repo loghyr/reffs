@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # Reffs V4 private successor: trusted-origin first scope
 
 Design option for blocked `ds-8a65b`, 2026-12-25. Source pins: Reffs `e25f098f7d8992c1de273b67dcf752b131ec84b7`, Chunks `e597788be5336d9e013981427cf61ff0fec32e61`. This assigns no bytes, enables no writer, and does not claim that the current handler already retains private authority.

@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # Zero-byte CHUNK_WRITE result
 
 Bead `ds-5puww`. Source commit `3e3b552c58446b1e5ca8d2f198f7175036e307ee`, with exact private GitHub readback at branch `ffv2-zero-byte-chunk-write-20261225`.

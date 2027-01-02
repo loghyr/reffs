@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # Reffs CHUNK_WRITE_REPAIR signed extent check
 
 Date: 2026-12-24. Bead: `ds-5h8n5`.

@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # FFv2 per-file data-stateid pairing: offline result
 
 Bead: `ds-l38ny`. Date: 2026-12-24. Reffs client-only patch; no Linux source or live service changed.

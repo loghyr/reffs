@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # Isolated C codec for the experimental V4 regular-file inode
 
 The Reffs FS library now contains `reffs_v4_inode_encode()` and `reffs_v4_inode_decode()`. They encode the existing 240–496 byte experimental record with an exact version, phase, store UUID, filesystem UUID, file-birth UUID, inode number, revision, regular-file metadata, bounded security label and domain-separated SHA-256 digest. Decoding checks length, seal and field validity before publishing the result. Encoding leaves the caller's output unchanged on refusal. No backend calls this codec yet.

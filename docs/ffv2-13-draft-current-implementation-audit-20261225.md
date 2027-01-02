@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # FFv2 13-draft implementation audit at current private tips
 
 Read-only source/spec audit, 2026-12-25. Bead `ds-mbo5f`. Reffs is clean at `44beaef3ec507634dd1f0a84dcdddb41fb9d4ef1` (last source change `71327a01aaea5827a8bdf9bd2130575b66f47aa8`). Linux NFSD is clean at StGit `2aded5e850ced218808ddebcbfe0552f3c726a65`. All 13 local draft checkouts are clean. This updates the historical [13-draft matrix](ffv2-split-implementation-matrix-20261224.md) and [checkpoint4](ffv2-13-draft-implementation-checkpoint4-20261224.md); it does not overwrite their source-pinned observations.

@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # Reffs V4 root exclusion: current source map
 
 Read-only assessment for `ds-b4nol` at Reffs source `1c114fdee41b12a42139846efdf4983de96ba9b9`. This assesses the private empty-root route; it does not specify a migration or authorize V4 admission.

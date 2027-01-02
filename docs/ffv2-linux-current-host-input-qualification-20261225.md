@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # FFv2 current-tip external fixture inputs
 
 Bead `ds-6nc2f`, 2026-12-25. This completes the previously skipped *offline fixture selectors* on Linux StGit tip `af551f77546e743d3da0e46ce530cb9913723911`; it does not qualify a live storage provider. The kernel source was not changed for this work. The strict native image SHA-256 is `773e26ecbb6c970cea94d4ff3ee6d73771ca7b324c3ca657c6f8eaa5d9a364f2`, and the strict UML image SHA-256 is `907235b4ebe7b0a82df67b54bd3388b39a4ca77294f478918129ecfd9268c8ca`.

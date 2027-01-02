@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # Short projection CHUNK_READ EOF check (2026-12-24)
 
 Reffs base: `16e578397270b0aabeeb80561c3bfa15ef732e83`.

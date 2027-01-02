@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # Future Linux canonical checksum floor: two-slot reader barrier model
 
 Read-only design model, 2026-12-25. Bead `ds-uiznv`. Linux StGit tip `2aded5e850ced218808ddebcbfe0552f3c726a65`; Chunks `e597788be5336d9e013981427cf61ff0fec32e61`. This models a **future, unassigned** canonical format floor. Floor 5 remains a private syntax-test value, not selected here. No source, store, build or runtime changed.

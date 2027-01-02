@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # Reffs cross-check of stored and synthetic-hole checksum vectors
 
 Date: 2026-12-24. Bead: `ds-f1rv9`. Baseline Reffs:

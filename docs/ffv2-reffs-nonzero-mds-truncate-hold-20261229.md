@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # Reffs FFv2 nonzero MDS truncate hold
 
 Bead `ds-ex9a8`; source base `b79db6401ce7394e5561eebb5094dcd41c892512`; split Chunks draft `b1cb243d389a98de09e425f8410907d8044e915a`, section `sec-mds-truncate-ec`.

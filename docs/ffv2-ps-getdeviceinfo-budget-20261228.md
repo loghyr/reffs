@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # Reffs PS proxy GETDEVICEINFO reply budget
 
 Date: 2026-12-28. Bead: `ds-68dh0`.

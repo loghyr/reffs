@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # Reffs durable file identity for canonical retained CHUNK generations
 
 Read-only audit, 2026-12-25. Bead `ds-gp5tc`. Reffs source tip `de564a8dfbbf5ab0190e5d95f6527719d0925002`; Chunks `e597788be5336d9e013981427cf61ff0fec32e61`. This addresses one prerequisite in the [retained-generation design](ffv2-retained-generation-publication-design-20261224.md) and blocked `ds-8a65b`. No source, build, store or runtime changed.

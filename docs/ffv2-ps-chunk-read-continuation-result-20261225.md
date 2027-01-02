@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # FFv2 PS CHUNK_READ continuation result (2026-12-25)
 
 Bead: `ds-2dt3r`. Source commits: `39f2260421bbd91445e0347b88c06520105ce63a` and `637f39ab02d0d624150f72ecb5db4fa3c9e71c74`. Both are backed up on private GitHub branch `ffv2-ps-chunk-read-continuation-20261225`; the latter is the read-back tip.

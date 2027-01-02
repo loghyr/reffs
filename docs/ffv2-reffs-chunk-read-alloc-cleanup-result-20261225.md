@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # CHUNK_READ payload allocation cleanup
 
 Bead `ds-82erz`. Source commit `66618df5ed1099dc8dabc82e05fe3ce26c6a3d1b`, read back at the exact hash from private GitHub branch `ffv2-chunk-read-alloc-cleanup-20261225`.

@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # Retained systematic Mojette input inventory: bounded text pass
 
 Date: 2026-12-24. Bead: `ds-fbqcw`. This is a read-only inventory to

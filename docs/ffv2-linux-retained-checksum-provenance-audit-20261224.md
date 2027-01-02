@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # Linux retained-generation checksum provenance audit
 
 Date: 2026-12-24. Bead: `ds-2imum`. Linux NFSD source is clean at

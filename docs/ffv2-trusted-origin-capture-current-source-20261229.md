@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # Trusted-origin capture after renewal corrections
 
 Read-only addendum for `ds-6owv6`, Reffs source `ec981d11f6cfc2156d061ea5123ff086fa2ffd25`. It supersedes the renewal-field portion of the earlier [origin-context plan](ffv2-reffs-v4-origin-context-record-plan-20261225.md), which was accurate at its pinned source. No CHUNK writer or retained format changed here.

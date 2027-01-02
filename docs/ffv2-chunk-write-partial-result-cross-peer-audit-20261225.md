@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # CHUNK_WRITE partial-result cross-peer audit
 
 Read-only source audit for `ds-bqpbd`. The split Chunks draft is `e597788be5336d9e013981427cf61ff0fec32e61`; Reffs source is `e25f098f7d8992c1de273b67dcf752b131ec84b7`; Linux source is `af551f77546e743d3da0e46ce530cb9913723911`. This note neither changes the draft nor qualifies a runtime.

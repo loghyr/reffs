@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # Remaining CHUNK response-size gates: source audit
 
 Date: 2026-12-24. Bead: `ds-66v5w`. Read-only against the Reffs source at

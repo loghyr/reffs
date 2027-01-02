@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # Split CHUNK draft: geometry and result-shape author packet
 
 Read-only author packet for `ds-bqpbd`, from published Chunks `e597788be5336d9e013981427cf61ff0fec32e61` and Tom's choices in this session. It does not edit the draft. The Reffs implementation and focused evidence are in the [reply-budget result](ffv2-chunk-read-budget-geometry-result-20261225.md) and [cold V3 addendum](ffv2-chunk-read-cold-v3-preservation-addendum-20261225.md).

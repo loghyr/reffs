@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # FFv2 trusted-stateid renewal identity
 
 At source base `44c3f4df9780dc1239766d9cd28e4eab8ea9e345`, the Reffs

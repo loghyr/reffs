@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # CHUNK result-shape and capacity-status questions for the spec author
 
 Date: 2026-12-24. Open decision Bead: `ds-bqpbd`. This is a read-only

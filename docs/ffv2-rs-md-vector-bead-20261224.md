@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # Check Reffs RS and Linux md RAID bytes against draft vectors
 
 The RS draft tip `b8ad882877d3` includes two concrete byte-level

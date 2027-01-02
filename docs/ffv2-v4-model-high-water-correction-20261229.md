@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # Experimental V4 manifest high-water correction
 
 `ds-ats7h` changes the isolated 96-byte-header/128-byte-row manifest model's field at `[84,92)` from `logical_size` to `high_water`: a count of chunk positions, not a logical byte length. It bounds that count at 1,048,576 and requires every sparse row index to be less than it. A zero-row manifest may have high-water zero for a new empty file or a positive high-water for retained trailing holes. The Python encoder/decoder and C decoder enforce the same rule. The literal C fixture has high-water 4096 and a row at index zero; its bytes did not change.

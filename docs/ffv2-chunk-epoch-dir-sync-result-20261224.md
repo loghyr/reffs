@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # CHUNK MDS epoch directory-sync result
 
 Date: 2026-12-24. Bead: `ds-nkh7v`. Source parent:

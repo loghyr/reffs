@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # Reffs PS CHUNK_WRITE activation reply check
 
 Bead `ds-kpqa4`, 2026-12-28. Reffs PS sends `cwa_flags = 0`, then

@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # Linux NFSD canonical checksum floor: old-reader audit
 
 Date: 2026-12-25 UTC. Bead `ds-fq3gt`. Read-only Linux StGit tip

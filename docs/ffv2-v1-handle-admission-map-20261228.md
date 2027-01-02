@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # Reffs V1 file-handle admission and FFv2 file-incarnation join
 
 Read-only source map, 2026-12-28. Bead `ds-17wue`. Source baseline:

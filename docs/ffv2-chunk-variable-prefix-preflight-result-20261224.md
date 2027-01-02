@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # CHUNK reply preflight with a variable preceding result
 
 Date: 2026-12-24. Bead: `ds-p0wkt`. Test-only Reffs change on top of

@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # CHUNK writer stride consistency guard
 
 Date: 2026-12-24. Bead: `ds-5kycd`. The split Chunks draft describes a

@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # FFv2 PS synthetic NOENT payload-ID check
 
 Bead `ds-sunfe`, 2026-12-28. The split Chunks draft at local SHA-256 `84c6d1651971cfce8987cd30edcb64304076858ff702e7c8a764ed567c51dcd1` requires a synthetic NOENT CHUNK_READ entry to carry zero payload ID. The Reffs PS `ds_chunk_read()` already checked its full zero-filled payload and zero owner/guard values, but omitted that ID. The bounded patch adds the missing check before copying bytes or publishing `nread`; the existing valid zero-ID case remains accepted.

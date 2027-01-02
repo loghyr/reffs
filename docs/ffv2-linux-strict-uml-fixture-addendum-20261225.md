@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # FFv2 strict UML fixture addendum
 
 This supplements the [native instrumented result](ffv2-linux-instrumented-fixture-qualification-20261225.md) for Linux StGit tip `af551f77546e743d3da0e46ce530cb9913723911`. It qualifies the earlier KUnit stack-frame patch `bf740df011a7` at the final source tip; no further source edit was made.

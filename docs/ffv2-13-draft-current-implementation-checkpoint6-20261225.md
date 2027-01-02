@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # FFv2 split-draft implementation checkpoint 6
 
 Source-pinned checkpoint, 2026-12-25. The thirteen-document identity and document-by-document status remain in the [current implementation audit](ffv2-13-draft-current-implementation-audit-20261225.md); this note records the later CHUNK and canonical-store delta. The inspected Reffs baseline was clean at `f36cfdd50d9132ad3dccd6750c5c11e7f084bd6f`, Linux NFSD was clean at StGit `af551f77546e743d3da0e46ce530cb9913723911`, and the local split Chunks draft was clean at `e597788be5336d9e013981427cf61ff0fec32e61`. The most recent Reffs behavior-changing CHUNK source commit is `4a40bd82`; later `3e7e2eb5` corrected a canonical Fletcher4 header comment without changing code behavior.

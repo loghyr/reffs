@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # Linux FFv2 current-tip UML lifecycle result
 
 Date: 2026-12-25. Bead `ds-r86fy`. The private Linux StGit source tree

@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # Synthetic FFv2 canonical generation codec
 
 This document describes `scripts/chunk_v4_model.py`, an **in-memory format

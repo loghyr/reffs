@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # Reffs V4 result receipt and manifest publication
 
 Design-only candidate for blocked `ds-8a65b`, 2026-12-25. Inputs: split Chunks `e597788be5336d9e013981427cf61ff0fec32e61`, Reffs `e25f098f7d8992c1de273b67dcf752b131ec84b7`, and the [current retry audit](ffv2-reffs-v4-write-retry-outcome-audit-20261225.md). This assigns no bytes, creates no store, and enables no replay or writer.

@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # FFv2 data-grant publication transaction
 
 Design packet for `ds-sncmy`, source pin Reffs `8accece87f7a4e4ab9a03d5c24322342dbeb8d81`. No source or wire behavior changed. It refines the [layout/trust boundary](ffv2-layout-trust-grant-boundary-20261229.md); the isolated `ffv2_grant_stateid_next()` allocator is available but has no production caller.

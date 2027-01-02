@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # FFV2 unavailable-shard layout audit (2026-12-24)
 
 Scope: read-only comparison of the split core draft with this Reffs checkout at

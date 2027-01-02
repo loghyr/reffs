@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # FFv2 split-draft implementation checkpoint 6
 
 Read-only current-state checkpoint, 2026-12-25. All thirteen local split-draft worktrees are clean at the same exact tips listed in the [current 13-draft audit](ffv2-13-draft-current-implementation-audit-20261225.md), including Chunks `e597788be533`. Reffs is clean at this report's containing commit; its last source change is `e25f098f7d8992c1de273b67dcf752b131ec84b7`. Linux NFSD remains clean at StGit `af551f77546e743d3da0e46ce530cb9913723911`. No draft source or kernel source changed in this checkpoint.

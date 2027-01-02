@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # Canonical CHUNK format: offline qualification plan
 
 Design-only plan for blocked `ds-8a65b`. Inputs are the [Reffs V4 proposal](ffv2-reffs-v4-empty-store-layout-proposal-20261225.md), [Linux floor-6 record proposal](ffv2-linux-canonical-record-proposal-20261225.md), split Chunks `e597788be5336d9e013981427cf61ff0fec32e61`, Reffs source `e25f098f7d8992c1de273b67dcf752b131ec84b7`, and Linux StGit `af551f77546e743d3da0e46ce530cb9913723911`. The values in those proposals are not approved assignments. This plan authorizes no implementation or execution by itself.

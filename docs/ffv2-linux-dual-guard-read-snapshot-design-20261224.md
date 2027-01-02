@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # Linux CHUNK read snapshot: two guard meanings
 
 Date: 2026-12-24. Bead: `ds-g56sq`. Inputs: published Chunks

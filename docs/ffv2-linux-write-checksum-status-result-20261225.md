@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # Linux FFV2 checksum-value status slice
 
 Bead `ds-lg8em`. Signed-off StGit patch `ffv2-write-checksum-status` at `68482f5c8d68e170d696f669a6d8738f0e5d1093`; the exact private GitLab branch `ffv2-write-checksum-status-20261225` was read back at that hash. Source is clean.

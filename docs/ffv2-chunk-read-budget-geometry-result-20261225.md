@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # FFv2 CHUNK reply budget and nominal geometry result
 
 Source commit: `4a40bd82247858993ac50e6e65f6cb2d0b10e9db`. The source commit was read back at the exact hash from private GitHub branch `ffv2-chunk-read-budget-20261225`. This is an offline Reffs host result for Bead `ds-pmi4f`; it is not cross-peer or live NFS qualification.

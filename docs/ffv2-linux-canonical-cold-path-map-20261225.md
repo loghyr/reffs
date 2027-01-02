@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # Linux canonical floor: cold and offline reader map
 
 Read-only design input for `ds-8a65b`, Linux NFSD StGit `af551f77546e743d3da0e46ce530cb9913723911`. The [record proposal](ffv2-linux-canonical-record-proposal-20261225.md) suggests a distinct future floor and record tags; this maps existing call sites that would need an explicit disposition. It changes no source, store or runtime.

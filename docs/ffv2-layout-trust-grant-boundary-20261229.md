@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # FFv2 layout and trusted-grant boundary (source assessment)
 
 Source examined: Reffs `89df15fa5046f1460047779bf2a02b5332ac0857`; local split Trusted Stateids draft, SHA-256 `784cb1dfb6bf779bb11493fca3d3bdb7a11df28a724d7c8c4f5af7cd405be186`. This is a read-only assessment. No layout, DS, or wire behavior changed.

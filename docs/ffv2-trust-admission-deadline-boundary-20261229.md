@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # Trusted CHUNK admission at the expiry boundary
 
 Reffs CHUNK authorization now refuses a trust entry when the sampled monotonic time is **equal to** its retained deadline, matching the split Trusted Stateids draft's conservative comparison. The proxy short-circuit path already used this inclusive comparison. The code change is restricted to `chunk_check_trusted_stateid()` in `lib/nfs4/server/chunk.c`.

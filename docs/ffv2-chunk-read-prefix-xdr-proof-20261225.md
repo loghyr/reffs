@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # Offline CHUNK_READ prefix XDR size proof
 
 Bead `ds-rhn6r`. Test source `5eda92c6efe23478206e76a91f65a104655aff41`, read back at that exact hash from private GitHub branch `ffv2-chunk-read-prefix-xdr-20261225`.

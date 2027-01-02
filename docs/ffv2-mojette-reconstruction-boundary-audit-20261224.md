@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # Mojette reconstruction and projection-boundary audit
 
 Date: 2026-12-24. Read-only source/draft comparison at Reffs `a34512bd1025` and Mojette draft `3f818f914f98`, Chunks draft `ee0214b7c80b`. No stored shard, codec, or runtime was changed.

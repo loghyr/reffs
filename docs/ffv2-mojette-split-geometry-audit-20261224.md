@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # Split Mojette geometry and EOF audit
 
 Date: 2026-12-24. Bead: `ds-pmv1j`. Inputs: Mojette draft

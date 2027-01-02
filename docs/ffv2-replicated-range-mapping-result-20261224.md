@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # REPLICATED range mapping and synthetic qualification
 
 Date: 2026-12-24. Bead: `ds-cu3cb`. Parent design:

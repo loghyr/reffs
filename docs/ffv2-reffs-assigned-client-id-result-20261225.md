@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # FFv2 PS assigned client ID result
 
 Bead `ds-j04rq`. Source commit `c08098bc15dd763a7545e19ffbbea29c7905f285`, read back at the same hash from the private GitHub branch `ffv2-chunk-assigned-client-id-20261225`.

@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # FFv2 device tuple and data-token selection audit
 
 Date: 2026-12-24. Read-only comparison at Reffs `020b54a3f9c0` and core draft `1737533d9a50`. No source or runtime change was made.

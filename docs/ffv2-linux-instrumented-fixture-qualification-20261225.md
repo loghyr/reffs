@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # Linux FFv2 instrumented fixture qualification
 
 Beads `ds-b2npl` and `ds-h2m87`, 2026-12-25. Final Linux StGit tip `af551f77546e743d3da0e46ce530cb9913723911` is clean and was read back at the exact hash from private GitLab branch `ffv2-write-refusal-status-fixture-20261225`. Both new patches change KUnit fixtures only; production source is unchanged by them. The original December 19 native KASAN log is preserved at `/home/loghyr/obj/ffv2-ds-module-replay-20261219/corrected-native-run-nfsd_ffv2_lifecycle.log` (SHA-256 `df8d13f3867319831df338afa432b46e563868ecd6ed5ca313a86dc7ca0466cf`).

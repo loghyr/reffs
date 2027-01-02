@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # Cold V3 oversized-hole preservation addendum
 
 At Reffs source `e25f098f7d8992c1de273b67dcf752b131ec84b7`, a new host fixture persists a V3 chunk metadata file with a nominal stride of `CHUNK_MAX_PAYLOAD_BYTES + 1` and a synthetic hole. It saves the complete metadata bytes, destroys the in-memory store, then issues CHUNK_READ through the cold-load path. The reply is operation-wide `NFS4ERR_REP_TOO_BIG`; the reloaded nominal stride remains exact; the metadata file's size and every byte match the saved copy after the refusal. The fixture does not resize or migrate the store.

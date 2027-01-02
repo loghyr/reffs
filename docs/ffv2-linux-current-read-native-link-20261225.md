@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # Current Linux FFv2 native link after CHUNK_READ changes
 
 Date: 2026-12-25. Bead `ds-zq7en`. The clean private Linux StGit tip was `bdfb3f6b60652a681fa300d760cf631114003489`, already read back on the private GitLab branch `ffv2-read-integrity-per-chunk-20261225`. This includes the bounded short-prefix and per-chunk integrity patches.

@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # FFv2 PS local write client ID guard
 
 Bead `ds-aivqq`. Source commit `4d2c5d9bcb4cc9b09bc82c5400dd1b24552d77e5`, read back at the exact hash from private GitHub branch `ffv2-local-write-client-id-20261225`.

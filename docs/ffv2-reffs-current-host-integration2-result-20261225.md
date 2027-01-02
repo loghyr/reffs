@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # FFv2 Reffs current-source host integration result
 
 Bead `ds-cqng8`. The clean Reffs source at the start and end of this run was `ccabc2c8dd0ca01179d506be4e48c530778ea7eb`. The configured ordinary build at `/home/loghyr/obj/reffs-spec-split-sync-20261224-build` had `config.status` SHA-256 `a6795eeec16f5dfb912a80a468de493989450f09ba7e51da667d23f8ef2a60b6` and `config.h` SHA-256 `47fc1463e609fbe61350264617911fe09435a8c4b133f5bd002cb7e2459d2ae8` before and after the run.

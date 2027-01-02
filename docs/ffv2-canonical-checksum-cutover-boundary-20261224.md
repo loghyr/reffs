@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # Canonical CHUNK checksum cutover: retained-format boundary
 
 Date: 2026-12-24. Open Bead: `ds-8a65b`. This is a read-only design

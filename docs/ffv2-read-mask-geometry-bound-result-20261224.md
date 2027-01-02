@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # FFv2 read mask geometry bound
 
 Date: 2026-12-24. Bead: `ds-dn8ju`. `ec_read_encoding_with_file` now

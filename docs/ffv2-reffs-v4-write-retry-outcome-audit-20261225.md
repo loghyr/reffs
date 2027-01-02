@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # Reffs V4 WRITE retry and outcome identity
 
 Read-only source audit for blocked `ds-8a65b`, 2026-12-25. Source pin: Reffs `e25f098f7d8992c1de273b67dcf752b131ec84b7`; Chunks `e597788be5336d9e013981427cf61ff0fec32e61`. This narrows the result/replay gap in the [V4 proposal](ffv2-reffs-v4-empty-store-layout-proposal-20261225.md). No source, format, build, test or runtime changed.

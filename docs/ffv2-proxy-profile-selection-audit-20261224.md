@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # Proxy profile selection after the split encoding drafts
 
 Date: 2026-12-24. Bead: `ds-g0wlf`. Read-only source assessment at

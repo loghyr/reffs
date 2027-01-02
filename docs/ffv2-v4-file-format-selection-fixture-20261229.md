@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # Private V4 file-format selection fixture
 
 `scripts/chunk_v4_format_model.py` adds a pure cold-selection seam around

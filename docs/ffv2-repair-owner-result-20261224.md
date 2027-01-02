@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # Reffs CHUNK_WRITE_REPAIR success owner result
 
 Date: 2026-12-24. Bead: `ds-89dd9`. The split Chunks draft's

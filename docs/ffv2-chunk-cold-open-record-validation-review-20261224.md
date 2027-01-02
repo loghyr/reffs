@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # CHUNK cold-open and durability delta: focused review
 
 Date: 2026-12-24. Bead: `ds-0gy34`. Read-only source review at Reffs

@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # FFv2 split checksum migration: implementation call map
 
 Date: 2026-12-24. Bead: `ds-jr3c2`. Read-only source audit at Reffs

@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # FFv2 trusted-stateid control-session negotiation audit
 
 Date: 2026-12-24. Scope: read-only comparison of the split trusted-stateids draft, Reffs, and Linux NFSD. Source reviewed at Reffs `55146c6095f3` and Linux `cc7b60d2c5c1`. No wire activation, runtime test, or kernel source change is implied.

@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # RocksDB V1 inode length refusal fixture
 
 The focused `rocksdb_test` fixture creates and cold-recovers an exact V1

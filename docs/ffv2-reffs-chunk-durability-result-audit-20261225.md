@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # Reffs CHUNK write durability-result audit
 
 Read-only audit for `ds-qa64o`, 2026-12-25. Chunks draft `e597788be5336d9e013981427cf61ff0fec32e61`; Reffs source `f13b8819d544bf0ddd99a87259f7cfe8b12721c6`. No build, source, or runtime action belongs to this audit.

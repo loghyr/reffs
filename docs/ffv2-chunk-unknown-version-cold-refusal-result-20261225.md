@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # Reffs CHUNK unknown-version cold refusal fixture
 
 Date 2026-12-25. Bead `ds-38osz`. Test-only Reffs commit `d8b7217dfd17c04fdef6cea21d54e786eb67698d` is clean and was read back exactly from private GitHub branch `ffv2-chunk-unknown-version-fixture-20261225`. Chunks draft `e597788be5336d9e013981427cf61ff0fec32e61` remains the semantic reference; this fixture does not assign a new format version.

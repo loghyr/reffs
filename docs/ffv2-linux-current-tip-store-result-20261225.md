@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # Linux FFv2 current-tip UML store result
 
 Date: 2026-12-25. Bead `ds-b2y88`. Clean private StGit tip

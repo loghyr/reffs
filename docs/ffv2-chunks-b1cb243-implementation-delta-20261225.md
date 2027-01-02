@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # Split CHUNK b1cb243 implementation delta
 
 Read-only source/spec audit, 2026-12-25. The split Chunks draft was fetched and fast-forwarded to `b1cb243d389a98de09e425f8410907d8044e915a`. Reffs is at `76e8bb58a785518aaac84703128930a8482b45e4` and Linux NFSD at StGit `af551f77546e743d3da0e46ce530cb9913723911`. This note runs no service, build, test or format writer. Earlier result documents remain pinned to their own source commits.

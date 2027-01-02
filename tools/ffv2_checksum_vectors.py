@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com>
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
 """Independent, deterministic FFv2 CHUNK canonical checksum vectors.
 
 Reference data for draft-haynes-nfsv4-flexfiles-v2-chunks.md at e597788.

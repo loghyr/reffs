@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # Trusted-stateid MDS renewal deadline result
 
 At Reffs base `1dc6985a4cbb7b429f4e9ec4256e0d9ecf005e1b`, the

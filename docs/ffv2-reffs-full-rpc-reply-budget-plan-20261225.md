@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # Reffs CHUNK full-RPC reply budget: source-backed plan
 
 Read-only implementation plan for `ds-m07w0`, 2026-12-25. Source is Reffs

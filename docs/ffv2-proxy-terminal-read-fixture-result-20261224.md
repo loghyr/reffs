@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # Proxy READ terminal status fixture (2026-12-24)
 
 Bead: `ds-9vby0`. Parent source: `ffv2-terminal-payload-status-20261224`

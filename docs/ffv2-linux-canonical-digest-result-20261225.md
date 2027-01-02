@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # Linux FFv2 canonical digest helper — ds-oiyaa
 
 Status: complete for the pure-helper scope. Production checksum callers and retained format are unchanged.

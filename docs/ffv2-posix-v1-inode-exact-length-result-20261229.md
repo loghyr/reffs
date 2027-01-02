@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Tom Haynes <loghyr@gmail.com> -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
 # POSIX V1 inode exact-length refusal
 
 The POSIX inode loader now checks the opened V1 metadata file's length
