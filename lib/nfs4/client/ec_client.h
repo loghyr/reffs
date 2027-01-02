@@ -131,7 +131,7 @@ struct mds_session {
 	/*
 	 * EXCHGID4 flag the session sends in EXCHANGE_ID.  Default 0
 	 * means "use the historical EXCHGID4_FLAG_USE_NON_PNFS" --
-	 * what the PS-MDS path needs and what every existing caller
+	 * what ordinary client callers
 	 * of mds_session_create relies on.  The MDS-to-DS dstore
 	 * vtable (lib/nfs4/dstore/dstore_ops_nfsv4.c when it lands)
 	 * sets this to EXCHGID4_FLAG_USE_PNFS_MDS so trust_stateid
@@ -140,6 +140,8 @@ struct mds_session {
 	 * preserves existing behaviour.
 	 */
 	uint32_t ms_exchgid_flags;
+	/* Bits acknowledged by the server for this clientid's EXCHANGE_ID. */
+	uint32_t ms_exchgid_ack_flags;
 	/*
 	 * Optional per-session tag used by the proxy-server forwarders
 	 * (lib/nfs4/ps/ps_proxy_ops.c).  When non-zero, the worker-side
@@ -180,8 +182,8 @@ struct mds_session {
 	 * them as independent clients.
 	 *
 	 * Caller sets this field BEFORE calling mds_session_create*; the
-	 * memset-zero pattern in mds_session_create preserves it via the
-	 * same save/restore block as ms_owner and ms_exchgid_flags.  NULL
+	 * constructor reset preserves it with ms_owner and
+	 * ms_exchgid_flags.  NULL
 	 * (default) reproduces the pre-source-IP behaviour byte-identical.
 	 *
 	 * Lifetime: pointer is borrowed; the caller owns the underlying
@@ -190,6 +192,37 @@ struct mds_session {
 	 */
 	const char *ms_source_ip;
 };
+
+static inline bool
+mds_session_trusted_control_ready(const struct mds_session *ms)
+{
+	const uint32_t required = EXCHGID4_FLAG_USE_PNFS_DS |
+				  EXCHGID4_FLAG_USE_PNFS_CONTROL |
+				  EXCHGID4_FLAG_USE_TRUST_STATEID;
+
+	return ms && (ms->ms_exchgid_flags & required) == required &&
+	       (ms->ms_exchgid_ack_flags & required) == required;
+}
+
+/* Optional trust/control reply bits are ACKs, not unsolicited capabilities. */
+static inline bool mds_session_exchange_features_valid(uint32_t requested,
+						       uint32_t acknowledged)
+{
+	const uint32_t optional = EXCHGID4_FLAG_USE_TRUST_STATEID |
+				  EXCHGID4_FLAG_USE_PNFS_CONTROL;
+
+	return !(acknowledged & optional & ~requested);
+}
+
+static inline bool mds_session_trusted_data_ready(const struct mds_session *ms,
+						  uint32_t required_role)
+{
+	const uint32_t required = required_role |
+				  EXCHGID4_FLAG_USE_TRUST_STATEID;
+
+	return ms && (ms->ms_exchgid_flags & required) == required &&
+	       (ms->ms_exchgid_ack_flags & required) == required;
+}
 
 /*
  * mds_session_set_owner -- set the client owner string before create.
@@ -207,6 +240,8 @@ enum ec_sec_flavor {
 };
 
 int mds_session_create(struct mds_session *ms, const char *host);
+/* Preserve caller-selected identity inputs while clearing runtime state. */
+void mds_session_reset_for_create(struct mds_session *ms);
 int mds_session_create_sec(struct mds_session *ms, const char *host,
 			   enum ec_sec_flavor sec);
 
@@ -570,6 +605,10 @@ int mds_file_close(struct mds_session *ms, struct mds_file *mf);
 int mds_file_getattr(struct mds_session *ms, struct mds_file *mf, char *owner,
 		     size_t owner_size, char *owner_group,
 		     size_t owner_group_size);
+int mds_file_get_size(struct mds_session *ms, struct mds_file *mf,
+		      uint64_t *size_out);
+int mds_file_get_change_size(struct mds_session *ms, struct mds_file *mf,
+			     uint64_t *change_out, uint64_t *size_out);
 int mds_file_setattr_owner(struct mds_session *ms, struct mds_file *mf,
 			   const char *owner, const char *owner_group);
 int mds_file_write(struct mds_session *ms, struct mds_file *mf,
@@ -594,8 +633,11 @@ struct ec_mirror {
 	uint32_t em_efficiency;
 	uint8_t em_fh[128]; /* NFSv3/NFSv4 filehandle */
 	uint32_t em_fh_len;
+	stateid4 em_data_stateid; /* v2 ffv2fi_stateid paired with em_fh */
+	bool em_data_stateid_present;
 	uint32_t em_uid;
 	uint32_t em_gid;
+	bool em_synthetic_ids_valid; /* v2: exact decimal uid and gid */
 	uint32_t em_flags; /* FFV2_DS_FLAGS_* (v2 only, 0 for v1) */
 	bool em_tight_coupled; /* DS supports TRUST_STATEID */
 	/*
@@ -615,9 +657,8 @@ struct ec_mirror {
 	 * rejects a CHUNK operation presenting anything else with
 	 * NFS4ERR_BAD_STATEID.  It is not the client's to choose.
 	 *
-	 * CHUNK_GUARD_CLIENT_ID_NONE means the metadata server did not
-	 * assign one -- see chunk_writer_client_id() for what the
-	 * client does then.
+	 * A reserved client ID is not an assigned FFv2 writer identity;
+	 * PS CHUNK mutations refuse it before sending an RPC.
 	 */
 	uint32_t em_client_id;
 	/*
@@ -637,11 +678,18 @@ struct ec_mirror {
 struct ec_layout {
 	stateid4 el_stateid;
 	layouttype4 el_layout_type; /* v1 or v2 */
+	uint32_t el_flags; /* v2: ffv2l_flags, zero for v1 */
 	uint32_t el_stripe_unit; /* v1: ffl_stripe_unit */
 	uint32_t el_chunk_size; /* v2: ffm_striping_unit_size */
 	uint32_t el_coding_type; /* v2: ffv2_encoding_type4 */
+	uint32_t el_k; /* v2: declared data-shard count */
+	uint32_t el_m; /* v2: declared parity-shard count */
+	uint32_t el_nstripes; /* v2: stripes in the selected mirror */
+	uint32_t el_nlayout_mirrors; /* v2: outer FFV2 mirror count */
 	uint32_t el_nmirrors;
 	struct ec_mirror *el_mirrors;
+	/* LAYOUTERROR alone cannot prove replay to every FFv2 copy. */
+	bool el_io_error_pending;
 };
 
 /*
@@ -676,6 +724,11 @@ void ec_layout_free(struct ec_layout *layout);
  */
 int ec_layout_validate_checksums(const struct ec_layout *layout,
 				 uint32_t *bad_mirror_out);
+int ec_layout_decode_ffv2(const ffv2_layout4 *wire, struct ec_layout *layout);
+/* Accept exactly one body within LAYOUTGET maxcount.  On failure *decoded
+ * is unchanged; on success the caller owns its nested XDR allocations. */
+int ec_layout_decode_ffv2_body(const void *body, size_t length,
+			       ffv2_layout4 *decoded);
 
 /*
  * mds_layout_error -- report a DS I/O error to the MDS.
@@ -685,13 +738,23 @@ int ec_layout_validate_checksums(const struct ec_layout *layout,
 int mds_layout_error(struct mds_session *ms, struct mds_file *mf,
 		     struct ec_layout *layout, uint32_t mirror_idx,
 		     nfsstat4 nfs4_status, nfs_opnum4 opnum);
+void ec_layout_note_io_error(struct ec_layout *layout, nfsstat4 status,
+			     nfs_opnum4 opnum);
 
 /* Resolved data server address from GETDEVICEINFO. */
 struct ec_device {
 	char ed_host[256];
 	uint16_t ed_port;
-	bool ed_tight_coupled; /* DS advertises ffdv_tightly_coupled */
+	bool ed_tight_coupled; /* selected trusted v2 bit or v1 tight bool */
 };
+
+/* This client supports only one v2 NFSv4.2 tuple and its file-info[0]. */
+int ec_v2_single_tuple_coupling(const ffv2_device_addr4 *addr,
+				bool *trusted_stateid);
+/* On failure the selected output stays unchanged; on success the caller
+ * releases its nested allocations with the corresponding XDR free. */
+int ec_device_addr_decode_body(const void *body, size_t length, bool is_v2,
+			       ff_device_addr4 *v1, ffv2_device_addr4 *v2);
 
 int mds_getdeviceinfo(struct mds_session *ms, const deviceid4 devid,
 		      layouttype4 layout_type, struct ec_device *dev);
@@ -723,6 +786,18 @@ int ds_read(struct ds_conn *dc, const uint8_t *fh, uint32_t fh_len,
 /* DS I/O (NFSv4.2 CHUNK ops)                                          */
 /* ------------------------------------------------------------------ */
 
+/* One ordinary FFv2 PASSTHROUGH DS RPC.  These receipt helpers do not
+ * select mirrors, retry, or activate the plain demo path. */
+int ds_v42_plain_write_once(struct mds_session *ds, const uint8_t *fh,
+			    uint32_t fh_len, const stateid4 *stateid,
+			    uint64_t offset, const uint8_t *data, uint32_t len,
+			    const struct authunix_parms *creds);
+int ds_v42_plain_read_once(struct mds_session *ds, const uint8_t *fh,
+			   uint32_t fh_len, const stateid4 *stateid,
+			   uint64_t offset, uint8_t *data, uint32_t len,
+			   uint32_t *nread, bool *eof,
+			   const struct authunix_parms *creds);
+
 /*
  * ds_chunk_write -- CHUNK_WRITE to a data server.
  * block_offset: block number (not byte offset).
@@ -731,7 +806,7 @@ int ds_read(struct ds_conn *dc, const uint8_t *fh, uint32_t fh_len,
  * cohort_id: transaction identifier shared by all payload chunks.
  * owner_id: first per-chunk co_id; successive payload chunks use
  * owner_id + index.
- * stateid: layout stateid for tight coupling (NULL = anonymous stateid).
+ * stateid: selected data stateid for tight coupling (NULL = anonymous).
  * guard: when non-NULL, sets cwa_guard.cwg_check=TRUE and CAS-checks
  *   the existing block's {cg_gen_id, cg_client_id} against this guard
  *   on the server side.  Returns -EAGAIN on mismatch (NFS4ERR_DELAY on
@@ -742,12 +817,30 @@ int ds_read(struct ds_conn *dc, const uint8_t *fh, uint32_t fh_len,
  * -EAGAIN if DS returns NFS4ERR_DELAY (typically a guard mismatch),
  * or other negative errno on failure.
  */
+/* Checked ordinary CHUNK_WRITE count and block/owner range. */
+int ds_chunk_write_plan(uint64_t block_offset, uint32_t chunk_size,
+			uint32_t data_len, uint32_t owner_id,
+			uint32_t *nchunks);
+
+struct ps_chunk_write_observation;
+
+int ds_chunk_write_observed(struct mds_session *ds, const uint8_t *fh,
+			    uint32_t fh_len, uint64_t block_offset,
+			    uint32_t chunk_size, const uint8_t *data,
+			    uint32_t data_len, uint64_t cohort_id,
+			    uint32_t owner_id, uint32_t layout_client_id,
+			    uint32_t checksum_algorithm,
+			    const stateid4 *stateid, const chunk_guard4 *guard,
+			    const struct authunix_parms *creds,
+			    struct ps_chunk_write_observation *observation);
+
 int ds_chunk_write(struct mds_session *ds, const uint8_t *fh, uint32_t fh_len,
 		   uint64_t block_offset, uint32_t chunk_size,
 		   const uint8_t *data, uint32_t data_len, uint64_t cohort_id,
 		   uint32_t owner_id, uint32_t layout_client_id,
 		   uint32_t checksum_algorithm, const stateid4 *stateid,
-		   const chunk_guard4 *guard);
+		   const chunk_guard4 *guard,
+		   const struct authunix_parms *creds);
 
 /*
  * ds_chunk_write_repair -- OP_CHUNK_WRITE_REPAIR to a data server.
@@ -760,7 +853,8 @@ int ds_chunk_write_repair(struct mds_session *ds, const uint8_t *fh,
 			  uint32_t chunk_size, const uint8_t *data,
 			  uint32_t data_len, uint64_t cohort_id,
 			  uint32_t owner_id, uint32_t layout_client_id,
-			  uint32_t checksum_algorithm, const stateid4 *stateid);
+			  uint32_t checksum_algorithm, const stateid4 *stateid,
+			  const struct authunix_parms *creds);
 
 /*
  * mds_chunk_repaired -- OP_CHUNK_REPAIRED to the MDS.
@@ -804,8 +898,11 @@ struct ec_repair_stats {
  * ds_chunk_read -- CHUNK_READ from a data server.
  * block_offset: starting block number.
  * count: number of blocks to read.
- * out_data/out_len: output buffer (caller-allocated, chunk_size * count).
- * stateid: layout stateid for tight coupling (NULL = anonymous stateid).
+ * out_data: output buffer (caller-allocated, chunk_size * count).
+ * expected_bytes: exact shard bytes for a complete response; zero only
+ *   when count is zero (an empty CHUNK_READ request).
+ *   A short chunk count remains a short read, not a complete projection.
+ * stateid: selected data stateid for tight coupling (NULL = anonymous).
  * out_owners: when non-NULL, caller-allocated array of `count`
  *   chunk_owner4 entries.  Populated with the server's per-block
  *   chunk_owner4 (one per returned block).  Lets the RMW path
@@ -823,8 +920,9 @@ struct ec_repair_stats {
 int ds_chunk_read(struct mds_session *ds, const uint8_t *fh, uint32_t fh_len,
 		  uint64_t block_offset, uint32_t count, uint8_t *out_data,
 		  uint32_t chunk_size, uint32_t checksum_algorithm,
-		  uint32_t *nread, const stateid4 *stateid,
-		  chunk_owner4 *out_owners, chunk_guard4 *out_guards);
+		  uint32_t expected_bytes, uint32_t *nread,
+		  const stateid4 *stateid, chunk_owner4 *out_owners,
+		  chunk_guard4 *out_guards, const struct authunix_parms *creds);
 
 /*
  * ds_chunk_finalize -- CHUNK_FINALIZE on a data server.
@@ -832,7 +930,8 @@ int ds_chunk_read(struct mds_session *ds, const uint8_t *fh, uint32_t fh_len,
 int ds_chunk_finalize(struct mds_session *ds, const uint8_t *fh,
 		      uint32_t fh_len, uint64_t block_offset, uint32_t count,
 		      uint64_t cohort_id, uint32_t layout_client_id,
-		      uint32_t owner_id);
+		      uint32_t owner_id, const stateid4 *stateid,
+		      const struct authunix_parms *creds);
 
 /*
  * ds_chunk_commit -- CHUNK_COMMIT on a data server.
@@ -848,7 +947,20 @@ int ds_chunk_finalize(struct mds_session *ds, const uint8_t *fh,
 int ds_chunk_commit(struct mds_session *ds, const uint8_t *fh, uint32_t fh_len,
 		    uint64_t block_offset, uint32_t count, uint64_t cohort_id,
 		    uint32_t layout_client_id, uint32_t owner_id,
-		    uint8_t writeverf_out[8]);
+		    const stateid4 *stateid, uint8_t writeverf_out[8],
+		    const struct authunix_parms *creds);
+
+/* Roll back only the accepted indices from a validated CHUNK_WRITE
+ * observation. This carrier does not decide whether or when to retry a
+ * transaction. A zero accepted_count is a no-op without an RPC. */
+int ds_chunk_rollback_accepted(struct mds_session *ds, const uint8_t *fh,
+			       uint32_t fh_len, uint64_t block_offset,
+			       uint32_t requested_count, uint64_t cohort_id,
+			       uint32_t layout_client_id,
+			       uint32_t first_owner_id,
+			       const uint32_t *accepted_indices,
+			       uint32_t accepted_count, const stateid4 *stateid,
+			       const struct authunix_parms *creds);
 
 /* ------------------------------------------------------------------ */
 /* Plain I/O -- write/read through layout, no erasure coding            */
@@ -1061,6 +1173,23 @@ int ec_write_stripe_with_file(struct mds_session *ms, struct mds_file *mf,
 			      uint8_t mds_verf_out[8], bool *mds_verf_set_out,
 			      struct ps_listener_state *pls, void *ctx_in_out);
 
+/* One guarded partial-stripe transaction. The overlay callback applies
+ * caller-owned accepted bytes to a freshly read stripe; it must not retain
+ * the stripe pointer. A complete FFv2 read-time guard set is required before
+ * any write. The caller owns the file tuple and callback argument. */
+typedef int (*ec_stripe_overlay_fn)(uint8_t *stripe, size_t stripe_len,
+				    void *arg);
+int ec_rmw_stripe_with_file(struct mds_session *ms, struct mds_file *mf,
+			    uint64_t stripe_no, size_t stripe_len, int k, int m,
+			    enum ec_encoding_type encoding_type,
+			    layouttype4 layout_type, size_t shard_size,
+			    const struct authunix_parms *creds,
+			    struct ps_listener_state *pls,
+			    ec_stripe_overlay_fn overlay, void *overlay_arg,
+			    uint8_t mds_verf_out[8], bool *mds_verf_set_out,
+			    unsigned int *read_attempts,
+			    unsigned int *read_failures, bool *write_attempted);
+
 /*
  * Per-stripe read primitive.  Mirror of
  * ec_write_stripe_with_file but for the RMW prefix: acquires a
@@ -1068,10 +1197,9 @@ int ec_write_stripe_with_file(struct mds_session *ms, struct mds_file *mf,
  * exactly this stripe's blocks, decodes via the encoding's
  * `ec_decode` (k-of-(k+m) quorum), and copies the k reconstructed
  * data shards into `stripe_bytes`.  `stripe_bytes` MUST be exactly
- * `k * shard_size` bytes -- the caller (the partial-stripe RMW
- * walk in ps_proxy_pipeline_commit) then overwrites the dirty
- * shard ranges from its in-memory buffer before invoking
- * ec_write_stripe_with_file to flush the merged stripe.
+ * `k * shard_size` bytes. The PS partial-stripe caller uses
+ * ec_rmw_stripe_with_file to overlay only accepted dirty bytes
+ * and keep the read-time guards through the matching write.
  *
  * The CHUNK_READ pass tolerates up to `m` unreachable shards; if
  * more than `m` shards are missing the decode fails with -EIO and

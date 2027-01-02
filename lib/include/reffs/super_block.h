@@ -91,6 +91,8 @@ struct super_block {
 	 * new data axis without re-deriving from sb_storage_type.
 	 */
 	enum reffs_md_type sb_md_type;
+	/* Selected data axis of sb_ops; may differ from sb_storage_type. */
+	enum reffs_data_type sb_data_type;
 	char *sb_backend_path;
 
 	const struct reffs_storage_ops *sb_ops;
@@ -354,7 +356,7 @@ void super_block_set_flavors(struct super_block *sb,
  * internal consistency:
  *   - cs_k in [1, LAYOUT_SEG_MAX_FILES]
  *   - cs_k + cs_m <= LAYOUT_SEG_MAX_FILES
- *   - cs_m == 0 IFF cs_encoding_type == REFFS_ENCODING_PASSTHROUGH
+ *   - parityless PASSTHROUGH and REPLICATED use cs_m == 0
  *   - cs_encoding_type is one of the REFFS_ENCODING_* enum values
  *
  * A fully-zero spec (cs_encoding_type=0, cs_k=0, cs_m=0) is
@@ -368,6 +370,7 @@ void super_block_set_flavors(struct super_block *sb,
  * Returns 0 on success, -EINVAL on validation failure (sb
  * left unchanged).
  */
+bool super_block_default_coding_valid(const struct reffs_coding_spec *spec);
 int super_block_set_default_coding(struct super_block *sb,
 				   const struct reffs_coding_spec *spec);
 

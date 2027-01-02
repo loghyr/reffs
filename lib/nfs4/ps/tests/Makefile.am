@@ -69,6 +69,10 @@ LOG_COMPILER = $(top_srcdir)/scripts/timed-test.sh
 
 TESTS = \
 	ec_pipeline_dispatch_test \
+	chunk_result_test \
+	chunk_v4_read_test \
+	chunk_v4_request_test \
+	ec_plain_v42_route_test \
 	ec_pipeline_range_test \
 	ec_pipeline_stripe_test \
 	ps_discovery_test \
@@ -82,6 +86,7 @@ TESTS = \
 	ps_proxy_kick_test \
 	ps_proxy_ops_test \
 	ps_proxy_pipeline_commit_test \
+	ps_proxy_terminal_read_test \
 	ps_proxy_pipeline_write_test \
 	ps_reconnect_test \
 	ps_sb_alloc_test \
@@ -92,3 +97,32 @@ TESTS = \
 	ps_write_buffer_rmw_test \
 	ps_write_buffer_test \
 	ps_write_buffer_verf_test
+
+# This fixture keeps the real LAYOUTGET decoder, EC read loop, proxy shim,
+# and NFS READ handler. Only external device/session and CHUNK transports are
+# replaced with synthetic results.
+ps_proxy_terminal_read_test_LDFLAGS = \
+	-Wl,--wrap=mds_getdeviceinfo \
+	-Wl,--wrap=mds_session_create \
+	-Wl,--wrap=mds_session_destroy \
+	-Wl,--wrap=mds_file_open \
+	-Wl,--wrap=mds_file_close \
+	-Wl,--wrap=ds_chunk_write_observed \
+	-Wl,--wrap=ds_chunk_finalize \
+	-Wl,--wrap=ds_chunk_commit \
+	-Wl,--wrap=ds_chunk_read \
+	-Wl,--wrap=mds_layout_return
+
+# Offline FFv2 PASSTHROUGH route: replace only the external MDS/DS/session
+# boundaries while keeping the real top-level resolver and read helper.
+ec_plain_v42_route_test_LDFLAGS = \
+	-Wl,--wrap=mds_file_open \
+	-Wl,--wrap=mds_layout_get \
+	-Wl,--wrap=mds_getdeviceinfo \
+	-Wl,--wrap=mds_session_create \
+	-Wl,--wrap=mds_session_destroy \
+	-Wl,--wrap=mds_file_get_change_size \
+	-Wl,--wrap=ds_v42_plain_read_once \
+	-Wl,--wrap=mds_layout_error \
+	-Wl,--wrap=mds_layout_return \
+	-Wl,--wrap=mds_file_close

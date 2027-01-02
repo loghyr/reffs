@@ -12,9 +12,9 @@
  * created via the dstore ops vtable (NFSv3 CREATE or local VFS).
  * LAYOUTGET pops FHs from the runway instead of blocking on CREATE.
  *
- * Restart recovery: the sequence counter is persisted to pool_seq.dat
- * on the dstore.  On restart, the counter is read back and creation
- * resumes from where it left off -- no orphaned files.
+ * Restart recovery: the sequence counter is stored in pool_seq.dat on
+ * the dstore.  A failed read or exhausted counter refuses construction.
+ * Durable reservation and orphan handling require a separate contract.
  *
  * Replenishment: when runway_pop drops below 25% capacity, a batch
  * of new files is created synchronously before returning.  For
@@ -63,6 +63,8 @@ static int runway_load_seq(struct dstore *ds, uint32_t *seq_out)
 	ret = dstore_data_file_getattr(ds, fh, fh_len, &ldf);
 	if (ret < 0)
 		return ret;
+	if (ldf.ldf_size >= UINT32_MAX)
+		return -EOVERFLOW;
 
 	*seq_out = (uint32_t)ldf.ldf_size;
 	return 0;
@@ -104,6 +106,8 @@ static uint32_t runway_batch_create(struct runway *rw, uint32_t count)
 
 		if (rw->rw_count >= rw->rw_capacity)
 			break; /* buffer full */
+		if (rw->rw_next_seq == UINT32_MAX)
+			break; /* no representable successor */
 
 		snprintf(name, sizeof(name), "pool_%06u.dat", rw->rw_next_seq);
 
@@ -139,9 +143,16 @@ struct runway *runway_create(struct dstore *ds, uint32_t count)
 {
 	struct runway *rw;
 	uint32_t saved_seq = 0;
+	int ret;
 
 	if (!ds || count == 0)
 		return NULL;
+	ret = runway_load_seq(ds, &saved_seq);
+	if (ret < 0) {
+		LOG("runway: dstore[%u] sequence unavailable: %s", ds->ds_id,
+		    strerror(-ret));
+		return NULL;
+	}
 
 	rw = calloc(1, sizeof(*rw));
 	if (!rw)
@@ -160,10 +171,10 @@ struct runway *runway_create(struct dstore *ds, uint32_t count)
 	pthread_mutex_init(&rw->rw_mutex, NULL);
 
 	/*
-	 * Restart recovery: load the persisted sequence counter.
-	 * If the file doesn't exist or is empty, start from 1.
+	 * The newly created sequence file is empty; start it at 1.  A read
+	 * failure must not be mistaken for that initial state.
 	 */
-	if (runway_load_seq(ds, &saved_seq) == 0 && saved_seq > 0)
+	if (saved_seq > 0)
 		rw->rw_next_seq = saved_seq;
 	else
 		rw->rw_next_seq = 1;

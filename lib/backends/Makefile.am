@@ -24,6 +24,6 @@ libbackends_la_SOURCES = \
 	server_persist.c
 
 if HAVE_ROCKSDB
-libbackends_la_SOURCES += rocksdb.c rocksdb_namespace.c
+libbackends_la_SOURCES += rocksdb.c rocksdb_namespace.c v4_rocksdb_probe.c v4_rocksdb_birth_inventory.c v4_rocksdb_reservation.c
 libbackends_la_LIBADD = $(ROCKSDB_LIBS)
 endif

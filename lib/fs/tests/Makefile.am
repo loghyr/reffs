@@ -1,7 +1,8 @@
 # SPDX-FileCopyrightText: 2023 Tom Haynes <loghyr@gmail.com>
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
-AM_CFLAGS = -Im4 -I$(top_srcdir)/lib/fs @CHECK_CFLAGS@		\
+AM_CFLAGS = -Im4 -I$(top_srcdir)/lib/fs \
+	-I$(top_srcdir)/lib/nfs4/include @CHECK_CFLAGS@		\
 	$(URCU_CFLAGS) $(URCU_CDS_CFLAGS) $(FUSE_CFLAGS)	\
 	$(UUID_CFLAGS)						\
 	$(TIRPC_CFLAGS)						\
@@ -132,8 +133,30 @@ TESTS = \
 	posix_recovery_14 \
 	posix_recovery_15 \
 	posix_recovery_16 \
+	posix_recovery_17 \
 	posix_force_load \
+	filehandle_v2_test \
 	root_identity_test \
+	v4_inode_codec_test \
+	v4_inode_legacy_test \
+	v4_inode_io_test \
+	v4_filehandle_codec_test \
+	v4_manifest_codec_test \
+	v4_native_binding_test \
+	v4_rocksdb_binding_test \
+	v4_rocksdb_birth_test \
+	v4_rocksdb_birth_index_test \
+	v4_rocksdb_birth_counter_test \
+	v4_rocksdb_edge_test \
+	v4_rocksdb_root_inode_test \
+	v4_rocksdb_root_inode_v2_test \
+	v4_rocksdb_directory_inode_test \
+	v4_rocksdb_cold_tree_test \
+	v2_policy_codec_test \
+	v2_policy_io_test \
+	v2_registry_codec_test \
+	v4_retained_root_codec_test \
+	v4_retained_root_file_test \
 	fs_usage_ram \
 	$(FS_USAGE_POSIX_TEST) \
 	layout_segment_test \
@@ -148,7 +171,8 @@ TESTS = \
 	compose_test
 
 if HAVE_ROCKSDB
-TESTS += rocksdb_test
+TESTS += rocksdb_test v4_rocksdb_probe_test
+rocksdb_test_LDADD = $(LDADD) $(ROCKSDB_LIBS)
 endif
 
 posix_force_load_SOURCES = posix_force_load.c
@@ -156,3 +180,65 @@ posix_force_load_LDADD = $(LDADD)
 
 root_identity_test_SOURCES = root_identity_test.c
 root_identity_test_LDADD = $(LDADD)
+
+v4_inode_codec_test_SOURCES = v4_inode_codec_test.c
+v4_inode_codec_test_LDADD = $(LDADD)
+
+v4_rocksdb_directory_inode_test_SOURCES = v4_rocksdb_directory_inode_test.c
+v4_rocksdb_directory_inode_test_LDADD = $(LDADD)
+
+v4_rocksdb_root_inode_v2_test_SOURCES = v4_rocksdb_root_inode_v2_test.c
+v4_rocksdb_root_inode_v2_test_LDADD = $(LDADD)
+
+v4_rocksdb_cold_tree_test_SOURCES = v4_rocksdb_cold_tree_test.c
+v4_rocksdb_cold_tree_test_LDADD = $(LDADD)
+
+v4_inode_legacy_test_SOURCES = v4_inode_legacy_test.c
+v4_inode_legacy_test_LDADD = $(LDADD)
+
+v4_inode_io_test_SOURCES = v4_inode_io_test.c
+v4_inode_io_test_LDADD = $(LDADD)
+
+v4_filehandle_codec_test_SOURCES = v4_filehandle_codec_test.c
+v4_filehandle_codec_test_LDADD = $(LDADD)
+
+v4_manifest_codec_test_SOURCES = v4_manifest_codec_test.c
+v4_manifest_codec_test_LDADD = $(LDADD)
+
+v4_native_binding_test_SOURCES = v4_native_binding_test.c
+v4_native_binding_test_LDADD = \
+	$(top_builddir)/lib/nfs4/common/libreffs_nfs4_cold.la $(LDADD)
+
+v4_rocksdb_binding_test_SOURCES = v4_rocksdb_binding_test.c
+v4_rocksdb_binding_test_LDADD = $(LDADD)
+
+v4_rocksdb_birth_test_SOURCES = v4_rocksdb_birth_test.c
+v4_rocksdb_birth_test_LDADD = $(LDADD)
+
+v4_rocksdb_birth_index_test_SOURCES = v4_rocksdb_birth_index_test.c
+v4_rocksdb_birth_index_test_LDADD = $(LDADD)
+
+v4_rocksdb_birth_counter_test_SOURCES = v4_rocksdb_birth_counter_test.c
+v4_rocksdb_birth_counter_test_LDADD = $(LDADD)
+
+if HAVE_ROCKSDB
+v4_rocksdb_probe_test_SOURCES = v4_rocksdb_probe_test.c
+v4_rocksdb_probe_test_LDADD = $(LDADD) $(ROCKSDB_LIBS)
+endif
+
+v2_policy_codec_test_SOURCES = v2_policy_codec_test.c
+v2_policy_codec_test_LDADD = $(LDADD)
+
+v2_policy_io_test_SOURCES = v2_policy_io_test.c
+v2_policy_io_test_LDADD = $(LDADD)
+
+v2_registry_codec_test_SOURCES = v2_registry_codec_test.c
+v2_registry_codec_test_LDADD = $(LDADD)
+
+v4_retained_root_codec_test_SOURCES = v4_retained_root_codec_test.c
+v4_retained_root_codec_test_LDADD = $(LDADD)
+
+v4_retained_root_file_test_SOURCES = v4_retained_root_file_test.c
+v4_retained_root_file_test_LDADD = \
+	$(top_builddir)/lib/nfs4/common/libreffs_nfs4_cold.la \
+	$(top_builddir)/lib/nfs4/common/libreffs_nfs4_common.la $(LDADD)

@@ -21,7 +21,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/eventfd.h>
-#include <time.h>
 #include <unistd.h>
 
 #include "reffs/log.h"
@@ -48,8 +47,6 @@ void gss_ctx_cache_fini(void);
 int gss_server_cred_init(void);
 void gss_server_cred_fini(void);
 _Bool gss_server_cred_is_available(void);
-
-static time_t last_accept_check;
 
 /*
  * Shutdown eventfd: the signal handler writes to this to produce a
@@ -120,8 +117,6 @@ int io_handler_init(struct ring_context *rc, const char *tls_cert,
 		return -1;
 	}
 	rc->rc_shutdown_efd = shutdown_efd;
-
-	last_accept_check = time(NULL);
 
 	if (io_context_init())
 		return -1;

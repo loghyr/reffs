@@ -897,10 +897,22 @@ uint32_t nfs4_op_remove(struct compound *compound)
 		goto out;
 	}
 	struct inode *target = inode_name_get_inode(compound->c_inode, name);
+	bool target_is_chunked = false;
+	if (target) {
+		pthread_mutex_lock(&target->i_attr_mutex);
+		target_is_chunked = inode_chunked_state(target) ==
+				    INODE_CHUNKED_YES;
+		pthread_mutex_unlock(&target->i_attr_mutex);
+	}
+	if (target_is_chunked && !compound_on_control_session(compound)) {
+		inode_active_put(target);
+		*status = NFS4ERR_NOTSUPP;
+		goto out;
+	}
 
 	if (!nfs4_layout_remove_lock(target)) {
 		inode_active_put(target);
-		*status = NFS4ERR_NOTSUPP;
+		*status = NFS4ERR_DELAY;
 		goto out;
 	}
 
@@ -909,8 +921,14 @@ uint32_t nfs4_op_remove(struct compound *compound)
 	 * -EISDIR if the target is a directory; fall back to vfs_rmdir().
 	 */
 	cinfo_before = inode_changeid(compound->c_inode);
-	ret = vfs_remove_expected(compound->c_inode, name, target,
-				  &compound->c_ap, &dir_before, &dir_after);
+	if (compound_on_control_session(compound))
+		ret = vfs_remove_expected(compound->c_inode, name, target,
+					  &compound->c_ap, &dir_before,
+					  &dir_after);
+	else
+		ret = vfs_remove_expected_reject_chunked(
+			compound->c_inode, name, target, &compound->c_ap,
+			&dir_before, &dir_after);
 	if (ret == -EISDIR)
 		ret = vfs_rmdir_expected(compound->c_inode, name, target,
 					 &compound->c_ap, &dir_before,
@@ -1123,7 +1141,7 @@ uint32_t nfs4_op_rename(struct compound *compound)
 	if (!nfs4_layout_remove_lock(target)) {
 		inode_active_put(target);
 		target = NULL;
-		*status = NFS4ERR_NOTSUPP;
+		*status = NFS4ERR_DELAY;
 		goto out;
 	}
 
@@ -1245,7 +1263,6 @@ uint32_t nfs4_op_link(struct compound *compound)
 		*status = NFS4ERR_ISDIR;
 		goto out;
 	}
-
 	/*
 	 * Proxy-SB fast path: forward LINK to upstream MDS so the new
 	 * name actually appears on the upstream.  Both the source file
@@ -1333,6 +1350,16 @@ uint32_t nfs4_op_link(struct compound *compound)
 		goto out;
 	}
 
+	/* LINK names the saved data file only on the local DS path. */
+	pthread_mutex_lock(&src_inode->i_attr_mutex);
+	bool source_is_chunked = inode_chunked_state(src_inode) ==
+				 INODE_CHUNKED_YES;
+	pthread_mutex_unlock(&src_inode->i_attr_mutex);
+	if (source_is_chunked && !compound_on_control_session(compound)) {
+		*status = NFS4ERR_NOTSUPP;
+		goto out;
+	}
+
 	ret = inode_access_check(compound->c_inode, &compound->c_ap, W_OK);
 	if (ret) {
 		*status = errno_to_nfs4(ret, OP_LINK);
@@ -1340,7 +1367,12 @@ uint32_t nfs4_op_link(struct compound *compound)
 	}
 
 	cinfo_before = inode_changeid(compound->c_inode);
-	ret = vfs_link(src_inode, compound->c_inode, name, &compound->c_ap);
+	if (compound_on_control_session(compound))
+		ret = vfs_link(src_inode, compound->c_inode, name,
+			       &compound->c_ap);
+	else
+		ret = vfs_link_reject_chunked(src_inode, compound->c_inode,
+					      name, &compound->c_ap);
 	if (ret) {
 		*status = errno_to_nfs4(ret, OP_LINK);
 		goto out;

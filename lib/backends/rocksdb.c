@@ -253,18 +253,29 @@ static void rocksdb_sb_free(struct super_block *sb)
 /* inode_sync -- persist inode metadata to RocksDB                      */
 /* ------------------------------------------------------------------ */
 
-static void rocksdb_inode_sync(struct inode *inode)
+static int rocksdb_inode_sync_common(struct inode *inode, bool *renamed)
 {
-	struct super_block *sb = inode->i_sb;
-	struct rocksdb_sb_private *priv = get_priv(sb);
+	struct super_block *sb;
+	struct rocksdb_sb_private *priv;
+	int result = 0;
+	int layout_format = 0;
+
+	if (renamed)
+		*renamed = false;
+	if (!inode || !inode->i_sb)
+		return -EINVAL;
+	sb = inode->i_sb;
+	priv = get_priv(sb);
 	if (!priv)
-		return;
+		return -EINVAL;
 
 	trace_fs_inode(inode, __func__, __LINE__);
 
 	char *err = NULL;
 	int ret __attribute__((unused));
 	rocksdb_writebatch_t *batch = rocksdb_writebatch_create();
+	if (!batch)
+		return -ENOMEM;
 
 	/* Inode metadata */
 	struct inode_disk id = {
@@ -316,6 +327,12 @@ static void rocksdb_inode_sync(struct inode *inode)
 	if (inode->i_layout_segments &&
 	    inode->i_layout_segments->lss_count > 0) {
 		struct layout_segments *lss = inode->i_layout_segments;
+		int format = layout_segments_disk_format(lss);
+		if (format < 0) {
+			result = format;
+			goto out_batch;
+		}
+		layout_format = format;
 
 		/*
 		 * Serialize layout segments in the same binary format as
@@ -323,15 +340,59 @@ static void rocksdb_inode_sync(struct inode *inode)
 		 */
 		size_t buf_sz = sizeof(uint32_t); /* count */
 		buf_sz += sizeof(uint64_t); /* lss_gen */
+		if (format == REFFS_DISK_VERSION_2)
+			buf_sz += LAYOUT_ROCKSDB_V2_PREFIX_SIZE -
+				  (sizeof(uint32_t) + sizeof(uint64_t));
 		for (uint32_t s = 0; s < lss->lss_count; s++) {
+			struct layout_segment *seg = &lss->lss_segs[s];
+
+			if (seg->ls_nfiles > LAYOUT_SEG_MAX_FILES ||
+			    (seg->ls_nfiles && !seg->ls_files)) {
+				result = -EINVAL;
+				goto out_batch;
+			}
+			for (uint32_t f = 0; f < seg->ls_nfiles; f++)
+				if (seg->ls_files[f].ldf_fh_len >
+				    LAYOUT_SEG_MAX_FH) {
+					result = -EINVAL;
+					goto out_batch;
+				}
+			if (buf_sz >
+			    SIZE_MAX - sizeof(struct layout_segment_disk) -
+				    (format == REFFS_DISK_VERSION_2 ?
+					     LAYOUT_SEG_V2_TAG_SIZE :
+					     0) -
+				    seg->ls_nfiles *
+					    sizeof(struct layout_data_file_disk)) {
+				result = -EOVERFLOW;
+				goto out_batch;
+			}
 			buf_sz += sizeof(struct layout_segment_disk);
-			buf_sz += lss->lss_segs[s].ls_nfiles *
+			if (format == REFFS_DISK_VERSION_2)
+				buf_sz += LAYOUT_SEG_V2_TAG_SIZE;
+			buf_sz += seg->ls_nfiles *
 				  sizeof(struct layout_data_file_disk);
 		}
 
 		char *buf = malloc(buf_sz);
-		if (buf) {
+		if (!buf) {
+			result = -ENOMEM;
+			goto out_batch;
+		}
+		{
 			char *p = buf;
+			if (format == REFFS_DISK_VERSION_2) {
+				uint32_t zero = 0,
+					 version = REFFS_DISK_VERSION_2;
+
+				memcpy(p, &zero, sizeof(zero));
+				p += sizeof(zero);
+				memcpy(p, LAYOUT_ROCKSDB_V2_MARKER,
+				       LAYOUT_ROCKSDB_V2_MARKER_SIZE);
+				p += LAYOUT_ROCKSDB_V2_MARKER_SIZE;
+				memcpy(p, &version, sizeof(version));
+				p += sizeof(version);
+			}
 			memcpy(p, &lss->lss_count, sizeof(uint32_t));
 			p += sizeof(uint32_t);
 			/*
@@ -359,6 +420,11 @@ static void rocksdb_inode_sync(struct inode *inode)
 				};
 				memcpy(p, &lsd, sizeof(lsd));
 				p += sizeof(lsd);
+				if (format == REFFS_DISK_VERSION_2) {
+					memcpy(p, &seg->ls_encoding_type,
+					       LAYOUT_SEG_V2_TAG_SIZE);
+					p += LAYOUT_SEG_V2_TAG_SIZE;
+				}
 
 				for (uint32_t f = 0; f < seg->ls_nfiles; f++) {
 					struct layout_data_file *ldf =
@@ -404,9 +470,33 @@ static void rocksdb_inode_sync(struct inode *inode)
 		LOG("rocksdb inode_sync ino %" PRIu64 ": %s", inode->i_ino,
 		    err);
 		rocksdb_free(err);
+		result = -EIO;
 	}
+	if (!result && layout_format)
+		atomic_store_explicit(
+			&inode->i_layout_segments->lss_disk_version,
+			(uint32_t)layout_format, memory_order_relaxed);
 
+out_batch:
 	rocksdb_writebatch_destroy(batch);
+	return result;
+}
+
+static void rocksdb_inode_sync(struct inode *inode)
+{
+	int ret = rocksdb_inode_sync_common(inode, NULL);
+
+	if (ret)
+		LOG("rocksdb inode sync failed: %s", strerror(-ret));
+}
+
+static int rocksdb_inode_sync_checked(struct inode *inode, bool *renamed)
+{
+	if (renamed)
+		*renamed = false;
+	if (!inode || !inode->i_sb || !S_ISREG(inode->i_mode))
+		return -EOPNOTSUPP;
+	return rocksdb_inode_sync_common(inode, renamed);
 }
 
 /* ------------------------------------------------------------------ */
@@ -526,38 +616,95 @@ static int rocksdb_inode_alloc(struct inode *inode)
 				     priv->rsp_cf[ROCKSDB_CF_LAYOUTS],
 				     (const char *)key, klen, &vlen, &err);
 		if (err) {
+			LOG("rocksdb: layout read failed for ino %" PRIu64
+			    ": %s",
+			    inode->i_ino, err);
 			rocksdb_free(err);
 			err = NULL;
+			if (val)
+				rocksdb_free(val);
+			ret = -EIO;
+			goto out;
 		} else if (val && vlen >= sizeof(uint32_t) + sizeof(uint64_t)) {
 			const char *p = val;
-			uint32_t count;
-			memcpy(&count, p, sizeof(count));
-			p += sizeof(count);
-			uint64_t gen_disk;
-			memcpy(&gen_disk, p, sizeof(gen_disk));
-			p += sizeof(gen_disk);
+			uint32_t count, first, version = REFFS_DISK_VERSION_1;
+			uint64_t gen_disk = 0;
+			bool ok = true;
+			int layout_error = -EINVAL;
 
-			if (count > 0) {
+			memcpy(&first, p, sizeof(first));
+			p += sizeof(first);
+			if (first == 0 &&
+			    vlen > sizeof(first) + sizeof(gen_disk)) {
+				/* The old V1 reader sees count zero and refuses the
+				 * additional bytes; it cannot reinterpret this prefix. */
+				if (vlen < LAYOUT_ROCKSDB_V2_PREFIX_SIZE ||
+				    memcmp(p, LAYOUT_ROCKSDB_V2_MARKER,
+					   LAYOUT_ROCKSDB_V2_MARKER_SIZE))
+					ok = false;
+				if (ok) {
+					p += LAYOUT_ROCKSDB_V2_MARKER_SIZE;
+					memcpy(&version, p, sizeof(version));
+					p += sizeof(version);
+					memcpy(&count, p, sizeof(count));
+					p += sizeof(count);
+					ok = version == REFFS_DISK_VERSION_2 &&
+					     count;
+				}
+			} else {
+				count = first;
+			}
+			if (ok) {
+				memcpy(&gen_disk, p, sizeof(gen_disk));
+				p += sizeof(gen_disk);
+				ok = count <=
+				     (vlen - (size_t)(p - val)) /
+					     (sizeof(struct layout_segment_disk) +
+					      (version == REFFS_DISK_VERSION_2 ?
+						       LAYOUT_SEG_V2_TAG_SIZE :
+						       0));
+			}
+
+			if (ok && count > 0) {
 				struct layout_segments *lss =
 					layout_segments_alloc();
-				if (lss) {
-					bool ok = true;
+				if (!lss) {
+					layout_error = -ENOMEM;
+					ok = false;
+				} else {
 					for (uint32_t s = 0; ok && s < count;
 					     s++) {
-						if ((size_t)(p - val) +
-							    sizeof(struct layout_segment_disk) >
-						    vlen) {
+						if (vlen - (size_t)(p - val) <
+						    sizeof(struct layout_segment_disk) +
+							    (version == REFFS_DISK_VERSION_2 ?
+								     LAYOUT_SEG_V2_TAG_SIZE :
+								     0)) {
 							ok = false;
 							break;
 						}
 						struct layout_segment_disk lsd;
+						uint32_t encoding_type =
+							LAYOUT_ENCODING_UNKNOWN;
 						memcpy(&lsd, p, sizeof(lsd));
 						p += sizeof(lsd);
+						if (version ==
+						    REFFS_DISK_VERSION_2) {
+							memcpy(&encoding_type,
+							       p,
+							       LAYOUT_SEG_V2_TAG_SIZE);
+							p += LAYOUT_SEG_V2_TAG_SIZE;
+						}
+						if (lsd.ls_nfiles >
+						    LAYOUT_SEG_MAX_FILES) {
+							ok = false;
+							break;
+						}
 
 						struct layout_data_file *files =
 							calloc(lsd.ls_nfiles,
 							       sizeof(*files));
 						if (!files) {
+							layout_error = -ENOMEM;
 							ok = false;
 							break;
 						}
@@ -565,9 +712,9 @@ static int rocksdb_inode_alloc(struct inode *inode)
 						for (uint32_t f = 0;
 						     ok && f < lsd.ls_nfiles;
 						     f++) {
-							if ((size_t)(p - val) +
-								    sizeof(struct layout_data_file_disk) >
-							    vlen) {
+							if (vlen - (size_t)(p -
+									    val) <
+							    sizeof(struct layout_data_file_disk)) {
 								ok = false;
 								break;
 							}
@@ -633,14 +780,24 @@ static int rocksdb_inode_alloc(struct inode *inode)
 									lsd.ls_layout_type,
 								.ls_checksum_algorithm =
 									alg,
+								.ls_encoding_type =
+									encoding_type,
 								.ls_files =
 									files,
 							};
-							if (layout_segments_add(
-								    lss,
-								    &seg) !=
-							    0) {
+							if (version ==
+								    REFFS_DISK_VERSION_2 &&
+							    !layout_segment_encoding_valid(
+								    &seg)) {
 								free(files);
+								ok = false;
+							} else if (layout_segments_add(
+									   lss,
+									   &seg) !=
+								   0) {
+								free(files);
+								layout_error =
+									-ENOMEM;
 								ok = false;
 							}
 						} else {
@@ -648,6 +805,8 @@ static int rocksdb_inode_alloc(struct inode *inode)
 						}
 					}
 
+					if (ok && (size_t)(p - val) != vlen)
+						ok = false;
 					if (ok) {
 						/*
 						 * Reconstruction used
@@ -661,15 +820,29 @@ static int rocksdb_inode_alloc(struct inode *inode)
 						atomic_store_explicit(
 							&lss->lss_gen, gen_disk,
 							memory_order_relaxed);
+						atomic_store_explicit(
+							&lss->lss_disk_version,
+							version,
+							memory_order_relaxed);
 						inode->i_layout_segments = lss;
 					} else {
 						layout_segments_free(lss);
 					}
 				}
+			} else if (ok && (size_t)(p - val) != vlen) {
+				ok = false;
 			}
 			rocksdb_free(val);
+			if (!ok) {
+				LOG("rocksdb: invalid layout for ino %" PRIu64,
+				    inode->i_ino);
+				ret = layout_error;
+				goto out;
+			}
 		} else if (val) {
 			rocksdb_free(val);
+			ret = -EINVAL;
+			goto out;
 		}
 	}
 
@@ -962,8 +1135,8 @@ static int rocksdb_dir_find_entry_by_name(struct super_block *sb,
 /* Recovery                                                            */
 /* ------------------------------------------------------------------ */
 
-static void rocksdb_recover_directory_recursive(struct rocksdb_sb_private *priv,
-						struct reffs_dirent *parent)
+static int rocksdb_recover_directory_recursive(struct rocksdb_sb_private *priv,
+					       struct reffs_dirent *parent)
 {
 	struct inode *inode = parent->rd_inode;
 	struct super_block *sb = inode->i_sb;
@@ -973,20 +1146,27 @@ static void rocksdb_recover_directory_recursive(struct rocksdb_sb_private *priv,
 	size_t plen = rocksdb_key_dir_prefix(prefix, inode->i_ino);
 	rocksdb_iterator_t *it = rocksdb_create_iterator_cf(
 		priv->rsp_db, priv->rsp_ropts, priv->rsp_cf[ROCKSDB_CF_DIRS]);
+	if (!it)
+		return -ENOMEM;
 	rocksdb_iter_seek(it, (const char *)prefix, plen);
 
 	uint64_t max_cookie = 0;
+	int ret = 0;
 
 	while (rocksdb_iter_valid(it)) {
 		size_t iter_klen, iter_vlen;
 		const char *iter_key = rocksdb_iter_key(it, &iter_klen);
 		if (iter_klen < plen || memcmp(iter_key, prefix, plen) != 0)
 			break;
+		if (iter_klen != ROCKSDB_KEY_DIR_SIZE) {
+			ret = -EINVAL;
+			break;
+		}
 
 		const char *iter_val = rocksdb_iter_value(it, &iter_vlen);
 		if (iter_vlen < sizeof(uint64_t) + sizeof(uint16_t)) {
-			rocksdb_iter_next(it);
-			continue;
+			ret = -EINVAL;
+			break;
 		}
 
 		uint64_t child_ino;
@@ -997,8 +1177,12 @@ static void rocksdb_recover_directory_recursive(struct rocksdb_sb_private *priv,
 
 		if (iter_vlen <
 		    sizeof(uint64_t) + sizeof(uint16_t) + name_len) {
-			rocksdb_iter_next(it);
-			continue;
+			ret = -EINVAL;
+			break;
+		}
+		if (name_len >= 256) {
+			ret = -EINVAL;
+			break;
 		}
 
 		char name[256];
@@ -1023,28 +1207,44 @@ static void rocksdb_recover_directory_recursive(struct rocksdb_sb_private *priv,
 			if (recovered) {
 				dirent_attach_inode(rd, recovered);
 				if (S_ISDIR(recovered->i_mode))
-					rocksdb_recover_directory_recursive(
+					ret = rocksdb_recover_directory_recursive(
 						priv, rd);
 				inode_active_put(recovered);
+			} else {
+				ret = -EIO;
 			}
 			dirent_put(rd);
+		} else {
+			ret = -ENOMEM;
 		}
+		if (ret)
+			break;
 
 		rocksdb_iter_next(it);
 	}
 
+	char *iter_error = NULL;
+	rocksdb_iter_get_error(it, &iter_error);
+	if (iter_error) {
+		LOG("rocksdb: directory recovery scan failed: %s", iter_error);
+		rocksdb_free(iter_error);
+		ret = -EIO;
+	}
 	rocksdb_iter_destroy(it);
+	if (ret)
+		return ret;
 
 	/* Restore cookie_next so new entries don't collide */
 	if (max_cookie >= parent->rd_cookie_next)
 		parent->rd_cookie_next = max_cookie + 1;
+	return 0;
 }
 
-static void rocksdb_recover(struct super_block *sb)
+static int rocksdb_recover(struct super_block *sb)
 {
 	struct rocksdb_sb_private *priv = get_priv(sb);
 	if (!priv)
-		return;
+		return -EINVAL;
 
 	/*
 	 * Scan inodes CF to find the max inode number.
@@ -1052,6 +1252,8 @@ static void rocksdb_recover(struct super_block *sb)
 	 */
 	rocksdb_iterator_t *it = rocksdb_create_iterator_cf(
 		priv->rsp_db, priv->rsp_ropts, priv->rsp_cf[ROCKSDB_CF_INODES]);
+	if (!it)
+		return -ENOMEM;
 	rocksdb_iter_seek_to_last(it);
 	if (rocksdb_iter_valid(it)) {
 		size_t klen;
@@ -1063,6 +1265,14 @@ static void rocksdb_recover(struct super_block *sb)
 			if (max_ino >= sb->sb_next_ino)
 				sb->sb_next_ino = max_ino + 1;
 		}
+	}
+	char *iter_error = NULL;
+	rocksdb_iter_get_error(it, &iter_error);
+	if (iter_error) {
+		LOG("rocksdb: inode recovery scan failed: %s", iter_error);
+		rocksdb_free(iter_error);
+		rocksdb_iter_destroy(it);
+		return -EIO;
 	}
 	rocksdb_iter_destroy(it);
 
@@ -1080,7 +1290,11 @@ static void rocksdb_recover(struct super_block *sb)
 					    SB_META_NEXT_INO_LEN, &vlen2,
 					    &err2);
 		if (err2) {
+			LOG("rocksdb: next inode read failed: %s", err2);
 			rocksdb_free(err2);
+			if (val2)
+				rocksdb_free(val2);
+			return -EIO;
 		} else if (val2 && vlen2 == sizeof(uint64_t)) {
 			uint64_t persisted_next;
 			memcpy(&persisted_next, val2, sizeof(uint64_t));
@@ -1094,11 +1308,14 @@ static void rocksdb_recover(struct super_block *sb)
 
 	/* Load root inode fields from RocksDB */
 	struct inode *root_inode = sb->sb_dirent->rd_inode;
-	if (sb->sb_ops->inode_alloc)
-		sb->sb_ops->inode_alloc(root_inode);
+	if (sb->sb_ops->inode_alloc) {
+		int ret = sb->sb_ops->inode_alloc(root_inode);
+		if (ret)
+			return ret;
+	}
 
 	/* Walk directory tree recursively from dirs CF */
-	rocksdb_recover_directory_recursive(priv, sb->sb_dirent);
+	return rocksdb_recover_directory_recursive(priv, sb->sb_dirent);
 }
 
 /* ------------------------------------------------------------------ */
@@ -1119,6 +1336,7 @@ const struct reffs_storage_ops rocksdb_storage_ops = {
 	.inode_alloc = rocksdb_inode_alloc,
 	.inode_free = rocksdb_inode_free,
 	.inode_sync = rocksdb_inode_sync,
+	.inode_sync_checked = rocksdb_inode_sync_checked,
 	.dir_sync = rocksdb_dir_sync,
 	.dir_find_entry_by_ino = rocksdb_dir_find_entry_by_ino,
 	.dir_find_entry_by_name = rocksdb_dir_find_entry_by_name,

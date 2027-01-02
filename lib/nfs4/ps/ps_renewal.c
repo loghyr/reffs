@@ -64,16 +64,19 @@ static int ps_listener_reconnect(struct ps_listener_state *pls)
 	if (!new_ms)
 		return -ENOMEM;
 
-	char owner[256];
+	int ret = ps_session_prepare_upstream_identity(
+		new_ms, pls->pls_listener_id, pls->pls_ffv2_trust_stateid);
 
-	snprintf(owner, sizeof(owner), "reffs-ps-%u", pls->pls_listener_id);
-	mds_session_set_owner(new_ms, owner);
+	if (ret < 0) {
+		free(new_ms);
+		return ret;
+	}
 
-	int ret = mds_session_create_tls(new_ms, pls->pls_upstream,
-					 pls->pls_upstream_port,
-					 pls->pls_tls_cert, pls->pls_tls_key,
-					 pls->pls_tls_ca, pls->pls_tls_mode,
-					 pls->pls_tls_insecure_no_verify);
+	ret = mds_session_create_tls(new_ms, pls->pls_upstream,
+				     pls->pls_upstream_port, pls->pls_tls_cert,
+				     pls->pls_tls_key, pls->pls_tls_ca,
+				     pls->pls_tls_mode,
+				     pls->pls_tls_insecure_no_verify);
 	if (ret < 0) {
 		free(new_ms);
 		return ret;

@@ -7,6 +7,8 @@
 #include "config.h" // IWYU pragma: keep
 #endif
 
+#include <string.h>
+
 #include "nfsv42_xdr.h"
 #include "nfsv42_names.h"
 #include "reffs/log.h"
@@ -28,8 +30,8 @@ uint32_t nfs4_op_getfh(struct compound *compound)
 		return 0;
 	}
 
-	resok->object.nfs_fh4_val =
-		memdup(&compound->c_curr_nfh, sizeof(compound->c_curr_nfh));
+	resok->object.nfs_fh4_val = (char *)network_file_handle_construct(
+		compound->c_curr_nfh.nfh_sb, compound->c_curr_nfh.nfh_ino);
 	if (!resok->object.nfs_fh4_val) {
 		*status = NFS4ERR_DELAY; // Yes, not valid, but a missing error!
 		return 0;
@@ -45,10 +47,16 @@ uint32_t nfs4_op_putfh(struct compound *compound)
 	PUTFH4res *res = NFS4_OP_RES_SETUP(compound, opputfh);
 	nfsstat4 *status = &res->status;
 
-	struct network_file_handle *nfh =
-		(struct network_file_handle *)args->object.nfs_fh4_val;
-
-	if (args->object.nfs_fh4_len != sizeof(compound->c_curr_nfh)) {
+	if (args->object.nfs_fh4_len != sizeof(compound->c_curr_nfh) ||
+	    !args->object.nfs_fh4_val) {
+		*status = NFS4ERR_BADHANDLE;
+		return 0;
+	}
+	struct network_file_handle decoded;
+	memcpy(&decoded, args->object.nfs_fh4_val, sizeof(decoded));
+	struct network_file_handle *nfh = &decoded;
+	if (nfh->nfh_vers != FILEHANDLE_VERSION_1 || nfh->nfh_reserved_1 ||
+	    nfh->nfh_reserved_2 || nfh->nfh_reserved_3) {
 		*status = NFS4ERR_BADHANDLE;
 		return 0;
 	}

@@ -174,23 +174,169 @@ START_TEST(test_register_basic)
 END_TEST
 
 /*
- * Registering the same stateid.other twice is idempotent: the existing
- * entry is updated in-place and find() still returns one entry.
+ * An exact renewal keeps the original grant and find() returns one entry.
  */
 START_TEST(test_register_idempotent)
 {
 	stateid4 s = make_stateid(0x02);
 
-	trust_stateid_register(&s, 10, 0xCAFE, CHUNK_GUARD_CLIENT_ID_NONE,
-			       LAYOUTIOMODE4_READ, future_expire_ns(), "");
-	trust_stateid_register(&s, 10, 0xCAFE, CHUNK_GUARD_CLIENT_ID_NONE,
-			       LAYOUTIOMODE4_RW, future_expire_ns(), "");
+	ck_assert_int_eq(trust_stateid_register(
+				 &s, 10, 0xCAFE, CHUNK_GUARD_CLIENT_ID_NONE,
+				 LAYOUTIOMODE4_READ, future_expire_ns(), ""),
+			 0);
+	ck_assert_int_eq(trust_stateid_register(
+				 &s, 10, 0xCAFE, CHUNK_GUARD_CLIENT_ID_NONE,
+				 LAYOUTIOMODE4_READ, future_expire_ns(), ""),
+			 0);
 
 	struct trust_entry *te = trust_stateid_find(&s);
 
 	ck_assert_ptr_nonnull(te);
-	/* Second call updated the iomode. */
-	ck_assert_int_eq(te->te_iomode, LAYOUTIOMODE4_RW);
+	ck_assert_int_eq(te->te_iomode, LAYOUTIOMODE4_READ);
+	trust_entry_put(te);
+}
+END_TEST
+
+START_TEST(test_register_rejects_changed_grant)
+{
+	stateid4 s = make_stateid(0x92);
+	uint64_t expiry = future_expire_ns();
+
+	ck_assert_int_eq(trust_stateid_register_fh(&s, 7, 41, 0x110, 0x210,
+						   0x14, LAYOUTIOMODE4_READ,
+						   expiry, "alice@REALM"),
+			 0);
+	ck_assert_int_eq(trust_stateid_register_fh(&s, 7, 41, 0x110, 0x210,
+						   0x14, LAYOUTIOMODE4_RW,
+						   expiry + 1, "alice@REALM"),
+			 -EINVAL);
+	ck_assert_int_eq(trust_stateid_register_fh(&s, 7, 41, 0x110, 0x210,
+						   0x14, LAYOUTIOMODE4_READ,
+						   expiry + 1, "bob@REALM"),
+			 -EINVAL);
+
+	struct trust_entry *te = trust_stateid_find_fh(&s, 7, 41);
+
+	ck_assert_ptr_nonnull(te);
+	ck_assert_int_eq(te->te_iomode, LAYOUTIOMODE4_READ);
+	ck_assert_str_eq(te->te_principal, "alice@REALM");
+	ck_assert_uint_eq(atomic_load_explicit(&te->te_expire_ns,
+					       memory_order_relaxed),
+			  expiry);
+	trust_entry_put(te);
+}
+END_TEST
+
+START_TEST(test_legacy_and_bound_shards_keep_separate_identity)
+{
+	stateid4 s = make_stateid(0x97);
+	uint64_t expiry = future_expire_ns();
+
+	ck_assert_int_eq(trust_stateid_register(&s, 41, 0x110, 0x14,
+						LAYOUTIOMODE4_READ, expiry, ""),
+			 0);
+	/* The exact filehandle key creates a separate bound shard entry. */
+	ck_assert_int_eq(trust_stateid_register_fh(&s, 7, 41, 0x110, 0, 0x14,
+						   LAYOUTIOMODE4_READ,
+						   expiry + 1, ""),
+			 0);
+	struct trust_entry *te = trust_stateid_find_fh(&s, 0, 41);
+	ck_assert_ptr_nonnull(te);
+	ck_assert_uint_eq(te->te_sb, 0);
+	ck_assert_uint_eq(atomic_load_explicit(&te->te_expire_ns,
+					       memory_order_acquire),
+			  expiry);
+	trust_entry_put(te);
+	te = trust_stateid_find_fh(&s, 7, 41);
+	ck_assert_ptr_nonnull(te);
+	ck_assert_uint_eq(te->te_sb, 7);
+	ck_assert_uint_eq(atomic_load_explicit(&te->te_expire_ns,
+					       memory_order_acquire),
+			  expiry + 1);
+	trust_entry_put(te);
+	/* An exact legacy renewal still advances its deadline. */
+	ck_assert_int_eq(trust_stateid_register(&s, 41, 0x110, 0x14,
+						LAYOUTIOMODE4_READ, expiry + 2,
+						""),
+			 0);
+	te = trust_stateid_find_fh(&s, 0, 41);
+	ck_assert_ptr_nonnull(te);
+	ck_assert_uint_eq(te->te_sb, 0);
+	ck_assert_uint_eq(atomic_load_explicit(&te->te_expire_ns,
+					       memory_order_acquire),
+			  expiry + 2);
+	trust_entry_put(te);
+	te = trust_stateid_find_fh(&s, 7, 41);
+	ck_assert_ptr_nonnull(te);
+	ck_assert_uint_eq(atomic_load_explicit(&te->te_expire_ns,
+					       memory_order_acquire),
+			  expiry + 1);
+	trust_entry_put(te);
+}
+END_TEST
+
+START_TEST(test_register_keeps_later_deadline)
+{
+	stateid4 s = make_stateid(0x95);
+	uint64_t first = future_expire_ns() + 2000000000ULL;
+	uint64_t later = first + 1000000000ULL;
+
+	ck_assert_int_eq(trust_stateid_register_fh(&s, 7, 41, 0x110, 0x210,
+						   0x14, LAYOUTIOMODE4_READ,
+						   first, ""),
+			 0);
+	ck_assert_int_eq(trust_stateid_register_fh(&s, 7, 41, 0x110, 0x210,
+						   0x14, LAYOUTIOMODE4_READ,
+						   later, ""),
+			 0);
+	ck_assert_int_eq(trust_stateid_register_fh(&s, 7, 41, 0x110, 0x210,
+						   0x14, LAYOUTIOMODE4_READ,
+						   first, ""),
+			 0);
+	struct trust_entry *te = trust_stateid_find_fh(&s, 7, 41);
+
+	ck_assert_ptr_nonnull(te);
+	ck_assert_uint_eq(atomic_load_explicit(&te->te_expire_ns,
+					       memory_order_acquire),
+			  later);
+	trust_entry_put(te);
+}
+END_TEST
+
+START_TEST(test_register_refuses_expired_deadlines)
+{
+	stateid4 s = make_stateid(0x96);
+	uint64_t past = reffs_now_ns() - 1;
+	uint64_t future = future_expire_ns();
+
+	ck_assert_int_eq(trust_stateid_register_fh(&s, 7, 41, 0x110, 0x210,
+						   0x14, LAYOUTIOMODE4_READ,
+						   past, ""),
+			 -EINVAL);
+	ck_assert_ptr_null(trust_stateid_find_fh(&s, 7, 41));
+	ck_assert_int_eq(trust_stateid_register_fh(&s, 7, 41, 0x110, 0x210,
+						   0x14, LAYOUTIOMODE4_READ,
+						   future, ""),
+			 0);
+	struct trust_entry *te = trust_stateid_find_fh(&s, 7, 41);
+
+	ck_assert_ptr_nonnull(te);
+	atomic_store_explicit(&te->te_expire_ns, past, memory_order_release);
+	atomic_store_explicit(&te->te_flags, TRUST_PENDING,
+			      memory_order_release);
+	trust_entry_put(te);
+	ck_assert_int_eq(trust_stateid_register_fh(&s, 7, 41, 0x110, 0x210,
+						   0x14, LAYOUTIOMODE4_READ,
+						   future, ""),
+			 -ESTALE);
+	te = trust_stateid_find_fh(&s, 7, 41);
+	ck_assert_ptr_nonnull(te);
+	ck_assert_uint_eq(atomic_load_explicit(&te->te_expire_ns,
+					       memory_order_acquire),
+			  past);
+	ck_assert_uint_eq(atomic_load_explicit(&te->te_flags,
+					       memory_order_acquire),
+			  TRUST_PENDING);
 	trust_entry_put(te);
 }
 END_TEST
@@ -215,26 +361,36 @@ START_TEST(test_register_with_principal)
 END_TEST
 
 /*
- * Principal longer than TRUST_PRINCIPAL_MAX-1 must be safely truncated.
+ * A principal longer than the stored bound must be refused, not truncated.
  */
-START_TEST(test_register_principal_truncated)
+START_TEST(test_register_principal_bound)
 {
 	stateid4 s = make_stateid(0x04);
-	char long_principal[TRUST_PRINCIPAL_MAX + 64];
+	char principal[TRUST_PRINCIPAL_MAX + 1];
 
-	memset(long_principal, 'x', sizeof(long_principal) - 1);
-	long_principal[sizeof(long_principal) - 1] = '\0';
-
-	trust_stateid_register(&s, 1, 0, CHUNK_GUARD_CLIENT_ID_NONE,
-			       LAYOUTIOMODE4_RW, future_expire_ns(),
-			       long_principal);
-
+	memset(principal, 'x', sizeof(principal));
+	principal[TRUST_PRINCIPAL_MAX - 1] = '\0';
+	ck_assert_int_eq(trust_stateid_register(&s, 1, 0,
+						CHUNK_GUARD_CLIENT_ID_NONE,
+						LAYOUTIOMODE4_RW,
+						future_expire_ns(), principal),
+			 0);
 	struct trust_entry *te = trust_stateid_find(&s);
 
 	ck_assert_ptr_nonnull(te);
-	/* Must be NUL-terminated and within bound. */
-	ck_assert_int_lt((int)strlen(te->te_principal), TRUST_PRINCIPAL_MAX);
-	ck_assert_int_eq(te->te_principal[TRUST_PRINCIPAL_MAX - 1], '\0');
+	ck_assert_int_eq(strlen(te->te_principal), TRUST_PRINCIPAL_MAX - 1);
+	trust_entry_put(te);
+
+	principal[TRUST_PRINCIPAL_MAX - 1] = 'x';
+	principal[TRUST_PRINCIPAL_MAX] = '\0';
+	ck_assert_int_eq(trust_stateid_register(&s, 1, 0,
+						CHUNK_GUARD_CLIENT_ID_NONE,
+						LAYOUTIOMODE4_RW,
+						future_expire_ns(), principal),
+			 -EINVAL);
+	te = trust_stateid_find(&s);
+	ck_assert_ptr_nonnull(te);
+	ck_assert_int_eq(strlen(te->te_principal), TRUST_PRINCIPAL_MAX - 1);
 	trust_entry_put(te);
 }
 END_TEST
@@ -842,7 +998,7 @@ START_TEST(test_op_trust_stateid_ok)
 	TRUST_STATEID4args *args =
 		&cm->compound->c_args->argarray.argarray_val[0]
 			 .nfs_argop4_u.optrust_stateid;
-	args->tsa_layout_stateid = make_stateid(0x11);
+	args->tsa_stateid = make_stateid(0x11);
 	args->tsa_pnfs_clientid = 0x123456789ULL;
 	args->tsa_client_id = 0x4321;
 	args->tsa_iomode = LAYOUTIOMODE4_RW;
@@ -861,13 +1017,101 @@ START_TEST(test_op_trust_stateid_ok)
 	ck_assert_int_eq(res->tsr_status, NFS4_OK);
 
 	/* Entry must be findable in the trust table. */
-	struct trust_entry *te = trust_stateid_find(&args->tsa_layout_stateid);
+	struct trust_entry *te = trust_stateid_find(&args->tsa_stateid);
 	ck_assert_ptr_nonnull(te);
 	ck_assert_uint_eq(te->te_issuer_clientid, cm->nc->nc_client.c_id);
 	ck_assert_uint_eq(te->te_target_clientid, args->tsa_pnfs_clientid);
 	ck_assert_uint_eq(te->te_client_id, args->tsa_client_id);
 	trust_entry_put(te);
 
+	cm_free(cm);
+}
+END_TEST
+
+START_TEST(test_op_trust_stateid_mode_change_is_inval)
+{
+	struct cm_ctx *cm = cm_alloc(1, EXCHGID4_FLAG_USE_PNFS_MDS);
+
+	cm_set_inode(cm, g_op_inode);
+	cm_set_op(cm, 0, OP_TRUST_STATEID);
+	TRUST_STATEID4args *args =
+		&cm->compound->c_args->argarray.argarray_val[0]
+			 .nfs_argop4_u.optrust_stateid;
+	TRUST_STATEID4res *res = &cm->compound->c_res->resarray.resarray_val[0]
+					  .nfs_resop4_u.optrust_stateid;
+	struct timespec now;
+
+	args->tsa_stateid = make_stateid(0x91);
+	args->tsa_pnfs_clientid = 0x123456789ULL;
+	args->tsa_client_id = 0x4321;
+	args->tsa_iomode = LAYOUTIOMODE4_READ;
+	clock_gettime(CLOCK_REALTIME, &now);
+	args->tsa_expire.seconds = (int64_t)now.tv_sec + 30;
+	args->tsa_expire.nseconds = 0;
+	nfs4_op_trust_stateid(cm->compound);
+	ck_assert_int_eq(res->tsr_status, NFS4_OK);
+
+	args->tsa_iomode = LAYOUTIOMODE4_RW;
+	args->tsa_expire.seconds++;
+	nfs4_op_trust_stateid(cm->compound);
+	ck_assert_int_eq(res->tsr_status, NFS4ERR_INVAL);
+	struct trust_entry *te = trust_stateid_find_fh(
+		&args->tsa_stateid, g_op_sb->sb_id, g_op_inode->i_ino);
+
+	ck_assert_ptr_nonnull(te);
+	ck_assert_int_eq(te->te_iomode, LAYOUTIOMODE4_READ);
+	atomic_store_explicit(&te->te_expire_ns, reffs_now_ns() - 1,
+			      memory_order_release);
+	trust_entry_put(te);
+	args->tsa_iomode = LAYOUTIOMODE4_READ;
+	args->tsa_expire.seconds++;
+	nfs4_op_trust_stateid(cm->compound);
+	ck_assert_int_eq(res->tsr_status, NFS4ERR_BAD_STATEID);
+	cm_free(cm);
+}
+END_TEST
+
+START_TEST(test_op_trust_stateid_principal_uses_wire_length)
+{
+	struct cm_ctx *cm = cm_alloc(1, EXCHGID4_FLAG_USE_PNFS_MDS);
+	char exact[] = { 'a', 'l', 'i', 'c', 'e' };
+	char embedded[] = { 'a', '\0', 'b' };
+	struct timespec now;
+
+	cm_set_inode(cm, g_op_inode);
+	cm_set_op(cm, 0, OP_TRUST_STATEID);
+	cm->compound->c_gss_principal = "mds@REALM";
+	TRUST_STATEID4args *args =
+		&cm->compound->c_args->argarray.argarray_val[0]
+			 .nfs_argop4_u.optrust_stateid;
+	TRUST_STATEID4res *res = &cm->compound->c_res->resarray.resarray_val[0]
+					  .nfs_resop4_u.optrust_stateid;
+
+	args->tsa_stateid = make_stateid(0x93);
+	args->tsa_pnfs_clientid = 0x123456789ULL;
+	args->tsa_client_id = 0x4321;
+	args->tsa_iomode = LAYOUTIOMODE4_READ;
+	clock_gettime(CLOCK_REALTIME, &now);
+	args->tsa_expire.seconds = (int64_t)now.tv_sec + 30;
+	args->tsa_expire.nseconds = 0;
+	args->tsa_principal.utf8string_val = exact;
+	args->tsa_principal.utf8string_len = sizeof(exact);
+	nfs4_op_trust_stateid(cm->compound);
+	ck_assert_int_eq(res->tsr_status, NFS4_OK);
+	struct trust_entry *te = trust_stateid_find_fh(
+		&args->tsa_stateid, g_op_sb->sb_id, g_op_inode->i_ino);
+
+	ck_assert_ptr_nonnull(te);
+	ck_assert_str_eq(te->te_principal, "alice");
+	trust_entry_put(te);
+
+	args->tsa_stateid = make_stateid(0x94);
+	args->tsa_principal.utf8string_val = embedded;
+	args->tsa_principal.utf8string_len = sizeof(embedded);
+	nfs4_op_trust_stateid(cm->compound);
+	ck_assert_int_eq(res->tsr_status, NFS4ERR_INVAL);
+	ck_assert_ptr_null(trust_stateid_find_fh(
+		&args->tsa_stateid, g_op_sb->sb_id, g_op_inode->i_ino));
 	cm_free(cm);
 }
 END_TEST
@@ -885,7 +1129,7 @@ START_TEST(test_op_trust_stateid_not_from_mds)
 	TRUST_STATEID4args *args =
 		&cm->compound->c_args->argarray.argarray_val[0]
 			 .nfs_argop4_u.optrust_stateid;
-	args->tsa_layout_stateid = make_stateid(0x22);
+	args->tsa_stateid = make_stateid(0x22);
 	args->tsa_iomode = LAYOUTIOMODE4_RW;
 	struct timespec now;
 	clock_gettime(CLOCK_REALTIME, &now);
@@ -926,7 +1170,7 @@ START_TEST(test_op_trust_stateid_plain_client_rejected)
 	TRUST_STATEID4args *args =
 		&cm->compound->c_args->argarray.argarray_val[0]
 			 .nfs_argop4_u.optrust_stateid;
-	args->tsa_layout_stateid = make_stateid(0x23);
+	args->tsa_stateid = make_stateid(0x23);
 	args->tsa_iomode = LAYOUTIOMODE4_RW;
 	struct timespec now;
 	clock_gettime(CLOCK_REALTIME, &now);
@@ -967,7 +1211,7 @@ START_TEST(test_op_trust_stateid_anon_rejected)
 		&cm->compound->c_args->argarray.argarray_val[0]
 			 .nfs_argop4_u.optrust_stateid;
 	/* anonymous stateid: seqid=0, other=all-zeros */
-	memset(&args->tsa_layout_stateid, 0, sizeof(args->tsa_layout_stateid));
+	memset(&args->tsa_stateid, 0, sizeof(args->tsa_stateid));
 	args->tsa_iomode = LAYOUTIOMODE4_RW;
 	struct timespec now;
 	clock_gettime(CLOCK_REALTIME, &now);
@@ -997,7 +1241,7 @@ START_TEST(test_op_trust_stateid_no_fh)
 	TRUST_STATEID4args *args =
 		&cm->compound->c_args->argarray.argarray_val[0]
 			 .nfs_argop4_u.optrust_stateid;
-	args->tsa_layout_stateid = make_stateid(0x33);
+	args->tsa_stateid = make_stateid(0x33);
 	args->tsa_iomode = LAYOUTIOMODE4_RW;
 	struct timespec now;
 	clock_gettime(CLOCK_REALTIME, &now);
@@ -1027,7 +1271,7 @@ START_TEST(test_op_trust_stateid_past_expire)
 	TRUST_STATEID4args *args =
 		&cm->compound->c_args->argarray.argarray_val[0]
 			 .nfs_argop4_u.optrust_stateid;
-	args->tsa_layout_stateid = make_stateid(0x44);
+	args->tsa_stateid = make_stateid(0x44);
 	args->tsa_pnfs_clientid = 0x44;
 	args->tsa_iomode = LAYOUTIOMODE4_RW;
 	/* expire at epoch = far in the past */
@@ -1059,7 +1303,7 @@ START_TEST(test_op_trust_stateid_principal_on_auth_sys)
 	TRUST_STATEID4args *args =
 		&cm->compound->c_args->argarray.argarray_val[0]
 			 .nfs_argop4_u.optrust_stateid;
-	args->tsa_layout_stateid = make_stateid(0x55);
+	args->tsa_stateid = make_stateid(0x55);
 	args->tsa_pnfs_clientid = 0x55;
 	args->tsa_iomode = LAYOUTIOMODE4_RW;
 	struct timespec now;
@@ -1106,7 +1350,7 @@ START_TEST(test_op_revoke_stateid_ok)
 	REVOKE_STATEID4args *args =
 		&cm->compound->c_args->argarray.argarray_val[0]
 			 .nfs_argop4_u.oprevoke_stateid;
-	args->rsa_layout_stateid = stid;
+	args->rsa_stateid = stid;
 
 	nfs4_op_revoke_stateid(cm->compound);
 
@@ -1143,7 +1387,7 @@ START_TEST(test_op_revoke_stateid_wrong_issuer_is_noop)
 	trust_entry_put(before);
 	cm_set_op(cm, 0, OP_REVOKE_STATEID);
 	cm->compound->c_args->argarray.argarray_val[0]
-		.nfs_argop4_u.oprevoke_stateid.rsa_layout_stateid = stid;
+		.nfs_argop4_u.oprevoke_stateid.rsa_stateid = stid;
 
 	nfs4_op_revoke_stateid(cm->compound);
 	ck_assert_int_eq(cm->compound->c_res->resarray.resarray_val[0]
@@ -1170,7 +1414,7 @@ START_TEST(test_op_revoke_stateid_not_from_mds)
 	REVOKE_STATEID4args *args =
 		&cm->compound->c_args->argarray.argarray_val[0]
 			 .nfs_argop4_u.oprevoke_stateid;
-	args->rsa_layout_stateid = make_stateid(0xBB);
+	args->rsa_stateid = make_stateid(0xBB);
 
 	nfs4_op_revoke_stateid(cm->compound);
 
@@ -1204,7 +1448,7 @@ START_TEST(test_op_revoke_stateid_plain_client_rejected)
 	REVOKE_STATEID4args *args =
 		&cm->compound->c_args->argarray.argarray_val[0]
 			 .nfs_argop4_u.oprevoke_stateid;
-	args->rsa_layout_stateid = stid;
+	args->rsa_stateid = stid;
 
 	nfs4_op_revoke_stateid(cm->compound);
 
@@ -1234,7 +1478,7 @@ START_TEST(test_op_revoke_stateid_special_stateid)
 	REVOKE_STATEID4args *args =
 		&cm->compound->c_args->argarray.argarray_val[0]
 			 .nfs_argop4_u.oprevoke_stateid;
-	memset(&args->rsa_layout_stateid, 0, sizeof(args->rsa_layout_stateid));
+	memset(&args->rsa_stateid, 0, sizeof(args->rsa_stateid));
 
 	nfs4_op_revoke_stateid(cm->compound);
 
@@ -1257,8 +1501,8 @@ START_TEST(test_op_revoke_stateid_nonanonymous_special_stateid)
 	REVOKE_STATEID4args *args =
 		&cm->compound->c_args->argarray.argarray_val[0]
 			 .nfs_argop4_u.oprevoke_stateid;
-	args->rsa_layout_stateid.seqid = UINT32_MAX;
-	memset(args->rsa_layout_stateid.other, 0xff, NFS4_OTHER_SIZE);
+	args->rsa_stateid.seqid = UINT32_MAX;
+	memset(args->rsa_stateid.other, 0xff, NFS4_OTHER_SIZE);
 
 	nfs4_op_revoke_stateid(cm->compound);
 
@@ -1282,7 +1526,7 @@ START_TEST(test_op_revoke_stateid_no_fh)
 	REVOKE_STATEID4args *args =
 		&cm->compound->c_args->argarray.argarray_val[0]
 			 .nfs_argop4_u.oprevoke_stateid;
-	args->rsa_layout_stateid = make_stateid(0xCC);
+	args->rsa_stateid = make_stateid(0xCC);
 
 	nfs4_op_revoke_stateid(cm->compound);
 
@@ -1304,8 +1548,7 @@ START_TEST(test_op_revoke_stateid_directory_rejected)
 	cm_set_inode(cm, g_op_inode);
 	cm_set_op(cm, 0, OP_REVOKE_STATEID);
 	cm->compound->c_args->argarray.argarray_val[0]
-		.nfs_argop4_u.oprevoke_stateid.rsa_layout_stateid =
-		make_stateid(0xBD);
+		.nfs_argop4_u.oprevoke_stateid.rsa_stateid = make_stateid(0xBD);
 
 	nfs4_op_revoke_stateid(cm->compound);
 	ck_assert_int_eq(cm->compound->c_res->resarray.resarray_val[0]
@@ -1328,8 +1571,7 @@ START_TEST(test_op_revoke_stateid_nonchunked_rejected)
 	cm_set_inode(cm, g_op_inode);
 	cm_set_op(cm, 0, OP_REVOKE_STATEID);
 	cm->compound->c_args->argarray.argarray_val[0]
-		.nfs_argop4_u.oprevoke_stateid.rsa_layout_stateid =
-		make_stateid(0xBE);
+		.nfs_argop4_u.oprevoke_stateid.rsa_stateid = make_stateid(0xBE);
 
 	nfs4_op_revoke_stateid(cm->compound);
 	ck_assert_int_eq(cm->compound->c_res->resarray.resarray_val[0]
@@ -1506,8 +1748,7 @@ START_TEST(test_chunk_trusted_stateid_allowed)
 	stateid4 stid = make_stateid(0xE1);
 
 	ck_assert_int_eq(trust_stateid_register(&stid, g_op_inode->i_ino, 0,
-						CHUNK_GUARD_CLIENT_ID_NONE,
-						LAYOUTIOMODE4_RW,
+						0xBEEF, LAYOUTIOMODE4_RW,
 						future_expire_ns(), ""),
 			 0);
 
@@ -1587,9 +1828,16 @@ START_TEST(test_chunk_expired_stateid_rejected)
 
 	ck_assert_int_eq(trust_stateid_register(&stid, g_op_inode->i_ino, 0,
 						CHUNK_GUARD_CLIENT_ID_NONE,
-						LAYOUTIOMODE4_RW, expired_ns,
-						""),
+						LAYOUTIOMODE4_RW,
+						future_expire_ns(), ""),
 			 0);
+	struct trust_entry *te = trust_stateid_find(&stid);
+
+	ck_assert_ptr_nonnull(te);
+	/* Reach the read-side expiry state without an invalid registration. */
+	atomic_store_explicit(&te->te_expire_ns, expired_ns,
+			      memory_order_release);
+	trust_entry_put(te);
 
 	struct cm_ctx *cm = cm_alloc(1, 0);
 
@@ -1725,14 +1973,19 @@ START_TEST(test_trust_renewal_skips_expired)
 	stateid4 stid = make_stateid(0x63);
 	uint64_t past = 1000000000ULL; /* epoch + 1s -- safely in the past */
 
-	ck_assert_int_eq(trust_stateid_register(&stid, 100, 1,
-						CHUNK_GUARD_CLIENT_ID_NONE,
-						LAYOUTIOMODE4_RW, past, ""),
+	ck_assert_int_eq(trust_stateid_register(
+				 &stid, 100, 1, CHUNK_GUARD_CLIENT_ID_NONE,
+				 LAYOUTIOMODE4_RW, future_expire_ns(), ""),
 			 0);
+	struct trust_entry *te = trust_stateid_find(&stid);
+
+	ck_assert_ptr_nonnull(te);
+	atomic_store_explicit(&te->te_expire_ns, past, memory_order_release);
+	trust_entry_put(te);
 
 	trust_stateid_renewal_scan(90);
 
-	struct trust_entry *te = trust_stateid_find(&stid);
+	te = trust_stateid_find(&stid);
 	ck_assert_ptr_nonnull(te);
 
 	uint64_t exp =
@@ -1897,12 +2150,10 @@ START_TEST(test_chunk_client_id_match_allowed)
 END_TEST
 
 /*
- * An entry registered with the reserved NONE records no binding, so
- * any writer identity passes.  This is what keeps a data server
- * working against a metadata server that does not supply
- * tsa_client_id -- combined mode, or a third-party implementation.
+ * A real trusted entry without an FFv2 writer binding cannot authorize
+ * CHUNK_WRITE, even when the request carries a nonreserved writer ID.
  */
-START_TEST(test_chunk_client_id_unbound_allows_any)
+START_TEST(test_chunk_client_id_unbound_refused)
 {
 	stateid4 stid = make_stateid(0xE9);
 
@@ -1922,14 +2173,7 @@ START_TEST(test_chunk_client_id_unbound_allows_any)
 	CHUNK_WRITE4res *res = &cm->compound->c_res->resarray.resarray_val[0]
 					.nfs_resop4_u.opchunk_write;
 
-	ck_assert_int_ne(res->cwr_status, NFS4ERR_BAD_STATEID);
-
-	CHUNK_WRITE4resok *ok = &res->CHUNK_WRITE4res_u.cwr_resok4;
-
-	free(ok->cwr_block_status.cwr_block_status_val);
-	free(ok->cwr_block_activated.cwr_block_activated_val);
-	free(ok->cwr_owners.cwr_owners_val);
-	memset(ok, 0, sizeof(*ok));
+	ck_assert_int_eq(res->cwr_status, NFS4ERR_BAD_STATEID);
 
 	cm_free(cm);
 }
@@ -2051,10 +2295,9 @@ START_TEST(test_reregister_does_not_rebind_client_id)
 END_TEST
 
 /*
- * An entry registered with the reserved NONE carries no binding.  That
- * is what keeps a data server usable against a metadata server that
- * does not supply tsa_client_id -- combined mode before S4a, and any
- * third-party metadata server that has not implemented the field.
+ * Generic TRUST_STATEID registration still records NONE.  The special
+ * capability probe cannot install this entry; FFv2 CHUNK admission
+ * refuses a real unbound entry.
  */
 START_TEST(test_register_none_client_id_is_no_binding)
 {
@@ -2365,8 +2608,13 @@ static Suite *trust_stateid_suite(void)
 	tcase_add_checked_fixture(tc_register, setup, teardown);
 	tcase_add_test(tc_register, test_register_basic);
 	tcase_add_test(tc_register, test_register_idempotent);
+	tcase_add_test(tc_register, test_register_rejects_changed_grant);
+	tcase_add_test(tc_register,
+		       test_legacy_and_bound_shards_keep_separate_identity);
+	tcase_add_test(tc_register, test_register_keeps_later_deadline);
+	tcase_add_test(tc_register, test_register_refuses_expired_deadlines);
 	tcase_add_test(tc_register, test_register_with_principal);
-	tcase_add_test(tc_register, test_register_principal_truncated);
+	tcase_add_test(tc_register, test_register_principal_bound);
 	tcase_add_test(tc_register, test_register_two_entries);
 	tcase_add_test(tc_register,
 		       test_register_same_stateid_for_multiple_shards);
@@ -2409,6 +2657,8 @@ static Suite *trust_stateid_suite(void)
 	TCase *tc_f = tcase_create("op_trust_stateid");
 	tcase_add_checked_fixture(tc_f, op_setup, op_teardown);
 	tcase_add_test(tc_f, test_op_trust_stateid_ok);
+	tcase_add_test(tc_f, test_op_trust_stateid_mode_change_is_inval);
+	tcase_add_test(tc_f, test_op_trust_stateid_principal_uses_wire_length);
 	tcase_add_test(tc_f, test_op_trust_stateid_not_from_mds);
 	tcase_add_test(tc_f, test_op_trust_stateid_plain_client_rejected);
 	tcase_add_test(tc_f, test_op_trust_stateid_anon_rejected);
@@ -2446,7 +2696,7 @@ static Suite *trust_stateid_suite(void)
 	tcase_add_test(tc_i, test_chunk_pending_stateid_delay);
 	tcase_add_test(tc_i, test_chunk_client_id_mismatch_rejected);
 	tcase_add_test(tc_i, test_chunk_client_id_match_allowed);
-	tcase_add_test(tc_i, test_chunk_client_id_unbound_allows_any);
+	tcase_add_test(tc_i, test_chunk_client_id_unbound_refused);
 	suite_add_tcase(s, tc_i);
 
 	TCase *tc_j = tcase_create("renewal");

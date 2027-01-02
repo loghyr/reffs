@@ -8,6 +8,7 @@
 #endif
 
 #include <inttypes.h>
+#include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -63,6 +64,12 @@
  */
 #include "ps_state.h"
 #include "ps_write_buffer.h" /* ps_write_buffer_table_count */
+
+/* One Probe1 superblock mutation, including its persistence result, at a
+ * time. A failed save may have renamed its file before its directory sync
+ * failed; further admin edits wait for a restart and explicit recovery. */
+static pthread_mutex_t probe1_sb_admin_mutex = PTHREAD_MUTEX_INITIALIZER;
+static bool probe1_sb_admin_uncertain;
 
 struct probe_time1 probe_time1_from_time_t(time_t ts)
 {
@@ -1016,7 +1023,8 @@ static int probe1_op_sb_list(struct rpc_trans *rt)
 
 	rcu_read_lock();
 	cds_list_for_each_entry_rcu(sb, sb_list, sb_link)
-		count++;
+		if (sb->sb_listener_id == 0)
+			count++;
 	rcu_read_unlock();
 
 	if (count == 0)
@@ -1034,6 +1042,8 @@ static int probe1_op_sb_list(struct rpc_trans *rt)
 
 	rcu_read_lock();
 	cds_list_for_each_entry_rcu(sb, sb_list, sb_link) {
+		if (sb->sb_listener_id != 0)
+			continue;
 		if (i >= count)
 			break;
 		sbs[i] = super_block_get(sb);
@@ -1063,6 +1073,20 @@ static int probe1_op_sb_list(struct rpc_trans *rt)
 	return 0;
 }
 
+static probe_stat1 probe1_registry_save_status(struct server_state *ss)
+{
+	/*
+	 * The caller may already have changed live state, but must not ACK
+	 * a registry save whose durable outcome is uncertain.
+	 */
+	if (ss && ss->ss_persist_ops &&
+	    ss->ss_persist_ops->registry_save(ss->ss_persist_ctx)) {
+		probe1_sb_admin_uncertain = true;
+		return PROBE1ERR_IO;
+	}
+	return PROBE1_OK;
+}
+
 static int probe1_op_sb_create(struct rpc_trans *rt)
 {
 	struct protocol_handler *ph = (struct protocol_handler *)rt->rt_context;
@@ -1087,6 +1111,8 @@ static int probe1_op_sb_create(struct rpc_trans *rt)
 		ss ? ss->ss_persist_ops->registry_alloc_id(ss->ss_persist_ctx) :
 		     0;
 	if (new_id == 0) {
+		if (ss && ss->ss_state_dir)
+			probe1_sb_admin_uncertain = true;
 		server_state_put(ss);
 		res->scr_status = PROBE1ERR_IO;
 		return res->scr_status;
@@ -1131,9 +1157,12 @@ static int probe1_op_sb_create(struct rpc_trans *rt)
 
 	/* Persist the registry. */
 
-	if (ss && ss->ss_persist_ops)
-		ss->ss_persist_ops->registry_save(ss->ss_persist_ctx);
+	res->scr_status = probe1_registry_save_status(ss);
 	server_state_put(ss);
+	if (res->scr_status) {
+		super_block_put(sb);
+		return res->scr_status;
+	}
 
 	fill_sb_info(resok, sb);
 	super_block_put(sb);
@@ -1156,7 +1185,7 @@ static int probe1_op_sb_mount(struct rpc_trans *rt)
 		return *res;
 	}
 
-	struct super_block *sb = super_block_find(args->sma_id);
+	struct super_block *sb = super_block_find_for_listener(args->sma_id, 0);
 
 	if (!sb) {
 		*res = PROBE1ERR_NOENT;
@@ -1187,11 +1216,10 @@ static int probe1_op_sb_mount(struct rpc_trans *rt)
 
 	struct server_state *ss = server_state_find();
 
-	if (ss && ss->ss_persist_ops)
-		ss->ss_persist_ops->registry_save(ss->ss_persist_ctx);
+	*res = probe1_registry_save_status(ss);
 	server_state_put(ss);
 
-	return 0;
+	return *res;
 }
 
 static int probe1_op_sb_unmount(struct rpc_trans *rt)
@@ -1200,7 +1228,7 @@ static int probe1_op_sb_unmount(struct rpc_trans *rt)
 	SB_UNMOUNT1args *args = ph->ph_args;
 	probe_stat1 *res = ph->ph_res;
 
-	struct super_block *sb = super_block_find(args->sua_id);
+	struct super_block *sb = super_block_find_for_listener(args->sua_id, 0);
 
 	if (!sb) {
 		*res = PROBE1ERR_NOENT;
@@ -1220,11 +1248,10 @@ static int probe1_op_sb_unmount(struct rpc_trans *rt)
 
 	struct server_state *ss = server_state_find();
 
-	if (ss && ss->ss_persist_ops)
-		ss->ss_persist_ops->registry_save(ss->ss_persist_ctx);
+	*res = probe1_registry_save_status(ss);
 	server_state_put(ss);
 
-	return 0;
+	return *res;
 }
 
 static int probe1_op_sb_destroy(struct rpc_trans *rt)
@@ -1233,7 +1260,7 @@ static int probe1_op_sb_destroy(struct rpc_trans *rt)
 	SB_DESTROY1args *args = ph->ph_args;
 	probe_stat1 *res = ph->ph_res;
 
-	struct super_block *sb = super_block_find(args->sda_id);
+	struct super_block *sb = super_block_find_for_listener(args->sda_id, 0);
 
 	if (!sb) {
 		*res = PROBE1ERR_NOENT;
@@ -1255,11 +1282,10 @@ static int probe1_op_sb_destroy(struct rpc_trans *rt)
 
 	struct server_state *ss = server_state_find();
 
-	if (ss && ss->ss_persist_ops)
-		ss->ss_persist_ops->registry_save(ss->ss_persist_ctx);
+	*res = probe1_registry_save_status(ss);
 	server_state_put(ss);
 
-	return 0;
+	return *res;
 }
 
 static int probe1_op_sb_get(struct rpc_trans *rt)
@@ -1269,7 +1295,7 @@ static int probe1_op_sb_get(struct rpc_trans *rt)
 	SB_GET1res *res = ph->ph_res;
 	probe_sb_info1 *resok = &res->SB_GET1res_u.sgr_resok;
 
-	struct super_block *sb = super_block_find(args->sga_id);
+	struct super_block *sb = super_block_find_for_listener(args->sga_id, 0);
 
 	if (!sb) {
 		res->sgr_status = PROBE1ERR_NOENT;
@@ -1298,7 +1324,8 @@ static int probe1_op_inode_layout_list(struct rpc_trans *rt)
 	INODE_LAYOUT_LIST1resok *resok =
 		&res->INODE_LAYOUT_LIST1res_u.ill_resok;
 
-	struct super_block *sb = super_block_find(args->ill_sb_id);
+	struct super_block *sb =
+		super_block_find_for_listener(args->ill_sb_id, 0);
 
 	if (!sb) {
 		res->ill_status = PROBE1ERR_NOENT;
@@ -1854,7 +1881,7 @@ static int probe1_op_sb_set_flavors(struct rpc_trans *rt)
 	SB_SET_FLAVORS1args *args = ph->ph_args;
 	probe_stat1 *res = ph->ph_res;
 
-	struct super_block *sb = super_block_find(args->sfa_id);
+	struct super_block *sb = super_block_find_for_listener(args->sfa_id, 0);
 
 	if (!sb) {
 		*res = PROBE1ERR_NOENT;
@@ -1875,12 +1902,11 @@ static int probe1_op_sb_set_flavors(struct rpc_trans *rt)
 
 	struct server_state *ss = server_state_find();
 
-	if (ss && ss->ss_persist_ops)
-		ss->ss_persist_ops->registry_save(ss->ss_persist_ctx);
+	*res = probe1_registry_save_status(ss);
 	server_state_put(ss);
 
 	super_block_put(sb);
-	return 0;
+	return *res;
 }
 
 static int probe1_op_sb_set_layout_types(struct rpc_trans *rt)
@@ -1889,7 +1915,7 @@ static int probe1_op_sb_set_layout_types(struct rpc_trans *rt)
 	SB_SET_LAYOUT_TYPES1args *args = ph->ph_args;
 	probe_stat1 *res = ph->ph_res;
 
-	struct super_block *sb = super_block_find(args->sla_id);
+	struct super_block *sb = super_block_find_for_listener(args->sla_id, 0);
 
 	if (!sb) {
 		*res = PROBE1ERR_NOENT;
@@ -1900,12 +1926,11 @@ static int probe1_op_sb_set_layout_types(struct rpc_trans *rt)
 
 	struct server_state *ss = server_state_find();
 
-	if (ss && ss->ss_persist_ops)
-		ss->ss_persist_ops->registry_save(ss->ss_persist_ctx);
+	*res = probe1_registry_save_status(ss);
 	server_state_put(ss);
 
 	super_block_put(sb);
-	return 0;
+	return *res;
 }
 
 static int probe1_op_sb_set_dstores(struct rpc_trans *rt)
@@ -1914,7 +1939,7 @@ static int probe1_op_sb_set_dstores(struct rpc_trans *rt)
 	SB_SET_DSTORES1args *args = ph->ph_args;
 	probe_stat1 *res = ph->ph_res;
 
-	struct super_block *sb = super_block_find(args->sda_id);
+	struct super_block *sb = super_block_find_for_listener(args->sda_id, 0);
 
 	if (!sb) {
 		*res = PROBE1ERR_NOENT;
@@ -1955,12 +1980,11 @@ static int probe1_op_sb_set_dstores(struct rpc_trans *rt)
 
 	struct server_state *ss = server_state_find();
 
-	if (ss && ss->ss_persist_ops)
-		ss->ss_persist_ops->registry_save(ss->ss_persist_ctx);
+	*res = probe1_registry_save_status(ss);
 	server_state_put(ss);
 
 	super_block_put(sb);
-	return 0;
+	return *res;
 }
 
 static int probe1_op_sb_lint_flavors(struct rpc_trans *rt)
@@ -1981,12 +2005,14 @@ static int probe1_op_sb_set_client_rules(struct rpc_trans *rt)
 	SB_SET_CLIENT_RULES1args *args = ph->ph_args;
 	probe_stat1 *res = ph->ph_res;
 
-	struct super_block *sb = super_block_find(args->scra_id);
+	struct super_block *sb =
+		super_block_find_for_listener(args->scra_id, 0);
 
 	if (!sb) {
 		*res = PROBE1ERR_NOENT;
 		return *res;
 	}
+	*res = PROBE1_OK;
 
 	unsigned int n = args->scra_rules.scra_rules_len;
 
@@ -2020,26 +2046,31 @@ static int probe1_op_sb_set_client_rules(struct rpc_trans *rt)
 					pr->pcr_flavors.pcr_flavors_val[j];
 	}
 
-	super_block_set_client_rules(sb, rules, n);
-
 	/*
-	 * Persist immediately: the client rules file is separate from
-	 * the main registry, so registry_save alone does not capture it
-	 * unless triggered by a lifecycle op.
+	 * Persist the proposed rules before publishing them in memory.  A
+	 * failed save can leave uncertain linked bytes, but it must not make
+	 * this RPC acknowledge a live rule change.
 	 */
 	struct server_state *ss = server_state_find();
 
-	if (ss) {
-		int cr = sb_client_rules_save(ss->ss_state_dir, sb->sb_id, sb);
+	if (ss && ss->ss_state_dir) {
+		int cr = sb_client_rules_persist_and_apply(
+			ss->ss_state_dir, sb->sb_id, sb, rules, n);
 
-		if (cr)
+		if (cr) {
+			probe1_sb_admin_uncertain = true;
 			TRACE("probe: client rules save failed for sb %lu: %d",
 			      (unsigned long)sb->sb_id, cr);
-		server_state_put(ss);
+			*res = PROBE1ERR_IO;
+		}
+	} else {
+		/* A server without a state directory has transient rules. */
+		super_block_set_client_rules(sb, rules, n);
 	}
+	server_state_put(ss);
 
 	super_block_put(sb);
-	return 0;
+	return *res;
 }
 
 /*
@@ -2057,7 +2088,8 @@ static int probe1_op_sb_get_client_rules(struct rpc_trans *rt)
 	SB_GET_CLIENT_RULES1args *args = ph->ph_args;
 	SB_GET_CLIENT_RULES1res *res = ph->ph_res;
 
-	struct super_block *sb = super_block_find(args->sgcra_id);
+	struct super_block *sb =
+		super_block_find_for_listener(args->sgcra_id, 0);
 
 	if (!sb) {
 		res->sgcrr_status = PROBE1ERR_NOENT;
@@ -2139,7 +2171,7 @@ static int probe1_op_sb_set_stripe_unit(struct rpc_trans *rt)
 	SB_SET_STRIPE_UNIT1args *args = ph->ph_args;
 	probe_stat1 *res = ph->ph_res;
 
-	struct super_block *sb = super_block_find(args->ssu_id);
+	struct super_block *sb = super_block_find_for_listener(args->ssu_id, 0);
 
 	if (!sb) {
 		*res = PROBE1ERR_NOENT;
@@ -2161,12 +2193,11 @@ static int probe1_op_sb_set_stripe_unit(struct rpc_trans *rt)
 
 	struct server_state *ss = server_state_find();
 
-	if (ss && ss->ss_persist_ops)
-		ss->ss_persist_ops->registry_save(ss->ss_persist_ctx);
+	*res = probe1_registry_save_status(ss);
 	server_state_put(ss);
 
 	super_block_put(sb);
-	return 0;
+	return *res;
 }
 
 /*
@@ -2193,7 +2224,7 @@ static int probe1_op_sb_set_checksum_algorithm(struct rpc_trans *rt)
 		return *res;
 	}
 
-	struct super_block *sb = super_block_find(args->sca_id);
+	struct super_block *sb = super_block_find_for_listener(args->sca_id, 0);
 
 	if (!sb) {
 		*res = PROBE1ERR_NOENT;
@@ -2204,12 +2235,11 @@ static int probe1_op_sb_set_checksum_algorithm(struct rpc_trans *rt)
 
 	struct server_state *ss = server_state_find();
 
-	if (ss && ss->ss_persist_ops)
-		ss->ss_persist_ops->registry_save(ss->ss_persist_ctx);
+	*res = probe1_registry_save_status(ss);
 	server_state_put(ss);
 
 	super_block_put(sb);
-	return 0;
+	return *res;
 }
 
 /*
@@ -2238,7 +2268,8 @@ static int probe1_op_sb_set_default_coding(struct rpc_trans *rt)
 	SB_SET_DEFAULT_CODING1args *args = ph->ph_args;
 	probe_stat1 *res = ph->ph_res;
 
-	struct super_block *sb = super_block_find(args->scda_id);
+	struct super_block *sb =
+		super_block_find_for_listener(args->scda_id, 0);
 
 	if (!sb) {
 		*res = PROBE1ERR_NOENT;
@@ -2286,12 +2317,11 @@ static int probe1_op_sb_set_default_coding(struct rpc_trans *rt)
 
 	struct server_state *ss = server_state_find();
 
-	if (ss && ss->ss_persist_ops)
-		ss->ss_persist_ops->registry_save(ss->ss_persist_ctx);
+	*res = probe1_registry_save_status(ss);
 	server_state_put(ss);
 
 	super_block_put(sb);
-	return 0;
+	return *res;
 }
 
 /*
@@ -2308,7 +2338,8 @@ static int probe1_op_sb_get_default_coding(struct rpc_trans *rt)
 	SB_GET_DEFAULT_CODING1args *args = ph->ph_args;
 	SB_GET_DEFAULT_CODING1res *res = ph->ph_res;
 
-	struct super_block *sb = super_block_find(args->sgda_id);
+	struct super_block *sb =
+		super_block_find_for_listener(args->sgda_id, 0);
 
 	if (!sb) {
 		res->sgda_status = PROBE1ERR_NOENT;
@@ -2497,6 +2528,55 @@ static int probe1_op_notify_deviceid(struct rpc_trans *rt)
 	return 0;
 }
 
+static int probe1_sb_admin_run(struct rpc_trans *rt,
+			       int (*handler)(struct rpc_trans *),
+			       probe_stat1 *status)
+{
+	int ret = pthread_mutex_lock(&probe1_sb_admin_mutex);
+
+	if (ret) {
+		*status = PROBE1ERR_IO;
+		return *status;
+	}
+	if (probe1_sb_admin_uncertain) {
+		*status = PROBE1ERR_IO;
+		ret = *status;
+	} else {
+		ret = handler(rt);
+	}
+	if (pthread_mutex_unlock(&probe1_sb_admin_mutex)) {
+		*status = PROBE1ERR_IO;
+		return *status;
+	}
+	return ret;
+}
+
+static int probe1_op_sb_create_admin(struct rpc_trans *rt)
+{
+	struct protocol_handler *ph = rt->rt_context;
+	SB_CREATE1res *res = ph->ph_res;
+
+	return probe1_sb_admin_run(rt, probe1_op_sb_create, &res->scr_status);
+}
+
+#define PROBE1_SB_ADMIN_STAT(name)                                \
+	static int name##_admin(struct rpc_trans *rt)             \
+	{                                                         \
+		struct protocol_handler *ph = rt->rt_context;     \
+		return probe1_sb_admin_run(rt, name, ph->ph_res); \
+	}
+
+PROBE1_SB_ADMIN_STAT(probe1_op_sb_mount)
+PROBE1_SB_ADMIN_STAT(probe1_op_sb_unmount)
+PROBE1_SB_ADMIN_STAT(probe1_op_sb_destroy)
+PROBE1_SB_ADMIN_STAT(probe1_op_sb_set_flavors)
+PROBE1_SB_ADMIN_STAT(probe1_op_sb_set_layout_types)
+PROBE1_SB_ADMIN_STAT(probe1_op_sb_set_dstores)
+PROBE1_SB_ADMIN_STAT(probe1_op_sb_set_client_rules)
+PROBE1_SB_ADMIN_STAT(probe1_op_sb_set_stripe_unit)
+PROBE1_SB_ADMIN_STAT(probe1_op_sb_set_checksum_algorithm)
+PROBE1_SB_ADMIN_STAT(probe1_op_sb_set_default_coding)
+
 struct rpc_operations_handler probe1_operations_handler[] = {
 	RPC_OPERATION_INIT(PROBEPROC1, NULL, NULL, NULL, NULL, NULL,
 			   probe1_op_null),
@@ -2539,21 +2619,21 @@ struct rpc_operations_handler probe1_operations_handler[] = {
 			   SB_LIST1res, probe1_op_sb_list),
 	RPC_OPERATION_INIT(PROBEPROC1, SB_CREATE, xdr_SB_CREATE1args,
 			   SB_CREATE1args, xdr_SB_CREATE1res, SB_CREATE1res,
-			   probe1_op_sb_create),
+			   probe1_op_sb_create_admin),
 	RPC_OPERATION_INIT(PROBEPROC1, SB_MOUNT, xdr_SB_MOUNT1args,
 			   SB_MOUNT1args, xdr_probe_stat1, probe_stat1,
-			   probe1_op_sb_mount),
+			   probe1_op_sb_mount_admin),
 	RPC_OPERATION_INIT(PROBEPROC1, SB_UNMOUNT, xdr_SB_UNMOUNT1args,
 			   SB_UNMOUNT1args, xdr_probe_stat1, probe_stat1,
-			   probe1_op_sb_unmount),
+			   probe1_op_sb_unmount_admin),
 	RPC_OPERATION_INIT(PROBEPROC1, SB_DESTROY, xdr_SB_DESTROY1args,
 			   SB_DESTROY1args, xdr_probe_stat1, probe_stat1,
-			   probe1_op_sb_destroy),
+			   probe1_op_sb_destroy_admin),
 	RPC_OPERATION_INIT(PROBEPROC1, SB_GET, xdr_SB_GET1args, SB_GET1args,
 			   xdr_SB_GET1res, SB_GET1res, probe1_op_sb_get),
 	RPC_OPERATION_INIT(PROBEPROC1, SB_SET_FLAVORS, xdr_SB_SET_FLAVORS1args,
 			   SB_SET_FLAVORS1args, xdr_probe_stat1, probe_stat1,
-			   probe1_op_sb_set_flavors),
+			   probe1_op_sb_set_flavors_admin),
 	RPC_OPERATION_INIT(PROBEPROC1, SB_LINT_FLAVORS, NULL, NULL,
 			   xdr_SB_LINT_FLAVORS1res, SB_LINT_FLAVORS1res,
 			   probe1_op_sb_lint_flavors),
@@ -2571,14 +2651,14 @@ struct rpc_operations_handler probe1_operations_handler[] = {
 	RPC_OPERATION_INIT(PROBEPROC1, SB_SET_LAYOUT_TYPES,
 			   xdr_SB_SET_LAYOUT_TYPES1args,
 			   SB_SET_LAYOUT_TYPES1args, xdr_probe_stat1,
-			   probe_stat1, probe1_op_sb_set_layout_types),
+			   probe_stat1, probe1_op_sb_set_layout_types_admin),
 	RPC_OPERATION_INIT(PROBEPROC1, SB_SET_DSTORES, xdr_SB_SET_DSTORES1args,
 			   SB_SET_DSTORES1args, xdr_probe_stat1, probe_stat1,
-			   probe1_op_sb_set_dstores),
+			   probe1_op_sb_set_dstores_admin),
 	RPC_OPERATION_INIT(PROBEPROC1, SB_SET_CLIENT_RULES,
 			   xdr_SB_SET_CLIENT_RULES1args,
 			   SB_SET_CLIENT_RULES1args, xdr_probe_stat1,
-			   probe_stat1, probe1_op_sb_set_client_rules),
+			   probe_stat1, probe1_op_sb_set_client_rules_admin),
 	RPC_OPERATION_INIT(
 		PROBEPROC1, SB_GET_CLIENT_RULES, xdr_SB_GET_CLIENT_RULES1args,
 		SB_GET_CLIENT_RULES1args, xdr_SB_GET_CLIENT_RULES1res,
@@ -2586,7 +2666,7 @@ struct rpc_operations_handler probe1_operations_handler[] = {
 	RPC_OPERATION_INIT(PROBEPROC1, SB_SET_STRIPE_UNIT,
 			   xdr_SB_SET_STRIPE_UNIT1args, SB_SET_STRIPE_UNIT1args,
 			   xdr_probe_stat1, probe_stat1,
-			   probe1_op_sb_set_stripe_unit),
+			   probe1_op_sb_set_stripe_unit_admin),
 	RPC_OPERATION_INIT(PROBEPROC1, INODE_LAYOUT_LIST,
 			   xdr_INODE_LAYOUT_LIST1args, INODE_LAYOUT_LIST1args,
 			   xdr_INODE_LAYOUT_LIST1res, INODE_LAYOUT_LIST1res,
@@ -2618,11 +2698,12 @@ struct rpc_operations_handler probe1_operations_handler[] = {
 	RPC_OPERATION_INIT(PROBEPROC1, SB_SET_CHECKSUM_ALGORITHM,
 			   xdr_SB_SET_CHECKSUM_ALGORITHM1args,
 			   SB_SET_CHECKSUM_ALGORITHM1args, xdr_probe_stat1,
-			   probe_stat1, probe1_op_sb_set_checksum_algorithm),
+			   probe_stat1,
+			   probe1_op_sb_set_checksum_algorithm_admin),
 	RPC_OPERATION_INIT(PROBEPROC1, SB_SET_DEFAULT_CODING,
 			   xdr_SB_SET_DEFAULT_CODING1args,
 			   SB_SET_DEFAULT_CODING1args, xdr_probe_stat1,
-			   probe_stat1, probe1_op_sb_set_default_coding),
+			   probe_stat1, probe1_op_sb_set_default_coding_admin),
 	RPC_OPERATION_INIT(
 		PROBEPROC1, SB_GET_DEFAULT_CODING,
 		xdr_SB_GET_DEFAULT_CODING1args, SB_GET_DEFAULT_CODING1args,
@@ -2633,6 +2714,9 @@ struct rpc_operations_handler probe1_operations_handler[] = {
 			   xdr_NOTIFY_DEVICEID1res, NOTIFY_DEVICEID1res,
 			   probe1_op_notify_deviceid),
 };
+
+const size_t probe1_operations_handler_count =
+	sizeof(probe1_operations_handler) / sizeof(*probe1_operations_handler);
 
 static struct rpc_program_handler *probe1_handler;
 
@@ -2709,8 +2793,7 @@ int probe1_protocol_register(void)
 
 	probe1_handler = rpc_program_handler_alloc(
 		PROBE_PROGRAM, PROBE_V1, probe1_operations_handler,
-		sizeof(probe1_operations_handler) /
-			sizeof(*probe1_operations_handler));
+		probe1_operations_handler_count);
 	if (!probe1_handler) {
 		probev1_registered = 0;
 		return ENOMEM;

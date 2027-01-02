@@ -15,12 +15,15 @@
  */
 
 #include <check.h>
+#include <errno.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
+#include "ec_pipeline_internal.h"
+
 /*
- * The shard size and padding logic from ec_io.c.  We replicate the
- * formula here to test it in isolation.
+ * Use the production rounding helper with the test's fixed shard size.
  */
 #define EC_SHARD_SIZE (64 * 1024)
 
@@ -28,17 +31,174 @@ static size_t stripe_padded_len(size_t data_len, int k)
 {
 	size_t shard_size = EC_SHARD_SIZE;
 	size_t stripe_data = (size_t)k * shard_size;
+	size_t count, padded;
 
-	return ((data_len + stripe_data - 1) / stripe_data) * stripe_data;
+	ck_assert_int_eq(
+		ec_stripe_round_up(data_len, stripe_data, &count, &padded), 0);
+	return padded;
 }
 
 static size_t stripe_count(size_t data_len, int k)
 {
 	size_t shard_size = EC_SHARD_SIZE;
 	size_t stripe_data = (size_t)k * shard_size;
+	size_t count;
 
-	return (data_len + stripe_data - 1) / stripe_data;
+	ck_assert_int_eq(
+		ec_stripe_round_up(data_len, stripe_data, &count, NULL), 0);
+	return count;
 }
+
+START_TEST(test_round_up_arithmetic_bounds)
+{
+	size_t count = 7, padded = 7;
+
+	ck_assert_int_eq(ec_stripe_round_up(SIZE_MAX - 7, 8, &count, &padded),
+			 0);
+	ck_assert(padded == SIZE_MAX - 7);
+	ck_assert_int_eq(ec_stripe_round_up(SIZE_MAX - 6, 8, &count, &padded),
+			 -EOVERFLOW);
+	ck_assert(padded == SIZE_MAX - 7);
+	ck_assert_int_eq(ec_stripe_round_up(SIZE_MAX, 1, &count, &padded), 0);
+	ck_assert(count == SIZE_MAX);
+	ck_assert(padded == SIZE_MAX);
+	ck_assert_int_eq(ec_stripe_round_up(1, 0, &count, &padded), -EINVAL);
+}
+END_TEST
+
+START_TEST(test_loss_mask_index_bounds)
+{
+	uint64_t mask = 1ULL | (1ULL << 63);
+
+	ck_assert(ec_shard_mask_has(mask, 0));
+	ck_assert(!ec_shard_mask_has(mask, 1));
+	ck_assert(ec_shard_mask_has(mask, 63));
+	ck_assert(!ec_shard_mask_has(mask, 64));
+	ck_assert(!ec_shard_mask_has(mask, 254));
+	ck_assert(!ec_shard_mask_has(mask, SIZE_MAX));
+	ck_assert(!ec_shard_mask_has(0, 63));
+}
+END_TEST
+
+START_TEST(test_checked_block_plan_boundaries)
+{
+	uint32_t per_stripe = 17, total = 19;
+
+	ck_assert_int_eq(
+		ec_checked_block_plan(3, 5000, 4096, &per_stripe, &total), 0);
+	ck_assert_uint_eq(per_stripe, 2);
+	ck_assert_uint_eq(total, 6);
+	ck_assert_int_eq(ec_checked_block_plan(UINT32_MAX / 2, 8192, 4096,
+					       &per_stripe, &total),
+			 0);
+	ck_assert_uint_eq(total, UINT32_MAX - 1);
+	ck_assert_int_eq(ec_checked_block_plan(UINT32_MAX / 2 + 1ULL, 8192,
+					       4096, &per_stripe, &total),
+			 -EOVERFLOW);
+	ck_assert_uint_eq(total, UINT32_MAX - 1);
+	ck_assert_int_eq(ec_checked_block_plan(1, 8192, 0, &per_stripe, &total),
+			 -EINVAL);
+	ck_assert_uint_eq(total, UINT32_MAX - 1);
+#if SIZE_MAX > UINT32_MAX
+	ck_assert_int_eq(ec_checked_block_plan(1, (size_t)UINT32_MAX + 1, 1,
+					       &per_stripe, &total),
+			 -EOVERFLOW);
+#endif
+}
+END_TEST
+
+START_TEST(test_checked_range_block_base)
+{
+	uint32_t per_stripe = 17, owner_id = 19;
+	uint64_t base_block = 23;
+
+	ck_assert_int_eq(ec_checked_block_base(3, 5000, 4096, &per_stripe,
+					       &base_block, &owner_id),
+			 0);
+	ck_assert_uint_eq(per_stripe, 2);
+	ck_assert(base_block == 6);
+	ck_assert_uint_eq(owner_id, 6);
+	ck_assert_int_eq(ec_checked_block_base(UINT32_MAX / 2, 8192, 4096,
+					       &per_stripe, &base_block,
+					       &owner_id),
+			 0);
+	ck_assert(base_block == UINT32_MAX - 1);
+	ck_assert_uint_eq(owner_id, UINT32_MAX - 1);
+	ck_assert_int_eq(ec_checked_block_base(UINT32_MAX / 2 + 1ULL, 8192,
+					       4096, &per_stripe, &base_block,
+					       &owner_id),
+			 -EOVERFLOW);
+	ck_assert(base_block == UINT32_MAX - 1);
+	ck_assert_uint_eq(owner_id, UINT32_MAX - 1);
+	ck_assert_int_eq(ec_checked_block_base(1, 8192, 0, &per_stripe,
+					       &base_block, &owner_id),
+			 -EINVAL);
+}
+END_TEST
+
+START_TEST(test_checked_read_block_offset)
+{
+	uint64_t block_offset = 23;
+
+	ck_assert_int_eq(
+		ec_checked_read_block_offset(3, 5000, 4096, &block_offset), 0);
+	ck_assert(block_offset == 6);
+	ck_assert_int_eq(
+		ec_checked_read_block_offset(0, 5000, 4096, &block_offset), 0);
+	ck_assert(block_offset == 0);
+	ck_assert_int_eq(ec_checked_read_block_offset(UINT64_MAX, 2, 1,
+						      &block_offset),
+			 -EOVERFLOW);
+	ck_assert(block_offset == 0);
+	ck_assert_int_eq(ec_checked_read_block_offset(UINT64_MAX / 3, 5, 2,
+						      &block_offset),
+			 -EOVERFLOW);
+	ck_assert(block_offset == 0);
+	ck_assert_int_eq(ec_checked_read_block_offset(1, 5, 0, &block_offset),
+			 -EINVAL);
+}
+END_TEST
+
+START_TEST(test_checked_chunk_read_buffer_rounding)
+{
+	size_t allocated = 19;
+	uint32_t blocks = 23;
+
+	ck_assert_int_eq(
+		ec_checked_chunk_read_size(8192, 4096, &allocated, &blocks), 0);
+	ck_assert(allocated == 8192);
+	ck_assert_uint_eq(blocks, 2);
+	ck_assert_int_eq(
+		ec_checked_chunk_read_size(4097, 4096, &allocated, &blocks), 0);
+	ck_assert(allocated == 8192);
+	ck_assert_uint_eq(blocks, 2);
+	ck_assert_int_eq(ec_checked_chunk_read_size(1, UINT32_MAX, &allocated,
+						    &blocks),
+			 0);
+	ck_assert(allocated == UINT32_MAX);
+	ck_assert_uint_eq(blocks, 1);
+	ck_assert_int_eq(ec_checked_chunk_read_size(0, 4096, &allocated,
+						    &blocks),
+			 -EINVAL);
+	ck_assert_int_eq(ec_checked_chunk_read_size(1, 0, &allocated, &blocks),
+			 -EINVAL);
+	ck_assert_int_eq(ec_checked_chunk_read_size(1, 4096, NULL, &blocks),
+			 -EINVAL);
+	ck_assert(allocated == UINT32_MAX);
+	ck_assert_uint_eq(blocks, 1);
+#if SIZE_MAX > UINT32_MAX
+	ck_assert_int_eq(ec_checked_chunk_read_size((size_t)UINT32_MAX + 1, 1,
+						    &allocated, &blocks),
+			 -EOVERFLOW);
+#else
+	ck_assert_int_eq(ec_checked_chunk_read_size(UINT32_MAX, UINT32_MAX - 1,
+						    &allocated, &blocks),
+			 -EOVERFLOW);
+#endif
+	ck_assert(allocated == UINT32_MAX);
+	ck_assert_uint_eq(blocks, 1);
+}
+END_TEST
 
 /* ------------------------------------------------------------------ */
 /* Padding tests                                                       */
@@ -288,6 +448,12 @@ static Suite *ec_io_suite(void)
 	TCase *tc = tcase_create("stripe_math");
 
 	tcase_add_test(tc, test_pad_zero_length);
+	tcase_add_test(tc, test_round_up_arithmetic_bounds);
+	tcase_add_test(tc, test_loss_mask_index_bounds);
+	tcase_add_test(tc, test_checked_block_plan_boundaries);
+	tcase_add_test(tc, test_checked_range_block_base);
+	tcase_add_test(tc, test_checked_read_block_offset);
+	tcase_add_test(tc, test_checked_chunk_read_buffer_rounding);
 	tcase_add_test(tc, test_pad_exact_stripe);
 	tcase_add_test(tc, test_pad_one_byte);
 	tcase_add_test(tc, test_pad_one_byte_over);

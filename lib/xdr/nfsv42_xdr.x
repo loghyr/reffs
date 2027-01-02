@@ -259,7 +259,8 @@ enum nfsstat4 {
  NFS4ERR_NO_ADOPTABLE_LOCK = 10104,/* CHUNK_LOCK adopt has no matching escrow */
  NFS4ERR_STALE_ESCROW   = 10105,/* CHUNK_ESCROW_RELEASE escrow identity mismatch */
  NFS4ERR_STALE_MDS_EPOCH = 10106,/* CHUNK_ESCROW_* metadata-server epoch stale */
- NFS4ERR_PARTIAL        = 10107/* CB_CHUNK_REPAIR per-range status: some ranges did not reach completion */
+ NFS4ERR_PARTIAL        = 10107,/* CB_CHUNK_REPAIR per-range status: some ranges did not reach completion */
+ NFS4ERR_TRUST_REQUIRED = 10112/* missing trusted-stateid recovery information */
 };
 
 /*
@@ -2566,7 +2567,10 @@ const EXCHGID4_FLAG_USE_PNFS_DS         = 0x00040000;
 
 const EXCHGID4_FLAG_MASK_PNFS           = 0x00070000;
 
+const EXCHGID4_FLAG_USE_TRUST_STATEID    = 0x00080000;
 const EXCHGID4_FLAG_USE_ERASURE_DS      = 0x00100000;
+const EXCHGID4_FLAG_USE_PROXY_SERVER    = 0x00200000;
+const EXCHGID4_FLAG_USE_PNFS_CONTROL    = 0x00400000;
 
 const EXCHGID4_FLAG_UPD_CONFIRMED_REC_A = 0x40000000;
 const EXCHGID4_FLAG_CONFIRMED_R         = 0x80000000;
@@ -3706,14 +3710,15 @@ struct CHUNK_REPAIRED4res {
 
 struct CHUNK_ROLLBACK4args {
     /* CURRENT_FH: file */
-    stateid4        crb_stateid;
-    offset4         crb_offset;
-    count4          crb_count;
-    chunk_owner4    crb_chunks<>;
+    stateid4        cra_stateid;
+    offset4         cra_offset;
+    count4          cra_count;
+    chunk_owner4    cra_chunks<>;
 };
 
 struct CHUNK_ROLLBACK4resok {
     verifier4       crr_writeverf;
+    nfsstat4        crr_chunk_status<>;
 };
 
 union CHUNK_ROLLBACK4res switch (nfsstat4 crr_status) {
@@ -3795,7 +3800,8 @@ struct CHUNK_WRITE_REPAIR4resok {
     count4          cwrr_count;
     stable_how4     cwrr_committed;
     verifier4       cwrr_writeverf;
-    nfsstat4        cwrr_status<>;
+    nfsstat4        cwrr_block_status<>;
+    chunk_owner4    cwrr_owners<>;
 };
 
 union CHUNK_WRITE_REPAIR4res switch (nfsstat4 cwrr_status) {
@@ -3919,7 +3925,7 @@ struct CHUNK_ESCROW_TAKEOVER4res {
  *
  * TRUST_STATEID: MDS registers a layout stateid in the DS trust table.
  *   Sent as: SEQUENCE + PUTFH(ds_fh) + TRUST_STATEID(...)
- *   Restricted to sessions with EXCHGID4_FLAG_USE_PNFS_MDS.
+ *   Restricted to authenticated, negotiated control-purpose sessions.
  *
  * REVOKE_STATEID: MDS removes a single stateid from the DS trust table.
  *   Sent as: SEQUENCE + PUTFH(ds_fh) + REVOKE_STATEID(...)
@@ -3931,7 +3937,7 @@ struct CHUNK_ESCROW_TAKEOVER4res {
 const TRUST_PRINCIPAL_MAX = 256;
 
 struct TRUST_STATEID4args {
-    stateid4      tsa_layout_stateid;
+    stateid4      tsa_stateid;
     clientid4     tsa_pnfs_clientid;
     uint32_t      tsa_client_id;
     layoutiomode4 tsa_iomode;
@@ -3943,7 +3949,7 @@ struct TRUST_STATEID4res {
 };
 
 struct REVOKE_STATEID4args {
-    stateid4  rsa_layout_stateid;
+    stateid4  rsa_stateid;
 };
 struct REVOKE_STATEID4res {
     nfsstat4  rsr_status;
@@ -4054,6 +4060,9 @@ enum proxy_op_kind4 {
 % */
 typedef stateid4 proxy_stateid4;
 
+const PROXY_MAX_DESCRIPTOR_BYTES = 4096;
+const PROXY_MAX_ASSIGNMENTS_PER_OP = 64;
+
 struct proxy_assignment4 {
     proxy_op_kind4  pa_kind;
     /*
@@ -4075,7 +4084,7 @@ struct proxy_assignment4 {
      * source DSes immediately without a second LAYOUTGET).  Empty
      * currently empty; future revisions may extend it.
      */
-    opaque          pa_descriptor<>;
+    opaque          pa_descriptor<PROXY_MAX_DESCRIPTOR_BYTES>;
 };
 
 struct PROXY_PROGRESS4args {
@@ -4100,7 +4109,7 @@ struct PROXY_PROGRESS4resok {
      * already created the in-flight migration record on its side
      * and committed the (file_FH, target_dstore_id) invariant.
      */
-    proxy_assignment4   ppr_assignments<>;
+    proxy_assignment4   ppr_assignments<PROXY_MAX_ASSIGNMENTS_PER_OP>;
 };
 
 union PROXY_PROGRESS4res switch (nfsstat4 ppr_status) {
@@ -5009,6 +5018,7 @@ struct ffv2_device_addr4 {
 const FF_FLAGS_NO_LAYOUTCOMMIT   = 0x00000001;
 const FF_FLAGS_NO_IO_THRU_MDS    = 0x00000002;
 const FF_FLAGS_NO_READ_IO        = 0x00000004;
+const FF_FLAGS_WRITE_ONE_MIRROR = 0x00000008;
 typedef uint32_t            ff_flags4;
 
 struct ff_data_server4 {
@@ -5135,6 +5145,8 @@ const FFV2_DS_FLAGS_ACTIVE        = 0x00000001;
 /* 0x00000002 reserved (former FFV2_DS_FLAGS_SPARE, retired) */
 const FFV2_DS_FLAGS_PARITY        = 0x00000004;
 const FFV2_DS_FLAGS_REPAIR        = 0x00000008;
+const FFV2_DS_FLAGS_PROXY         = 0x00000010;
+const FFV2_DS_FLAGS_UNAVAILABLE   = 0x00000020;
 
 typedef uint32_t            ffv2_ds_flags4;
 
@@ -5183,15 +5195,7 @@ struct ffv2_data_protection4 {
     uint32_t ffv2dp_parity;  /* parity/redundancy shards (m) */
 };
 
-/*
- * ffv2_encoding_type_data4 was a union switched on encoding type,
- * but all arms carry the same ffv2_data_protection4.  The encoding
- * type is already in ffv2_encoding_type4; the geometry is just
- * (k, m).  Replaced by ffv2_data_protection4 directly.
- *
- * The draft renamed this type from ffv2_coding_type_data4 on
- * 2026-08-06, part of retiring "coding" in favour of "encoding".
- */
+/* Geometry carried by every arm of the encoding discriminator. */
 
 enum ffv2_striping4 {
     FFV2_STRIPING_NONE = 0,
@@ -5204,24 +5208,23 @@ struct ffv2_stripes4 {
 };
 
 /*
- * The draft collapses ffv2m_coding_type +
- * ffv2m_protection into a single discriminated union
- * ffv2_encoding_type_data4 (draft-haynes-nfsv4-flexfiles-v2, the
- * ffv2_encoding_type_data4 section -- cited by name because that
- * section carries no dedicated anchor).  The wire bytes are identical --
- * every union arm carries ffv2_data_protection4, so the encoding
- * is discriminator + protection either way -- but the generated C
- * API differs (m->ffv2m_encoding_type_data.ffv2etd_encoding plus a
- * union body accessor).  The structural rename remains a separate
- * code change.
- *
- * ffv2m_coding_type below keeps the retired "coding" spelling; the
- * draft has no such field at all now, so renaming it is a reffs-only
- * decision and a code change rather than a comment sweep.
+ * Every arm in the draft carries the same (k,m) geometry. The C member
+ * names differ because rpcgen emits duplicate union members if the draft's
+ * repeated member name is used verbatim; the discriminator and XDR body
+ * remain identical to the draft for each arm.
  */
+union ffv2_encoding_type_data4 switch
+    (ffv2_encoding_type4 ffv2etd_encoding) {
+    case FFV2_ENCODING_PASSTHROUGH:
+        ffv2_data_protection4 ffv2etd_passthrough_protection;
+    case FFV2_ENCODING_REPLICATED:
+        ffv2_data_protection4 ffv2etd_replicated_protection;
+    default:
+        ffv2_data_protection4 ffv2etd_protection;
+};
+
 struct ffv2_mirror4 {
-        ffv2_encoding_type4     ffv2m_coding_type;
-        ffv2_data_protection4   ffv2m_protection;
+        ffv2_encoding_type_data4 ffv2m_encoding_type_data;
         ffv2_striping4          ffv2m_striping;
         uint32_t                ffv2m_striping_unit_size; /* min 64 bytes */
         uint32_t                ffv2m_client_id;

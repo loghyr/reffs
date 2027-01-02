@@ -50,7 +50,7 @@ void reffs_fs_set_storage(enum reffs_storage_type type, const char *path);
 enum reffs_storage_type reffs_fs_get_storage_type(void);
 char *reffs_fs_get_backend_path(void);
 
-void reffs_fs_recover(struct super_block *sb);
+int reffs_fs_recover(struct super_block *sb);
 void reffs_fs_for_each_inode(int (*cb)(struct inode *, void *), void *arg);
 
 struct reffs_fs_usage_stats {

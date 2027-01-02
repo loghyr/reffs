@@ -107,6 +107,7 @@ struct reffs_storage_ops *reffs_backend_compose(enum reffs_md_type md,
 	co->co_ops.sb_free = md_ops->sb_free;
 	co->co_ops.inode_alloc = md_ops->inode_alloc;
 	co->co_ops.inode_sync = md_ops->inode_sync;
+	co->co_ops.inode_sync_checked = md_ops->inode_sync_checked;
 	co->co_ops.dir_sync = md_ops->dir_sync;
 	co->co_ops.dir_find_entry_by_ino = md_ops->dir_find_entry_by_ino;
 	co->co_ops.dir_find_entry_by_name = md_ops->dir_find_entry_by_name;
@@ -141,6 +142,7 @@ struct reffs_storage_ops *reffs_backend_compose(enum reffs_md_type md,
 		co->co_ops.db_resize = posix_data_db_resize;
 		co->co_ops.db_get_size = posix_data_db_get_size;
 		co->co_ops.db_get_fd = posix_data_db_get_fd;
+		co->co_ops.db_sync = posix_data_db_sync;
 		co->co_data_inode_cleanup = posix_data_inode_cleanup;
 		break;
 	case REFFS_DATA_PROXY:

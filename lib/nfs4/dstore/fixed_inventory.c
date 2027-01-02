@@ -21,6 +21,7 @@
 #include <zlib.h>
 
 #include "reffs/fixed_inventory.h"
+#include "reffs/layout_segment.h"
 #include "reffs/posix_shims.h"
 
 #define FFV2_INVENTORY_MAGIC 0x52464956U /* RFIV */
@@ -421,10 +422,17 @@ int ffv2_fixed_inventory_encode(const struct ffv2_fixed_inventory_record *record
 	struct encoder encoder;
 	uint8_t *data;
 	uint32_t checksum;
+	uint32_t version;
 	int ret;
 
 	if (!record || !data_out || !len_out ||
 	    record->state > FFV2_INVENTORY_FENCED)
+		return -EINVAL;
+	version = record->disk_version ? record->disk_version :
+					 FFV2_FIXED_INVENTORY_VERSION;
+	if ((version != 1 && version != FFV2_FIXED_INVENTORY_VERSION) ||
+	    (version == 1 &&
+	     record->segment_encoding_type != LAYOUT_ENCODING_UNKNOWN))
 		return -EINVAL;
 	data = calloc(1, FFV2_INVENTORY_MAX_ENCODED);
 	if (!data)
@@ -440,7 +448,7 @@ int ffv2_fixed_inventory_encode(const struct ffv2_fixed_inventory_record *record
 			goto out; \
 	} while (0)
 	PUT(put_u32(&encoder, FFV2_INVENTORY_MAGIC));
-	PUT(put_u32(&encoder, FFV2_FIXED_INVENTORY_VERSION));
+	PUT(put_u32(&encoder, version));
 	PUT(encode_identity(&encoder, &record->identity, true));
 	PUT(put_u32(&encoder, record->state));
 	PUT(put_bytes(&encoder, record->owner_sb_uuid,
@@ -451,6 +459,8 @@ int ffv2_fixed_inventory_encode(const struct ffv2_fixed_inventory_record *record
 	PUT(put_u32(&encoder, record->segment_stripe_unit));
 	PUT(put_u32(&encoder, record->segment_layout_type));
 	PUT(put_u32(&encoder, record->segment_checksum_algorithm));
+	if (version == FFV2_FIXED_INVENTORY_VERSION)
+		PUT(put_u32(&encoder, record->segment_encoding_type));
 	PUT(put_u32(&encoder, record->metadata_state));
 	PUT(put_u64(&encoder, record->metadata_epoch));
 	PUT(put_u64(&encoder, record->generation));
@@ -495,8 +505,9 @@ int ffv2_fixed_inventory_decode(const uint8_t *data, size_t len,
 	GET(get_u32(&decoder, &magic));
 	GET(get_u32(&decoder, &version));
 	if (magic != FFV2_INVENTORY_MAGIC ||
-	    version != FFV2_FIXED_INVENTORY_VERSION)
+	    (version != 1 && version != FFV2_FIXED_INVENTORY_VERSION))
 		return -EBADMSG;
+	record->disk_version = version;
 	GET(decode_identity(&decoder, &record->identity));
 	GET(get_u32(&decoder, &state));
 	if (state > FFV2_INVENTORY_FENCED)
@@ -510,6 +521,8 @@ int ffv2_fixed_inventory_decode(const uint8_t *data, size_t len,
 	GET(get_u32(&decoder, &record->segment_stripe_unit));
 	GET(get_u32(&decoder, &record->segment_layout_type));
 	GET(get_u32(&decoder, &record->segment_checksum_algorithm));
+	if (version == FFV2_FIXED_INVENTORY_VERSION)
+		GET(get_u32(&decoder, &record->segment_encoding_type));
 	GET(get_u32(&decoder, &metadata_state));
 	if (metadata_state > FFV2_METADATA_COMMITTED)
 		return -EBADMSG;

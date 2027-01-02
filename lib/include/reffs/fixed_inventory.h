@@ -12,7 +12,7 @@
 
 #include "reffs/settings.h"
 
-#define FFV2_FIXED_INVENTORY_VERSION 1
+#define FFV2_FIXED_INVENTORY_VERSION 2
 #define FFV2_FIXED_INVENTORY_DIGEST_SIZE 32
 
 enum ffv2_fixed_inventory_state {
@@ -57,6 +57,10 @@ struct ffv2_fixed_inventory_record {
 	uint32_t segment_stripe_unit;
 	uint32_t segment_layout_type;
 	uint32_t segment_checksum_algorithm;
+	/* V2 records pin the selected coding.  V1 records load as UNKNOWN
+	 * and cannot authorize a new FFv2 grant or ordinary format upgrade. */
+	uint32_t segment_encoding_type;
+	uint32_t disk_version;
 	enum ffv2_fixed_metadata_state metadata_state;
 	uint64_t metadata_epoch;
 	uint64_t generation;

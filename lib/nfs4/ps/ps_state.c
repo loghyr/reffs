@@ -9,6 +9,7 @@
 
 #include <errno.h>
 #include <sched.h>
+#include <stdio.h>
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -36,6 +37,36 @@ static struct ps_listener_state ps_listeners[PS_MAX_LISTENERS];
 static _Atomic unsigned int ps_nlisteners;
 
 static struct ps_listener_state *ps_listener_by_id(uint32_t listener_id);
+
+int ps_session_prepare_upstream_identity(struct mds_session *ms,
+					 uint32_t listener_id, bool ffv2_trust)
+{
+	char label[64];
+	size_t owner_len, label_len;
+	int n;
+
+	if (!ms || !listener_id)
+		return -EINVAL;
+	n = snprintf(label, sizeof(label),
+		     ffv2_trust ? "reffs-ps-%u-ffv2-trust" : "reffs-ps-%u",
+		     listener_id);
+	if (n < 0 || (size_t)n >= sizeof(label))
+		return -ENAMETOOLONG;
+
+	mds_session_set_owner(ms, label);
+	owner_len = strlen(ms->ms_owner);
+	label_len = strlen(label);
+	/* The opt-in owner must never fall back to a legacy-shaped identity. */
+	if (ffv2_trust && (owner_len < label_len + 1 ||
+			   ms->ms_owner[owner_len - label_len - 1] != ':' ||
+			   strcmp(ms->ms_owner + owner_len - label_len, label)))
+		return -ENAMETOOLONG;
+
+	ms->ms_exchgid_flags = EXCHGID4_FLAG_USE_PROXY_SERVER;
+	if (ffv2_trust)
+		ms->ms_exchgid_flags |= EXCHGID4_FLAG_USE_TRUST_STATEID;
+	return 0;
+}
 
 int ps_state_init(void)
 {
@@ -67,6 +98,7 @@ int ps_state_register(const struct reffs_proxy_mds_config *cfg)
 	pls->pls_upstream[sizeof(pls->pls_upstream) - 1] = '\0';
 	pls->pls_upstream_port = cfg->mds_port;
 	pls->pls_upstream_probe = cfg->mds_probe;
+	pls->pls_ffv2_trust_stateid = cfg->ffv2_trust_stateid;
 
 	/*
 	 * Cache TLS bring-up parameters so the renewal thread's reconnect

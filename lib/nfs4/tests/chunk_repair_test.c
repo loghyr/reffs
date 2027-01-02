@@ -42,6 +42,8 @@
 #include <zlib.h>
 
 #include "nfsv42_xdr.h"
+#include "reffs/data_block.h"
+#include "reffs/darwin_rpc_compat.h" /* xdr_sizeof shim on __APPLE__ */
 #include "reffs/filehandle.h"
 #include "reffs/inode.h"
 #include "reffs/server.h"
@@ -56,6 +58,8 @@
 
 #include "nfs4_test_harness.h"
 
+#define CHUNK_RPC_HEADER_BYTES (6 * sizeof(uint32_t))
+
 /* ------------------------------------------------------------------ */
 /* Compound mock helpers (adapted from chunk_test.c + trust_stateid_test.c) */
 /* ------------------------------------------------------------------ */
@@ -66,6 +70,8 @@ struct cm_ctx {
 	struct compound *compound;
 	struct nfs4_client *nc;
 };
+
+static void cm_reset_slot(struct cm_ctx *cm, unsigned int idx);
 
 /*
  * cm_alloc uses a stable clientid (0xC0DEC0DE).  Per-fixture teardown
@@ -227,9 +233,13 @@ static uint64_t past_expire_ns(void)
 
 static struct super_block *g_sb;
 static struct inode *g_inode;
+static const struct reffs_storage_ops *g_saved_sb_ops;
+static const struct reffs_storage_ops *g_saved_db_ops;
 
 static void repair_setup(void)
 {
+	g_saved_sb_ops = NULL;
+	g_saved_db_ops = NULL;
 	nfs4_test_setup();
 	g_sb = super_block_find(SUPER_BLOCK_ROOT_ID);
 	ck_assert_ptr_nonnull(g_sb);
@@ -243,6 +253,12 @@ static void repair_setup(void)
 
 static void repair_teardown(void)
 {
+	if (g_saved_db_ops && g_inode && g_inode->i_db)
+		g_inode->i_db->db_ops = g_saved_db_ops;
+	g_saved_db_ops = NULL;
+	if (g_saved_sb_ops && g_sb)
+		g_sb->sb_ops = g_saved_sb_ops;
+	g_saved_sb_ops = NULL;
 	if (g_inode) {
 		inode_active_put(g_inode);
 		g_inode = NULL;
@@ -340,8 +356,10 @@ static void free_repair_res(struct cm_ctx *cm)
 	CHUNK_WRITE_REPAIR4resok *resok =
 		&res->CHUNK_WRITE_REPAIR4res_u.cwrr_resok4;
 
-	free(resok->cwrr_status.cwrr_status_val);
-	resok->cwrr_status.cwrr_status_val = NULL;
+	free(resok->cwrr_block_status.cwrr_block_status_val);
+	free(resok->cwrr_owners.cwrr_owners_val);
+	resok->cwrr_block_status.cwrr_block_status_val = NULL;
+	resok->cwrr_owners.cwrr_owners_val = NULL;
 }
 
 /*
@@ -352,9 +370,8 @@ static void free_repair_res(struct cm_ctx *cm)
 static void register_trust(const stateid4 *stid, uint64_t ino, clientid4 cid,
 			   layoutiomode4 iomode, uint64_t expire_ns)
 {
-	int ret = trust_stateid_register(stid, ino, cid,
-					 CHUNK_GUARD_CLIENT_ID_NONE, iomode,
-					 expire_ns, "");
+	int ret = trust_stateid_register(stid, ino, cid, cid, iomode, expire_ns,
+					 "");
 
 	ck_assert_int_eq(ret, 0);
 }
@@ -434,6 +451,27 @@ START_TEST(test_repair_zero_chunk_size)
 			 .nfs_resop4_u.opchunk_write_repair;
 
 	ck_assert_int_eq(res->cwrr_status, NFS4ERR_INVAL);
+
+	free_repair_args(cm);
+	cm_free(cm);
+}
+END_TEST
+
+START_TEST(test_repair_rejects_oversized_nominal_stride)
+{
+	static char buf[CHUNK_SZ];
+	struct cm_ctx *cm = cm_alloc(1);
+	stateid4 stid = make_stateid(0xA3);
+	CHUNK_WRITE_REPAIR4res *res;
+
+	cm_set_inode(cm, g_inode);
+	set_repair_args(cm, &stid, buf, sizeof(buf),
+			CHUNK_MAX_PAYLOAD_BYTES + 1, 0, NULL, 0);
+	nfs4_op_chunk_write_repair(cm->compound);
+	res = &cm->compound->c_res->resarray.resarray_val[0]
+		       .nfs_resop4_u.opchunk_write_repair;
+	ck_assert_int_eq(res->cwrr_status, NFS4ERR_INVAL);
+	ck_assert_ptr_null(g_inode->i_chunk_store);
 
 	free_repair_args(cm);
 	cm_free(cm);
@@ -561,6 +599,34 @@ END_TEST
 /* Group B: Stateid auth                                               */
 /* ------------------------------------------------------------------ */
 
+START_TEST(test_repair_unbound_trusted_writer_rejected)
+{
+	static char buf[CHUNK_SZ];
+	struct cm_ctx *cm = cm_alloc(1);
+	stateid4 stid = make_stateid(0xB1);
+	CHUNK_WRITE_REPAIR4res *res;
+
+	cm_set_inode(cm, g_inode);
+	ck_assert_int_eq(trust_stateid_register(
+				 &stid, g_inode->i_ino, 0xDEAD0001,
+				 CHUNK_GUARD_CLIENT_ID_NONE, LAYOUTIOMODE4_RW,
+				 future_expire_ns(), ""),
+			 0);
+	set_repair_args(cm, &stid, buf, sizeof(buf), CHUNK_SZ, 0, NULL, 0);
+	nfs4_op_chunk_write_repair(cm->compound);
+	res = &cm->compound->c_res->resarray.resarray_val[0]
+		       .nfs_resop4_u.opchunk_write_repair;
+	ck_assert_int_eq(res->cwrr_status, NFS4ERR_BAD_STATEID);
+	ck_assert_ptr_null(g_inode->i_chunk_store);
+	ck_assert_ptr_null(g_inode->i_db);
+	ck_assert_int_eq(g_inode->i_size, 0);
+
+	free_repair_args(cm);
+	trust_stateid_revoke(&stid);
+	cm_free(cm);
+}
+END_TEST
+
 /*
  * Repair MUST use a real layout stateid; anonymous / special stateids
  * are rejected with NFS4ERR_BAD_STATEID.  Mirrors draft-flexfiles-v2
@@ -623,7 +689,13 @@ START_TEST(test_repair_expired_trust_entry)
 
 	cm_set_inode(cm, g_inode);
 	register_trust(&stid, g_inode->i_ino, 0xDEAD0001, LAYOUTIOMODE4_RW,
-		       past_expire_ns());
+		       future_expire_ns());
+	struct trust_entry *entry = trust_stateid_find(&stid);
+
+	ck_assert_ptr_nonnull(entry);
+	atomic_store_explicit(&entry->te_expire_ns, past_expire_ns(),
+			      memory_order_release);
+	trust_entry_put(entry);
 	set_repair_args(cm, &stid, buf, CHUNK_SZ, CHUNK_SZ, 0, NULL, 0);
 
 	nfs4_op_chunk_write_repair(cm->compound);
@@ -708,8 +780,44 @@ START_TEST(test_repair_single_block_empty)
 	CHUNK_WRITE_REPAIR4resok *resok =
 		&res->CHUNK_WRITE_REPAIR4res_u.cwrr_resok4;
 
-	ck_assert_uint_eq(resok->cwrr_status.cwrr_status_len, 1);
-	ck_assert_int_eq(resok->cwrr_status.cwrr_status_val[0], NFS4_OK);
+	ck_assert_uint_eq(resok->cwrr_block_status.cwrr_block_status_len, 1);
+	ck_assert_int_eq(resok->cwrr_block_status.cwrr_block_status_val[0],
+			 NFS4_OK);
+	ck_assert_uint_eq(resok->cwrr_owners.cwrr_owners_len, 1);
+	ck_assert_uint_eq(resok->cwrr_owners.cwrr_owners_val[0].co_cohort_id,
+			  0);
+	ck_assert_uint_eq(resok->cwrr_owners.cwrr_owners_val[0].co_client_id,
+			  0xDEAD0001);
+	ck_assert_uint_eq(resok->cwrr_owners.cwrr_owners_val[0].co_id, 99);
+	{
+		char wire[512] = { 0 };
+		CHUNK_WRITE_REPAIR4res decoded = { 0 };
+		XDR enc, dec;
+		uint32_t wire_len;
+
+		xdrmem_create(&enc, wire, sizeof(wire), XDR_ENCODE);
+		ck_assert(xdr_CHUNK_WRITE_REPAIR4res(&enc, res));
+		wire_len = xdr_getpos(&enc);
+		xdr_destroy(&enc);
+		xdrmem_create(&dec, wire, wire_len, XDR_DECODE);
+		ck_assert(xdr_CHUNK_WRITE_REPAIR4res(&dec, &decoded));
+		xdr_destroy(&dec);
+		ck_assert_int_eq(decoded.cwrr_status, NFS4_OK);
+		ck_assert_uint_eq(
+			decoded.CHUNK_WRITE_REPAIR4res_u.cwrr_resok4
+				.cwrr_block_status.cwrr_block_status_len,
+			1);
+		ck_assert_uint_eq(decoded.CHUNK_WRITE_REPAIR4res_u.cwrr_resok4
+					  .cwrr_owners.cwrr_owners_len,
+				  1);
+		ck_assert_uint_eq(
+			decoded.CHUNK_WRITE_REPAIR4res_u.cwrr_resok4.cwrr_owners
+				.cwrr_owners_val[0]
+				.co_id,
+			99);
+		xdr_free((xdrproc_t)xdr_CHUNK_WRITE_REPAIR4res,
+			 (caddr_t)&decoded);
+	}
 
 	/* Block at offset 0 should be PENDING with REPAIR_PROVENANCE set. */
 	struct chunk_store *cs = g_inode->i_chunk_store;
@@ -730,6 +838,52 @@ START_TEST(test_repair_single_block_empty)
 	ck_assert_uint_eq(initiated_after, initiated_before + 1);
 
 	free_repair_res(cm);
+	free_repair_args(cm);
+	trust_stateid_revoke(&stid);
+	cm_free(cm);
+}
+END_TEST
+
+START_TEST(test_repair_refuses_changed_file_stride)
+{
+	char first[CHUNK_SZ], second[CHUNK_SZ / 2], observed[CHUNK_SZ];
+	struct cm_ctx *cm = cm_alloc(1);
+	stateid4 stid = make_stateid(0xC9);
+	struct chunk_store *cs;
+	struct chunk_block saved;
+	int64_t saved_size;
+
+	memset(first, 0x4a, sizeof(first));
+	memset(second, 0x5b, sizeof(second));
+	cm_set_inode(cm, g_inode);
+	register_trust(&stid, g_inode->i_ino, 0xDEAD0001, LAYOUTIOMODE4_RW,
+		       future_expire_ns());
+	set_repair_args(cm, &stid, first, sizeof(first), CHUNK_SZ, 0, NULL, 0);
+	nfs4_op_chunk_write_repair(cm->compound);
+	ck_assert_int_eq(cm->compound->c_res->resarray.resarray_val[0]
+				 .nfs_resop4_u.opchunk_write_repair.cwrr_status,
+			 NFS4_OK);
+	cs = g_inode->i_chunk_store;
+	ck_assert_ptr_nonnull(cs);
+	saved = cs->cs_blocks[0];
+	saved_size = g_inode->i_size;
+	free_repair_res(cm);
+	free_repair_args(cm);
+	cm_reset_slot(cm, 0);
+
+	set_repair_args(cm, &stid, second, sizeof(second), CHUNK_SZ / 2, 0,
+			NULL, 0);
+	nfs4_op_chunk_write_repair(cm->compound);
+	ck_assert_int_eq(cm->compound->c_res->resarray.resarray_val[0]
+				 .nfs_resop4_u.opchunk_write_repair.cwrr_status,
+			 NFS4ERR_INVAL);
+	ck_assert_uint_eq(cs->cs_chunk_size, CHUNK_SZ);
+	ck_assert_int_eq(g_inode->i_size, saved_size);
+	ck_assert_int_eq(memcmp(&cs->cs_blocks[0], &saved, sizeof(saved)), 0);
+	ck_assert_int_eq(data_block_read(g_inode->i_db, observed,
+					 sizeof(observed), 0),
+			 sizeof(observed));
+	ck_assert_int_eq(memcmp(observed, first, sizeof(first)), 0);
 	free_repair_args(cm);
 	trust_stateid_revoke(&stid);
 	cm_free(cm);
@@ -778,10 +932,20 @@ START_TEST(test_repair_multi_block)
 	CHUNK_WRITE_REPAIR4resok *resok =
 		&res->CHUNK_WRITE_REPAIR4res_u.cwrr_resok4;
 
-	ck_assert_uint_eq(resok->cwrr_status.cwrr_status_len, nblocks);
+	ck_assert_uint_eq(resok->cwrr_block_status.cwrr_block_status_len,
+			  nblocks);
+	ck_assert_uint_eq(resok->cwrr_owners.cwrr_owners_len, nblocks);
 	for (uint32_t i = 0; i < nblocks; i++) {
-		ck_assert_int_eq(resok->cwrr_status.cwrr_status_val[i],
-				 NFS4_OK);
+		ck_assert_int_eq(
+			resok->cwrr_block_status.cwrr_block_status_val[i],
+			NFS4_OK);
+		ck_assert_uint_eq(
+			resok->cwrr_owners.cwrr_owners_val[i].co_cohort_id, 0);
+		ck_assert_uint_eq(
+			resok->cwrr_owners.cwrr_owners_val[i].co_client_id,
+			0xDEAD0001);
+		ck_assert_uint_eq(resok->cwrr_owners.cwrr_owners_val[i].co_id,
+				  99 + i);
 
 		/*
 		 * chunk_store_lookup keys by block index, not byte offset;
@@ -834,6 +998,299 @@ static void cm_reset_slot(struct cm_ctx *cm, unsigned int idx)
 	memset(&cm->compound->c_res->resarray.resarray_val[idx], 0,
 	       sizeof(nfs_resop4));
 }
+
+START_TEST(test_repair_refuses_unrepresentable_extent)
+{
+	static char buf[CHUNK_SZ * 2];
+	struct cm_ctx *cm = cm_alloc(1);
+	stateid4 stid = make_stateid(0xC6);
+	CHUNK_WRITE_REPAIR4res *res;
+	uint64_t beyond_signed_end =
+		((uint64_t)INT64_MAX - CHUNK_SZ) / CHUNK_SZ + 1;
+
+	cm_set_inode(cm, g_inode);
+	register_trust(&stid, g_inode->i_ino, 0xDEAD0001, LAYOUTIOMODE4_RW,
+		       future_expire_ns());
+	set_repair_args(cm, &stid, buf, CHUNK_SZ, CHUNK_SZ, beyond_signed_end,
+			NULL, 0);
+	nfs4_op_chunk_write_repair(cm->compound);
+	res = &cm->compound->c_res->resarray.resarray_val[0]
+		       .nfs_resop4_u.opchunk_write_repair;
+	ck_assert_int_eq(res->cwrr_status, NFS4ERR_INVAL);
+	ck_assert_ptr_null(g_inode->i_db);
+	ck_assert_int_eq(g_inode->i_size, 0);
+	ck_assert_ptr_null(g_inode->i_chunk_store);
+	free_repair_args(cm);
+
+	cm_reset_slot(cm, 0);
+	set_repair_args(cm, &stid, buf, sizeof(buf), CHUNK_SZ, UINT64_MAX, NULL,
+			0);
+	nfs4_op_chunk_write_repair(cm->compound);
+	res = &cm->compound->c_res->resarray.resarray_val[0]
+		       .nfs_resop4_u.opchunk_write_repair;
+	ck_assert_int_eq(res->cwrr_status, NFS4ERR_INVAL);
+	ck_assert_ptr_null(g_inode->i_db);
+	ck_assert_int_eq(g_inode->i_size, 0);
+	ck_assert_ptr_null(g_inode->i_chunk_store);
+	free_repair_args(cm);
+	trust_stateid_revoke(&stid);
+	cm_free(cm);
+}
+END_TEST
+
+START_TEST(test_repair_refuses_request_over_maxima)
+{
+	static char too_many[CHUNK_MAX_CHUNKS_PER_OP + 1];
+	static char too_large[CHUNK_MAX_PAYLOAD_BYTES + 1];
+	struct cm_ctx *cm = cm_alloc(1);
+	stateid4 stid = make_stateid(0xC8);
+	CHUNK_WRITE_REPAIR4res *res;
+
+	cm_set_inode(cm, g_inode);
+	register_trust(&stid, g_inode->i_ino, 0xDEAD0001, LAYOUTIOMODE4_RW,
+		       future_expire_ns());
+	set_repair_args(cm, &stid, too_many, sizeof(too_many), 1, 0, NULL, 0);
+	nfs4_op_chunk_write_repair(cm->compound);
+	res = &cm->compound->c_res->resarray.resarray_val[0]
+		       .nfs_resop4_u.opchunk_write_repair;
+	ck_assert_int_eq(res->cwrr_status, NFS4ERR_INVAL);
+	ck_assert_ptr_null(g_inode->i_db);
+	ck_assert_int_eq(g_inode->i_size, 0);
+	ck_assert_ptr_null(g_inode->i_chunk_store);
+	free_repair_args(cm);
+
+	cm_reset_slot(cm, 0);
+	set_repair_args(cm, &stid, too_large, sizeof(too_large),
+			sizeof(too_large), 0, NULL, 0);
+	nfs4_op_chunk_write_repair(cm->compound);
+	res = &cm->compound->c_res->resarray.resarray_val[0]
+		       .nfs_resop4_u.opchunk_write_repair;
+	ck_assert_int_eq(res->cwrr_status, NFS4ERR_INVAL);
+	ck_assert_ptr_null(g_inode->i_db);
+	ck_assert_int_eq(g_inode->i_size, 0);
+	ck_assert_ptr_null(g_inode->i_chunk_store);
+	free_repair_args(cm);
+	trust_stateid_revoke(&stid);
+	cm_free(cm);
+}
+END_TEST
+
+START_TEST(test_repair_preflights_encoded_response)
+{
+	static char buf[CHUNK_SZ];
+	struct cm_ctx *cm = cm_alloc(1);
+	struct nfs4_session session = { 0 };
+	stateid4 stid = make_stateid(0xC9);
+	CHUNK_WRITE_REPAIR4res *res;
+	u_long encoded_size;
+
+	cm_set_inode(cm, g_inode);
+	register_trust(&stid, g_inode->i_ino, 0xDEAD0001, LAYOUTIOMODE4_RW,
+		       future_expire_ns());
+	session.ns_maxresponsesize = 1;
+	cm->compound->c_session = &session;
+	set_repair_args(cm, &stid, buf, sizeof(buf), CHUNK_SZ, 0, NULL, 0);
+	nfs4_op_chunk_write_repair(cm->compound);
+	res = &cm->compound->c_res->resarray.resarray_val[0]
+		       .nfs_resop4_u.opchunk_write_repair;
+	ck_assert_int_eq(res->cwrr_status, NFS4ERR_REP_TOO_BIG);
+	ck_assert_ptr_null(g_inode->i_chunk_store);
+	ck_assert_ptr_null(g_inode->i_db);
+	ck_assert_int_eq(g_inode->i_size, 0);
+	free_repair_args(cm);
+
+	cm_reset_slot(cm, 0);
+	cm->compound->c_session = NULL;
+	set_repair_args(cm, &stid, buf, sizeof(buf), CHUNK_SZ, 0, NULL, 0);
+	nfs4_op_chunk_write_repair(cm->compound);
+	res = &cm->compound->c_res->resarray.resarray_val[0]
+		       .nfs_resop4_u.opchunk_write_repair;
+	ck_assert_int_eq(res->cwrr_status, NFS4_OK);
+	encoded_size =
+		xdr_sizeof((xdrproc_t)xdr_COMPOUND4res, cm->compound->c_res);
+	ck_assert_uint_gt(encoded_size, 1);
+	free_repair_res(cm);
+	free_repair_args(cm);
+
+	cm_reset_slot(cm, 0);
+	set_repair_args(cm, &stid, buf, sizeof(buf), CHUNK_SZ, 1, NULL, 0);
+	session.ns_maxresponsesize = encoded_size + CHUNK_RPC_HEADER_BYTES - 1;
+	cm->compound->c_session = &session;
+	nfs4_op_chunk_write_repair(cm->compound);
+	res = &cm->compound->c_res->resarray.resarray_val[0]
+		       .nfs_resop4_u.opchunk_write_repair;
+	ck_assert_int_eq(res->cwrr_status, NFS4ERR_REP_TOO_BIG);
+	ck_assert_int_eq(g_inode->i_size, CHUNK_SZ);
+	ck_assert_ptr_null(chunk_store_lookup(g_inode->i_chunk_store, 1));
+	free_repair_args(cm);
+
+	cm_reset_slot(cm, 0);
+	set_repair_args(cm, &stid, buf, sizeof(buf), CHUNK_SZ, 1, NULL, 0);
+	session.ns_maxresponsesize = encoded_size + CHUNK_RPC_HEADER_BYTES;
+	nfs4_op_chunk_write_repair(cm->compound);
+	res = &cm->compound->c_res->resarray.resarray_val[0]
+		       .nfs_resop4_u.opchunk_write_repair;
+	ck_assert_int_eq(res->cwrr_status, NFS4_OK);
+	ck_assert_uint_eq(xdr_sizeof((xdrproc_t)xdr_COMPOUND4res,
+				     cm->compound->c_res),
+			  encoded_size);
+	ck_assert_int_eq(g_inode->i_size, 2 * CHUNK_SZ);
+	free_repair_res(cm);
+	free_repair_args(cm);
+	cm->compound->c_session = NULL;
+	trust_stateid_revoke(&stid);
+	cm_free(cm);
+}
+END_TEST
+
+START_TEST(test_repair_capacity_refusal_preserves_payload)
+{
+	static char buf[CHUNK_SZ];
+	struct cm_ctx *cm = cm_alloc(1);
+	stateid4 stid = make_stateid(0xC7);
+	CHUNK_WRITE_REPAIR4res *res;
+	struct chunk_store *cs;
+
+	cm_set_inode(cm, g_inode);
+	register_trust(&stid, g_inode->i_ino, 0xDEAD0001, LAYOUTIOMODE4_RW,
+		       future_expire_ns());
+	/* The store has 1024 * 1024 slots; this index is outside it. */
+	set_repair_args(cm, &stid, buf, sizeof(buf), CHUNK_SZ, 1024 * 1024,
+			NULL, 0);
+	nfs4_op_chunk_write_repair(cm->compound);
+	res = &cm->compound->c_res->resarray.resarray_val[0]
+		       .nfs_resop4_u.opchunk_write_repair;
+	ck_assert_int_eq(res->cwrr_status, NFS4ERR_DELAY);
+	ck_assert_ptr_null(g_inode->i_db);
+	ck_assert_int_eq(g_inode->i_size, 0);
+	cs = g_inode->i_chunk_store;
+	ck_assert_ptr_nonnull(cs);
+	ck_assert_int_eq(cs->cs_high_water, 0);
+	ck_assert(!cs->cs_dirty);
+	ck_assert_int_eq(cs->cs_chunk_size, 0);
+	ck_assert_ptr_null(res->CHUNK_WRITE_REPAIR4res_u.cwrr_resok4
+				   .cwrr_block_status.cwrr_block_status_val);
+	ck_assert_ptr_null(res->CHUNK_WRITE_REPAIR4res_u.cwrr_resok4.cwrr_owners
+				   .cwrr_owners_val);
+	free_repair_args(cm);
+	trust_stateid_revoke(&stid);
+	cm_free(cm);
+}
+END_TEST
+
+static ssize_t short_repair_db_write(struct data_block *db
+				     __attribute__((unused)),
+				     const char *buffer __attribute__((unused)),
+				     size_t size,
+				     off_t offset __attribute__((unused)))
+{
+	return (ssize_t)(size / 2);
+}
+
+START_TEST(test_repair_short_backend_write_is_not_success)
+{
+	static char buf[CHUNK_SZ];
+	struct cm_ctx *cm = cm_alloc(1);
+	stateid4 stid = make_stateid(0xC5);
+	const struct reffs_storage_ops *saved_ops;
+	struct reffs_storage_ops short_ops;
+	CHUNK_WRITE_REPAIR4res *res;
+
+	cm_set_inode(cm, g_inode);
+	register_trust(&stid, g_inode->i_ino, 0xDEAD0001, LAYOUTIOMODE4_RW,
+		       future_expire_ns());
+	set_repair_args(cm, &stid, buf, sizeof(buf), CHUNK_SZ, 0, NULL, 0);
+	nfs4_op_chunk_write_repair(cm->compound);
+	res = &cm->compound->c_res->resarray.resarray_val[0]
+		       .nfs_resop4_u.opchunk_write_repair;
+	ck_assert_int_eq(res->cwrr_status, NFS4_OK);
+	free_repair_res(cm);
+	free_repair_args(cm);
+	ck_assert_ptr_nonnull(g_inode->i_db);
+	ck_assert_int_eq(g_inode->i_size, CHUNK_SZ);
+
+	saved_ops = g_inode->i_db->db_ops;
+	short_ops = *saved_ops;
+	short_ops.db_write = short_repair_db_write;
+	g_saved_db_ops = saved_ops;
+	g_inode->i_db->db_ops = &short_ops;
+	cm_reset_slot(cm, 0);
+	set_repair_args(cm, &stid, buf, sizeof(buf), CHUNK_SZ, 1, NULL, 0);
+	nfs4_op_chunk_write_repair(cm->compound);
+	res = &cm->compound->c_res->resarray.resarray_val[0]
+		       .nfs_resop4_u.opchunk_write_repair;
+	ck_assert_int_eq(res->cwrr_status, NFS4ERR_IO);
+	g_inode->i_db->db_ops = saved_ops;
+	g_saved_db_ops = NULL;
+	ck_assert_int_eq(g_inode->i_size, CHUNK_SZ);
+	ck_assert_ptr_null(chunk_store_lookup(g_inode->i_chunk_store, 1));
+	free_repair_args(cm);
+	trust_stateid_revoke(&stid);
+	cm_free(cm);
+}
+END_TEST
+
+static int injected_repair_alloc_error;
+
+static int failing_repair_db_alloc(struct data_block *db
+				   __attribute__((unused)),
+				   struct inode *inode __attribute__((unused)),
+				   const char *buffer __attribute__((unused)),
+				   size_t size __attribute__((unused)),
+				   off_t offset __attribute__((unused)))
+{
+	return injected_repair_alloc_error;
+}
+
+START_TEST(test_repair_initial_alloc_error_status)
+{
+	static char buf[CHUNK_SZ];
+	uint32_t crc = (uint32_t)crc32(0L, (const Bytef *)buf, sizeof(buf));
+	static const struct {
+		int error;
+		nfsstat4 status;
+	} cases[] = {
+		{ -ENOSPC, NFS4ERR_NOSPC }, { -EDQUOT, NFS4ERR_NOSPC },
+		{ -ENOMEM, NFS4ERR_DELAY }, { -EAGAIN, NFS4ERR_DELAY },
+		{ -EIO, NFS4ERR_IO },
+	};
+	struct cm_ctx *cm = cm_alloc(1);
+	stateid4 stid = make_stateid(0xD8);
+	const struct reffs_storage_ops *saved_ops = g_sb->sb_ops;
+	struct reffs_storage_ops fail_ops = *saved_ops;
+
+	cm_set_inode(cm, g_inode);
+	register_trust(&stid, g_inode->i_ino, 0xDEAD0001, LAYOUTIOMODE4_RW,
+		       future_expire_ns());
+	fail_ops.db_alloc = failing_repair_db_alloc;
+	g_saved_sb_ops = saved_ops;
+	g_sb->sb_ops = &fail_ops;
+	for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+		injected_repair_alloc_error = cases[i].error;
+		cm_reset_slot(cm, 0);
+		set_repair_args(cm, &stid, buf, sizeof(buf), CHUNK_SZ, 0, &crc,
+				1);
+		nfs4_op_chunk_write_repair(cm->compound);
+		CHUNK_WRITE_REPAIR4res *res =
+			&cm->compound->c_res->resarray.resarray_val[0]
+				 .nfs_resop4_u.opchunk_write_repair;
+
+		ck_assert_int_eq(res->cwrr_status, cases[i].status);
+		ck_assert_ptr_null(g_inode->i_db);
+		ck_assert_int_eq(g_inode->i_size, 0);
+		ck_assert_ptr_nonnull(g_inode->i_chunk_store);
+		ck_assert_uint_eq(g_inode->i_chunk_store->cs_chunk_size, 0);
+		ck_assert_uint_eq(g_inode->i_chunk_store->cs_checksum_algorithm,
+				  0);
+		ck_assert(!g_inode->i_chunk_store->cs_dirty);
+		free_repair_args(cm);
+	}
+	g_sb->sb_ops = saved_ops;
+	g_saved_sb_ops = NULL;
+	trust_stateid_revoke(&stid);
+	cm_free(cm);
+}
+END_TEST
 
 START_TEST(test_repair_bypasses_pending_collision_gate)
 {
@@ -925,8 +1382,9 @@ START_TEST(test_repair_bypasses_pending_collision_gate)
 	CHUNK_WRITE_REPAIR4resok *resok =
 		&res->CHUNK_WRITE_REPAIR4res_u.cwrr_resok4;
 
-	ck_assert_uint_eq(resok->cwrr_status.cwrr_status_len, 1);
-	ck_assert_int_eq(resok->cwrr_status.cwrr_status_val[0], NFS4_OK);
+	ck_assert_uint_eq(resok->cwrr_block_status.cwrr_block_status_len, 1);
+	ck_assert_int_eq(resok->cwrr_block_status.cwrr_block_status_val[0],
+			 NFS4_OK);
 
 	free_repair_res(cm);
 	free_repair_args(cm);
@@ -1164,6 +1622,35 @@ START_TEST(test_repaired_unknown_stateid_rejected)
 }
 END_TEST
 
+START_TEST(test_repaired_unbound_trusted_writer_rejected)
+{
+	struct cm_ctx *cm = cm_alloc(1);
+	stateid4 stid = make_stateid(0xFB);
+	CHUNK_REPAIRED4res *res;
+
+	cm_set_inode(cm, g_inode);
+	attach_layout_segments(2, FFV2_DS_FLAGS_REPAIR);
+	ck_assert_int_eq(trust_stateid_register(
+				 &stid, g_inode->i_ino, 0xDEAD0001,
+				 CHUNK_GUARD_CLIENT_ID_NONE, LAYOUTIOMODE4_RW,
+				 future_expire_ns(), ""),
+			 0);
+	set_repaired_args(cm, &stid, 0, 0);
+	nfs4_op_chunk_repaired(cm->compound);
+	res = &cm->compound->c_res->resarray.resarray_val[0]
+		       .nfs_resop4_u.opchunk_repair;
+	ck_assert_int_eq(res->cpr_status, NFS4ERR_BAD_STATEID);
+	ck_assert_uint_eq(
+		g_inode->i_layout_segments->lss_segs[0].ls_files[0].ldf_flags &
+			FFV2_DS_FLAGS_REPAIR,
+		FFV2_DS_FLAGS_REPAIR);
+
+	detach_layout_segments();
+	trust_stateid_revoke(&stid);
+	cm_free(cm);
+}
+END_TEST
+
 /*
  * No mirror has FFV2_DS_FLAGS_REPAIR set -> NFS4_OK idempotent.
  * Covers the crash-recovery case where the client retries an op the
@@ -1207,7 +1694,9 @@ END_TEST
 START_TEST(test_repaired_clears_single_mirror)
 {
 	struct cm_ctx *cm = cm_alloc(1);
+	struct nfs4_session session = { 0 };
 	stateid4 stid = make_stateid(0xF7);
+	u_long encoded_size;
 
 	cm_set_inode(cm, g_inode);
 	register_trust(&stid, g_inode->i_ino, 0xDEAD0001, LAYOUTIOMODE4_RW,
@@ -1221,12 +1710,36 @@ START_TEST(test_repaired_clears_single_mirror)
 				     memory_order_relaxed);
 
 	set_repaired_args(cm, &stid, 0, 0);
+	encoded_size =
+		xdr_sizeof((xdrproc_t)xdr_COMPOUND4res, cm->compound->c_res);
+	ck_assert_uint_gt(encoded_size, 1);
+	session.ns_maxresponsesize = encoded_size + CHUNK_RPC_HEADER_BYTES - 1;
+	cm->compound->c_session = &session;
 	nfs4_op_chunk_repaired(cm->compound);
 
 	CHUNK_REPAIRED4res *res = &cm->compound->c_res->resarray.resarray_val[0]
 					   .nfs_resop4_u.opchunk_repair;
 
+	ck_assert_int_eq(res->cpr_status, NFS4ERR_REP_TOO_BIG);
+	ck_assert_uint_eq(
+		g_inode->i_layout_segments->lss_segs[0].ls_files[1].ldf_flags &
+			FFV2_DS_FLAGS_REPAIR,
+		FFV2_DS_FLAGS_REPAIR);
+	ck_assert_uint_eq(
+		atomic_load_explicit(&g_sb->sb_chunk_stats.cs_repair_completed,
+				     memory_order_relaxed),
+		completed_before);
+
+	cm_reset_slot(cm, 0);
+	set_repaired_args(cm, &stid, 0, 0);
+	session.ns_maxresponsesize = encoded_size + CHUNK_RPC_HEADER_BYTES;
+	nfs4_op_chunk_repaired(cm->compound);
+	res = &cm->compound->c_res->resarray.resarray_val[0]
+		       .nfs_resop4_u.opchunk_repair;
 	ck_assert_int_eq(res->cpr_status, NFS4_OK);
+	ck_assert_uint_eq(xdr_sizeof((xdrproc_t)xdr_COMPOUND4res,
+				     cm->compound->c_res),
+			  encoded_size);
 	ck_assert_uint_eq(
 		g_inode->i_layout_segments->lss_segs[0].ls_files[1].ldf_flags &
 			FFV2_DS_FLAGS_REPAIR,
@@ -1238,6 +1751,7 @@ START_TEST(test_repaired_clears_single_mirror)
 
 	ck_assert_uint_eq(completed_after, completed_before + 1);
 
+	cm->compound->c_session = NULL;
 	detach_layout_segments();
 	trust_stateid_revoke(&stid);
 	cm_free(cm);
@@ -1337,7 +1851,9 @@ END_TEST
 START_TEST(test_repaired_clears_quarantined_committed_chunk)
 {
 	struct cm_ctx *cm = cm_alloc(1);
+	struct nfs4_session session = { 0 };
 	stateid4 stid = make_stateid(0xFB);
+	u_long encoded_size;
 	struct chunk_block blk = {
 		.cb_state = CHUNK_STATE_COMMITTED,
 		.cb_flags = CHUNK_BLOCK_ERROR,
@@ -1356,15 +1872,53 @@ START_TEST(test_repaired_clears_quarantined_committed_chunk)
 	struct chunk_store *cs = chunk_store_get(
 		g_inode, cm->compound->c_server_state->ss_state_dir);
 	ck_assert_ptr_nonnull(cs);
+	/* A committed chunk has the nominal file stride established by its
+	 * write; the restart fixture must persist that header geometry. */
+	cs->cs_chunk_size = CHUNK_SZ;
 	ck_assert_int_eq(chunk_store_write(cs, 0, &blk), 0);
 	pthread_mutex_unlock(&g_inode->i_attr_mutex);
 
 	set_repaired_args(cm, &stid, 0, 1);
+	encoded_size =
+		xdr_sizeof((xdrproc_t)xdr_COMPOUND4res, cm->compound->c_res);
+	ck_assert_uint_gt(encoded_size, 1);
+	session.ns_maxresponsesize = encoded_size + CHUNK_RPC_HEADER_BYTES - 1;
+	cm->compound->c_session = &session;
 	nfs4_op_chunk_repaired(cm->compound);
 	CHUNK_REPAIRED4res *res = &cm->compound->c_res->resarray.resarray_val[0]
 					   .nfs_resop4_u.opchunk_repair;
 
+	ck_assert_int_eq(res->cpr_status, NFS4ERR_REP_TOO_BIG);
+	ck_assert_uint_eq(
+		chunk_store_lookup(g_inode->i_chunk_store, 0)->cb_flags &
+			CHUNK_BLOCK_ERROR,
+		CHUNK_BLOCK_ERROR);
+	ck_assert_uint_eq(
+		g_inode->i_layout_segments->lss_segs[0].ls_files[0].ldf_flags &
+			FFV2_DS_FLAGS_REPAIR,
+		FFV2_DS_FLAGS_REPAIR);
+
+	/* The quarantine existed before this callback's cold inode view. */
+	pthread_mutex_lock(&g_inode->i_attr_mutex);
+	ck_assert_int_eq(chunk_store_persist(
+				 cs, cm->compound->c_server_state->ss_state_dir,
+				 g_inode->i_ino),
+			 0);
+	g_inode->i_chunk_store = NULL;
+	chunk_store_destroy(cs);
+	pthread_mutex_unlock(&g_inode->i_attr_mutex);
+	ck_assert_ptr_null(g_inode->i_chunk_store);
+
+	cm_reset_slot(cm, 0);
+	set_repaired_args(cm, &stid, 0, 1);
+	session.ns_maxresponsesize = encoded_size + CHUNK_RPC_HEADER_BYTES;
+	nfs4_op_chunk_repaired(cm->compound);
+	res = &cm->compound->c_res->resarray.resarray_val[0]
+		       .nfs_resop4_u.opchunk_repair;
 	ck_assert_int_eq(res->cpr_status, NFS4_OK);
+	ck_assert_uint_eq(xdr_sizeof((xdrproc_t)xdr_COMPOUND4res,
+				     cm->compound->c_res),
+			  encoded_size);
 	ck_assert_uint_eq(
 		chunk_store_lookup(g_inode->i_chunk_store, 0)->cb_flags &
 			CHUNK_BLOCK_ERROR,
@@ -1387,6 +1941,7 @@ START_TEST(test_repaired_clears_quarantined_committed_chunk)
 	pthread_mutex_unlock(&g_inode->i_attr_mutex);
 
 	detach_layout_segments();
+	cm->compound->c_session = NULL;
 	trust_stateid_revoke(&stid);
 	cm_free(cm);
 }
@@ -1476,14 +2031,20 @@ static Suite *chunk_repair_suite(void)
 	tcase_add_test(tc_a, test_repair_no_fh);
 	tcase_add_test(tc_a, test_repair_not_regular_file);
 	tcase_add_test(tc_a, test_repair_zero_chunk_size);
+	tcase_add_test(tc_a, test_repair_rejects_oversized_nominal_stride);
 	tcase_add_test(tc_a, test_repair_zero_chunks_len);
 	tcase_add_test(tc_a, test_repair_reserved_client_id_none);
 	tcase_add_test(tc_a, test_repair_reserved_client_id_mds);
 	tcase_add_test(tc_a, test_repair_crc_mismatch);
+	tcase_add_test(tc_a, test_repair_refuses_unrepresentable_extent);
+	tcase_add_test(tc_a, test_repair_refuses_request_over_maxima);
+	tcase_add_test(tc_a, test_repair_preflights_encoded_response);
+	tcase_add_test(tc_a, test_repair_capacity_refusal_preserves_payload);
 	suite_add_tcase(s, tc_a);
 
 	TCase *tc_b = tcase_create("stateid_auth");
 	tcase_add_checked_fixture(tc_b, repair_setup, repair_teardown);
+	tcase_add_test(tc_b, test_repair_unbound_trusted_writer_rejected);
 	tcase_add_test(tc_b, test_repair_special_stateid_rejected);
 	tcase_add_test(tc_b, test_repair_unknown_stateid_rejected);
 	tcase_add_test(tc_b, test_repair_expired_trust_entry);
@@ -1493,7 +2054,10 @@ static Suite *chunk_repair_suite(void)
 	TCase *tc_c = tcase_create("happy_path");
 	tcase_add_checked_fixture(tc_c, repair_setup, repair_teardown);
 	tcase_add_test(tc_c, test_repair_single_block_empty);
+	tcase_add_test(tc_c, test_repair_refuses_changed_file_stride);
 	tcase_add_test(tc_c, test_repair_multi_block);
+	tcase_add_test(tc_c, test_repair_short_backend_write_is_not_success);
+	tcase_add_test(tc_c, test_repair_initial_alloc_error_status);
 	tcase_add_test(tc_c, test_repair_bypasses_pending_collision_gate);
 	suite_add_tcase(s, tc_c);
 
@@ -1505,6 +2069,7 @@ static Suite *chunk_repair_suite(void)
 	tcase_add_test(tc_f, test_repaired_reserved_client_id_mds);
 	tcase_add_test(tc_f, test_repaired_no_layout_segments);
 	tcase_add_test(tc_f, test_repaired_unknown_stateid_rejected);
+	tcase_add_test(tc_f, test_repaired_unbound_trusted_writer_rejected);
 	tcase_add_test(tc_f, test_repaired_no_mirror_in_repair);
 	tcase_add_test(tc_f, test_repaired_clears_single_mirror);
 	tcase_add_test(tc_f, test_repaired_clears_multiple_mirrors);

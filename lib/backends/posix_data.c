@@ -30,6 +30,7 @@
 #include "reffs/data_block.h"
 #include "reffs/inode.h"
 #include "reffs/log.h"
+#include "reffs/posix_shims.h"
 #include "reffs/super_block.h"
 #include "reffs/trace/fs.h"
 
@@ -107,9 +108,19 @@ int posix_data_db_alloc(struct data_block *db, struct inode *inode,
 	}
 
 	if (buffer && size > 0) {
-		if (pwrite(priv->pd_fd, buffer, size, offset) !=
-		    (ssize_t)size) {
-			int saved_errno = errno;
+		size_t done = 0;
+
+		while (done < size) {
+			ssize_t n = pwrite(priv->pd_fd, buffer + done,
+					   size - done, offset + (off_t)done);
+
+			if (n > 0) {
+				done += (size_t)n;
+				continue;
+			}
+			if (n < 0 && errno == EINTR)
+				continue;
+			int saved_errno = n == 0 ? EIO : errno;
 
 			LOG("Initial write to %s failed: %s", path,
 			    strerror(saved_errno));
@@ -332,6 +343,60 @@ int posix_data_db_get_fd(struct data_block *db)
 			    strerror(-rret));
 	}
 	return (priv && priv->pd_fd >= 0) ? priv->pd_fd : -1;
+}
+
+static int posix_data_sync_directory(const char *path)
+{
+	int fd = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	int ret;
+
+	if (fd < 0)
+		return -errno;
+	ret = fsync(fd) == 0 ? 0 : -errno;
+	if (close(fd) < 0 && !ret)
+		ret = -errno;
+	return ret;
+}
+
+int posix_data_db_sync(struct data_block *db)
+{
+	struct posix_data_private *priv = db ? db->db_storage_private : NULL;
+	char dir[PATH_MAX];
+	char *slash;
+	int ret;
+
+	if (!priv || !priv->pd_path)
+		return -EBADF;
+	if (priv->pd_fd < 0) {
+		ret = posix_data_db_reopen(priv);
+		if (ret)
+			return ret;
+	}
+	do {
+		ret = reffs_fdatasync(priv->pd_fd);
+	} while (ret < 0 && errno == EINTR);
+	if (ret < 0)
+		return -errno;
+
+	if (strlen(priv->pd_path) >= sizeof(dir))
+		return -ENAMETOOLONG;
+	strcpy(dir, priv->pd_path);
+	slash = strrchr(dir, '/');
+	if (!slash || slash == dir)
+		return -EINVAL;
+	*slash = '\0';
+	ret = posix_data_sync_directory(dir);
+	if (ret)
+		return ret;
+	/* sb_<id> may have been created with the data file. */
+	slash = strrchr(dir, '/');
+	if (!slash)
+		return -EINVAL;
+	if (slash == dir)
+		slash[1] = '\0';
+	else
+		*slash = '\0';
+	return posix_data_sync_directory(dir);
 }
 
 void posix_data_inode_cleanup(struct inode *inode)

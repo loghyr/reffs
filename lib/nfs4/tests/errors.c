@@ -54,6 +54,11 @@ START_TEST(test_error6)
 			 false);
 }
 
+START_TEST(test_setattr_chunked_truncate_notsupp)
+{
+	ck_assert(nfs4_error_valid_for_op(OP_SETATTR, NFS4ERR_NOTSUPP));
+}
+
 Suite *error_suite(void)
 {
 	Suite *s;
@@ -70,6 +75,7 @@ Suite *error_suite(void)
 	tcase_add_test(tc_core, test_error4);
 	tcase_add_test(tc_core, test_error5);
 	tcase_add_test(tc_core, test_error6);
+	tcase_add_test(tc_core, test_setattr_chunked_truncate_notsupp);
 	suite_add_tcase(s, tc_core);
 
 	return s;

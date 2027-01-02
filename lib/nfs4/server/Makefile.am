@@ -25,6 +25,7 @@ libreffs_nfs4_server_la_SOURCES = \
 	dir.c \
 	dispatch.c \
 	errors.c \
+	ffv2_grant_id.c \
 	file.c \
 	filehandle.c \
 	layout.c \

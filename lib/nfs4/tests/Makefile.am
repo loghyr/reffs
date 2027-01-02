@@ -20,6 +20,10 @@ layout_conflict_scan_test_LDADD = \
 	$(builddir)/libdstore_mock.la			\
 	$(LDADD)
 
+chunk_checksum_test_LDADD = \
+	$(top_builddir)/lib/nfs4/common/libreffs_nfs4_common.la \
+	$(LDADD)
+
 LDADD = \
 	@CHECK_LIBS@					\
 	$(top_builddir)/lib/tests/libreffs_test.la	\
@@ -79,6 +83,45 @@ cb_pending_LDADD = \
 	$(URING_LIBS)					\
 	$(ZSTD_LIBS)					\
 	$(HDR_HISTOGRAM_LIBS) $(JEMALLOC_LIBS)
+
+v4_generation_codec_test_LDADD = \
+	$(top_builddir)/lib/nfs4/common/libreffs_nfs4_cold.la \
+	$(top_builddir)/lib/nfs4/common/libreffs_nfs4_common.la $(LDADD)
+
+v4_retained_generation_test_LDADD = \
+	$(top_builddir)/lib/nfs4/common/libreffs_nfs4_common.la $(LDADD)
+
+v4_retained_generation_file_test_LDADD = \
+	$(top_builddir)/lib/nfs4/common/libreffs_nfs4_cold.la \
+	$(top_builddir)/lib/nfs4/common/libreffs_nfs4_common.la $(LDADD)
+
+v4_ioerr_receipt_test_LDADD = \
+	@CHECK_LIBS@ $(top_builddir)/lib/nfs4/common/libreffs_nfs4_common.la \
+	$(OPENSSL_LIBS)
+
+v4_ioerr_receipt_io_test_LDADD = \
+	@CHECK_LIBS@ $(top_builddir)/lib/nfs4/common/libreffs_nfs4_common.la \
+	$(OPENSSL_LIBS)
+
+v4_issued_layout_test_LDADD = \
+	@CHECK_LIBS@ $(top_builddir)/lib/nfs4/common/libreffs_nfs4_common.la \
+	$(OPENSSL_LIBS)
+
+v4_issued_layout_io_test_LDADD = \
+	@CHECK_LIBS@ $(top_builddir)/lib/nfs4/common/libreffs_nfs4_common.la \
+	$(OPENSSL_LIBS)
+
+v4_ioerr_batch_test_LDADD = \
+	@CHECK_LIBS@ $(top_builddir)/lib/nfs4/common/libreffs_nfs4_common.la \
+	$(OPENSSL_LIBS)
+
+v4_ioerr_batch_io_test_LDADD = \
+	@CHECK_LIBS@ $(top_builddir)/lib/nfs4/common/libreffs_nfs4_common.la \
+	$(OPENSSL_LIBS)
+
+v4_grant_return_bind_test_LDADD = \
+	@CHECK_LIBS@ $(top_builddir)/lib/nfs4/common/libreffs_nfs4_common.la \
+	$(top_builddir)/lib/xdr/libreffs_xdr.la $(TIRPC_LIBS) $(OPENSSL_LIBS)
 
 proxy_registration_test_LDADD = \
 	@CHECK_LIBS@					\
@@ -198,12 +241,23 @@ TESTS = \
 	bitmap \
 	cb_pending \
 	chunk_checksum_test \
+	v4_generation_codec_test \
+	v4_retained_generation_test \
+	v4_retained_generation_file_test \
+	v4_ioerr_receipt_test \
+	v4_ioerr_receipt_io_test \
+	v4_issued_layout_test \
+	v4_issued_layout_io_test \
+	v4_ioerr_batch_test \
+	v4_ioerr_batch_io_test \
+	v4_grant_return_bind_test \
 	chunk_test \
 	chunk_repair_test \
 	compound_async \
 	default_coding_dispatch_test \
 	delegation_lifecycle \
 	errors \
+	ffv2_grant_id_test \
 	file_ops \
 	getdeviceinfo_notify_test \
 	layout_conflict_scan_test \

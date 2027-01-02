@@ -320,6 +320,7 @@ static void set_op_putfh(struct wrongsec_ctx *ctx, unsigned int idx,
 
 	struct network_file_handle nfh = { 0 };
 
+	nfh.nfh_vers = FILEHANDLE_VERSION_CURR;
 	nfh.nfh_sb = sb_id;
 	nfh.nfh_ino = ino;
 

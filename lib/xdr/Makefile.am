@@ -44,8 +44,9 @@ BUILT_SOURCES = $(GEN_SOURCES)
 CLEANFILES = $(GEN_SOURCES)
 
 lib_LTLIBRARIES = libreffs_xdr.la
+nodist_libreffs_xdr_la_SOURCES = $(GEN_SOURCES)
+
 libreffs_xdr_la_SOURCES =	\
-	$(GEN_SOURCES)		\
 	ref_cp_xdr.x		\
 	reffs_echo_xdr.x	\
 	nfsv42_xdr.x		\
@@ -54,6 +55,7 @@ libreffs_xdr_la_SOURCES =	\
 	nlm_prot.x		\
 	nlm4_prot.x		\
 	sm_inter.x		\
+	probe1_xdr.x		\
 	rpc_xdr.x
 
 # xdr-parser generates both .h and .c in a single invocation.

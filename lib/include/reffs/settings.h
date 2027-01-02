@@ -32,6 +32,8 @@
 #define REFFS_CONFIG_PROTOTYPE_BINDING_TOKEN_SIZE 32
 #define REFFS_CONFIG_PROTOTYPE_PERSISTED_HANDLE_SIZE 32
 #define REFFS_CONFIG_MAX_PROTOTYPE_OBJECT_NAME 128
+/* Current FFv2 DENSE prototype layout minimum, not the CHUNK wire minimum. */
+#define REFFS_CONFIG_PROTOTYPE_MIN_CHUNK_SIZE 64U
 #define REFFS_CONFIG_PROTOTYPE_MAX_CHUNK_SIZE (4U * 1024U * 1024U)
 #define REFFS_CONFIG_MAX_ALLOWED_PS 8
 #define REFFS_CONFIG_MAX_PRINCIPAL 256
@@ -232,6 +234,7 @@ enum reffs_proxy_tls_mode {
 
 struct reffs_proxy_mds_config {
 	uint32_t id; /* listener id: 1..N (0 reserved for native) */
+	bool ffv2_trust_stateid; /* fresh upstream client identity; default off */
 	uint16_t port; /* bind port, e.g. 4098 */
 	char bind[REFFS_CONFIG_MAX_BIND]; /* "*" = all IPv4 + IPv6 */
 	char address[REFFS_CONFIG_MAX_HOST]; /* upstream MDS IPv4/IPv6 */

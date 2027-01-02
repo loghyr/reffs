@@ -16,12 +16,33 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <limits.h>
+#include <sys/stat.h>
 
 #include "reffs/log.h"
 #include "reffs/posix_shims.h"
 #include "reffs/server_persist.h"
+#include "reffs/v4_native_binding.h"
 
 #define SERVER_STATE_FILE "server_state"
+
+__attribute__((weak)) int reffs_server_persist_sync_directory(int dirfd)
+{
+	return fsync(dirfd);
+}
+
+__attribute__((weak)) ssize_t reffs_server_persist_read_record(int fd,
+							       void *buf,
+							       size_t len)
+{
+	return read(fd, buf, len);
+}
+
+__attribute__((weak)) ssize_t reffs_server_persist_write_record(int fd,
+								const void *buf,
+								size_t len)
+{
+	return write(fd, buf, len);
+}
 
 static int make_state_path(char *buf, size_t bufsz, const char *dir,
 			   const char *file)
@@ -33,21 +54,47 @@ static int make_state_path(char *buf, size_t bufsz, const char *dir,
 	return 0;
 }
 
+int server_persist_refuse_v4_binding(const char *dir)
+{
+	struct stat marker;
+	int dirfd, ret;
+
+	if (!dir || !*dir)
+		return 0;
+	dirfd = open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	if (dirfd < 0)
+		return errno == ENOENT ? 0 : -errno;
+	if (!fstatat(dirfd, REFFS_V4_NATIVE_BINDING_NAME, &marker,
+		     AT_SYMLINK_NOFOLLOW))
+		ret = -EOPNOTSUPP;
+	else
+		ret = errno == ENOENT ? 0 : -errno;
+	if (close(dirfd) && !ret)
+		ret = -errno;
+	return ret;
+}
+
 int server_persist_load(const char *dir, struct server_persistent_state *sps)
 {
+	struct server_persistent_state staged;
+	struct stat before, after;
 	char path[PATH_MAX];
+	uint8_t extra;
+	size_t done = 0;
 	int fd;
 	ssize_t n;
-	int ret;
+	int ret = 0;
 
 	if (!dir)
 		return -ENOENT;
+	if (!sps)
+		return -EINVAL;
 
 	ret = make_state_path(path, sizeof(path), dir, SERVER_STATE_FILE);
 	if (ret)
 		return ret;
 
-	fd = open(path, O_RDONLY);
+	fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
 	if (fd < 0) {
 		if (errno == ENOENT)
 			return -ENOENT;
@@ -55,31 +102,64 @@ int server_persist_load(const char *dir, struct server_persistent_state *sps)
 		return -errno;
 	}
 
-	n = read(fd, sps, sizeof(*sps));
-	close(fd);
-
-	if (n < 0) {
-		LOG("server_persist_load: read(%s): %m", path);
-		return -errno;
+	if (fstat(fd, &before)) {
+		ret = -errno;
+		goto out;
 	}
-	if ((size_t)n != sizeof(*sps)) {
-		LOG("server_persist_load: short read (%zd/%zu) from %s", n,
-		    sizeof(*sps), path);
-		return -EINVAL;
+	if (!S_ISREG(before.st_mode) ||
+	    before.st_size != (off_t)sizeof(staged)) {
+		ret = -EINVAL;
+		goto out;
 	}
-
-	if (sps->sps_magic != REFFS_SERVER_STATE_MAGIC) {
+	while (done < sizeof(staged)) {
+		n = reffs_server_persist_read_record(
+			fd, (uint8_t *)&staged + done, sizeof(staged) - done);
+		if (n < 0 && errno == EINTR)
+			continue;
+		if (n <= 0) {
+			ret = n < 0 ? -errno : -EINVAL;
+			goto out;
+		}
+		done += (size_t)n;
+	}
+	do {
+		n = reffs_server_persist_read_record(fd, &extra, 1);
+	} while (n < 0 && errno == EINTR);
+	if (n != 0) {
+		ret = n < 0 ? -errno : -EINVAL;
+		goto out;
+	}
+	if (fstat(fd, &after)) {
+		ret = -errno;
+		goto out;
+	}
+	if (before.st_dev != after.st_dev || before.st_ino != after.st_ino ||
+	    before.st_size != after.st_size ||
+	    before.st_mtim.tv_sec != after.st_mtim.tv_sec ||
+	    before.st_mtim.tv_nsec != after.st_mtim.tv_nsec ||
+	    before.st_ctim.tv_sec != after.st_ctim.tv_sec ||
+	    before.st_ctim.tv_nsec != after.st_ctim.tv_nsec) {
+		ret = -EINVAL;
+		goto out;
+	}
+	if (staged.sps_magic != REFFS_SERVER_STATE_MAGIC) {
 		LOG("server_persist_load: bad magic 0x%08x in %s",
-		    sps->sps_magic, path);
-		return -EINVAL;
+		    staged.sps_magic, path);
+		ret = -EINVAL;
+		goto out;
 	}
-	if (sps->sps_version != REFFS_SERVER_STATE_VERSION) {
+	if (staged.sps_version != REFFS_SERVER_STATE_VERSION) {
 		LOG("server_persist_load: unknown version %u in %s",
-		    sps->sps_version, path);
-		return -EINVAL;
+		    staged.sps_version, path);
+		ret = -EINVAL;
+		goto out;
 	}
-
-	return 0;
+out:
+	if (close(fd) && !ret)
+		ret = -errno;
+	if (!ret)
+		*sps = staged;
+	return ret;
 }
 
 int server_persist_save(const char *dir,
@@ -87,12 +167,17 @@ int server_persist_save(const char *dir,
 {
 	char path[PATH_MAX];
 	char tmp[PATH_MAX];
+	size_t done = 0;
 	int fd;
 	ssize_t n;
 	int ret = 0;
 
 	if (!dir)
 		return -ENOENT;
+
+	ret = server_persist_refuse_v4_binding(dir);
+	if (ret)
+		return ret;
 
 	ret = make_state_path(path, sizeof(path), dir, SERVER_STATE_FILE);
 	if (ret)
@@ -128,17 +213,18 @@ int server_persist_save(const char *dir,
 		return -errno;
 	}
 
-	n = write(fd, sps, sizeof(*sps));
-	if (n < 0) {
-		LOG("server_persist_save: write(%s): %m", tmp);
-		ret = -errno;
-		goto err_close;
-	}
-	if ((size_t)n != sizeof(*sps)) {
-		LOG("server_persist_save: short write (%zd/%zu) to %s", n,
-		    sizeof(*sps), tmp);
-		ret = -EIO;
-		goto err_close;
+	while (done < sizeof(*sps)) {
+		n = reffs_server_persist_write_record(
+			fd, (const uint8_t *)sps + done, sizeof(*sps) - done);
+		if (n < 0 && errno == EINTR)
+			continue;
+		if (n <= 0) {
+			ret = n < 0 ? -errno : -EIO;
+			LOG("server_persist_save: write(%s) stopped at %zu/%zu",
+			    tmp, done, sizeof(*sps));
+			goto err_close;
+		}
+		done += (size_t)n;
 	}
 
 	if (reffs_fdatasync(fd)) {
@@ -155,6 +241,18 @@ int server_persist_save(const char *dir,
 		ret = -errno;
 		goto err_unlink;
 	}
+	/* The renamed counter must survive a crash before a client slot or
+	 * boot sequence derived from it can be returned to a caller. */
+	int dirfd = open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+
+	if (dirfd < 0)
+		return -errno;
+	if (reffs_server_persist_sync_directory(dirfd))
+		ret = -errno;
+	if (close(dirfd) && !ret)
+		ret = -errno;
+	if (ret)
+		return ret;
 
 	return 0;
 

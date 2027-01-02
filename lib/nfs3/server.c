@@ -26,6 +26,7 @@
 #include <rpc/auth_unix.h>
 #include <zlib.h>
 #include "nfsv3_xdr.h"
+#include "nfsv42_xdr.h"
 #include "reffs/rcu.h"
 #include "reffs/rpc.h"
 #include "reffs/cmp.h"
@@ -336,7 +337,12 @@ static int nfs3_op_setattr(struct rpc_trans *rt)
 	struct reffs_sattr rs;
 	nfs3_sattr3_to_reffs_sattr(sa, &rs);
 
-	ret = vfs_setattr(inode, &rs, &ap);
+	/* NFSv3 has no DS truncate fan-out for a layout-backed file. */
+	if (rs.size_set && inode->i_layout_segments &&
+	    inode->i_layout_segments->lss_count > 0)
+		ret = -EIO;
+	else
+		ret = vfs_setattr(inode, &rs, &ap);
 
 update_wcc_nolock:
 	if (ret)
@@ -736,6 +742,15 @@ static int nfs3_op_read(struct rpc_trans *rt)
 		struct layout_segments *lss = inode->i_layout_segments;
 
 		if (lss && lss->lss_count > 0) {
+			/* Ordinary I/O cannot select one file from a stripe or mirror. */
+			if (lss->lss_count != 1 ||
+			    lss->lss_segs[0].ls_layout_type ==
+				    LAYOUT4_FLEX_FILES_V2 ||
+			    lss->lss_segs[0].ls_nfiles != 1 ||
+			    !lss->lss_segs[0].ls_files) {
+				ret = -EIO;
+				goto out;
+			}
 			struct layout_data_file *ldf =
 				&lss->lss_segs[0].ls_files[0];
 			struct dstore *ds = dstore_find(ldf->ldf_dstore_id);
@@ -772,8 +787,13 @@ static int nfs3_op_read(struct rpc_trans *rt)
 					inode, &poa->post_op_attr_u.attributes);
 				goto out;
 			}
-			if (ds)
+			if (ds) {
 				dstore_put(ds);
+				ret = -EIO;
+			} else {
+				ret = -EAGAIN;
+			}
+			goto out;
 		}
 	}
 
@@ -1042,6 +1062,14 @@ static int nfs3_op_write(struct rpc_trans *rt)
 		struct layout_segments *lss = inode->i_layout_segments;
 
 		if (lss && lss->lss_count > 0) {
+			if (lss->lss_count != 1 ||
+			    lss->lss_segs[0].ls_layout_type ==
+				    LAYOUT4_FLEX_FILES_V2 ||
+			    lss->lss_segs[0].ls_nfiles != 1 ||
+			    !lss->lss_segs[0].ls_files) {
+				ret = -EIO;
+				goto out;
+			}
 			struct layout_data_file *ldf =
 				&lss->lss_segs[0].ls_files[0];
 			struct dstore *ds = dstore_find(ldf->ldf_dstore_id);
@@ -1085,8 +1113,13 @@ static int nfs3_op_write(struct rpc_trans *rt)
 				ret = 0;
 				goto out;
 			}
-			if (ds)
+			if (ds) {
 				dstore_put(ds);
+				ret = -EIO;
+			} else {
+				ret = -EAGAIN;
+			}
+			goto out;
 		}
 	}
 
@@ -1432,7 +1465,11 @@ static int nfs3_op_create(struct rpc_trans *rt)
 	if (args->how.mode != EXCLUSIVE) {
 		struct reffs_sattr rs;
 		nfs3_sattr3_to_reffs_sattr(sa, &rs);
-		ret = vfs_setattr(new_inode, &rs, NULL);
+		if (rs.size_set && new_inode->i_layout_segments &&
+		    new_inode->i_layout_segments->lss_count > 0)
+			ret = -EIO;
+		else
+			ret = vfs_setattr(new_inode, &rs, NULL);
 		if (ret) {
 			wcc = &resfail->dir_wcc;
 			goto update_wcc;

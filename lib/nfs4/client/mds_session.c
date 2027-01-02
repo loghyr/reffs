@@ -112,8 +112,7 @@ static int mds_exchange_id(struct mds_session *ms)
 	/*
 	 * EXCHGID4 flag is caller-controllable via ms_exchgid_flags
 	 * so the same client lib serves both the PS-MDS path
-	 * (USE_NON_PNFS -- a regular NFSv4 client; required by
-	 * PROXY_REGISTRATION at lib/nfs4/server/proxy_registration.c)
+	 * (USE_PROXY_SERVER, set by the PS boot and reconnect paths)
 	 * and the future MDS-to-DS dstore path (USE_PNFS_MDS --
 	 * required by trust_stateid_ops.c which gates TRUST_STATEID
 	 * acceptance on the flag).  Default zero preserves the
@@ -161,8 +160,15 @@ static int mds_exchange_id(struct mds_session *ms)
 
 	EXCHANGE_ID4resok *resok = &eid_res->EXCHANGE_ID4res_u.eir_resok4;
 
+	if (!mds_session_exchange_features_valid(args->eia_flags,
+						 resok->eir_flags)) {
+		mds_compound_fini(&mc);
+		return -EPROTO;
+	}
+
 	ms->ms_clientid = resok->eir_clientid;
 	ms->ms_create_seq = resok->eir_sequenceid;
+	ms->ms_exchgid_ack_flags = resok->eir_flags;
 
 	mds_compound_fini(&mc);
 	return 0;
@@ -459,6 +465,11 @@ int mds_session_send_proxy_registration(struct mds_session *ms,
 		return -EINVAL;
 	if (registration_id_len > PROXY_REGISTRATION_ID_MAX)
 		return -EINVAL;
+	if (!(ms->ms_exchgid_flags & EXCHGID4_FLAG_USE_PROXY_SERVER) ||
+	    (ms->ms_exchgid_flags &
+	     (EXCHGID4_FLAG_USE_NON_PNFS | EXCHGID4_FLAG_USE_PNFS_MDS |
+	      EXCHGID4_FLAG_USE_PNFS_DS)))
+		return -EPERM;
 
 	if (mds_compound_init(&mc, 2, "proxy_registration"))
 		return -ENOMEM;
@@ -877,6 +888,19 @@ void mds_session_set_owner(struct mds_session *ms, const char *id)
 	}
 }
 
+void mds_session_reset_for_create(struct mds_session *ms)
+{
+	char owner[sizeof(ms->ms_owner)];
+	uint32_t flags = ms->ms_exchgid_flags;
+	const char *source_ip = ms->ms_source_ip;
+
+	memcpy(owner, ms->ms_owner, sizeof(owner));
+	memset(ms, 0, sizeof(*ms));
+	memcpy(ms->ms_owner, owner, sizeof(owner));
+	ms->ms_exchgid_flags = flags;
+	ms->ms_source_ip = source_ip;
+}
+
 /*
  * Open an NFSv4 client handle to `host`.  If `host` contains a colon
  * (e.g. "reffs-ps-a:2049"), the part after the colon is parsed as a
@@ -1074,19 +1098,11 @@ int mds_session_create(struct mds_session *ms, const char *host)
 	/*
 	 * Preserve caller-set fields across the memset-zero pattern.
 	 * ms_owner: optional client-owner override, else default to
-	 * hostname:PID.  ms_exchgid_flags: caller picks USE_NON_PNFS
-	 * (PS-MDS path) vs USE_PNFS_MDS (MDS-to-DS path); zero
+	 * hostname:PID.  ms_exchgid_flags: caller picks USE_PROXY_SERVER
+	 * (PS-MDS path) or USE_PNFS_MDS (MDS-to-DS path); zero
 	 * defaults to USE_NON_PNFS in mds_exchange_id.
 	 */
-	char saved_owner[256];
-	uint32_t saved_exchgid = ms->ms_exchgid_flags;
-	const char *saved_source_ip = ms->ms_source_ip;
-
-	memcpy(saved_owner, ms->ms_owner, sizeof(saved_owner));
-	memset(ms, 0, sizeof(*ms));
-	memcpy(ms->ms_owner, saved_owner, sizeof(ms->ms_owner));
-	ms->ms_exchgid_flags = saved_exchgid;
-	ms->ms_source_ip = saved_source_ip;
+	mds_session_reset_for_create(ms);
 
 	if (ms->ms_owner[0] == '\0')
 		mds_session_set_owner(ms, NULL);
@@ -1266,13 +1282,7 @@ int mds_session_create_tls(struct mds_session *ms, const char *host,
 		return mds_session_create(ms, hostport);
 	}
 
-	char saved_owner[256];
-	const char *saved_source_ip = ms->ms_source_ip;
-
-	memcpy(saved_owner, ms->ms_owner, sizeof(saved_owner));
-	memset(ms, 0, sizeof(*ms));
-	memcpy(ms->ms_owner, saved_owner, sizeof(ms->ms_owner));
-	ms->ms_source_ip = saved_source_ip;
+	mds_session_reset_for_create(ms);
 
 	if (ms->ms_owner[0] == '\0')
 		mds_session_set_owner(ms, NULL);
@@ -1338,13 +1348,7 @@ int mds_session_create_sec_spn(struct mds_session *ms, const char *host,
 		return mds_session_create(ms, host);
 
 	int ret;
-	char saved_owner[256];
-	const char *saved_source_ip = ms->ms_source_ip;
-
-	memcpy(saved_owner, ms->ms_owner, sizeof(saved_owner));
-	memset(ms, 0, sizeof(*ms));
-	memcpy(ms->ms_owner, saved_owner, sizeof(ms->ms_owner));
-	ms->ms_source_ip = saved_source_ip;
+	mds_session_reset_for_create(ms);
 
 	if (ms->ms_owner[0] == '\0')
 		mds_session_set_owner(ms, NULL);

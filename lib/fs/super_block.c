@@ -97,8 +97,7 @@ void super_block_evict_inodes(struct super_block *sb, size_t count)
 	cds_list_for_each_entry_safe(inode, tmp, &evictees, i_lru) {
 		cds_list_del_init(&inode->i_lru);
 
-		if (sb->sb_ops && sb->sb_ops->inode_sync)
-			sb->sb_ops->inode_sync(inode);
+		inode_sync_to_disk(inode);
 
 		inode_unhash(inode);
 		inode_put(inode);
@@ -382,7 +381,9 @@ int super_block_dirent_create(struct super_block *sb, struct reffs_dirent *rd,
 	 */
 	struct inode *root_inode = inode_alloc(sb, new_ino);
 	if (!root_inode) {
-		dirent_put(sb->sb_dirent);
+		struct reffs_dirent *failed_root = sb->sb_dirent;
+		sb->sb_dirent = NULL;
+		dirent_put(failed_root);
 		return -ENOMEM;
 	}
 	sb->sb_dirent->rd_ino = new_ino;
@@ -522,6 +523,7 @@ struct super_block *super_block_alloc(uint64_t id, char *path,
 	 * it with a new data axis without re-deriving from sb_storage_type.
 	 */
 	sb->sb_md_type = md;
+	sb->sb_data_type = data;
 
 	CDS_INIT_LIST_HEAD(&sb->sb_link);
 
@@ -594,6 +596,7 @@ int super_block_set_data_axis(struct super_block *sb, enum reffs_data_type data)
 	const struct reffs_storage_ops *old_ops = sb->sb_ops;
 
 	sb->sb_ops = new_ops;
+	sb->sb_data_type = data;
 	if (old_ops)
 		reffs_backend_free_ops(old_ops);
 
@@ -927,18 +930,14 @@ void super_block_set_flavors(struct super_block *sb,
 	super_block_set_client_rules(sb, &rule, n > 0 ? 1 : 0);
 }
 
-int super_block_set_default_coding(struct super_block *sb,
-				   const struct reffs_coding_spec *spec)
+bool super_block_default_coding_valid(const struct reffs_coding_spec *spec)
 {
-	if (!sb || !spec)
-		return -EINVAL;
+	if (!spec)
+		return false;
 
 	/* Zero spec -- explicit "clear / use ss_layout_width fallback". */
-	if (reffs_coding_spec_is_unset(spec)) {
-		memset(&sb->sb_default_coding, 0,
-		       sizeof(sb->sb_default_coding));
-		return 0;
-	}
+	if (reffs_coding_spec_is_unset(spec))
+		return true;
 
 	/* cs_encoding_type must be a known REFFS_ENCODING_* value. */
 	switch (spec->cs_encoding_type) {
@@ -955,7 +954,7 @@ int super_block_set_default_coding(struct super_block *sb,
 #endif
 		break;
 	default:
-		return -EINVAL;
+		return false;
 	}
 
 	/*
@@ -972,17 +971,16 @@ int super_block_set_default_coding(struct super_block *sb,
 	 */
 	if (spec->cs_encoding_type == REFFS_ENCODING_PASSTHROUGH) {
 		if (spec->cs_m != 0)
-			return -EINVAL; /* PASSTHROUGH carries no parity */
+			return false; /* PASSTHROUGH carries no parity */
 		if (spec->cs_k > LAYOUT_SEG_MAX_FILES)
-			return -EINVAL; /* k may be 0 (TOML default) */
-		sb->sb_default_coding = *spec;
-		return 0;
+			return false; /* k may be 0 (TOML default) */
+		return true;
 	}
 
 	if (spec->cs_k < 1 || spec->cs_k > LAYOUT_SEG_MAX_FILES)
-		return -EINVAL;
+		return false;
 	if (spec->cs_m > LAYOUT_SEG_MAX_FILES - spec->cs_k)
-		return -EINVAL;
+		return false;
 
 	/*
 	 * Encoding-shape rules live in one place, shared with the TOML
@@ -993,6 +991,15 @@ int super_block_set_default_coding(struct super_block *sb,
 	 */
 	if (!reffs_coding_spec_shape_ok(spec->cs_encoding_type, spec->cs_k,
 					spec->cs_m))
+		return false;
+
+	return true;
+}
+
+int super_block_set_default_coding(struct super_block *sb,
+				   const struct reffs_coding_spec *spec)
+{
+	if (!sb || !super_block_default_coding_valid(spec))
 		return -EINVAL;
 
 	sb->sb_default_coding = *spec;

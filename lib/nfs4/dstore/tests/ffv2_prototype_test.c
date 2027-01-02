@@ -6,6 +6,7 @@
 #endif
 
 #include <errno.h>
+#include <ftw.h>
 #include <pthread.h>
 #include <sched.h>
 #include <stdint.h>
@@ -20,6 +21,7 @@
 #include <linux/netlink.h>
 #include <openssl/sha.h>
 #include <rpc/xdr.h>
+#include <urcu.h>
 
 #include "nfsv42_xdr.h"
 #include "reffs/backend.h"
@@ -539,6 +541,36 @@ START_TEST(test_request_rejects_incomplete_identity_before_encoding)
 }
 END_TEST
 
+START_TEST(test_request_rejects_unsupported_chunk_size)
+{
+	struct reffs_prototype_registration_config config;
+	uint8_t message[2048], nonce[32] = { 1 };
+	size_t len = 0;
+
+	fill_config(&config);
+	config.chunk_size = 63;
+	ck_assert_int_eq(ffv2_prototype_request_build(&config, nonce, 55, 7,
+						      message, sizeof(message),
+						      &len),
+			 -EINVAL);
+	config.chunk_size = 64;
+	ck_assert_int_eq(ffv2_prototype_request_build(&config, nonce, 55, 7,
+						      message, sizeof(message),
+						      &len),
+			 0);
+	config.chunk_size = 4096;
+	ck_assert_int_eq(ffv2_prototype_request_build(&config, nonce, 55, 7,
+						      message, sizeof(message),
+						      &len),
+			 0);
+	config.chunk_size = REFFS_CONFIG_PROTOTYPE_MAX_CHUNK_SIZE + 1;
+	ck_assert_int_eq(ffv2_prototype_request_build(&config, nonce, 55, 7,
+						      message, sizeof(message),
+						      &len),
+			 -EINVAL);
+}
+END_TEST
+
 START_TEST(test_reply_requires_complete_ordered_distinct_vector)
 {
 	struct reffs_prototype_registration_config config;
@@ -951,10 +983,23 @@ static void fixed_inode_destroy(struct inode *inode)
 }
 
 static unsigned int fixed_inode_sync_calls;
+static int fixed_inode_sync_error;
 
 static void fixed_inode_sync(struct inode *inode __attribute__((unused)))
 {
 	fixed_inode_sync_calls++;
+}
+
+static int fixed_inode_sync_checked(struct inode *inode, bool *renamed)
+{
+	fixed_inode_sync_calls++;
+	if (fixed_inode_sync_error)
+		return fixed_inode_sync_error;
+	atomic_store(&inode->i_layout_segments->lss_disk_version,
+		     REFFS_DISK_VERSION_2);
+	if (renamed)
+		*renamed = false;
+	return 0;
 }
 
 struct fixed_assign_context {
@@ -1015,6 +1060,7 @@ START_TEST(test_fixed_layout_claim_retry_and_exhaustion)
 	struct super_block sb = { 0 };
 	const struct reffs_storage_ops storage_ops = {
 		.inode_sync = fixed_inode_sync,
+		.inode_sync_checked = fixed_inode_sync_checked,
 	};
 	struct inode first, second;
 	uint64_t ordinary_before = 0;
@@ -1047,6 +1093,9 @@ START_TEST(test_fixed_layout_claim_retry_and_exhaustion)
 	sb.sb_block_size = 4096;
 	sb.sb_stripe_unit = 4096;
 	sb.sb_checksum_algorithm = LAYOUT_CHECKSUM_ALG_CRC32;
+	sb.sb_default_coding.cs_encoding_type = REFFS_ENCODING_RS_VANDERMONDE;
+	sb.sb_default_coding.cs_k = 1;
+	sb.sb_default_coding.cs_m = 1;
 	sb.sb_ops = &storage_ops;
 	fixed_inode_init(&first, &sb, 101);
 	fixed_inode_init(&second, &sb, 102);
@@ -1081,6 +1130,16 @@ START_TEST(test_fixed_layout_claim_retry_and_exhaustion)
 					     memory_order_relaxed);
 
 	fixed_inode_sync_calls = 0;
+	fixed_inode_sync_error = -EIO;
+	ck_assert_int_eq(ffv2_fixed_layout_assign(&first, LAYOUT4_FLEX_FILES_V2,
+						  17),
+			 -EIO);
+	ck_assert_uint_eq(fixed_inode_sync_calls, 1);
+	ck_assert_int_eq(ds->ds_fixed_inventory->state, FFV2_INVENTORY_CLAIMED);
+	ck_assert_uint_eq(first.i_layout_segments->lss_disk_version, 0);
+
+	fixed_inode_sync_calls = 0;
+	fixed_inode_sync_error = 0;
 	ck_assert_int_eq(
 		ffv2_fixed_layout_assign(&first, LAYOUT4_FLEX_FILES_V2, 17), 1);
 	ck_assert_uint_eq(fixed_inode_sync_calls, 1);
@@ -1089,15 +1148,28 @@ START_TEST(test_fixed_layout_claim_retry_and_exhaustion)
 	ck_assert_uint_eq(ds->ds_fixed_inventory->owner_ino, first.i_ino);
 	ck_assert_uint_eq(first.i_layout_segments->lss_count, 1);
 	ck_assert_uint_eq(first.i_layout_segments->lss_segs[0].ls_nfiles, 2);
+	/* The fixed record pins the chosen tag before assignment publishes. */
+	uint32_t grant_encoding = 0xdeadbeef;
+
+	ck_assert_int_eq(
+		layout_segments_ffv2_grant_ready(&first, &grant_encoding), 0);
+	ck_assert_uint_eq(grant_encoding, REFFS_ENCODING_RS_VANDERMONDE);
 	ck_assert(!nfs4_layout_remove_lock(&first));
 	uint64_t assigned_generation = ds->ds_fixed_inventory->generation;
 
+	/* Once claimed, a policy change cannot relabel this file. */
+	sb.sb_default_coding.cs_encoding_type =
+		REFFS_ENCODING_MOJETTE_SYSTEMATIC;
 	fixed_inode_sync_calls = 0;
 	ck_assert_int_eq(
 		ffv2_fixed_layout_assign(&first, LAYOUT4_FLEX_FILES_V2, 17), 1);
-	ck_assert_uint_eq(fixed_inode_sync_calls, 0);
+	ck_assert_uint_eq(fixed_inode_sync_calls, 1);
 	ck_assert_uint_eq(ds->ds_fixed_inventory->generation,
 			  assigned_generation);
+	grant_encoding = LAYOUT_ENCODING_UNKNOWN;
+	ck_assert_int_eq(
+		layout_segments_ffv2_grant_ready(&first, &grant_encoding), 0);
+	ck_assert_uint_eq(grant_encoding, REFFS_ENCODING_RS_VANDERMONDE);
 	stateid4 layout_stateid = { .seqid = 3 };
 	sessionid4 sessionid = { 0 };
 
@@ -1198,6 +1270,8 @@ START_TEST(test_fixed_layout_restart_rebinds_only_clean_owner)
 	struct dstore *ds = make_dstore();
 	struct super_block *sb;
 	struct inode *owner;
+	const struct reffs_storage_ops *original_ops;
+	struct reffs_storage_ops test_ops;
 
 	ck_assert_ptr_nonnull(mkdtemp(directory));
 	ds->ds_prototype_config.fixed_inventory = true;
@@ -1228,6 +1302,13 @@ START_TEST(test_fixed_layout_restart_rebinds_only_clean_owner)
 	sb->sb_block_size = 4096;
 	sb->sb_stripe_unit = 4096;
 	sb->sb_checksum_algorithm = LAYOUT_CHECKSUM_ALG_CRC32;
+	sb->sb_default_coding.cs_encoding_type = REFFS_ENCODING_RS_VANDERMONDE;
+	sb->sb_default_coding.cs_k = 1;
+	sb->sb_default_coding.cs_m = 1;
+	original_ops = sb->sb_ops;
+	test_ops = *original_ops;
+	test_ops.inode_sync_checked = fixed_inode_sync_checked;
+	sb->sb_ops = &test_ops;
 	owner = inode_alloc(sb, 101);
 	ck_assert_ptr_nonnull(owner);
 	ck_assert_int_eq(
@@ -1261,6 +1342,7 @@ START_TEST(test_fixed_layout_restart_rebinds_only_clean_owner)
 	ck_assert(!owner->i_layout_barrier.active);
 
 	inode_active_put(owner);
+	sb->sb_ops = original_ops;
 	super_block_drain(sb);
 	super_block_put(sb);
 	ds->ds_prototype_config.enabled = false;
@@ -1270,6 +1352,189 @@ START_TEST(test_fixed_layout_restart_rebinds_only_clean_owner)
 	snprintf(path, sizeof(path), "%s/ffv2-fixed-status-7.json", directory);
 	unlink(path);
 	rmdir(directory);
+}
+END_TEST
+
+static int remove_fixture_entry(const char *path,
+				const struct stat *st __attribute__((unused)),
+				int type __attribute__((unused)),
+				struct FTW *walk __attribute__((unused)))
+{
+	return remove(path);
+}
+
+static void fixed_backing_reload_preserves_encoding(
+	char *directory, enum reffs_storage_type backend, uint64_t sb_id)
+{
+	char path[PATH_MAX];
+	struct dstore *ds = make_dstore();
+	struct super_block *sb;
+	struct inode *owner;
+	uint32_t granted = LAYOUT_ENCODING_UNKNOWN;
+
+	ck_assert_ptr_nonnull(mkdtemp(directory));
+	ds->ds_prototype_config.fixed_inventory = true;
+	strcpy(ds->ds_prototype_config.objects[0].name, "gate-b-data");
+	strcpy(ds->ds_prototype_config.objects[1].name, "gate-b-parity");
+	ck_assert_int_lt(snprintf(ds->ds_state_dir, sizeof(ds->ds_state_dir),
+				  "%s", directory),
+			 (int)sizeof(ds->ds_state_dir));
+	ds->ds_fixed_inventory = calloc(1, sizeof(*ds->ds_fixed_inventory));
+	ck_assert_ptr_nonnull(ds->ds_fixed_inventory);
+	ck_assert_int_eq(ffv2_fixed_inventory_identity_init(
+				 &ds->ds_fixed_inventory->identity, ds->ds_id,
+				 ds->ds_address, ds->ds_path,
+				 &ds->ds_prototype_config),
+			 0);
+	ck_assert_int_eq(ffv2_fixed_inventory_save(ds->ds_state_dir,
+						   ds->ds_fixed_inventory),
+			 0);
+	ck_assert_int_eq(
+		ffv2_prototype_snapshot_replace(ds, make_snapshot(10, 0x60)),
+		0);
+
+	sb = super_block_alloc(sb_id, "/fixed-backend", backend, directory);
+	ck_assert_ptr_nonnull(sb);
+	uuid_generate(sb->sb_uuid);
+	sb->sb_dstore_ids[0] = ds->ds_id;
+	sb->sb_ndstores = 1;
+	sb->sb_block_size = 4096;
+	sb->sb_stripe_unit = 4096;
+	sb->sb_checksum_algorithm = LAYOUT_CHECKSUM_ALG_CRC32;
+	sb->sb_default_coding.cs_encoding_type = REFFS_ENCODING_RS_VANDERMONDE;
+	sb->sb_default_coding.cs_k = 1;
+	sb->sb_default_coding.cs_m = 1;
+	owner = inode_alloc(sb, 101);
+	ck_assert_ptr_nonnull(owner);
+	owner->i_mode = S_IFREG | 0644;
+	ck_assert_int_eq(
+		ffv2_fixed_layout_assign(owner, LAYOUT4_FLEX_FILES_V2, 17), 1);
+	ck_assert_uint_eq(owner->i_layout_segments->lss_disk_version,
+			  REFFS_DISK_VERSION_2);
+	ck_assert_uint_eq(ds->ds_fixed_inventory->disk_version,
+			  FFV2_FIXED_INVENTORY_VERSION);
+	ck_assert_uint_eq(ds->ds_fixed_inventory->segment_encoding_type,
+			  REFFS_ENCODING_RS_VANDERMONDE);
+
+	/* Drop both cached records and load the exact bytes just written. */
+	layout_segments_free(owner->i_layout_segments);
+	owner->i_layout_segments = NULL;
+	ck_assert_int_eq(sb->sb_ops->inode_alloc(owner), 0);
+	ck_assert_uint_eq(owner->i_layout_segments->lss_disk_version,
+			  REFFS_DISK_VERSION_2);
+	ck_assert_uint_eq(
+		owner->i_layout_segments->lss_segs[0].ls_encoding_type,
+		REFFS_ENCODING_RS_VANDERMONDE);
+	const struct layout_segment *loaded =
+		&owner->i_layout_segments->lss_segs[0];
+
+	ck_assert_uint_eq(loaded->ls_nfiles,
+			  ds->ds_prototype_config.object_count);
+	for (uint32_t i = 0; i < loaded->ls_nfiles; i++) {
+		const struct reffs_prototype_object_config *object =
+			&ds->ds_prototype_config.objects[i];
+
+		ck_assert_uint_eq(loaded->ls_files[i].ldf_dstore_id, ds->ds_id);
+		ck_assert_uint_eq(loaded->ls_files[i].ldf_fh_len,
+				  object->ordinary_handle_len);
+		ck_assert_int_eq(memcmp(loaded->ls_files[i].ldf_fh,
+					object->ordinary_handle,
+					object->ordinary_handle_len),
+				 0);
+	}
+	free(ds->ds_fixed_inventory);
+	ds->ds_fixed_inventory = calloc(1, sizeof(*ds->ds_fixed_inventory));
+	ck_assert_ptr_nonnull(ds->ds_fixed_inventory);
+	ck_assert_int_eq(ffv2_fixed_inventory_load(ds->ds_state_dir, ds->ds_id,
+						   ds->ds_fixed_inventory),
+			 0);
+	ck_assert_uint_eq(ds->ds_fixed_inventory->disk_version,
+			  FFV2_FIXED_INVENTORY_VERSION);
+	ck_assert_uint_eq(ds->ds_fixed_inventory->segment_encoding_type,
+			  REFFS_ENCODING_RS_VANDERMONDE);
+	owner->i_layout_barrier.active = false;
+	ck_assert_int_eq(dstore_fixed_inventory_recover(ds), 0);
+	ck_assert(owner->i_layout_barrier.active);
+	sb->sb_default_coding.cs_encoding_type =
+		REFFS_ENCODING_MOJETTE_SYSTEMATIC;
+	ck_assert_int_eq(
+		ffv2_fixed_layout_assign(owner, LAYOUT4_FLEX_FILES_V2, 17), 1);
+	ck_assert_int_eq(layout_segments_ffv2_grant_ready(owner, &granted), 0);
+	ck_assert_uint_eq(granted, REFFS_ENCODING_RS_VANDERMONDE);
+
+	/* An old record is read without relabeling; it cannot regrant. */
+	ds->ds_fixed_inventory->disk_version = 1;
+	ds->ds_fixed_inventory->segment_encoding_type = LAYOUT_ENCODING_UNKNOWN;
+	ck_assert_int_eq(ffv2_fixed_inventory_save(ds->ds_state_dir,
+						   ds->ds_fixed_inventory),
+			 0);
+	free(ds->ds_fixed_inventory);
+	ds->ds_fixed_inventory = calloc(1, sizeof(*ds->ds_fixed_inventory));
+	ck_assert_ptr_nonnull(ds->ds_fixed_inventory);
+	ck_assert_int_eq(ffv2_fixed_inventory_load(ds->ds_state_dir, ds->ds_id,
+						   ds->ds_fixed_inventory),
+			 0);
+	ck_assert_uint_eq(ds->ds_fixed_inventory->disk_version, 1);
+	owner->i_layout_barrier.active = false;
+	ck_assert_int_eq(dstore_fixed_inventory_recover(ds), -ESTALE);
+	ck_assert(!owner->i_layout_barrier.active);
+	ck_assert_int_eq(ffv2_fixed_layout_assign(owner, LAYOUT4_FLEX_FILES_V2,
+						  17),
+			 -ESTALE);
+	ck_assert_uint_eq(ds->ds_fixed_inventory->disk_version, 1);
+
+	inode_active_put(owner);
+	super_block_drain(sb);
+	super_block_put(sb);
+	rcu_barrier();
+	ds->ds_prototype_config.enabled = false;
+	destroy_dstore(ds);
+	if (backend == REFFS_STORAGE_ROCKSDB) {
+		/* Only the private mkdtemp tree belongs to this fixture. */
+		ck_assert_int_eq(nftw(directory, remove_fixture_entry, 32,
+				      FTW_DEPTH | FTW_PHYS),
+				 0);
+		return;
+	}
+	ck_assert_int_lt(snprintf(path, sizeof(path),
+				  "%s/sb_%lu/ino_101.layouts", directory,
+				  (unsigned long)sb_id),
+			 (int)sizeof(path));
+	ck_assert_int_eq(unlink(path), 0);
+	ck_assert_int_lt(snprintf(path, sizeof(path), "%s/sb_%lu/ino_101.meta",
+				  directory, (unsigned long)sb_id),
+			 (int)sizeof(path));
+	ck_assert_int_eq(unlink(path), 0);
+	ck_assert_int_lt(snprintf(path, sizeof(path), "%s/sb_%lu", directory,
+				  (unsigned long)sb_id),
+			 (int)sizeof(path));
+	ck_assert_int_eq(rmdir(path), 0);
+	ck_assert_int_lt(snprintf(path, sizeof(path),
+				  "%s/ffv2-fixed-inventory-7", directory),
+			 (int)sizeof(path));
+	ck_assert_int_eq(unlink(path), 0);
+	ck_assert_int_lt(snprintf(path, sizeof(path),
+				  "%s/ffv2-fixed-status-7.json", directory),
+			 (int)sizeof(path));
+	ck_assert_int_eq(unlink(path), 0);
+	ck_assert_int_eq(rmdir(directory), 0);
+}
+
+START_TEST(test_fixed_posix_backing_reload_preserves_encoding)
+{
+	char directory[] = "/tmp/reffs-fixed-posix-XXXXXX";
+
+	fixed_backing_reload_preserves_encoding(directory, REFFS_STORAGE_POSIX,
+						902);
+}
+END_TEST
+
+START_TEST(test_fixed_rocksdb_backing_reload_preserves_encoding)
+{
+	char directory[] = "/tmp/reffs-fixed-rocksdb-XXXXXX";
+
+	fixed_backing_reload_preserves_encoding(directory,
+						REFFS_STORAGE_ROCKSDB, 903);
 }
 END_TEST
 
@@ -1638,6 +1903,7 @@ static Suite *prototype_suite(void)
 		test_nl_open_ignores_unmatched_sequence_with_bounded_input);
 	tcase_add_test(
 		test, test_request_rejects_incomplete_identity_before_encoding);
+	tcase_add_test(test, test_request_rejects_unsupported_chunk_size);
 	tcase_add_test(test, test_challenge_requires_nonce_and_expiry);
 	tcase_add_test(test,
 		       test_reply_requires_complete_ordered_distinct_vector);
@@ -1666,6 +1932,10 @@ static Suite *prototype_suite(void)
 	tcase_add_test(test, test_fixed_layout_claim_retry_and_exhaustion);
 	tcase_add_test(test,
 		       test_fixed_layout_restart_rebinds_only_clean_owner);
+	tcase_add_test(test,
+		       test_fixed_posix_backing_reload_preserves_encoding);
+	tcase_add_test(test,
+		       test_fixed_rocksdb_backing_reload_preserves_encoding);
 	suite_add_tcase(suite, test);
 	return suite;
 }

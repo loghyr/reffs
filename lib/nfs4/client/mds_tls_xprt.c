@@ -326,7 +326,7 @@ mds_tls_decode_reply_header(struct mds_tls_xprt_priv *priv, size_t reply_len,
 	return RPC_SUCCESS;
 
 bad: {
-	char hex[128];
+	char hex[128] = { 0 };
 	size_t n = reply_len < 32 ? reply_len : 32;
 	size_t p = 0;
 	for (size_t i = 0; i < n && p + 3 < sizeof(hex); i++)

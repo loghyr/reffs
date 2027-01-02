@@ -366,12 +366,70 @@ END_TEST
 /* ------------------------------------------------------------------ */
 
 #include "reffs/dstore.h"
+#include "reffs/layout_segment.h"
 #include "reffs/rpc.h"
 #include "reffs/task.h"
 #include "../dstore/dstore_fanout.h"
 #include "dstore_mock.h"
 
 #define MOCK_DS_ID 8861
+
+bool ffv2_chunk_devices_v42_available(const struct layout_segment *seg,
+				      uint32_t encoding);
+
+/* Current device-address advertising requires every selected CHUNK DS to
+ * be trusted and present. A REPLICATED spare outside ls_k is not selected. */
+START_TEST(test_chunk_layout_selected_ds_capability)
+{
+	struct dstore_mock *first;
+	struct dstore_mock *second;
+	struct layout_data_file files[3] = {
+		{ .ldf_dstore_id = 8871 },
+		{ .ldf_dstore_id = 8872 },
+		{ .ldf_dstore_id = 8873 },
+	};
+	struct layout_segment seg = {
+		.ls_k = 2,
+		.ls_nfiles = 3,
+		.ls_files = files,
+	};
+
+	first = dstore_mock_alloc(8871);
+	second = dstore_mock_alloc(8872);
+	ck_assert_ptr_nonnull(first);
+	ck_assert_ptr_nonnull(second);
+	first->dm_ds->ds_tight_coupled = true;
+	second->dm_ds->ds_tight_coupled = true;
+
+	ck_assert(ffv2_chunk_devices_v42_available(&seg,
+						   FFV2_ENCODING_REPLICATED));
+	ck_assert(!ffv2_chunk_devices_v42_available(
+		&seg, FFV2_ENCODING_RS_VANDERMONDE));
+	files[0].ldf_dstore_id = 8874;
+	ck_assert(!ffv2_chunk_devices_v42_available(&seg,
+						    FFV2_ENCODING_REPLICATED));
+	files[0].ldf_dstore_id = 8871;
+	second->dm_ds->ds_tight_coupled = false;
+	ck_assert(!ffv2_chunk_devices_v42_available(&seg,
+						    FFV2_ENCODING_REPLICATED));
+	second->dm_ds->ds_tight_coupled = true;
+	atomic_store_explicit(&second->dm_ds->ds_drained, true,
+			      memory_order_release);
+	ck_assert(!ffv2_chunk_devices_v42_available(&seg,
+						    FFV2_ENCODING_REPLICATED));
+	atomic_store_explicit(&second->dm_ds->ds_drained, false,
+			      memory_order_release);
+	seg.ls_k = 4;
+	ck_assert(!ffv2_chunk_devices_v42_available(&seg,
+						    FFV2_ENCODING_REPLICATED));
+	seg.ls_k = 2;
+	ck_assert(!ffv2_chunk_devices_v42_available(&seg,
+						    FFV2_ENCODING_PASSTHROUGH));
+
+	dstore_mock_free(second);
+	dstore_mock_free(first);
+}
+END_TEST
 
 /* Minimal task + rpc_trans pair for fan-out tests. */
 struct fanout_ctx {
@@ -527,6 +585,7 @@ static Suite *layout_conflict_scan_suite(void)
 	tcase_add_checked_fixture(tc_fanout, fanout_setup, fanout_teardown);
 	tcase_add_test(tc_fanout, test_revoke_fanout_single);
 	tcase_add_test(tc_fanout, test_revoke_fanout_three_priors);
+	tcase_add_test(tc_fanout, test_chunk_layout_selected_ds_capability);
 	suite_add_tcase(s, tc_fanout);
 
 	return s;

@@ -10,10 +10,10 @@
  * vendored raid6 library (lib/ec/linux-md-raid/, GPL-2.0-or-later --
  * see NOTICE.md).
  *
- * Wire-side: FFV2_ENCODING_LINUX_MD_RAID (0x8, proposed).  Field
+ * Wire-side: FFV2_ENCODING_LINUX_MD_RAID (0x7).  Field
  * GF(2^8) with primitive polynomial 0x1d.  Fixed at double-parity
  * (m=2): P = XOR of all data, Q = 2^i-weighted sum of data_i in
- * GF(2^8).  Single-parity (m=1) is covered by XOR_PARITY (0x7),
+ * GF(2^8).  Single-parity (m=1) is covered by XOR_PARITY (0x6),
  * whose wire format is identical to Linux md's P-only case.
  *
  * The encoding constant and its wire-compatibility requirements are
@@ -22,6 +22,7 @@
 
 #include <errno.h>
 #include <pthread.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -55,6 +56,50 @@
  */
 #define LINUX_MD_MIN_DATA 2
 
+/* The vendored RAID6 routines operate on full native/SIMD blocks and
+ * some selected implementations use aligned loads. A full page with
+ * 64-byte-aligned buffers meets every compiled generator's block and
+ * alignment requirement. Use the wire-equivalent RS m=2 encoder for
+ * other shapes rather than letting a dispatcher read past a shard. */
+#define LINUX_MD_SIMD_ALIGNMENT 64U
+
+static bool linux_md_raid6_compatible(size_t shard_len, uint8_t *const *shards,
+				      int count)
+{
+	if (shard_len % PAGE_SIZE != 0)
+		return false;
+	for (int i = 0; i < count; i++)
+		if ((uintptr_t)shards[i] % LINUX_MD_SIMD_ALIGNMENT != 0)
+			return false;
+	return true;
+}
+
+static int linux_md_rs_encode(int k, uint8_t **data, uint8_t **parity,
+			      size_t shard_len)
+{
+	struct ec_encoding *rs = ec_rs_create(k, 2);
+	int ret;
+
+	if (!rs)
+		return -ENOMEM;
+	ret = rs->ec_encode(rs, data, parity, shard_len);
+	ec_encoding_destroy(rs);
+	return ret;
+}
+
+static int linux_md_rs_decode(int k, uint8_t **shards, const bool *present,
+			      size_t shard_len)
+{
+	struct ec_encoding *rs = ec_rs_create(k, 2);
+	int ret;
+
+	if (!rs)
+		return -ENOMEM;
+	ret = rs->ec_decode(rs, shards, present, shard_len);
+	ec_encoding_destroy(rs);
+	return ret;
+}
+
 /*
  * Userspace shim.  The vendored recov.c dereferences the kernel
  * symbol raid6_empty_zero_page (the shared zero page) when its
@@ -85,8 +130,20 @@ static int linux_md_encode(struct ec_encoding *encoding, uint8_t **data,
 
 	if (shard_len == 0)
 		return 0;
-	if (parity == NULL)
+	if (!data || !parity || !parity[0] || !parity[1])
 		return -EINVAL;
+	for (int i = 0; i < k; i++)
+		if (!data[i])
+			return -EINVAL;
+
+	uint8_t *shards[255];
+
+	for (int i = 0; i < k; i++)
+		shards[i] = data[i];
+	shards[k] = parity[0];
+	shards[k + 1] = parity[1];
+	if (!linux_md_raid6_compatible(shard_len, shards, k + 2))
+		return linux_md_rs_encode(k, data, parity, shard_len);
 
 	/*
 	 * raid6_call.gen_syndrome takes an array of (k+2) pointers,
@@ -152,6 +209,13 @@ static int linux_md_decode(struct ec_encoding *encoding, uint8_t **shards,
 
 	if (shard_len == 0)
 		return 0;
+	if (!shards || !present)
+		return -EINVAL;
+	for (int i = 0; i < n; i++)
+		if (!shards[i])
+			return -EINVAL;
+	if (!linux_md_raid6_compatible(shard_len, shards, n))
+		return linux_md_rs_decode(k, shards, present, shard_len);
 
 	int miss_count = 0;
 	int miss[2] = { -1, -1 };

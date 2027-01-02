@@ -577,10 +577,10 @@ int ps_proxy_forward_commit(struct mds_session *ms, const uint8_t *upstream_fh,
 
 /*
  * Pipeline-driven COMMIT.  Flushes the per-listener
- * write buffer for `upstream_fh` through ec_write_encoding_with_file
- * (encode + per-DS CHUNK_WRITE + FINALIZE + COMMIT).  On success
- * the buffer is dropped from the table; on failure the buffer is
- * kept so a client retry can re-attempt the flush.
+ * write buffer for `upstream_fh` through the dirty-stripe writer
+ * (encode + per-DS CHUNK_WRITE + FINALIZE + COMMIT). On full success
+ * the buffer is dropped. A pre-writer failure leaves it retryable;
+ * a writer error keeps it held from automatic replay.
  *
  * The COMMIT op carries no stateid, so this entry looks the
  * buffer up by `upstream_fh` alone (linear scan; Phase 4a's
@@ -588,9 +588,8 @@ int ps_proxy_forward_commit(struct mds_session *ms, const uint8_t *upstream_fh,
  * encoding's LAYOUTGET uses the stateid stashed by the latest
  * WRITE on the same buffer.
  *
- * `offset` and `count` are accepted from the wire but ignored:
- * Phase 4a flushes the entire buffered prefix on every COMMIT
- * (RFC 8881 S18.3.4 lets the server commit more than asked).
+ * A nonzero `count` filters dirty stripes by intersecting range.
+ * Zero `count` flushes all dirty stripes.
  *
  * Returns:
  *   0        success; reply->verifier populated
@@ -598,7 +597,7 @@ int ps_proxy_forward_commit(struct mds_session *ms, const uint8_t *upstream_fh,
  *   -E2BIG   upstream_fh_len > PS_MAX_FH_SIZE
  *   -EAGAIN  listener draining / stopped (transient)
  *   -ESTALE  listener boot generation changed under us
- *   -EIO     ec_write_encoding_with_file failure; buffer retained for retry
+ *   -EIO     stripe-writer failure or unresolved buffer; bytes retained
  *   -ENOENT  ms is not bound to a registered listener
  */
 int ps_proxy_pipeline_commit(struct mds_session *ms, const uint8_t *upstream_fh,
@@ -942,15 +941,12 @@ int ps_proxy_forward_close(struct mds_session *ms, const uint8_t *upstream_fh,
  * Pre-CLOSE buffer flush hook.  Called by the
  * nfs4_op_close proxy branch BEFORE ps_proxy_forward_close so any
  * buffered WRITEs land upstream before the open stateid is
- * released.  Best-effort: failure here does NOT abort the CLOSE;
- * the caller proceeds to ps_proxy_forward_close regardless.  This
- * matches the design's "CLOSE has no retry surface" contract --
- * if the flush fails, the bytes are lost but the upstream stateid
- * is still released so the client doesn't leak it.
+ * released. A failed flush retains the buffer and the caller refuses
+ * CLOSE, keeping the upstream stateid available for reconciliation.
  *
  * A watchdog-thread close-on-deadline mechanism
  * (REFFS_PS_FLUSH_TIMEOUT_NS) is deferred.  Today the
- * flush blocks for as long as ec_write_encoding_with_file takes.  A
+ * flush blocks for as long as the dirty-stripe writer takes. A
  * future work may add a per-RPC budget and xprt-fd-close watchdog.
  *
  * Returns:
@@ -960,8 +956,7 @@ int ps_proxy_forward_close(struct mds_session *ms, const uint8_t *upstream_fh,
  *   -E2BIG   upstream_fh_len > PS_MAX_FH_SIZE
  *   -EAGAIN  listener draining / stopped
  *   -ESTALE  listener boot generation changed under us
- *   -EIO     ec_write_encoding_with_file failure; buffer dropped
- *            anyway (CLOSE has no retry path); bytes lost
+ *   -EIO     stripe-writer failure or unresolved buffer; bytes retained
  *   -ENOENT  ms is not bound to a registered listener
  */
 int ps_proxy_pipeline_close(struct mds_session *ms, const uint8_t *upstream_fh,
@@ -1118,6 +1113,8 @@ struct ps_proxy_getdeviceinfo_reply {
 	uint8_t *da_addr_body; /* heap, addr body bytes */
 	uint32_t da_addr_body_len;
 	uint32_t notification_mask; /* bitmap4: notification bits */
+	bool upstream_toosmall;
+	uint32_t upstream_mincount;
 };
 
 int ps_proxy_forward_getdeviceinfo(struct mds_session *ms,

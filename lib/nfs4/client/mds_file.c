@@ -359,6 +359,26 @@ int mds_file_close(struct mds_session *ms, struct mds_file *mf)
 	memcpy(&close_args->open_stateid, &mf->mf_stateid, sizeof(stateid4));
 
 	ret = mds_compound_send(&mc, ms);
+	if (!ret) {
+		if (mc.mc_res.status != NFS4_OK)
+			ret = -EREMOTEIO;
+		else if (mc.mc_res.resarray.resarray_len != 3 ||
+			 !mc.mc_res.resarray.resarray_val ||
+			 mc.mc_res.resarray.resarray_val[0].resop !=
+				 OP_SEQUENCE ||
+			 mc.mc_res.resarray.resarray_val[1].resop != OP_PUTFH ||
+			 mc.mc_res.resarray.resarray_val[2].resop != OP_CLOSE ||
+			 mc.mc_res.resarray.resarray_val[0]
+					 .nfs_resop4_u.opsequence.sr_status !=
+				 NFS4_OK ||
+			 mc.mc_res.resarray.resarray_val[1]
+					 .nfs_resop4_u.opputfh.status !=
+				 NFS4_OK)
+			ret = -EPROTO;
+		else if (mc.mc_res.resarray.resarray_val[2]
+				 .nfs_resop4_u.opclose.status != NFS4_OK)
+			ret = -EREMOTEIO;
+	}
 	mds_compound_fini(&mc);
 
 	free(mf->mf_fh.nfs_fh4_val);
@@ -689,6 +709,117 @@ int mds_file_getattr(struct mds_session *ms, struct mds_file *mf, char *owner,
 
 	mds_compound_fini(&mc);
 	return 0;
+}
+
+static int mds_file_get_size_attrs(struct mds_session *ms, struct mds_file *mf,
+				   uint64_t *change_out, uint64_t *size_out)
+{
+	struct mds_compound mc;
+	nfs_argop4 *slot;
+	GETATTR4resok *ok;
+	fattr4 *attrs;
+	bool with_change = change_out != NULL;
+	uint32_t attr_mask = (1U << FATTR4_SIZE) |
+			     (with_change ? 1U << FATTR4_CHANGE : 0);
+	uint32_t words[4];
+	size_t attr_bytes = with_change ? sizeof(words) : sizeof(words) / 2;
+	uint64_t change;
+	uint64_t size;
+	int ret;
+
+	if (!ms || !mf || !size_out || !mf->mf_fh.nfs_fh4_val ||
+	    !mf->mf_fh.nfs_fh4_len || mf->mf_fh.nfs_fh4_len > NFS4_FHSIZE)
+		return -EINVAL;
+	ret = mds_compound_init(&mc, 3,
+				with_change ? "get_change_size" : "get_size");
+	if (ret)
+		return ret;
+	ret = mds_compound_add_sequence(&mc, ms);
+	if (ret)
+		goto out;
+	slot = mds_compound_add_op(&mc, OP_PUTFH);
+	if (!slot) {
+		ret = -ENOSPC;
+		goto out;
+	}
+	slot->nfs_argop4_u.opputfh.object = mf->mf_fh;
+	slot = mds_compound_add_op(&mc, OP_GETATTR);
+	if (!slot) {
+		ret = -ENOSPC;
+		goto out;
+	}
+	slot->nfs_argop4_u.opgetattr.attr_request.bitmap4_len = 1;
+	slot->nfs_argop4_u.opgetattr.attr_request.bitmap4_val = &attr_mask;
+	ret = mds_compound_send(&mc, ms);
+	if (ret)
+		goto out;
+	if (mc.mc_res.status != NFS4_OK) {
+		ret = -EREMOTEIO;
+		goto out;
+	}
+	if (mc.mc_res.resarray.resarray_len != 3 ||
+	    !mc.mc_res.resarray.resarray_val ||
+	    mc.mc_res.resarray.resarray_val[0].resop != OP_SEQUENCE ||
+	    mc.mc_res.resarray.resarray_val[1].resop != OP_PUTFH ||
+	    mc.mc_res.resarray.resarray_val[2].resop != OP_GETATTR ||
+	    mc.mc_res.resarray.resarray_val[0]
+			    .nfs_resop4_u.opsequence.sr_status != NFS4_OK ||
+	    mc.mc_res.resarray.resarray_val[1].nfs_resop4_u.opputfh.status !=
+		    NFS4_OK) {
+		ret = -EPROTO;
+		goto out;
+	}
+	if (mc.mc_res.resarray.resarray_val[2].nfs_resop4_u.opgetattr.status !=
+	    NFS4_OK) {
+		ret = -EREMOTEIO;
+		goto out;
+	}
+	ok = &mc.mc_res.resarray.resarray_val[2]
+		      .nfs_resop4_u.opgetattr.GETATTR4res_u.resok4;
+	attrs = &ok->obj_attributes;
+	if (!attrs->attrmask.bitmap4_len || !attrs->attrmask.bitmap4_val ||
+	    attrs->attrmask.bitmap4_val[0] != attr_mask ||
+	    attrs->attr_vals.attrlist4_len != attr_bytes ||
+	    !attrs->attr_vals.attrlist4_val) {
+		ret = -EPROTO;
+		goto out;
+	}
+	for (uint32_t i = 1; i < attrs->attrmask.bitmap4_len; i++) {
+		if (attrs->attrmask.bitmap4_val[i]) {
+			ret = -EPROTO;
+			goto out;
+		}
+	}
+	memcpy(words, attrs->attr_vals.attrlist4_val, attr_bytes);
+	if (with_change) {
+		change = ((uint64_t)ntohl(words[0]) << 32) | ntohl(words[1]);
+		size = ((uint64_t)ntohl(words[2]) << 32) | ntohl(words[3]);
+		*change_out = change;
+	} else {
+		size = ((uint64_t)ntohl(words[0]) << 32) | ntohl(words[1]);
+	}
+	*size_out = size;
+out:
+	mds_compound_fini(&mc);
+	return ret;
+}
+
+/* One size observation alone does not establish freshness for mirrored EOF. */
+int mds_file_get_size(struct mds_session *ms, struct mds_file *mf,
+		      uint64_t *size_out)
+{
+	return mds_file_get_size_attrs(ms, mf, NULL, size_out);
+}
+
+/* CHANGE and SIZE in one GETATTR reply, in attribute-bit order.  A read
+ * caller can compare these before and after DS I/O, but must still choose
+ * its own policy for concurrent modifications and stale layouts. */
+int mds_file_get_change_size(struct mds_session *ms, struct mds_file *mf,
+			     uint64_t *change_out, uint64_t *size_out)
+{
+	if (!change_out)
+		return -EINVAL;
+	return mds_file_get_size_attrs(ms, mf, change_out, size_out);
 }
 
 /* ------------------------------------------------------------------ */

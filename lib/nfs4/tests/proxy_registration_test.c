@@ -14,6 +14,7 @@
 #endif
 
 #include <netinet/in.h>
+#include <arpa/inet.h>
 #include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -243,7 +244,7 @@ static void teardown(void)
 /* ------------------------------------------------------------------ */
 
 /*
- * Happy path: USE_NON_PNFS session + GSS principal on the allowlist
+ * Happy path: dedicated proxy session + GSS principal on the allowlist
  * + zero prr_flags -> NFS4_OK and the client is marked registered.
  *
  * pr_allowlist_set() is required because the default is deny-all.
@@ -252,7 +253,7 @@ START_TEST(test_proxy_registration_success)
 {
 	pr_allowlist_set("host/ps.example.com@REALM");
 
-	struct pr_ctx *cm = pr_alloc(EXCHGID4_FLAG_USE_NON_PNFS,
+	struct pr_ctx *cm = pr_alloc(EXCHGID4_FLAG_USE_PROXY_SERVER,
 				     "host/ps.example.com@REALM");
 
 	pr_args(cm)->prr_flags = 0;
@@ -280,7 +281,7 @@ START_TEST(test_proxy_registration_reject_bad_prr_flags)
 
 	for (size_t i = 0; i < sizeof(bad_values) / sizeof(bad_values[0]);
 	     i++) {
-		struct pr_ctx *cm = pr_alloc(EXCHGID4_FLAG_USE_NON_PNFS,
+		struct pr_ctx *cm = pr_alloc(EXCHGID4_FLAG_USE_PROXY_SERVER,
 					     "host/ps.example.com@REALM");
 
 		pr_args(cm)->prr_flags = bad_values[i];
@@ -296,13 +297,9 @@ START_TEST(test_proxy_registration_reject_bad_prr_flags)
 END_TEST
 
 /*
- * Per data-mover draft sec-PROXY_REGISTRATION the carrying session
- * MUST have been created with EXCHGID4_FLAG_USE_NON_PNFS (the PS is
- * a regular NFSv4 client of the MDS, not a peer MDS or DS).  A
- * session whose EXCHANGE_ID set USE_PNFS_MDS / USE_PNFS_DS is
- * rejected with NFS4ERR_PERM.
+ * The split Proxy draft requires a dedicated proxy-server role.
  */
-START_TEST(test_proxy_registration_rejects_without_use_non_pnfs)
+START_TEST(test_proxy_registration_rejects_without_proxy_role)
 {
 	struct pr_ctx *cm = pr_alloc(EXCHGID4_FLAG_USE_PNFS_MDS,
 				     "host/ps.example.com@REALM");
@@ -318,6 +315,27 @@ START_TEST(test_proxy_registration_rejects_without_use_non_pnfs)
 }
 END_TEST
 
+START_TEST(test_proxy_registration_rejects_conflicting_roles)
+{
+	const uint32_t conflicts[] = {
+		EXCHGID4_FLAG_USE_NON_PNFS,
+		EXCHGID4_FLAG_USE_PNFS_MDS,
+		EXCHGID4_FLAG_USE_PNFS_DS,
+	};
+
+	for (size_t i = 0; i < sizeof(conflicts) / sizeof(conflicts[0]); i++) {
+		struct pr_ctx *cm =
+			pr_alloc(EXCHGID4_FLAG_USE_PROXY_SERVER | conflicts[i],
+				 "host/ps.example.com@REALM");
+
+		nfs4_op_proxy_registration(cm->compound);
+		ck_assert_int_eq(pr_res(cm)->prrr_status, NFS4ERR_PERM);
+		ck_assert(!cm->compound->c_nfs4_client->nc_is_registered_ps);
+		pr_free(cm);
+	}
+}
+END_TEST
+
 /*
  * The data-mover draft (sec-security) forbids AUTH_SYS on the
  * MDS<->PS session.  A NULL c_gss_principal catches AUTH_SYS; a
@@ -325,7 +343,7 @@ END_TEST
  */
 START_TEST(test_proxy_registration_rejects_auth_sys_session)
 {
-	struct pr_ctx *cm = pr_alloc(EXCHGID4_FLAG_USE_NON_PNFS,
+	struct pr_ctx *cm = pr_alloc(EXCHGID4_FLAG_USE_PROXY_SERVER,
 				     NULL /* AUTH_SYS: no GSS principal */);
 
 	pr_args(cm)->prr_flags = 0;
@@ -353,7 +371,7 @@ START_TEST(test_proxy_registration_reject_not_allowlisted)
 {
 	pr_allowlist_set("host/ps.example.com@REALM");
 
-	struct pr_ctx *cm = pr_alloc(EXCHGID4_FLAG_USE_NON_PNFS,
+	struct pr_ctx *cm = pr_alloc(EXCHGID4_FLAG_USE_PROXY_SERVER,
 				     "host/intruder.example.com@REALM");
 
 	pr_args(cm)->prr_flags = 0;
@@ -377,7 +395,7 @@ START_TEST(test_proxy_registration_reject_empty_allowlist)
 {
 	pr_allowlist_set(NULL); /* zero entries */
 
-	struct pr_ctx *cm = pr_alloc(EXCHGID4_FLAG_USE_NON_PNFS,
+	struct pr_ctx *cm = pr_alloc(EXCHGID4_FLAG_USE_PROXY_SERVER,
 				     "host/ps.example.com@REALM");
 
 	pr_args(cm)->prr_flags = 0;
@@ -403,7 +421,7 @@ START_TEST(test_proxy_registration_principal_exact_match)
 {
 	pr_allowlist_set("host/ps.example.com@REALM");
 
-	struct pr_ctx *cm = pr_alloc(EXCHGID4_FLAG_USE_NON_PNFS,
+	struct pr_ctx *cm = pr_alloc(EXCHGID4_FLAG_USE_PROXY_SERVER,
 				     "host/ps.example.com@OTHER");
 
 	pr_args(cm)->prr_flags = 0;
@@ -427,7 +445,7 @@ START_TEST(test_proxy_registration_accept_allowlisted)
 {
 	pr_allowlist_set("host/ps.example.com@REALM");
 
-	struct pr_ctx *cm = pr_alloc(EXCHGID4_FLAG_USE_NON_PNFS,
+	struct pr_ctx *cm = pr_alloc(EXCHGID4_FLAG_USE_PROXY_SERVER,
 				     "host/ps.example.com@REALM");
 
 	pr_args(cm)->prr_flags = 0;
@@ -473,7 +491,7 @@ START_TEST(test_proxy_registration_renewal_same_id)
 
 	pr_allowlist_set("host/ps.example.com@REALM");
 
-	struct pr_ctx *first = pr_alloc(EXCHGID4_FLAG_USE_NON_PNFS,
+	struct pr_ctx *first = pr_alloc(EXCHGID4_FLAG_USE_PROXY_SERVER,
 					"host/ps.example.com@REALM");
 
 	pr_send(first, id, sizeof(id) - 1);
@@ -483,7 +501,7 @@ START_TEST(test_proxy_registration_renewal_same_id)
 		&first->compound->c_nfs4_client->nc_ps_lease_expire_ns,
 		memory_order_acquire);
 
-	struct pr_ctx *second = pr_alloc(EXCHGID4_FLAG_USE_NON_PNFS,
+	struct pr_ctx *second = pr_alloc(EXCHGID4_FLAG_USE_PROXY_SERVER,
 					 "host/ps.example.com@REALM");
 
 	pr_send(second, id, sizeof(id) - 1);
@@ -514,13 +532,13 @@ START_TEST(test_proxy_registration_squat_blocked)
 
 	pr_allowlist_set("host/ps.example.com@REALM");
 
-	struct pr_ctx *first = pr_alloc(EXCHGID4_FLAG_USE_NON_PNFS,
+	struct pr_ctx *first = pr_alloc(EXCHGID4_FLAG_USE_PROXY_SERVER,
 					"host/ps.example.com@REALM");
 
 	pr_send(first, id_a, sizeof(id_a) - 1);
 	ck_assert_int_eq(pr_res(first)->prrr_status, NFS4_OK);
 
-	struct pr_ctx *second = pr_alloc(EXCHGID4_FLAG_USE_NON_PNFS,
+	struct pr_ctx *second = pr_alloc(EXCHGID4_FLAG_USE_PROXY_SERVER,
 					 "host/ps.example.com@REALM");
 
 	pr_send(second, id_b, sizeof(id_b) - 1);
@@ -547,7 +565,7 @@ START_TEST(test_proxy_registration_after_expiry_succeeds)
 
 	pr_allowlist_set("host/ps.example.com@REALM");
 
-	struct pr_ctx *first = pr_alloc(EXCHGID4_FLAG_USE_NON_PNFS,
+	struct pr_ctx *first = pr_alloc(EXCHGID4_FLAG_USE_PROXY_SERVER,
 					"host/ps.example.com@REALM");
 
 	pr_send(first, id_a, sizeof(id_a) - 1);
@@ -558,7 +576,7 @@ START_TEST(test_proxy_registration_after_expiry_succeeds)
 		&first->compound->c_nfs4_client->nc_ps_lease_expire_ns, 1,
 		memory_order_release);
 
-	struct pr_ctx *second = pr_alloc(EXCHGID4_FLAG_USE_NON_PNFS,
+	struct pr_ctx *second = pr_alloc(EXCHGID4_FLAG_USE_PROXY_SERVER,
 					 "host/ps.example.com@REALM");
 
 	pr_send(second, id_b, sizeof(id_b) - 1);
@@ -589,7 +607,7 @@ START_TEST(test_proxy_registration_accept_tls_fingerprint)
 	pr_allowlist_set_fingerprint(fp);
 
 	struct pr_ctx *cm =
-		pr_alloc(EXCHGID4_FLAG_USE_NON_PNFS,
+		pr_alloc(EXCHGID4_FLAG_USE_PROXY_SERVER,
 			 NULL /* no GSS principal -- TLS-only context */);
 
 	cm->compound->c_tls_fingerprint = fp;
@@ -622,7 +640,7 @@ START_TEST(test_proxy_registration_reject_tls_fingerprint_not_allowlisted)
 
 	pr_allowlist_set_fingerprint(allowed_fp);
 
-	struct pr_ctx *cm = pr_alloc(EXCHGID4_FLAG_USE_NON_PNFS, NULL);
+	struct pr_ctx *cm = pr_alloc(EXCHGID4_FLAG_USE_PROXY_SERVER, NULL);
 
 	cm->compound->c_tls_fingerprint = wrong_fp;
 
@@ -647,7 +665,7 @@ START_TEST(test_proxy_registration_reject_both_contexts_null)
 {
 	pr_allowlist_set_fingerprint("does-not-matter");
 
-	struct pr_ctx *cm = pr_alloc(EXCHGID4_FLAG_USE_NON_PNFS, NULL);
+	struct pr_ctx *cm = pr_alloc(EXCHGID4_FLAG_USE_PROXY_SERVER, NULL);
 	/* c_tls_fingerprint stays NULL (calloc default). */
 
 	pr_args(cm)->prr_flags = 0;
@@ -673,7 +691,7 @@ END_TEST
  */
 START_TEST(test_registered_ps_identity_unregistered)
 {
-	struct pr_ctx *cm = pr_alloc(EXCHGID4_FLAG_USE_NON_PNFS,
+	struct pr_ctx *cm = pr_alloc(EXCHGID4_FLAG_USE_PROXY_SERVER,
 				     "host/ps.example.com@REALM");
 	uint32_t len = 999;
 	const char *id;
@@ -688,7 +706,7 @@ END_TEST
 
 START_TEST(test_registered_ps_identity_prefers_registration_id)
 {
-	struct pr_ctx *cm = pr_alloc(EXCHGID4_FLAG_USE_NON_PNFS,
+	struct pr_ctx *cm = pr_alloc(EXCHGID4_FLAG_USE_PROXY_SERVER,
 				     "host/ps.example.com@REALM");
 	struct nfs4_client *nc = cm->compound->c_nfs4_client;
 	const char id_bytes[] = { 0xde, 0xad, 0xbe, 0xef, 0x42 };
@@ -711,7 +729,7 @@ END_TEST
 
 START_TEST(test_registered_ps_identity_falls_back_to_principal)
 {
-	struct pr_ctx *cm = pr_alloc(EXCHGID4_FLAG_USE_NON_PNFS,
+	struct pr_ctx *cm = pr_alloc(EXCHGID4_FLAG_USE_PROXY_SERVER,
 				     "host/ps.example.com@REALM");
 	struct nfs4_client *nc = cm->compound->c_nfs4_client;
 	uint32_t len = 0;
@@ -732,7 +750,7 @@ END_TEST
 
 START_TEST(test_registered_ps_identity_falls_back_to_tls)
 {
-	struct pr_ctx *cm = pr_alloc(EXCHGID4_FLAG_USE_NON_PNFS,
+	struct pr_ctx *cm = pr_alloc(EXCHGID4_FLAG_USE_PROXY_SERVER,
 				     "host/ps.example.com@REALM");
 	struct nfs4_client *nc = cm->compound->c_nfs4_client;
 	uint32_t len = 0;
@@ -761,10 +779,10 @@ END_TEST
  */
 START_TEST(test_registered_ps_identity_eq_same_registration_id)
 {
-	struct pr_ctx *cm_a = pr_alloc(EXCHGID4_FLAG_USE_NON_PNFS,
+	struct pr_ctx *cm_a = pr_alloc(EXCHGID4_FLAG_USE_PROXY_SERVER,
 				       "host/ps.example.com@REALM");
-	struct pr_ctx *cm_b =
-		pr_alloc(EXCHGID4_FLAG_USE_NON_PNFS, "host/different@REALM");
+	struct pr_ctx *cm_b = pr_alloc(EXCHGID4_FLAG_USE_PROXY_SERVER,
+				       "host/different@REALM");
 	struct nfs4_client *a = cm_a->compound->c_nfs4_client;
 	struct nfs4_client *b = cm_b->compound->c_nfs4_client;
 	const char id_bytes[] = "ps-instance-7";
@@ -787,9 +805,9 @@ END_TEST
 START_TEST(test_registered_ps_identity_eq_different_principal)
 {
 	struct pr_ctx *cm_a =
-		pr_alloc(EXCHGID4_FLAG_USE_NON_PNFS, "host/ps-a@REALM");
+		pr_alloc(EXCHGID4_FLAG_USE_PROXY_SERVER, "host/ps-a@REALM");
 	struct pr_ctx *cm_b =
-		pr_alloc(EXCHGID4_FLAG_USE_NON_PNFS, "host/ps-b@REALM");
+		pr_alloc(EXCHGID4_FLAG_USE_PROXY_SERVER, "host/ps-b@REALM");
 	struct nfs4_client *a = cm_a->compound->c_nfs4_client;
 	struct nfs4_client *b = cm_b->compound->c_nfs4_client;
 
@@ -819,9 +837,9 @@ END_TEST
 START_TEST(test_registered_ps_identity_eq_both_unregistered)
 {
 	struct pr_ctx *cm_a =
-		pr_alloc(EXCHGID4_FLAG_USE_NON_PNFS, "host/x@REALM");
+		pr_alloc(EXCHGID4_FLAG_USE_PROXY_SERVER, "host/x@REALM");
 	struct pr_ctx *cm_b =
-		pr_alloc(EXCHGID4_FLAG_USE_NON_PNFS, "host/y@REALM");
+		pr_alloc(EXCHGID4_FLAG_USE_PROXY_SERVER, "host/y@REALM");
 
 	ck_assert(!nfs4_client_registered_ps_identity_eq(
 		cm_a->compound->c_nfs4_client, cm_b->compound->c_nfs4_client));
@@ -903,7 +921,7 @@ START_TEST(test_proxy_done_not_registered_returns_perm)
 	ck_assert_int_eq(proxy_stateid_alloc(0x0001, &stid), 0);
 
 	struct pr_ctx *cm =
-		pr_alloc(EXCHGID4_FLAG_USE_NON_PNFS, "host/ps@REALM");
+		pr_alloc(EXCHGID4_FLAG_USE_PROXY_SERVER, "host/ps@REALM");
 
 	pd_setup(cm, &stid, NFS4_OK, 5001);
 	nfs4_op_proxy_done(cm->compound);
@@ -916,7 +934,7 @@ START_TEST(test_proxy_done_stale_boot_returns_stale_stateid)
 {
 	stateid4 stid;
 	struct pr_ctx *cm =
-		pr_alloc(EXCHGID4_FLAG_USE_NON_PNFS, "host/ps@REALM");
+		pr_alloc(EXCHGID4_FLAG_USE_PROXY_SERVER, "host/ps@REALM");
 
 	register_ps_identity(cm->compound->c_nfs4_client, "ps", 2);
 
@@ -939,7 +957,7 @@ START_TEST(test_proxy_done_unknown_stateid_returns_bad_stateid)
 {
 	stateid4 stid;
 	struct pr_ctx *cm =
-		pr_alloc(EXCHGID4_FLAG_USE_NON_PNFS, "host/ps@REALM");
+		pr_alloc(EXCHGID4_FLAG_USE_PROXY_SERVER, "host/ps@REALM");
 	struct server_state *ss = cm->compound->c_server_state;
 
 	register_ps_identity(cm->compound->c_nfs4_client, "ps", 2);
@@ -958,7 +976,7 @@ START_TEST(test_proxy_done_owner_mismatch_returns_perm)
 {
 	stateid4 stid;
 	struct pr_ctx *cm =
-		pr_alloc(EXCHGID4_FLAG_USE_NON_PNFS, "host/ps@REALM");
+		pr_alloc(EXCHGID4_FLAG_USE_PROXY_SERVER, "host/ps@REALM");
 	struct server_state *ss = cm->compound->c_server_state;
 	struct migration_record *mr = NULL;
 
@@ -987,7 +1005,7 @@ START_TEST(test_proxy_done_file_mismatch_returns_bad_stateid)
 {
 	stateid4 stid;
 	struct pr_ctx *cm =
-		pr_alloc(EXCHGID4_FLAG_USE_NON_PNFS, "host/ps@REALM");
+		pr_alloc(EXCHGID4_FLAG_USE_PROXY_SERVER, "host/ps@REALM");
 	struct server_state *ss = cm->compound->c_server_state;
 	struct migration_record *mr = NULL;
 
@@ -1011,7 +1029,7 @@ START_TEST(test_proxy_done_old_seqid_returns_old_stateid)
 {
 	stateid4 stid;
 	struct pr_ctx *cm =
-		pr_alloc(EXCHGID4_FLAG_USE_NON_PNFS, "host/ps@REALM");
+		pr_alloc(EXCHGID4_FLAG_USE_PROXY_SERVER, "host/ps@REALM");
 	struct server_state *ss = cm->compound->c_server_state;
 	struct migration_record *mr = NULL;
 
@@ -1039,7 +1057,7 @@ START_TEST(test_proxy_done_ok_commits_and_unhashes)
 {
 	stateid4 stid;
 	struct pr_ctx *cm =
-		pr_alloc(EXCHGID4_FLAG_USE_NON_PNFS, "host/ps@REALM");
+		pr_alloc(EXCHGID4_FLAG_USE_PROXY_SERVER, "host/ps@REALM");
 	struct server_state *ss = cm->compound->c_server_state;
 	struct migration_record *mr = NULL;
 
@@ -1065,7 +1083,7 @@ START_TEST(test_proxy_done_fail_abandons)
 {
 	stateid4 stid;
 	struct pr_ctx *cm =
-		pr_alloc(EXCHGID4_FLAG_USE_NON_PNFS, "host/ps@REALM");
+		pr_alloc(EXCHGID4_FLAG_USE_PROXY_SERVER, "host/ps@REALM");
 	struct server_state *ss = cm->compound->c_server_state;
 	struct migration_record *mr = NULL;
 
@@ -1089,7 +1107,7 @@ START_TEST(test_proxy_cancel_abandons)
 {
 	stateid4 stid;
 	struct pr_ctx *cm =
-		pr_alloc(EXCHGID4_FLAG_USE_NON_PNFS, "host/ps@REALM");
+		pr_alloc(EXCHGID4_FLAG_USE_PROXY_SERVER, "host/ps@REALM");
 	struct server_state *ss = cm->compound->c_server_state;
 	struct migration_record *mr = NULL;
 
@@ -1112,7 +1130,7 @@ START_TEST(test_proxy_done_idempotent_returns_bad_stateid_on_repeat)
 {
 	stateid4 stid;
 	struct pr_ctx *cm =
-		pr_alloc(EXCHGID4_FLAG_USE_NON_PNFS, "host/ps@REALM");
+		pr_alloc(EXCHGID4_FLAG_USE_PROXY_SERVER, "host/ps@REALM");
 	struct server_state *ss = cm->compound->c_server_state;
 	struct migration_record *mr = NULL;
 
@@ -1190,7 +1208,7 @@ static void pp_res_free(struct pr_ctx *cm)
 START_TEST(test_proxy_progress_not_registered_returns_perm)
 {
 	struct pr_ctx *cm =
-		pr_alloc(EXCHGID4_FLAG_USE_NON_PNFS, "host/ps@REALM");
+		pr_alloc(EXCHGID4_FLAG_USE_PROXY_SERVER, "host/ps@REALM");
 
 	pp_setup(cm, 0);
 	nfs4_op_proxy_progress(cm->compound);
@@ -1202,7 +1220,7 @@ END_TEST
 START_TEST(test_proxy_progress_bad_flags_returns_inval)
 {
 	struct pr_ctx *cm =
-		pr_alloc(EXCHGID4_FLAG_USE_NON_PNFS, "host/ps@REALM");
+		pr_alloc(EXCHGID4_FLAG_USE_PROXY_SERVER, "host/ps@REALM");
 
 	pp_setup(cm, 0x0001); /* any non-zero bit -- reserved */
 	nfs4_op_proxy_progress(cm->compound);
@@ -1214,7 +1232,7 @@ END_TEST
 START_TEST(test_proxy_progress_empty_queue_returns_zero_assignments)
 {
 	struct pr_ctx *cm =
-		pr_alloc(EXCHGID4_FLAG_USE_NON_PNFS, "host/ps@REALM");
+		pr_alloc(EXCHGID4_FLAG_USE_PROXY_SERVER, "host/ps@REALM");
 
 	register_ps_identity(cm->compound->c_nfs4_client, "ps", 2);
 
@@ -1233,7 +1251,7 @@ END_TEST
 START_TEST(test_proxy_progress_pulls_one_assignment)
 {
 	struct pr_ctx *cm =
-		pr_alloc(EXCHGID4_FLAG_USE_NON_PNFS, "host/ps@REALM");
+		pr_alloc(EXCHGID4_FLAG_USE_PROXY_SERVER, "host/ps@REALM");
 
 	register_ps_identity(cm->compound->c_nfs4_client, "ps", 2);
 
@@ -1275,7 +1293,7 @@ END_TEST
 START_TEST(test_proxy_progress_pulls_multi_assignments)
 {
 	struct pr_ctx *cm =
-		pr_alloc(EXCHGID4_FLAG_USE_NON_PNFS, "host/ps@REALM");
+		pr_alloc(EXCHGID4_FLAG_USE_PROXY_SERVER, "host/ps@REALM");
 
 	register_ps_identity(cm->compound->c_nfs4_client, "ps", 2);
 
@@ -1320,7 +1338,7 @@ END_TEST
 START_TEST(test_proxy_progress_lease_remaining_set)
 {
 	struct pr_ctx *cm =
-		pr_alloc(EXCHGID4_FLAG_USE_NON_PNFS, "host/ps@REALM");
+		pr_alloc(EXCHGID4_FLAG_USE_PROXY_SERVER, "host/ps@REALM");
 
 	register_ps_identity(cm->compound->c_nfs4_client, "ps", 2);
 	/* Set a known future lease expiry: 90s from now. */
@@ -1354,6 +1372,79 @@ END_TEST
 /* Suite                                                               */
 /* ------------------------------------------------------------------ */
 
+START_TEST(test_proxy_progress_xdr_assignment_limit)
+{
+	PROXY_PROGRESS4resok src = { 0 }, dst = { 0 };
+	proxy_assignment4 assignments[PROXY_MAX_ASSIGNMENTS_PER_OP] = { 0 };
+	char wire[8192];
+	XDR xdr;
+	u_int wire_len;
+	uint32_t too_many = htonl(PROXY_MAX_ASSIGNMENTS_PER_OP + 1);
+
+	src.ppr_assignments.ppr_assignments_val = assignments;
+	src.ppr_assignments.ppr_assignments_len = PROXY_MAX_ASSIGNMENTS_PER_OP;
+	xdrmem_create(&xdr, wire, sizeof(wire), XDR_ENCODE);
+	ck_assert(xdr_PROXY_PROGRESS4resok(&xdr, &src));
+	wire_len = xdr_getpos(&xdr);
+	xdr_destroy(&xdr);
+
+	xdrmem_create(&xdr, wire, wire_len, XDR_DECODE);
+	ck_assert(xdr_PROXY_PROGRESS4resok(&xdr, &dst));
+	xdr_destroy(&xdr);
+	ck_assert_uint_eq(dst.ppr_assignments.ppr_assignments_len,
+			  PROXY_MAX_ASSIGNMENTS_PER_OP);
+	xdr_free((xdrproc_t)xdr_PROXY_PROGRESS4resok, (char *)&dst);
+
+	src.ppr_assignments.ppr_assignments_len++;
+	xdrmem_create(&xdr, wire, sizeof(wire), XDR_ENCODE);
+	ck_assert(!xdr_PROXY_PROGRESS4resok(&xdr, &src));
+	xdr_destroy(&xdr);
+
+	/* The wire count follows the four-byte lease field. */
+	memcpy(wire + sizeof(uint32_t), &too_many, sizeof(too_many));
+	xdrmem_create(&xdr, wire, wire_len, XDR_DECODE);
+	ck_assert(!xdr_PROXY_PROGRESS4resok(&xdr, &dst));
+	xdr_destroy(&xdr);
+}
+END_TEST
+
+START_TEST(test_proxy_progress_xdr_descriptor_limit)
+{
+	proxy_assignment4 src = { 0 }, dst = { 0 };
+	char descriptor[PROXY_MAX_DESCRIPTOR_BYTES + 1] = { 0 };
+	char wire[8192];
+	XDR xdr;
+	u_int wire_len;
+	uint32_t too_long = htonl(PROXY_MAX_DESCRIPTOR_BYTES + 1);
+
+	src.pa_descriptor.pa_descriptor_val = descriptor;
+	src.pa_descriptor.pa_descriptor_len = PROXY_MAX_DESCRIPTOR_BYTES;
+	xdrmem_create(&xdr, wire, sizeof(wire), XDR_ENCODE);
+	ck_assert(xdr_proxy_assignment4(&xdr, &src));
+	wire_len = xdr_getpos(&xdr);
+	xdr_destroy(&xdr);
+
+	xdrmem_create(&xdr, wire, wire_len, XDR_DECODE);
+	ck_assert(xdr_proxy_assignment4(&xdr, &dst));
+	xdr_destroy(&xdr);
+	ck_assert_uint_eq(dst.pa_descriptor.pa_descriptor_len,
+			  PROXY_MAX_DESCRIPTOR_BYTES);
+	xdr_free((xdrproc_t)xdr_proxy_assignment4, (char *)&dst);
+
+	src.pa_descriptor.pa_descriptor_len++;
+	xdrmem_create(&xdr, wire, sizeof(wire), XDR_ENCODE);
+	ck_assert(!xdr_proxy_assignment4(&xdr, &src));
+	xdr_destroy(&xdr);
+
+	/* The descriptor's four-byte length immediately precedes its bytes. */
+	memcpy(wire + wire_len - PROXY_MAX_DESCRIPTOR_BYTES - sizeof(uint32_t),
+	       &too_long, sizeof(too_long));
+	xdrmem_create(&xdr, wire, wire_len, XDR_DECODE);
+	ck_assert(!xdr_proxy_assignment4(&xdr, &dst));
+	xdr_destroy(&xdr);
+}
+END_TEST
+
 static Suite *proxy_registration_suite(void)
 {
 	Suite *s = suite_create("proxy_registration");
@@ -1362,8 +1453,8 @@ static Suite *proxy_registration_suite(void)
 	tcase_add_checked_fixture(tc, setup, teardown);
 	tcase_add_test(tc, test_proxy_registration_success);
 	tcase_add_test(tc, test_proxy_registration_reject_bad_prr_flags);
-	tcase_add_test(tc,
-		       test_proxy_registration_rejects_without_use_non_pnfs);
+	tcase_add_test(tc, test_proxy_registration_rejects_without_proxy_role);
+	tcase_add_test(tc, test_proxy_registration_rejects_conflicting_roles);
 	tcase_add_test(tc, test_proxy_registration_rejects_auth_sys_session);
 	tcase_add_test(tc, test_proxy_registration_reject_not_allowlisted);
 	tcase_add_test(tc, test_proxy_registration_reject_empty_allowlist);
@@ -1402,6 +1493,8 @@ static Suite *proxy_registration_suite(void)
 	tcase_add_test(tc, test_proxy_progress_pulls_one_assignment);
 	tcase_add_test(tc, test_proxy_progress_pulls_multi_assignments);
 	tcase_add_test(tc, test_proxy_progress_lease_remaining_set);
+	tcase_add_test(tc, test_proxy_progress_xdr_assignment_limit);
+	tcase_add_test(tc, test_proxy_progress_xdr_descriptor_limit);
 	suite_add_tcase(s, tc);
 
 	return s;

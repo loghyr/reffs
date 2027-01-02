@@ -29,8 +29,9 @@
 #include "mojette.h"
 
 struct moj_encoding_private {
-	struct moj_direction *mcp_dirs; /* k+m directions */
-	int mcp_n; /* k + m */
+	struct moj_direction *mcp_dirs;
+	int mcp_n;
+	int mcp_parity_base;
 	bool mcp_systematic;
 };
 
@@ -70,7 +71,8 @@ static int mojette_sys_encode(struct ec_encoding *encoding, uint8_t **data,
 		rows[i] = (const uint64_t *)data[i];
 
 	/*
-	 * We only need the last m projections (the parity directions).
+	 * The constructor selects m parity directions. Legacy mode uses the
+	 * last m of k+m; split mode uses the complete m-direction set.
 	 * Wrap parity[i] buffers directly -- ec_shard_size guarantees
 	 * they are nbins*8 bytes, so moj_forward_impl's memset+XOR
 	 * writes land exactly where the caller expects the encoded
@@ -80,7 +82,7 @@ static int mojette_sys_encode(struct ec_encoding *encoding, uint8_t **data,
 	struct moj_projection *proj_ptrs[m];
 
 	for (int i = 0; i < m; i++) {
-		int dir_idx = k + i;
+		int dir_idx = mcp->mcp_parity_base + i;
 		int nbins = moj_projection_size(mcp->mcp_dirs[dir_idx].md_p,
 						mcp->mcp_dirs[dir_idx].md_q, P,
 						k);
@@ -90,7 +92,8 @@ static int mojette_sys_encode(struct ec_encoding *encoding, uint8_t **data,
 		proj_ptrs[i] = &projs[i];
 	}
 
-	moj_forward_rows(rows, P, k, mcp->mcp_dirs + k, m, proj_ptrs);
+	moj_forward_rows(rows, P, k, mcp->mcp_dirs + mcp->mcp_parity_base, m,
+			 proj_ptrs);
 	return 0;
 }
 
@@ -166,7 +169,7 @@ static int mojette_sys_decode(struct ec_encoding *encoding, uint8_t **shards,
 		if (!present[k + i])
 			continue;
 
-		int dir_idx = k + i;
+		int dir_idx = mcp->mcp_parity_base + i;
 
 		sub_dirs[pidx] = mcp->mcp_dirs[dir_idx];
 
@@ -380,7 +383,9 @@ static size_t mojette_shard_size(struct ec_encoding *encoding, int shard_idx,
 	struct moj_encoding_private *mcp = encoding->ec_private;
 	int k = encoding->ec_k;
 	int P = grid_P(data_shard_len);
-	int dir_idx = shard_idx;
+	int dir_idx = mcp->mcp_systematic ?
+			      mcp->mcp_parity_base + shard_idx - k :
+			      shard_idx;
 
 	if (mcp->mcp_systematic && shard_idx < k)
 		return data_shard_len;
@@ -409,13 +414,15 @@ static void mojette_destroy(struct ec_encoding *encoding)
 /* Create                                                              */
 /* ------------------------------------------------------------------ */
 
-static struct ec_encoding *mojette_create(int k, int m, bool systematic)
+static struct ec_encoding *mojette_create(int k, int m, bool systematic,
+					  bool split_systematic)
 {
 	struct ec_encoding *encoding = NULL;
 	struct moj_encoding_private *mcp = NULL;
-	int n = k + m;
+	int n;
 
-	if (k < 1 || m < 1)
+	if (k < 1 || m < 1 || m >= MOJ_MAX_STRIPE_WIDTH ||
+	    k > MOJ_MAX_STRIPE_WIDTH - m)
 		return NULL;
 	/*
 	 * Encoder wrappers use k/m-sized stack VLAs (row-pointer arrays,
@@ -427,8 +434,7 @@ static struct ec_encoding *mojette_create(int k, int m, bool systematic)
 	 * deployments never approach this ceiling (typical stripe widths
 	 * are k <= 16, m <= 4).
 	 */
-	if (n > MOJ_MAX_STRIPE_WIDTH)
-		return NULL;
+	n = k + m;
 
 	encoding = calloc(1, sizeof(*encoding));
 	if (!encoding)
@@ -438,14 +444,17 @@ static struct ec_encoding *mojette_create(int k, int m, bool systematic)
 	if (!mcp)
 		goto fail;
 
-	if (moj_directions_generate(n, &mcp->mcp_dirs) < 0)
+	mcp->mcp_n = systematic && split_systematic ? m : n;
+	mcp->mcp_parity_base = systematic && split_systematic ? 0 : k;
+	if (moj_directions_generate(mcp->mcp_n, &mcp->mcp_dirs) < 0)
 		goto fail;
 
-	mcp->mcp_n = n;
 	mcp->mcp_systematic = systematic;
 
-	encoding->ec_name = systematic ? "mojette-systematic" :
-					 "mojette-non-systematic";
+	encoding->ec_name = split_systematic ?
+				    "mojette-systematic-split" :
+				    (systematic ? "mojette-systematic" :
+						  "mojette-non-systematic");
 	encoding->ec_k = k;
 	encoding->ec_m = m;
 	encoding->ec_encode = systematic ? mojette_sys_encode :
@@ -468,10 +477,15 @@ fail:
 
 struct ec_encoding *ec_mojette_sys_create(int k, int m)
 {
-	return mojette_create(k, m, true);
+	return mojette_create(k, m, true, false);
+}
+
+struct ec_encoding *ec_mojette_sys_create_split(int k, int m)
+{
+	return mojette_create(k, m, true, true);
 }
 
 struct ec_encoding *ec_mojette_nonsys_create(int k, int m)
 {
-	return mojette_create(k, m, false);
+	return mojette_create(k, m, false, false);
 }

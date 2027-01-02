@@ -75,6 +75,20 @@ static void fill_record(struct ffv2_fixed_inventory_record *record)
 			 0);
 }
 
+static void capture_record(const char *env_name, const uint8_t *data,
+			   size_t len)
+{
+	const char *path = getenv(env_name);
+	FILE *file;
+
+	if (!path)
+		return;
+	file = fopen(path, "wbx");
+	ck_assert_ptr_nonnull(file);
+	ck_assert_uint_eq(fwrite(data, 1, len, file), len);
+	ck_assert_int_eq(fclose(file), 0);
+}
+
 START_TEST(test_round_trip_and_token_is_not_stored)
 {
 	struct reffs_prototype_registration_config config;
@@ -92,6 +106,48 @@ START_TEST(test_round_trip_and_token_is_not_stored)
 						      &decoded.identity));
 	ck_assert_int_eq(decoded.state, FFV2_INVENTORY_FREE);
 	free(data);
+}
+END_TEST
+
+START_TEST(test_v1_record_stays_v1_and_v2_pins_encoding)
+{
+	struct ffv2_fixed_inventory_record record, decoded;
+	uint8_t *old = NULL, *again = NULL, *new_bytes = NULL;
+	size_t old_len = 0, again_len = 0, new_len = 0;
+
+	fill_record(&record);
+	record.disk_version = 1;
+	ck_assert_int_eq(ffv2_fixed_inventory_encode(&record, &old, &old_len),
+			 0);
+	capture_record("REFFS_FIXED_V1_CAPTURE", old, old_len);
+	ck_assert_int_eq(ffv2_fixed_inventory_decode(old, old_len, &decoded),
+			 0);
+	ck_assert_uint_eq(decoded.disk_version, 1);
+	ck_assert_uint_eq(decoded.segment_encoding_type, 0);
+	ck_assert_int_eq(
+		ffv2_fixed_inventory_encode(&decoded, &again, &again_len), 0);
+	ck_assert_uint_eq(again_len, old_len);
+	ck_assert_int_eq(memcmp(again, old, old_len), 0);
+	decoded.segment_encoding_type = REFFS_ENCODING_RS_VANDERMONDE;
+	ck_assert_int_eq(ffv2_fixed_inventory_encode(&decoded, &new_bytes,
+						     &new_len),
+			 -EINVAL);
+	ck_assert_ptr_null(new_bytes);
+	free(again);
+	free(old);
+
+	record.disk_version = FFV2_FIXED_INVENTORY_VERSION;
+	record.segment_encoding_type = REFFS_ENCODING_RS_VANDERMONDE;
+	ck_assert_int_eq(
+		ffv2_fixed_inventory_encode(&record, &new_bytes, &new_len), 0);
+	capture_record("REFFS_FIXED_V2_CAPTURE", new_bytes, new_len);
+	ck_assert_uint_eq(new_len, old_len + sizeof(uint32_t));
+	ck_assert_int_eq(
+		ffv2_fixed_inventory_decode(new_bytes, new_len, &decoded), 0);
+	ck_assert_uint_eq(decoded.disk_version, FFV2_FIXED_INVENTORY_VERSION);
+	ck_assert_uint_eq(decoded.segment_encoding_type,
+			  REFFS_ENCODING_RS_VANDERMONDE);
+	free(new_bytes);
 }
 END_TEST
 
@@ -387,6 +443,7 @@ static Suite *fixed_inventory_suite(void)
 
 	tcase_add_checked_fixture(tc, setup, teardown);
 	tcase_add_test(tc, test_round_trip_and_token_is_not_stored);
+	tcase_add_test(tc, test_v1_record_stays_v1_and_v2_pins_encoding);
 	tcase_add_test(tc, test_rejects_corruption_truncation_and_wrong_digest);
 	tcase_add_test(tc, test_rejects_duplicate_and_reordered_identity);
 	tcase_add_test(tc,

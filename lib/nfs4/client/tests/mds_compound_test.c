@@ -265,6 +265,96 @@ START_TEST(test_ps_migration_step_null_ms_returns_einval)
 }
 END_TEST
 
+START_TEST(test_trusted_control_requires_both_exchanged_features)
+{
+	const uint32_t required = EXCHGID4_FLAG_USE_PNFS_DS |
+				  EXCHGID4_FLAG_USE_PNFS_CONTROL |
+				  EXCHGID4_FLAG_USE_TRUST_STATEID;
+	struct mds_session ms = { 0 };
+
+	ck_assert(!mds_session_trusted_control_ready(NULL));
+	ms.ms_exchgid_flags = EXCHGID4_FLAG_USE_PNFS_MDS;
+	ms.ms_exchgid_ack_flags = EXCHGID4_FLAG_USE_PNFS_DS;
+	ck_assert(!mds_session_trusted_control_ready(&ms));
+	ms.ms_exchgid_flags = required;
+	ms.ms_exchgid_ack_flags = required & ~EXCHGID4_FLAG_USE_PNFS_CONTROL;
+	ck_assert(!mds_session_trusted_control_ready(&ms));
+	ms.ms_exchgid_ack_flags = required & ~EXCHGID4_FLAG_USE_TRUST_STATEID;
+	ck_assert(!mds_session_trusted_control_ready(&ms));
+	ms.ms_exchgid_ack_flags = required;
+	ck_assert(mds_session_trusted_control_ready(&ms));
+}
+END_TEST
+
+START_TEST(test_trusted_data_requires_request_ack_and_ds_role)
+{
+	struct mds_session ms = { 0 };
+	const uint32_t trust = EXCHGID4_FLAG_USE_TRUST_STATEID;
+	const uint32_t ds = EXCHGID4_FLAG_USE_PNFS_DS;
+
+	ck_assert(!mds_session_trusted_data_ready(NULL, 0));
+	ms.ms_exchgid_ack_flags = trust | ds;
+	ck_assert(!mds_session_trusted_data_ready(&ms, 0));
+	ms.ms_exchgid_flags = trust | ds;
+	ms.ms_exchgid_ack_flags = ds;
+	ck_assert(!mds_session_trusted_data_ready(&ms, 0));
+	ms.ms_exchgid_ack_flags = trust;
+	ck_assert(mds_session_trusted_data_ready(&ms, 0));
+	ck_assert(!mds_session_trusted_data_ready(&ms, ds));
+	ms.ms_exchgid_ack_flags = trust | ds;
+	ck_assert(mds_session_trusted_data_ready(&ms, ds));
+}
+END_TEST
+
+START_TEST(test_session_reset_keeps_proxy_exchange_identity)
+{
+	const char source_ip[] = "127.0.0.8";
+	struct mds_session ms = { 0 };
+	uint32_t flags = EXCHGID4_FLAG_USE_PROXY_SERVER |
+			 EXCHGID4_FLAG_USE_TRUST_STATEID;
+
+	strcpy(ms.ms_owner, "proxy-trust-owner");
+	ms.ms_source_ip = source_ip;
+	ms.ms_exchgid_flags = flags;
+	ms.ms_exchgid_ack_flags = flags;
+	ms.ms_clientid = 42;
+	ms.ms_slot_seqid = 7;
+	mds_session_reset_for_create(&ms);
+	ck_assert_str_eq(ms.ms_owner, "proxy-trust-owner");
+	ck_assert_ptr_eq(ms.ms_source_ip, source_ip);
+	ck_assert_uint_eq(ms.ms_exchgid_flags, flags);
+	ck_assert_uint_eq(ms.ms_exchgid_ack_flags, 0);
+	ck_assert_uint_eq(ms.ms_clientid, 0);
+	ck_assert_uint_eq(ms.ms_slot_seqid, 0);
+
+	ms.ms_exchgid_flags = EXCHGID4_FLAG_USE_PROXY_SERVER;
+	mds_session_reset_for_create(&ms);
+	ck_assert_uint_eq(ms.ms_exchgid_flags, EXCHGID4_FLAG_USE_PROXY_SERVER);
+	ck_assert_uint_eq(ms.ms_exchgid_ack_flags, 0);
+}
+END_TEST
+
+START_TEST(test_exchange_optional_ack_requires_request)
+{
+	const uint32_t proxy = EXCHGID4_FLAG_USE_PROXY_SERVER;
+	const uint32_t mds = EXCHGID4_FLAG_USE_PNFS_MDS;
+	const uint32_t trust = EXCHGID4_FLAG_USE_TRUST_STATEID;
+	const uint32_t control = EXCHGID4_FLAG_USE_PNFS_CONTROL;
+
+	/* The returned role describes the server, not the proxy client. */
+	ck_assert(mds_session_exchange_features_valid(proxy, mds));
+	ck_assert(!mds_session_exchange_features_valid(proxy, mds | trust));
+	ck_assert(!mds_session_exchange_features_valid(proxy, mds | control));
+	ck_assert(mds_session_exchange_features_valid(proxy | trust, mds));
+	ck_assert(mds_session_exchange_features_valid(proxy | trust,
+						      mds | trust));
+	ck_assert(!mds_session_exchange_features_valid(proxy | trust,
+						       mds | control));
+	ck_assert(mds_session_exchange_features_valid(proxy | trust | control,
+						      mds | trust | control));
+}
+END_TEST
+
 /* ------------------------------------------------------------------ */
 /* Suite setup                                                         */
 /* ------------------------------------------------------------------ */
@@ -287,6 +377,11 @@ static Suite *mds_compound_suite(void)
 	tcase_add_test(tc, test_send_proxy_done_null_stateid_returns_einval);
 	tcase_add_test(tc, test_send_proxy_cancel_null_inputs_return_einval);
 	tcase_add_test(tc, test_ps_migration_step_null_ms_returns_einval);
+	tcase_add_test(tc,
+		       test_trusted_control_requires_both_exchanged_features);
+	tcase_add_test(tc, test_trusted_data_requires_request_ack_and_ds_role);
+	tcase_add_test(tc, test_session_reset_keeps_proxy_exchange_identity);
+	tcase_add_test(tc, test_exchange_optional_ack_requires_request);
 
 	suite_add_tcase(s, tc);
 	return s;

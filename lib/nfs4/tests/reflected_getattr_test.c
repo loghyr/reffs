@@ -39,6 +39,9 @@
  *   Tests that verify LAYOUTCOMMIT updates i_size but NOT i_mtime,
  *   and that it returns 0 (sync) in all cases.
  *
+ * Group J: FFv2 LAYOUTRETURN with an unhandled local error report.
+ *   A nonempty report retains layout state; an empty report releases it.
+ *
  * The cases below cover the reflected-GETATTR behavior exercised by
  * the test fixture.
  */
@@ -52,6 +55,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdatomic.h>
+#include <stdbool.h>
 #include <string.h>
 #include <unistd.h>
 #include <arpa/inet.h>
@@ -69,6 +73,8 @@
 #include "reffs/task.h"
 #include "reffs/time.h"
 #include "reffs/inode.h"
+#include "reffs/data_block.h"
+#include "reffs/backend.h"
 #include "reffs/super_block.h"
 #include "reffs/filehandle.h"
 #include "reffs/stateid.h"
@@ -87,7 +93,13 @@
 #include "reffs/fixed_inventory.h"
 #include "reffs/fixed_layout.h"
 #include "reffs/layout_segment.h"
+#include "reffs/runway.h"
+#include "reffs/vfs.h"
 #include "dstore_mock.h"
+
+int layoutget_settle_files(struct layout_data_file *files, uint32_t nfiles,
+			   bool chunked, uint32_t fence_min,
+			   uint32_t fence_max);
 
 /* ------------------------------------------------------------------ */
 /* Shared test fixture                                                 */
@@ -391,12 +403,80 @@ static void set_putfh_arg(struct rg_ctx *ctx, unsigned int idx,
 	struct network_file_handle *nfh = calloc(1, sizeof(*nfh));
 
 	ck_assert_ptr_nonnull(nfh);
+	nfh->nfh_vers = FILEHANDLE_VERSION_1;
 	nfh->nfh_sb = inode->i_sb->sb_id;
 	nfh->nfh_ino = inode->i_ino;
 
 	a->nfs_argop4_u.opputfh.object.nfs_fh4_val = (char *)nfh;
 	a->nfs_argop4_u.opputfh.object.nfs_fh4_len = sizeof(*nfh);
 }
+
+static void expect_getfh_v1(struct rg_ctx *ctx, unsigned int idx, uint64_t sb,
+			    uint64_t ino)
+{
+	struct compound *c = ctx->compound;
+	GETFH4res *res;
+	struct network_file_handle nfh;
+
+	c->c_curr_op = idx;
+	c->c_args->argarray.argarray_val[idx].argop = OP_GETFH;
+	ck_assert_int_eq(nfs4_op_getfh(c), 0);
+	res = &c->c_res->resarray.resarray_val[idx].nfs_resop4_u.opgetfh;
+	ck_assert_int_eq(res->status, NFS4_OK);
+	ck_assert_uint_eq(res->GETFH4res_u.resok4.object.nfs_fh4_len,
+			  sizeof(nfh));
+	memcpy(&nfh, res->GETFH4res_u.resok4.object.nfs_fh4_val, sizeof(nfh));
+	ck_assert_uint_eq(nfh.nfh_vers, FILEHANDLE_VERSION_CURR);
+	ck_assert_uint_eq(nfh.nfh_reserved_1, 0);
+	ck_assert_uint_eq(nfh.nfh_reserved_2, 0);
+	ck_assert_uint_eq(nfh.nfh_reserved_3, 0);
+	ck_assert_uint_eq(nfh.nfh_sb, sb);
+	ck_assert_uint_eq(nfh.nfh_ino, ino);
+	free(res->GETFH4res_u.resok4.object.nfs_fh4_val);
+	res->GETFH4res_u.resok4.object.nfs_fh4_val = NULL;
+}
+
+START_TEST(test_getfh_emits_v1_after_putrootfh)
+{
+	struct rg_ctx *ctx = make_rg_ctx(2);
+	struct compound *c = ctx->compound;
+
+	c->c_curr_op = 0;
+	c->c_args->argarray.argarray_val[0].argop = OP_PUTROOTFH;
+	ck_assert_int_eq(nfs4_op_putrootfh(c), 0);
+	ck_assert_int_eq(c->c_res->resarray.resarray_val[0]
+				 .nfs_resop4_u.opputrootfh.status,
+			 NFS4_OK);
+	expect_getfh_v1(ctx, 1, SUPER_BLOCK_ROOT_ID, INODE_ROOT_ID);
+	free_rg_ctx(ctx);
+}
+END_TEST
+
+START_TEST(test_getfh_emits_v1_after_putfh)
+{
+	struct rg_ctx *ctx = make_rg_ctx(3);
+	struct compound *c = ctx->compound;
+	struct network_file_handle *nfh;
+
+	c->c_curr_op = 0;
+	c->c_args->argarray.argarray_val[0].argop = OP_PUTROOTFH;
+	ck_assert_int_eq(nfs4_op_putrootfh(c), 0);
+	ck_assert_int_eq(c->c_res->resarray.resarray_val[0]
+				 .nfs_resop4_u.opputrootfh.status,
+			 NFS4_OK);
+	set_putfh_arg(ctx, 1, inode_a);
+	nfh = (struct network_file_handle *)c->c_args->argarray.argarray_val[1]
+		      .nfs_argop4_u.opputfh.object.nfs_fh4_val;
+	nfh->nfh_vers = FILEHANDLE_VERSION_CURR;
+	c->c_curr_op = 1;
+	ck_assert_int_eq(nfs4_op_putfh(c), 0);
+	ck_assert_int_eq(
+		c->c_res->resarray.resarray_val[1].nfs_resop4_u.opputfh.status,
+		NFS4_OK);
+	expect_getfh_v1(ctx, 2, inode_a->i_sb->sb_id, inode_a->i_ino);
+	free_rg_ctx(ctx);
+}
+END_TEST
 
 /*
  * Point the compound's current filehandle at inode and populate
@@ -418,6 +498,471 @@ static void set_compound_current_inode(struct rg_ctx *ctx, struct inode *inode)
 	c->c_curr_nfh.nfh_sb = inode->i_sb->sb_id;
 	c->c_curr_nfh.nfh_ino = inode->i_ino;
 }
+
+static struct layout_segments *make_inband_layout(unsigned int nfiles)
+{
+	struct layout_segments *lss = layout_segments_alloc();
+	struct layout_data_file *files = calloc(nfiles, sizeof(*files));
+	struct layout_segment seg = {
+		.ls_length = 4096,
+		.ls_k = nfiles,
+		.ls_nfiles = nfiles,
+		.ls_files = files,
+		.ls_layout_type = LAYOUT4_FLEX_FILES,
+	};
+
+	ck_assert_ptr_nonnull(lss);
+	ck_assert_ptr_nonnull(files);
+	for (unsigned int i = 0; i < nfiles; i++)
+		files[i].ldf_dstore_id = 900 + i;
+	ck_assert_int_eq(layout_segments_add(lss, &seg), 0);
+	return lss;
+}
+
+static void inband_assert_refused(bool write, nfsstat4 expected)
+{
+	struct rg_ctx *ctx = make_rg_ctx(1);
+	struct compound *c = ctx->compound;
+	char byte = 0x5A;
+	int64_t old_size = inode_a->i_size;
+	struct data_block *old_db = inode_a->i_db;
+	uint16_t old_mode;
+
+	inode_a->i_mode = S_IFREG | 0666;
+	inode_a->i_mode |= S_ISUID;
+	old_mode = inode_a->i_mode;
+	set_compound_current_inode(ctx, inode_a);
+	c->c_ap.aup_uid = 12345;
+	if (write) {
+		WRITE4args *args = &c->c_args->argarray.argarray_val[0]
+					    .nfs_argop4_u.opwrite;
+
+		c->c_args->argarray.argarray_val[0].argop = OP_WRITE;
+		args->data.data_val = &byte;
+		args->data.data_len = 1;
+		ck_assert_int_eq(nfs4_op_write(c), 0);
+		ck_assert_int_eq(c->c_res->resarray.resarray_val[0]
+					 .nfs_resop4_u.opwrite.status,
+				 expected);
+	} else {
+		c->c_args->argarray.argarray_val[0].argop = OP_READ;
+		c->c_args->argarray.argarray_val[0].nfs_argop4_u.opread.count =
+			1;
+		ck_assert_int_eq(nfs4_op_read(c), 0);
+		ck_assert_int_eq(c->c_res->resarray.resarray_val[0]
+					 .nfs_resop4_u.opread.status,
+				 expected);
+	}
+	ck_assert_int_eq(inode_a->i_size, old_size);
+	ck_assert_ptr_eq(inode_a->i_db, old_db);
+	ck_assert_uint_eq(inode_a->i_mode, old_mode);
+	free_rg_ctx(ctx);
+}
+
+START_TEST(test_inband_refuses_two_data_files)
+{
+	inode_a->i_layout_segments = make_inband_layout(2);
+	inband_assert_refused(false, NFS4ERR_IO);
+	inband_assert_refused(true, NFS4ERR_IO);
+	layout_segments_free(inode_a->i_layout_segments);
+	inode_a->i_layout_segments = NULL;
+}
+END_TEST
+
+START_TEST(test_inband_refuses_missing_single_dstore)
+{
+	inode_a->i_layout_segments = make_inband_layout(1);
+	inband_assert_refused(false, NFS4ERR_DELAY);
+	inband_assert_refused(true, NFS4ERR_DELAY);
+	layout_segments_free(inode_a->i_layout_segments);
+	inode_a->i_layout_segments = NULL;
+}
+END_TEST
+
+START_TEST(test_inband_refuses_dstore_without_io_ops)
+{
+	struct dstore_mock *dm = dstore_mock_alloc(900);
+
+	ck_assert_ptr_nonnull(dm);
+	inode_a->i_layout_segments = make_inband_layout(1);
+	inband_assert_refused(false, NFS4ERR_IO);
+	inband_assert_refused(true, NFS4ERR_IO);
+	layout_segments_free(inode_a->i_layout_segments);
+	inode_a->i_layout_segments = NULL;
+	dstore_mock_free(dm);
+}
+END_TEST
+
+START_TEST(test_inband_refuses_multiple_segments)
+{
+	struct layout_segments *lss = make_inband_layout(1);
+	struct layout_data_file *second = calloc(1, sizeof(*second));
+	struct layout_segment seg = {
+		.ls_offset = 4096,
+		.ls_length = 4096,
+		.ls_k = 1,
+		.ls_nfiles = 1,
+		.ls_files = second,
+		.ls_layout_type = LAYOUT4_FLEX_FILES,
+	};
+
+	ck_assert_ptr_nonnull(second);
+	second->ldf_dstore_id = 901;
+	ck_assert_int_eq(layout_segments_add(lss, &seg), 0);
+	inode_a->i_layout_segments = lss;
+	inband_assert_refused(false, NFS4ERR_IO);
+	inband_assert_refused(true, NFS4ERR_IO);
+	layout_segments_free(inode_a->i_layout_segments);
+	inode_a->i_layout_segments = NULL;
+}
+END_TEST
+
+static unsigned int inband_read_calls;
+static unsigned int inband_write_calls;
+
+static ssize_t inband_mock_read(struct dstore *ds __attribute__((unused)),
+				const uint8_t *fh __attribute__((unused)),
+				uint32_t fh_len __attribute__((unused)),
+				void *buf, size_t len,
+				uint64_t offset __attribute__((unused)),
+				uint32_t uid __attribute__((unused)),
+				uint32_t gid __attribute__((unused)))
+{
+	inband_read_calls++;
+	memset(buf, 0x3A, len);
+	return (ssize_t)len;
+}
+
+static ssize_t inband_mock_write(struct dstore *ds __attribute__((unused)),
+				 const uint8_t *fh __attribute__((unused)),
+				 uint32_t fh_len __attribute__((unused)),
+				 const void *buf __attribute__((unused)),
+				 size_t len,
+				 uint64_t offset __attribute__((unused)),
+				 uint32_t uid __attribute__((unused)),
+				 uint32_t gid __attribute__((unused)))
+{
+	inband_write_calls++;
+	return (ssize_t)len;
+}
+
+START_TEST(test_inband_single_file_uses_remote_dstore)
+{
+	struct dstore_mock *dm = dstore_mock_alloc(900);
+	struct rg_ctx *ctx = make_rg_ctx(1);
+	struct compound *c = ctx->compound;
+	char byte = 0x5A;
+	READ4res *read_res;
+	WRITE4res *write_res;
+
+	ck_assert_ptr_nonnull(dm);
+	dm->dm_ops.read = inband_mock_read;
+	dm->dm_ops.write = inband_mock_write;
+	inband_read_calls = 0;
+	inband_write_calls = 0;
+	inode_a->i_layout_segments = make_inband_layout(1);
+	inode_a->i_mode = S_IFREG | 0666;
+	set_compound_current_inode(ctx, inode_a);
+
+	c->c_curr_op = 0;
+	c->c_args->argarray.argarray_val[0].argop = OP_READ;
+	c->c_args->argarray.argarray_val[0].nfs_argop4_u.opread.count = 1;
+	ck_assert_int_eq(nfs4_op_read(c), 0);
+	read_res = &c->c_res->resarray.resarray_val[0].nfs_resop4_u.opread;
+	ck_assert_int_eq(read_res->status, NFS4_OK);
+	ck_assert_uint_eq(read_res->READ4res_u.resok4.data.data_len, 1);
+	ck_assert_uint_eq((uint8_t)read_res->READ4res_u.resok4.data.data_val[0],
+			  0x3A);
+	ck_assert_uint_eq(inband_read_calls, 1);
+	free(read_res->READ4res_u.resok4.data.data_val);
+	read_res->READ4res_u.resok4.data.data_val = NULL;
+
+	c->c_args->argarray.argarray_val[0].argop = OP_WRITE;
+	c->c_args->argarray.argarray_val[0].nfs_argop4_u.opwrite.data.data_val =
+		&byte;
+	c->c_args->argarray.argarray_val[0].nfs_argop4_u.opwrite.data.data_len =
+		1;
+	ck_assert_int_eq(nfs4_op_write(c), 0);
+	write_res = &c->c_res->resarray.resarray_val[0].nfs_resop4_u.opwrite;
+	ck_assert_int_eq(write_res->status, NFS4_OK);
+	ck_assert_uint_eq(write_res->WRITE4res_u.resok4.count, 1);
+	ck_assert_uint_eq(inband_write_calls, 1);
+	ck_assert_ptr_null(inode_a->i_db);
+
+	free_rg_ctx(ctx);
+	layout_segments_free(inode_a->i_layout_segments);
+	inode_a->i_layout_segments = NULL;
+	dstore_mock_free(dm);
+}
+END_TEST
+
+START_TEST(test_inband_ffv2_single_file_refuses_mds_io)
+{
+	struct dstore_mock *dm = dstore_mock_alloc(900);
+
+	ck_assert_ptr_nonnull(dm);
+	dm->dm_ops.read = inband_mock_read;
+	dm->dm_ops.write = inband_mock_write;
+	inband_read_calls = 0;
+	inband_write_calls = 0;
+	inode_a->i_layout_segments = make_inband_layout(1);
+	inode_a->i_layout_segments->lss_segs[0].ls_layout_type =
+		LAYOUT4_FLEX_FILES_V2;
+	inband_assert_refused(false, NFS4ERR_IO);
+	inband_assert_refused(true, NFS4ERR_IO);
+	ck_assert_uint_eq(inband_read_calls, 0);
+	ck_assert_uint_eq(inband_write_calls, 0);
+	layout_segments_free(inode_a->i_layout_segments);
+	inode_a->i_layout_segments = NULL;
+	dstore_mock_free(dm);
+}
+END_TEST
+
+START_TEST(test_ffv2_refuses_other_local_data_ops)
+{
+	struct rg_ctx *ctx = make_rg_ctx(1);
+	struct compound *c = ctx->compound;
+	nfs_argop4 *arg = &c->c_args->argarray.argarray_val[0];
+	nfs_resop4 *res = &c->c_res->resarray.resarray_val[0];
+	struct data_block *old_db = inode_a->i_db;
+	int64_t old_size = inode_a->i_size;
+
+	inode_a->i_mode = S_IFREG | 0666;
+	inode_a->i_layout_segments = make_inband_layout(1);
+	inode_a->i_layout_segments->lss_segs[0].ls_layout_type =
+		LAYOUT4_FLEX_FILES_V2;
+	set_compound_current_inode(ctx, inode_a);
+
+	arg->argop = OP_READ_PLUS;
+	arg->nfs_argop4_u.opread_plus.rpa_count = 1;
+	ck_assert_int_eq(nfs4_op_read_plus(c), 0);
+	ck_assert_int_eq(res->nfs_resop4_u.opread_plus.rp_status, NFS4ERR_IO);
+
+	arg->argop = OP_SEEK;
+	arg->nfs_argop4_u.opseek.sa_what = NFS4_CONTENT_DATA;
+	ck_assert_int_eq(nfs4_op_seek(c), 0);
+	ck_assert_int_eq(res->nfs_resop4_u.opseek.sa_status, NFS4ERR_IO);
+
+	arg->argop = OP_ALLOCATE;
+	arg->nfs_argop4_u.opallocate.aa_length = 1;
+	ck_assert_int_eq(nfs4_op_allocate(c), 0);
+	ck_assert_int_eq(res->nfs_resop4_u.opallocate.ar_status, NFS4ERR_IO);
+
+	arg->argop = OP_DEALLOCATE;
+	arg->nfs_argop4_u.opdeallocate.da_length = 1;
+	ck_assert_int_eq(nfs4_op_deallocate(c), 0);
+	ck_assert_int_eq(res->nfs_resop4_u.opdeallocate.dr_status, NFS4ERR_IO);
+
+	ck_assert_ptr_eq(inode_a->i_db, old_db);
+	ck_assert_int_eq(inode_a->i_size, old_size);
+	free_rg_ctx(ctx);
+	layout_segments_free(inode_a->i_layout_segments);
+	inode_a->i_layout_segments = NULL;
+}
+END_TEST
+
+START_TEST(test_ffv2_refuses_copy_and_clone_in_both_roles)
+{
+	struct rg_ctx *ctx = make_rg_ctx(1);
+	struct compound *c = ctx->compound;
+	nfs_argop4 *arg = &c->c_args->argarray.argarray_val[0];
+	nfs_resop4 *res = &c->c_res->resarray.resarray_val[0];
+
+	inode_a->i_mode = S_IFREG | 0666;
+	inode_b->i_mode = S_IFREG | 0666;
+	set_compound_current_inode(ctx, inode_a);
+	c->c_saved_sb = super_block_get(test_sb);
+	c->c_saved_nfh.nfh_sb = test_sb->sb_id;
+	c->c_saved_nfh.nfh_ino = inode_b->i_ino;
+	arg->argop = OP_COPY;
+	arg->nfs_argop4_u.opcopy.ca_synchronous = TRUE;
+
+	for (unsigned int role = 0; role < 2; role++) {
+		struct inode *selected = role ? inode_a : inode_b;
+
+		selected->i_layout_segments = make_inband_layout(1);
+		selected->i_layout_segments->lss_segs[0].ls_layout_type =
+			LAYOUT4_FLEX_FILES_V2;
+		ck_assert_int_eq(nfs4_op_copy(c), 0);
+		ck_assert_int_eq(res->nfs_resop4_u.opcopy.cr_status,
+				 NFS4ERR_IO);
+		arg->argop = OP_CLONE;
+		ck_assert_int_eq(nfs4_op_clone(c), 0);
+		ck_assert_int_eq(res->nfs_resop4_u.opclone.cl_status,
+				 NFS4ERR_IO);
+		ck_assert_ptr_null(inode_a->i_db);
+		ck_assert_ptr_null(inode_b->i_db);
+		layout_segments_free(selected->i_layout_segments);
+		selected->i_layout_segments = NULL;
+		arg->argop = OP_COPY;
+	}
+	free_rg_ctx(ctx);
+}
+END_TEST
+
+START_TEST(test_quarantined_saved_source_refuses_two_file_operations)
+{
+	struct rg_ctx *ctx = make_rg_ctx(1);
+	struct compound *c = ctx->compound;
+	nfs_argop4 *op = &c->c_args->argarray.argarray_val[0];
+	nfs_resop4 *res = &c->c_res->resarray.resarray_val[0];
+
+	inode_a->i_mode = S_IFREG | 0666;
+	inode_b->i_mode = S_IFREG | 0666;
+	set_compound_current_inode(ctx, inode_a);
+	c->c_saved_sb = super_block_get(test_sb);
+	c->c_saved_nfh.nfh_sb = test_sb->sb_id;
+	c->c_saved_nfh.nfh_ino = inode_b->i_ino;
+	atomic_store_explicit(&inode_b->i_chunk_class_quarantined, true,
+			      memory_order_release);
+
+	op->argop = OP_COPY;
+	op->nfs_argop4_u.opcopy.ca_synchronous = TRUE;
+	op->nfs_argop4_u.opcopy.ca_count = 4096;
+	res->nfs_resop4_u.opcopy.cr_status = NFS4_OK;
+	ck_assert_int_eq(nfs4_op_copy(c), 0);
+	ck_assert_int_eq(res->nfs_resop4_u.opcopy.cr_status, NFS4ERR_IO);
+
+	op->argop = OP_CLONE;
+	op->nfs_argop4_u.opclone.cl_count = 4096;
+	res->nfs_resop4_u.opclone.cl_status = NFS4_OK;
+	ck_assert_int_eq(nfs4_op_clone(c), 0);
+	ck_assert_int_eq(res->nfs_resop4_u.opclone.cl_status, NFS4ERR_IO);
+
+	op->argop = OP_EXCHANGE_RANGE;
+	op->nfs_argop4_u.opexchange_range.era_count = 4096;
+	res->nfs_resop4_u.opexchange_range.err_status = NFS4_OK;
+	ck_assert_int_eq(nfs4_op_exchange_range(c), 0);
+	ck_assert_int_eq(res->nfs_resop4_u.opexchange_range.err_status,
+			 NFS4ERR_IO);
+	ck_assert_ptr_null(inode_a->i_db);
+	ck_assert_ptr_null(inode_b->i_db);
+	ck_assert_int_eq(inode_a->i_size, 0);
+	ck_assert_int_eq(inode_b->i_size, 0);
+
+	/* Clear only the synthetic marker, then close admission separately:
+	 * a pending class transition must refuse all saved-source uses. */
+	atomic_store_explicit(&inode_b->i_chunk_class_quarantined, false,
+			      memory_order_release);
+	ck_assert(inode_class_admission_close(inode_b));
+	op->argop = OP_COPY;
+	op->nfs_argop4_u.opcopy.ca_synchronous = TRUE;
+	op->nfs_argop4_u.opcopy.ca_count = 4096;
+	res->nfs_resop4_u.opcopy.cr_status = NFS4_OK;
+	ck_assert_int_eq(nfs4_op_copy(c), 0);
+	ck_assert_int_eq(res->nfs_resop4_u.opcopy.cr_status, NFS4ERR_DELAY);
+	op->argop = OP_CLONE;
+	op->nfs_argop4_u.opclone.cl_count = 4096;
+	res->nfs_resop4_u.opclone.cl_status = NFS4_OK;
+	ck_assert_int_eq(nfs4_op_clone(c), 0);
+	ck_assert_int_eq(res->nfs_resop4_u.opclone.cl_status, NFS4ERR_DELAY);
+	op->argop = OP_EXCHANGE_RANGE;
+	op->nfs_argop4_u.opexchange_range.era_count = 4096;
+	res->nfs_resop4_u.opexchange_range.err_status = NFS4_OK;
+	ck_assert_int_eq(nfs4_op_exchange_range(c), 0);
+	ck_assert_int_eq(res->nfs_resop4_u.opexchange_range.err_status,
+			 NFS4ERR_DELAY);
+	ck_assert_ptr_null(inode_a->i_db);
+	ck_assert_ptr_null(inode_b->i_db);
+	inode_class_admission_drain(inode_b);
+	ck_assert(inode_class_admission_open(inode_b));
+
+	/* With the gate reopened, each call reaches ordinary validation. */
+	op->argop = OP_COPY;
+	op->nfs_argop4_u.opcopy.ca_synchronous = TRUE;
+	op->nfs_argop4_u.opcopy.ca_count = 4096;
+	res->nfs_resop4_u.opcopy.cr_status = NFS4_OK;
+	ck_assert_int_eq(nfs4_op_copy(c), 0);
+	ck_assert_int_eq(res->nfs_resop4_u.opcopy.cr_status, NFS4ERR_INVAL);
+	op->argop = OP_CLONE;
+	op->nfs_argop4_u.opclone.cl_count = 4096;
+	res->nfs_resop4_u.opclone.cl_status = NFS4_OK;
+	ck_assert_int_eq(nfs4_op_clone(c), 0);
+	ck_assert_int_eq(res->nfs_resop4_u.opclone.cl_status, NFS4ERR_INVAL);
+	op->argop = OP_EXCHANGE_RANGE;
+	op->nfs_argop4_u.opexchange_range.era_count = 4096;
+	res->nfs_resop4_u.opexchange_range.err_status = NFS4_OK;
+	ck_assert_int_eq(nfs4_op_exchange_range(c), 0);
+	ck_assert_int_eq(res->nfs_resop4_u.opexchange_range.err_status,
+			 NFS4ERR_INVAL);
+	ck_assert_ptr_null(inode_a->i_db);
+	ck_assert_ptr_null(inode_b->i_db);
+	ck_assert(inode_class_admission_close(inode_b));
+	inode_class_admission_drain(inode_b);
+	ck_assert(inode_class_admission_open(inode_b));
+	free_rg_ctx(ctx);
+}
+END_TEST
+
+START_TEST(test_ffv2_refuses_exchange_range_in_both_roles)
+{
+	struct rg_ctx *ctx = make_rg_ctx(1);
+	struct compound *c = ctx->compound;
+	nfs_argop4 *op = &c->c_args->argarray.argarray_val[0];
+	EXCHANGE_RANGE4args *args = &op->nfs_argop4_u.opexchange_range;
+	EXCHANGE_RANGE4res *res = &c->c_res->resarray.resarray_val[0]
+					   .nfs_resop4_u.opexchange_range;
+	char src[4096], dst[4096], observed[4096];
+
+	memset(src, 'S', sizeof(src));
+	memset(dst, 'D', sizeof(dst));
+	inode_a->i_mode = S_IFREG | 0666;
+	inode_b->i_mode = S_IFREG | 0666;
+	inode_a->i_db = data_block_alloc(inode_a, dst, sizeof(dst), 0);
+	inode_b->i_db = data_block_alloc(inode_b, src, sizeof(src), 0);
+	ck_assert_ptr_nonnull(inode_a->i_db);
+	ck_assert_ptr_nonnull(inode_b->i_db);
+	inode_a->i_size = sizeof(dst);
+	inode_b->i_size = sizeof(src);
+	set_compound_current_inode(ctx, inode_a);
+	c->c_saved_sb = super_block_get(test_sb);
+	c->c_saved_nfh.nfh_sb = test_sb->sb_id;
+	c->c_saved_nfh.nfh_ino = inode_b->i_ino;
+	op->argop = OP_EXCHANGE_RANGE;
+	args->era_count = sizeof(src);
+
+	for (unsigned int role = 0; role < 2; role++) {
+		struct inode *selected = role ? inode_a : inode_b;
+
+		selected->i_layout_segments = make_inband_layout(1);
+		selected->i_layout_segments->lss_segs[0].ls_layout_type =
+			LAYOUT4_FLEX_FILES_V2;
+		res->err_status = NFS4_OK;
+		ck_assert_int_eq(nfs4_op_exchange_range(c), 0);
+		ck_assert_int_eq(res->err_status, NFS4ERR_IO);
+		ck_assert_int_eq(inode_a->i_size, sizeof(dst));
+		ck_assert_int_eq(inode_b->i_size, sizeof(src));
+		ck_assert_int_eq(data_block_read(inode_a->i_db, observed,
+						 sizeof(observed), 0),
+				 sizeof(observed));
+		ck_assert_int_eq(memcmp(observed, dst, sizeof(dst)), 0);
+		ck_assert_int_eq(data_block_read(inode_b->i_db, observed,
+						 sizeof(observed), 0),
+				 sizeof(observed));
+		ck_assert_int_eq(memcmp(observed, src, sizeof(src)), 0);
+		layout_segments_free(selected->i_layout_segments);
+		selected->i_layout_segments = NULL;
+	}
+
+	res->err_status = NFS4_OK;
+	ck_assert_int_eq(nfs4_op_exchange_range(c), 0);
+	ck_assert_int_eq(res->err_status, NFS4_OK);
+	ck_assert_int_eq(data_block_read(inode_a->i_db, observed,
+					 sizeof(observed), 0),
+			 sizeof(observed));
+	ck_assert_int_eq(memcmp(observed, src, sizeof(src)), 0);
+	ck_assert_int_eq(data_block_read(inode_b->i_db, observed,
+					 sizeof(observed), 0),
+			 sizeof(observed));
+	ck_assert_int_eq(memcmp(observed, dst, sizeof(dst)), 0);
+
+	free_rg_ctx(ctx);
+	data_block_put(inode_a->i_db);
+	inode_a->i_db = NULL;
+	data_block_put(inode_b->i_db);
+	inode_b->i_db = NULL;
+}
+END_TEST
 
 /*
  * PUTFH to a different inode MUST clear COMPOUND_DS_ATTRS_REFRESHED.
@@ -443,6 +988,65 @@ START_TEST(test_putfh_clears_flag_on_ino_switch)
 	ck_assert_int_eq(status, NFS4_OK);
 	ck_assert(!(c->c_flags & COMPOUND_DS_ATTRS_REFRESHED));
 
+	free_rg_ctx(ctx);
+}
+END_TEST
+
+START_TEST(test_putfh_rejects_non_v1_before_inode_switch)
+{
+	struct rg_ctx *ctx = make_rg_ctx(1);
+	struct compound *c = ctx->compound;
+	set_compound_current_inode(ctx, inode_a);
+	c->c_flags |= COMPOUND_DS_ATTRS_REFRESHED;
+	set_putfh_arg(ctx, 0, inode_b);
+	c->c_curr_op = 0;
+	PUTFH4args *arg =
+		&c->c_args->argarray.argarray_val[0].nfs_argop4_u.opputfh;
+	PUTFH4res *res =
+		&c->c_res->resarray.resarray_val[0].nfs_resop4_u.opputfh;
+	struct network_file_handle *fh = (void *)arg->object.nfs_fh4_val;
+	struct network_file_handle before = c->c_curr_nfh;
+
+	fh->nfh_vers = 2;
+	ck_assert_int_eq(nfs4_op_putfh(c), 0);
+	ck_assert_int_eq(res->status, NFS4ERR_BADHANDLE);
+	ck_assert_ptr_eq(c->c_inode, inode_a);
+	ck_assert_int_eq(memcmp(&c->c_curr_nfh, &before, sizeof(before)), 0);
+	ck_assert(c->c_flags & COMPOUND_DS_ATTRS_REFRESHED);
+	fh->nfh_vers = FILEHANDLE_VERSION_1;
+	fh->nfh_reserved_2 = 1;
+	ck_assert_int_eq(nfs4_op_putfh(c), 0);
+	ck_assert_int_eq(res->status, NFS4ERR_BADHANDLE);
+	ck_assert_ptr_eq(c->c_inode, inode_a);
+	ck_assert_int_eq(memcmp(&c->c_curr_nfh, &before, sizeof(before)), 0);
+	ck_assert(c->c_flags & COMPOUND_DS_ATTRS_REFRESHED);
+	fh->nfh_reserved_2 = 0;
+	res->status = NFS4_OK;
+	ck_assert_int_eq(nfs4_op_putfh(c), 0);
+	ck_assert_int_eq(res->status, NFS4_OK);
+	ck_assert_ptr_eq(c->c_inode, inode_b);
+	ck_assert(!(c->c_flags & COMPOUND_DS_ATTRS_REFRESHED));
+	free_rg_ctx(ctx);
+}
+END_TEST
+
+START_TEST(test_putfh_rejects_null_v1_payload)
+{
+	struct rg_ctx *ctx = make_rg_ctx(1);
+	struct compound *c = ctx->compound;
+	set_compound_current_inode(ctx, inode_a);
+	set_putfh_arg(ctx, 0, inode_b);
+	c->c_curr_op = 0;
+	PUTFH4args *arg =
+		&c->c_args->argarray.argarray_val[0].nfs_argop4_u.opputfh;
+	PUTFH4res *res =
+		&c->c_res->resarray.resarray_val[0].nfs_resop4_u.opputfh;
+	free(arg->object.nfs_fh4_val);
+	arg->object.nfs_fh4_val = NULL;
+	ck_assert_int_eq(nfs4_op_putfh(c), 0);
+	ck_assert_int_eq(res->status, NFS4ERR_BADHANDLE);
+	ck_assert_ptr_eq(c->c_inode, inode_a);
+	ck_assert_uint_eq(c->c_curr_nfh.nfh_ino, inode_a->i_ino);
 	free_rg_ctx(ctx);
 }
 END_TEST
@@ -1086,6 +1690,22 @@ static void rg_client_dstore_teardown(void)
 
 static struct dstore_mock *fixed_dm;
 static char fixed_directory[] = "/tmp/reffs-layoutget-fixed-XXXXXX";
+static const struct reffs_storage_ops *fixed_original_ops;
+static struct reffs_storage_ops fixed_test_ops;
+static int fixed_test_checkpoint_error;
+
+static int fixed_test_inode_sync_checked(struct inode *inode, bool *renamed)
+{
+	/* The memory fixture models a successful durable checkpoint.  The
+	 * actual POSIX and RocksDB checkpoints are tested separately. */
+	if (fixed_test_checkpoint_error)
+		return fixed_test_checkpoint_error;
+	atomic_store(&inode->i_layout_segments->lss_disk_version,
+		     REFFS_DISK_VERSION_2);
+	if (renamed)
+		*renamed = false;
+	return 0;
+}
 
 static void
 fixed_snapshot_source(const struct reffs_prototype_registration_config *config,
@@ -1119,6 +1739,8 @@ static void rg_fixed_layout_setup(void)
 	ck_assert_int_eq(dstore_init(), 0);
 	fixed_dm = dstore_mock_alloc(77);
 	ck_assert_ptr_nonnull(fixed_dm);
+	/* The fixed prototype fixture supplies registered v4.2 data grants. */
+	fixed_dm->dm_ds->ds_tight_coupled = true;
 	config = &fixed_dm->dm_ds->ds_prototype_config;
 	memset(config, 0, sizeof(*config));
 	config->enabled = true;
@@ -1187,6 +1809,15 @@ static void rg_fixed_layout_setup(void)
 	test_sb->sb_ndstores = 1;
 	test_sb->sb_stripe_unit = 4096;
 	test_sb->sb_checksum_algorithm = LAYOUT_CHECKSUM_ALG_CRC32;
+	test_sb->sb_default_coding.cs_encoding_type =
+		REFFS_ENCODING_RS_VANDERMONDE;
+	test_sb->sb_default_coding.cs_k = 1;
+	test_sb->sb_default_coding.cs_m = 1;
+	fixed_original_ops = test_sb->sb_ops;
+	fixed_test_checkpoint_error = 0;
+	fixed_test_ops = *fixed_original_ops;
+	fixed_test_ops.inode_sync_checked = fixed_test_inode_sync_checked;
+	test_sb->sb_ops = &fixed_test_ops;
 	test_sb->sb_layout_types |= SB_LAYOUT_FLEX_FILES_V2;
 }
 
@@ -1194,6 +1825,8 @@ static void rg_fixed_layout_teardown(void)
 {
 	char path[PATH_MAX];
 
+	fixed_test_checkpoint_error = 0;
+	test_sb->sb_ops = fixed_original_ops;
 	rg_client_teardown();
 	ffv2_prototype_snapshot_clear(fixed_dm->dm_ds);
 	fixed_dm->dm_ds->ds_prototype_config.enabled = false;
@@ -1289,6 +1922,182 @@ START_TEST(test_setattr_size_fanout_sets_flag)
 
 	free_rg_ctx(ctx);
 	dstore_mock_free(dm);
+}
+END_TEST
+
+START_TEST(test_ffv2_nonzero_size_refuses_before_fanout)
+{
+	struct dstore_mock *dm = dstore_mock_alloc(20);
+	struct rg_ctx *ctx = make_rg_ctx(1);
+	struct compound *c = ctx->compound;
+	SETATTR4args *args;
+	SETATTR4res *res;
+	uint32_t bm_word[1], attr_words[2];
+	int64_t old_size = inode_a->i_size;
+	struct data_block *old_db = inode_a->i_db;
+
+	ck_assert_ptr_nonnull(dm);
+	inode_a->i_layout_segments = mock_layout_segments_alloc(20, 0, NULL);
+	ck_assert_ptr_nonnull(inode_a->i_layout_segments);
+	inode_a->i_layout_segments->lss_segs[0].ls_layout_type =
+		LAYOUT4_FLEX_FILES_V2;
+	set_compound_current_inode(ctx, inode_a);
+	c->c_curr_op = 0;
+	c->c_args->argarray.argarray_val[0].argop = OP_SETATTR;
+	args = &c->c_args->argarray.argarray_val[0].nfs_argop4_u.opsetattr;
+	fill_fattr4_size(&args->obj_attributes, 4096, bm_word, attr_words);
+	ck_assert_uint_eq(nfs4_op_setattr(c), 0);
+	res = &c->c_res->resarray.resarray_val[0].nfs_resop4_u.opsetattr;
+	ck_assert_int_eq(res->status, NFS4ERR_NOTSUPP);
+	ck_assert_uint_eq(dstore_mock_truncate_calls(dm), 0);
+	ck_assert_int_eq(inode_a->i_size, old_size);
+	ck_assert_ptr_eq(inode_a->i_db, old_db);
+	ck_assert(!(c->c_flags & COMPOUND_DS_ATTRS_REFRESHED));
+
+	free_rg_ctx(ctx);
+	layout_segments_free(inode_a->i_layout_segments);
+	inode_a->i_layout_segments = NULL;
+	dstore_mock_free(dm);
+}
+END_TEST
+
+START_TEST(test_ffv2_zero_size_still_fans_out)
+{
+	struct dstore_mock *dm = dstore_mock_alloc(20);
+	struct rg_ctx *ctx = make_rg_ctx(1);
+	struct compound *c = ctx->compound;
+	SETATTR4args *args;
+	uint32_t bm_word[1], attr_words[2];
+
+	ck_assert_ptr_nonnull(dm);
+	inode_a->i_layout_segments = mock_layout_segments_alloc(20, 0, NULL);
+	ck_assert_ptr_nonnull(inode_a->i_layout_segments);
+	inode_a->i_layout_segments->lss_segs[0].ls_layout_type =
+		LAYOUT4_FLEX_FILES_V2;
+	set_compound_current_inode(ctx, inode_a);
+	c->c_curr_op = 0;
+	c->c_args->argarray.argarray_val[0].argop = OP_SETATTR;
+	args = &c->c_args->argarray.argarray_val[0].nfs_argop4_u.opsetattr;
+	fill_fattr4_size(&args->obj_attributes, 0, bm_word, attr_words);
+	ck_assert_uint_eq(nfs4_op_setattr(c), NFS4_OP_FLAG_ASYNC);
+	mock_drive_fanout(&ctx->rt);
+	ck_assert_uint_eq(dstore_mock_truncate_calls(dm), 1);
+	ck_assert(c->c_flags & COMPOUND_DS_ATTRS_REFRESHED);
+
+	free_rg_ctx(ctx);
+	layout_segments_free(inode_a->i_layout_segments);
+	inode_a->i_layout_segments = NULL;
+	dstore_mock_free(dm);
+}
+END_TEST
+
+START_TEST(test_ffv2_zero_size_multiple_segments_refuses)
+{
+	struct dstore_mock *first = dstore_mock_alloc(20);
+	struct dstore_mock *second = dstore_mock_alloc(21);
+	struct reffs_sattr initial = { .size_set = true, .size = 16 };
+	struct layout_data_file *file = calloc(1, sizeof(*file));
+	struct layout_segment seg = {
+		.ls_offset = 4096,
+		.ls_length = 4096,
+		.ls_nfiles = 1,
+		.ls_files = file,
+		.ls_layout_type = LAYOUT4_FLEX_FILES_V2,
+	};
+	struct rg_ctx *ctx = make_rg_ctx(1);
+	struct compound *c = ctx->compound;
+	SETATTR4args *args;
+	SETATTR4res *res;
+	struct data_block *old_db;
+	uint32_t bm_word[1], attr_words[2];
+
+	ck_assert_ptr_nonnull(first);
+	ck_assert_ptr_nonnull(second);
+	ck_assert_ptr_nonnull(file);
+	ck_assert_int_eq(vfs_setattr(inode_a, &initial, NULL), 0);
+	old_db = inode_a->i_db;
+	ck_assert_ptr_nonnull(old_db);
+	inode_a->i_layout_segments = mock_layout_segments_alloc(20, 0, NULL);
+	ck_assert_ptr_nonnull(inode_a->i_layout_segments);
+	inode_a->i_layout_segments->lss_segs[0].ls_layout_type =
+		LAYOUT4_FLEX_FILES_V2;
+	file->ldf_dstore_id = 21;
+	ck_assert_int_eq(layout_segments_add(inode_a->i_layout_segments, &seg),
+			 0);
+	set_compound_current_inode(ctx, inode_a);
+	c->c_curr_op = 0;
+	c->c_args->argarray.argarray_val[0].argop = OP_SETATTR;
+	args = &c->c_args->argarray.argarray_val[0].nfs_argop4_u.opsetattr;
+	fill_fattr4_size(&args->obj_attributes, 0, bm_word, attr_words);
+	ck_assert_uint_eq(nfs4_op_setattr(c), 0);
+	res = &c->c_res->resarray.resarray_val[0].nfs_resop4_u.opsetattr;
+	ck_assert_int_eq(res->status, NFS4ERR_NOTSUPP);
+	ck_assert_uint_eq(dstore_mock_truncate_calls(first), 0);
+	ck_assert_uint_eq(dstore_mock_truncate_calls(second), 0);
+	ck_assert_int_eq(inode_a->i_size, 16);
+	ck_assert_ptr_eq(inode_a->i_db, old_db);
+	ck_assert(!(c->c_flags & COMPOUND_DS_ATTRS_REFRESHED));
+
+	free_rg_ctx(ctx);
+	layout_segments_free(inode_a->i_layout_segments);
+	inode_a->i_layout_segments = NULL;
+	dstore_mock_free(first);
+	dstore_mock_free(second);
+}
+END_TEST
+
+START_TEST(test_ffv2_zero_size_multiple_files_refuses)
+{
+	struct dstore_mock *first = dstore_mock_alloc(20);
+	struct dstore_mock *second = dstore_mock_alloc(21);
+	struct reffs_sattr initial = { .size_set = true, .size = 16 };
+	struct layout_segments *lss = layout_segments_alloc();
+	struct layout_data_file *files = calloc(2, sizeof(*files));
+	struct layout_segment seg = {
+		.ls_length = 4096,
+		.ls_k = 1,
+		.ls_m = 1,
+		.ls_nfiles = 2,
+		.ls_files = files,
+		.ls_layout_type = LAYOUT4_FLEX_FILES_V2,
+	};
+	struct rg_ctx *ctx = make_rg_ctx(1);
+	struct compound *c = ctx->compound;
+	SETATTR4args *args;
+	SETATTR4res *res;
+	struct data_block *old_db;
+	uint32_t bm_word[1], attr_words[2];
+
+	ck_assert_ptr_nonnull(first);
+	ck_assert_ptr_nonnull(second);
+	ck_assert_ptr_nonnull(lss);
+	ck_assert_ptr_nonnull(files);
+	files[0].ldf_dstore_id = 20;
+	files[1].ldf_dstore_id = 21;
+	ck_assert_int_eq(layout_segments_add(lss, &seg), 0);
+	ck_assert_int_eq(vfs_setattr(inode_a, &initial, NULL), 0);
+	old_db = inode_a->i_db;
+	ck_assert_ptr_nonnull(old_db);
+	inode_a->i_layout_segments = lss;
+	set_compound_current_inode(ctx, inode_a);
+	c->c_curr_op = 0;
+	c->c_args->argarray.argarray_val[0].argop = OP_SETATTR;
+	args = &c->c_args->argarray.argarray_val[0].nfs_argop4_u.opsetattr;
+	fill_fattr4_size(&args->obj_attributes, 0, bm_word, attr_words);
+	ck_assert_uint_eq(nfs4_op_setattr(c), 0);
+	res = &c->c_res->resarray.resarray_val[0].nfs_resop4_u.opsetattr;
+	ck_assert_int_eq(res->status, NFS4ERR_NOTSUPP);
+	ck_assert_uint_eq(dstore_mock_truncate_calls(first), 0);
+	ck_assert_uint_eq(dstore_mock_truncate_calls(second), 0);
+	ck_assert_int_eq(inode_a->i_size, 16);
+	ck_assert_ptr_eq(inode_a->i_db, old_db);
+	ck_assert(!(c->c_flags & COMPOUND_DS_ATTRS_REFRESHED));
+
+	free_rg_ctx(ctx);
+	layout_segments_free(inode_a->i_layout_segments);
+	inode_a->i_layout_segments = NULL;
+	dstore_mock_free(first);
+	dstore_mock_free(second);
 }
 END_TEST
 
@@ -1547,6 +2356,145 @@ END_TEST
 /* Group G: LAYOUTGET standalone tests                                */
 /* ------------------------------------------------------------------ */
 
+START_TEST(test_layoutget_settlement_failure_publishes_no_layout)
+{
+	struct dstore_mock *dm = dstore_mock_alloc(28);
+	struct runway *rw = calloc(1, sizeof(*rw));
+	uint32_t old_layout_types = test_sb->sb_layout_types;
+	uint32_t old_ndstores = test_sb->sb_ndstores;
+	uint32_t old_layout_width;
+
+	ck_assert_ptr_nonnull(dm);
+	ck_assert_ptr_nonnull(rw);
+	rw->rw_ds = dstore_find(dm->dm_ds->ds_id);
+	ck_assert_ptr_nonnull(rw->rw_ds);
+	rw->rw_entries = calloc(8, sizeof(*rw->rw_entries));
+	ck_assert_ptr_nonnull(rw->rw_entries);
+	rw->rw_capacity = 8;
+	rw->rw_count = 3; /* stay above the replenishment threshold */
+	for (uint32_t i = 0; i < rw->rw_count; i++) {
+		rw->rw_entries[i].re_fh_len = 1;
+		rw->rw_entries[i].re_fh[0] = (uint8_t)(i + 1);
+	}
+	ck_assert_int_eq(pthread_mutex_init(&rw->rw_mutex, NULL), 0);
+	atomic_store(&dm->dm_ds->ds_runway, rw);
+	test_sb->sb_layout_types |= SB_LAYOUT_FLEX_FILES_V2;
+	test_sb->sb_ndstores = 1;
+	test_sb->sb_dstore_ids[0] = dm->dm_ds->ds_id;
+	old_layout_width = g_ss->ss_layout_width;
+	g_ss->ss_layout_width = 1;
+
+	for (uint32_t attempt = 0; attempt < 2; attempt++) {
+		struct rg_ctx *ctx = make_rg_ctx(1);
+		struct compound *c = ctx->compound;
+		LAYOUTGET4res *res = &c->c_res->resarray.resarray_val[0]
+					      .nfs_resop4_u.oplayoutget;
+		LAYOUTGET4args *la = &c->c_args->argarray.argarray_val[0]
+					      .nfs_argop4_u.oplayoutget;
+
+		dstore_mock_reset(dm);
+		if (attempt == 0)
+			dm->dm_fence_error = -EIO;
+		else
+			dm->dm_chmod_error = -EIO;
+		set_compound_current_inode(ctx, inode_a);
+		c->c_nfs4_client = g_nc;
+		c->c_curr_op = 0;
+		c->c_args->argarray.argarray_val[0].argop = OP_LAYOUTGET;
+		la->loga_layout_type = LAYOUT4_FLEX_FILES_V2;
+		la->loga_length = UINT64_MAX;
+		la->loga_iomode = LAYOUTIOMODE4_RW;
+		la->loga_maxcount = 65536;
+
+		ck_assert_uint_eq(nfs4_op_layoutget(c), 0);
+		ck_assert_int_eq(res->logr_status, NFS4ERR_LAYOUTUNAVAILABLE);
+		ck_assert_ptr_null(inode_a->i_layout_segments);
+		ck_assert(!inode_has_write_layout(inode_a));
+		ck_assert_uint_eq(dstore_mock_fence_calls(dm), 1);
+		ck_assert_uint_eq(dstore_mock_chmod_calls(dm), attempt);
+		free_rg_ctx(ctx);
+	}
+
+	g_ss->ss_layout_width = old_layout_width;
+	test_sb->sb_layout_types = old_layout_types;
+	test_sb->sb_ndstores = old_ndstores;
+	atomic_store(&dm->dm_ds->ds_runway, NULL);
+	runway_destroy(rw);
+	dstore_mock_free(dm);
+}
+END_TEST
+
+START_TEST(test_layoutget_settlement_refuses_each_failed_step)
+{
+	struct dstore_mock *first = dstore_mock_alloc(26);
+	struct dstore_mock *second = dstore_mock_alloc(27);
+	struct layout_data_file files[2] = { 0 };
+
+	ck_assert_ptr_nonnull(first);
+	ck_assert_ptr_nonnull(second);
+	for (uint32_t i = 0; i < 2; i++) {
+		files[i].ldf_dstore_id = i ? 27 : 26;
+		files[i].ldf_fh_len = 1;
+		files[i].ldf_fh[0] = (uint8_t)i;
+	}
+
+	first->dm_fence_error = -EIO;
+	ck_assert_int_eq(layoutget_settle_files(files, 2, true, 100, 200),
+			 -EIO);
+	ck_assert_uint_eq(dstore_mock_fence_calls(first), 1);
+	ck_assert_uint_eq(dstore_mock_chmod_calls(first), 0);
+	ck_assert_uint_eq(dstore_mock_set_chunked_calls(first), 0);
+	ck_assert_uint_eq(dstore_mock_fence_calls(second), 0);
+
+	dstore_mock_reset(first);
+	first->dm_chmod_error = -EIO;
+	ck_assert_int_eq(layoutget_settle_files(files, 2, true, 100, 200),
+			 -EIO);
+	ck_assert_uint_eq(dstore_mock_fence_calls(first), 1);
+	ck_assert_uint_eq(dstore_mock_chmod_calls(first), 1);
+	ck_assert_uint_eq(dstore_mock_set_chunked_calls(first), 0);
+	ck_assert_uint_eq(dstore_mock_fence_calls(second), 0);
+
+	dstore_mock_reset(first);
+	first->dm_set_chunked_error = -EIO;
+	ck_assert_int_eq(layoutget_settle_files(files, 2, true, 100, 200),
+			 -EIO);
+	ck_assert_uint_eq(dstore_mock_set_chunked_calls(first), 1);
+	ck_assert_uint_eq(dstore_mock_fence_calls(second), 0);
+
+	dstore_mock_reset(first);
+	ck_assert_int_eq(layoutget_settle_files(files, 2, false, 100, 200), 0);
+	ck_assert_uint_eq(dstore_mock_set_chunked_calls(first), 0);
+	ck_assert_uint_eq(dstore_mock_set_chunked_calls(second), 0);
+	ck_assert_uint_eq(dstore_mock_fence_calls(second), 1);
+	ck_assert_uint_eq(dstore_mock_chmod_calls(second), 1);
+
+	dstore_mock_reset(first);
+	dstore_mock_reset(second);
+	ck_assert_int_eq(layoutget_settle_files(files, 2, true, 100, 200), 0);
+	ck_assert_uint_eq(dstore_mock_set_chunked_calls(first), 1);
+	ck_assert_uint_eq(dstore_mock_set_chunked_calls(second), 1);
+
+	/* This runway path has no proof of the draft's other identification
+	 * methods, so a missing setter must also refuse the CHUNK file. */
+	dstore_mock_reset(first);
+	dstore_mock_reset(second);
+	first->dm_ops.set_chunked = NULL;
+	ck_assert_int_eq(layoutget_settle_files(files, 2, true, 100, 200),
+			 -EOPNOTSUPP);
+	ck_assert_uint_eq(dstore_mock_set_chunked_calls(first), 0);
+	ck_assert_uint_eq(dstore_mock_set_chunked_calls(second), 0);
+
+	files[0].ldf_dstore_id = UINT32_MAX;
+	ck_assert_int_eq(layoutget_settle_files(files, 2, false, 100, 200),
+			 -ENODEV);
+	ck_assert_uint_eq(dstore_mock_fence_calls(second), 0);
+
+	dstore_mock_free(first);
+	dstore_mock_free(second);
+}
+END_TEST
+
 /*
  * LAYOUTGET with an empty filehandle must fail with NFS4ERR_NOFILEHANDLE.
  */
@@ -1754,6 +2702,129 @@ static void fixed_layoutget_response_free(LAYOUTGET4res *res)
 	ok->logr_layout.logr_layout_val = NULL;
 	ok->logr_layout.logr_layout_len = 0;
 }
+
+START_TEST(test_ordinary_chunk_layoutget_waits_for_registered_grants)
+{
+	struct rg_ctx *ctx = fixed_layoutget_context(65536);
+	LAYOUTGET4res *res = &ctx->compound->c_res->resarray.resarray_val[0]
+				      .nfs_resop4_u.oplayoutget;
+	struct layout_segments *lss = make_inband_layout(1);
+	struct layout_segment *seg = &lss->lss_segs[0];
+
+	/* Use the fixture's checked checkpoint, but no fixed assignment. */
+	fixed_dm->dm_ds->ds_prototype_config.fixed_inventory = false;
+	seg->ls_layout_type = LAYOUT4_FLEX_FILES_V2;
+	seg->ls_encoding_type = FFV2_ENCODING_REPLICATED;
+	seg->ls_stripe_unit = 4096;
+	seg->ls_checksum_algorithm = LAYOUT_CHECKSUM_ALG_CRC32;
+	seg->ls_files[0].ldf_dstore_id = fixed_dm->dm_ds->ds_id;
+	atomic_store(&lss->lss_disk_version, REFFS_DISK_VERSION_2);
+	inode_a->i_layout_segments = lss;
+
+	ck_assert_uint_eq(nfs4_op_layoutget(ctx->compound), 0);
+	ck_assert_int_eq(res->logr_status, NFS4ERR_LAYOUTTRYLATER);
+	ck_assert_uint_eq(
+		res->LAYOUTGET4res_u.logr_resok4.logr_layout.logr_layout_len,
+		0);
+	ck_assert(!inode_has_write_layout(inode_a));
+	ck_assert_uint_eq(dstore_mock_trust_calls(fixed_dm), 0);
+
+	free_rg_ctx(ctx);
+	layout_segments_free(inode_a->i_layout_segments);
+	inode_a->i_layout_segments = NULL;
+}
+END_TEST
+
+START_TEST(test_new_ordinary_chunk_layoutget_does_not_create_segment)
+{
+	struct rg_ctx *ctx = fixed_layoutget_context(65536);
+	LAYOUTGET4res *res = &ctx->compound->c_res->resarray.resarray_val[0]
+				      .nfs_resop4_u.oplayoutget;
+	uint32_t rotor = test_sb->sb_dstore_rotor;
+
+	fixed_dm->dm_ds->ds_prototype_config.fixed_inventory = false;
+	ck_assert_ptr_null(inode_a->i_layout_segments);
+	ck_assert_uint_eq(nfs4_op_layoutget(ctx->compound), 0);
+	ck_assert_int_eq(res->logr_status, NFS4ERR_LAYOUTTRYLATER);
+	ck_assert_ptr_null(inode_a->i_layout_segments);
+	ck_assert_uint_eq(test_sb->sb_dstore_rotor, rotor);
+	ck_assert(!inode_has_write_layout(inode_a));
+	ck_assert_uint_eq(dstore_mock_trust_calls(fixed_dm), 0);
+	free_rg_ctx(ctx);
+}
+END_TEST
+
+START_TEST(test_new_passthrough_layoutget_keeps_runway_result)
+{
+	struct rg_ctx *ctx = fixed_layoutget_context(65536);
+	LAYOUTGET4res *res = &ctx->compound->c_res->resarray.resarray_val[0]
+				      .nfs_resop4_u.oplayoutget;
+
+	fixed_dm->dm_ds->ds_prototype_config.fixed_inventory = false;
+	test_sb->sb_default_coding.cs_encoding_type =
+		REFFS_ENCODING_PASSTHROUGH;
+	test_sb->sb_default_coding.cs_k = 1;
+	test_sb->sb_default_coding.cs_m = 0;
+	/* The mock has no runway: this path reaches the existing refusal. */
+	ck_assert_uint_eq(nfs4_op_layoutget(ctx->compound), 0);
+	ck_assert_int_eq(res->logr_status, NFS4ERR_LAYOUTUNAVAILABLE);
+	ck_assert_ptr_null(inode_a->i_layout_segments);
+	free_rg_ctx(ctx);
+}
+END_TEST
+
+START_TEST(test_fixed_layoutget_refuses_loose_selected_ds_before_grant)
+{
+	struct rg_ctx *ctx = fixed_layoutget_context(65536);
+	LAYOUTGET4res *res = &ctx->compound->c_res->resarray.resarray_val[0]
+				      .nfs_resop4_u.oplayoutget;
+
+	fixed_dm->dm_ds->ds_tight_coupled = false;
+	ck_assert_uint_eq(nfs4_op_layoutget(ctx->compound), 0);
+	ck_assert_int_eq(res->logr_status, NFS4ERR_LAYOUTUNAVAILABLE);
+	ck_assert(!inode_has_write_layout(inode_a));
+	ck_assert_uint_eq(
+		res->LAYOUTGET4res_u.logr_resok4.logr_layout.logr_layout_len,
+		0);
+	ck_assert_uint_eq(dstore_mock_trust_calls(fixed_dm), 0);
+
+	fixed_dm->dm_ds->ds_tight_coupled = true;
+	ck_assert_uint_eq(nfs4_op_layoutget(ctx->compound), 0);
+	ck_assert_int_eq(res->logr_status, NFS4_OK);
+	ck_assert(inode_has_write_layout(inode_a));
+	/* The fixed snapshot's data grants are independent of this layout
+	 * stateid; the old trust fanout must not register it as another. */
+	ck_assert_uint_eq(dstore_mock_trust_calls(fixed_dm), 0);
+	fixed_layoutget_response_free(res);
+	free_rg_ctx(ctx);
+}
+END_TEST
+
+START_TEST(test_fixed_layoutget_checkpoint_failure_retries_before_grant)
+{
+	struct rg_ctx *ctx = fixed_layoutget_context(65536);
+	LAYOUTGET4res *res = &ctx->compound->c_res->resarray.resarray_val[0]
+				      .nfs_resop4_u.oplayoutget;
+
+	fixed_test_checkpoint_error = -EIO;
+	ck_assert_uint_eq(nfs4_op_layoutget(ctx->compound), 0);
+	ck_assert_int_eq(res->logr_status, NFS4ERR_IO);
+	ck_assert_int_eq(fixed_dm->dm_ds->ds_fixed_inventory->state,
+			 FFV2_INVENTORY_CLAIMED);
+	ck_assert(!inode_has_write_layout(inode_a));
+	ck_assert_ptr_nonnull(inode_a->i_layout_segments);
+	ck_assert_uint_eq(inode_a->i_layout_segments->lss_disk_version, 0);
+
+	fixed_test_checkpoint_error = 0;
+	ck_assert_uint_eq(nfs4_op_layoutget(ctx->compound), 0);
+	ck_assert_int_eq(res->logr_status, NFS4_OK);
+	ck_assert_int_eq(fixed_dm->dm_ds->ds_fixed_inventory->state,
+			 FFV2_INVENTORY_ASSIGNED);
+	ck_assert(inode_has_write_layout(inode_a));
+	fixed_layoutget_response_free(res);
+	free_rg_ctx(ctx);
+}
+END_TEST
 
 struct recall_thread_arg {
 	struct inode *inode;
@@ -2833,6 +3904,33 @@ START_TEST(test_fixed_layoutget_wrong_writer_mutates_nothing)
 }
 END_TEST
 
+START_TEST(test_fixed_layoutget_missing_writer_mutates_nothing)
+{
+	struct rg_ctx *ctx = fixed_layoutget_context(65536);
+	struct compound *c = ctx->compound;
+	struct nfs4_client invalid = { 0 };
+
+	/* Neither an absent client nor slot zero can own a CHUNK guard. */
+	if (_i == 0)
+		c->c_nfs4_client = NULL;
+	else {
+		invalid.nc_client.c_id = clientid_make(0, 0, 0);
+		c->c_nfs4_client = &invalid;
+	}
+	ck_assert_uint_eq(nfs4_op_layoutget(c), 0);
+	LAYOUTGET4res *res =
+		&c->c_res->resarray.resarray_val[0].nfs_resop4_u.oplayoutget;
+
+	ck_assert_int_eq(res->logr_status, NFS4ERR_BAD_STATEID);
+	ck_assert_int_eq(fixed_dm->dm_ds->ds_fixed_inventory->state,
+			 FFV2_INVENTORY_FREE);
+	ck_assert_ptr_null(inode_a->i_layout_segments);
+	ck_assert(!inode_a->i_layout_barrier.active);
+	ck_assert(!inode_has_write_layout(inode_a));
+	free_rg_ctx(ctx);
+}
+END_TEST
+
 START_TEST(test_fixed_layoutget_failures_publish_no_rw_state)
 {
 	struct rg_ctx *ctx = fixed_layoutget_context(1);
@@ -3299,6 +4397,105 @@ START_TEST(test_layout_wcc_getattr_no_fanout)
 }
 END_TEST
 
+/* A local FFv2 MDS cannot release layout state for an unhandled error. */
+static void exercise_ffv2_layoutreturn(bool with_error, bool trailing,
+				       bool truncated)
+{
+	struct client *client = nfs4_client_to_client(g_nc);
+	struct layout_stateid *ls = layout_stateid_alloc(inode_a, client);
+	struct rg_ctx *ctx = make_rg_ctx(1);
+	struct compound *c = ctx->compound;
+	LAYOUTRETURN4args *args =
+		&c->c_args->argarray.argarray_val[0].nfs_argop4_u.oplayoutreturn;
+	LAYOUTRETURN4res *res =
+		&c->c_res->resarray.resarray_val[0].nfs_resop4_u.oplayoutreturn;
+	device_error4 device_error = { .de_status = NFS4ERR_IO,
+				       .de_opnum = OP_WRITE };
+	ffv2_ioerr4 ioerr = { .ffv2ie_length = 4096,
+			      .ffv2ie_errors = { .ffv2ie_errors_len = 1,
+						 .ffv2ie_errors_val =
+							 &device_error } };
+	ffv2_layoutreturn4 body = { 0 };
+	char encoded[256] = { 0 };
+	XDR xdrs;
+	u_int encoded_len;
+	uint32_t id;
+	struct stateid *found;
+
+	ck_assert_ptr_nonnull(ls);
+	__atomic_or_fetch(&ls->ls_state, LAYOUT_STATEID_IOMODE_RW,
+			  __ATOMIC_RELEASE);
+	id = ls->ls_stid.s_id;
+	set_compound_current_inode(ctx, inode_a);
+	c->c_nfs4_client = g_nc;
+	c->c_args->argarray.argarray_val[0].argop = OP_LAYOUTRETURN;
+
+	args->lora_layout_type = LAYOUT4_FLEX_FILES_V2;
+	args->lora_iomode = LAYOUTIOMODE4_RW;
+	args->lora_layoutreturn.lr_returntype = LAYOUTRETURN4_FILE;
+	layoutreturn_file4 *lrf =
+		&args->lora_layoutreturn.layoutreturn4_u.lr_layout;
+	pack_stateid4(&lrf->lrf_stateid, &ls->ls_stid);
+	ioerr.ffv2ie_stateid = lrf->lrf_stateid;
+	if (with_error) {
+		body.ffv2lr_ioerr_report.ffv2lr_ioerr_report_len = 1;
+		body.ffv2lr_ioerr_report.ffv2lr_ioerr_report_val = &ioerr;
+	}
+	xdrmem_create(&xdrs, encoded, sizeof(encoded), XDR_ENCODE);
+	ck_assert(xdr_ffv2_layoutreturn4(&xdrs, &body));
+	encoded_len = xdr_getpos(&xdrs);
+	xdr_destroy(&xdrs);
+	lrf->lrf_body.lrf_body_val = encoded;
+	lrf->lrf_body.lrf_body_len =
+		encoded_len + (trailing ? 4 : 0) - (truncated ? 4 : 0);
+
+	ck_assert_int_eq(nfs4_op_layoutreturn(c), 0);
+	found = stateid_find(inode_a, id);
+	if (with_error || trailing || truncated) {
+		ck_assert_int_eq(res->lorr_status, trailing || truncated ?
+							   NFS4ERR_BADXDR :
+							   NFS4ERR_NOTSUPP);
+		ck_assert_ptr_nonnull(found);
+		ck_assert(__atomic_load_n(&ls->ls_state, __ATOMIC_ACQUIRE) &
+			  LAYOUT_STATEID_IOMODE_RW);
+		stateid_put(found);
+		stateid_inode_unhash(&ls->ls_stid);
+		stateid_client_unhash(&ls->ls_stid);
+		stateid_put(&ls->ls_stid);
+	} else {
+		ck_assert_int_eq(res->lorr_status, NFS4_OK);
+		ck_assert_ptr_null(found);
+	}
+	free_rg_ctx(ctx);
+	synchronize_rcu();
+}
+
+START_TEST(test_ffv2_layoutreturn_error_keeps_state)
+{
+	exercise_ffv2_layoutreturn(true, false, false);
+}
+END_TEST
+
+START_TEST(test_ffv2_layoutreturn_empty_releases_state)
+{
+	exercise_ffv2_layoutreturn(false, false, false);
+}
+END_TEST
+
+START_TEST(test_ffv2_layoutreturn_trailing_body_keeps_state)
+{
+	exercise_ffv2_layoutreturn(false, true, false);
+	exercise_ffv2_layoutreturn(true, true, false);
+}
+END_TEST
+
+START_TEST(test_ffv2_layoutreturn_partial_decode_keeps_state)
+{
+	/* The first array decodes; the trailing count is absent. */
+	exercise_ffv2_layoutreturn(true, false, true);
+}
+END_TEST
+
 /* ------------------------------------------------------------------ */
 /* Suite assembly                                                      */
 /* ------------------------------------------------------------------ */
@@ -3325,9 +4522,13 @@ Suite *reflected_getattr_suite(void)
 
 	tcase_add_checked_fixture(tc_b, rg_setup, rg_teardown);
 	tcase_add_test(tc_b, test_putfh_clears_flag_on_ino_switch);
+	tcase_add_test(tc_b, test_putfh_rejects_non_v1_before_inode_switch);
+	tcase_add_test(tc_b, test_putfh_rejects_null_v1_payload);
 	tcase_add_test(tc_b, test_putfh_preserves_flag_same_ino);
 	tcase_add_test(tc_b, test_putfh_clears_flag_no_layout);
 	tcase_add_test(tc_b, test_putfh_clears_flag_on_each_switch);
+	tcase_add_test(tc_b, test_getfh_emits_v1_after_putrootfh);
+	tcase_add_test(tc_b, test_getfh_emits_v1_after_putfh);
 	suite_add_tcase(s, tc_b);
 
 	/* Group D: nfs4_layout_implicit_return_rw() direct tests (G3/G4). */
@@ -3355,6 +4556,10 @@ Suite *reflected_getattr_suite(void)
 
 	tcase_add_checked_fixture(tc_c, rg_dstore_setup, rg_dstore_teardown);
 	tcase_add_test(tc_c, test_setattr_size_fanout_sets_flag);
+	tcase_add_test(tc_c, test_ffv2_nonzero_size_refuses_before_fanout);
+	tcase_add_test(tc_c, test_ffv2_zero_size_multiple_segments_refuses);
+	tcase_add_test(tc_c, test_ffv2_zero_size_multiple_files_refuses);
+	tcase_add_test(tc_c, test_ffv2_zero_size_still_fans_out);
 	tcase_add_test(tc_c, test_setattr_size_no_segs_no_fanout);
 	tcase_add_test(tc_c, test_setattr_size_rejects_fixed_owner);
 	suite_add_tcase(s, tc_c);
@@ -3378,6 +4583,10 @@ Suite *reflected_getattr_suite(void)
 	tcase_add_test(tc_g, test_layoutget_no_fh);
 	tcase_add_test(tc_g, test_layoutget_layout_unavailable);
 	tcase_add_test(tc_g, test_layoutget_no_dstores);
+	tcase_add_test(tc_g,
+		       test_layoutget_settlement_refuses_each_failed_step);
+	tcase_add_test(tc_g,
+		       test_layoutget_settlement_failure_publishes_no_layout);
 	tcase_add_test(tc_g, test_layoutget_toosmall);
 	tcase_add_test(tc_g, test_layoutget_build_v1_grid);
 	suite_add_tcase(s, tc_g);
@@ -3388,8 +4597,25 @@ Suite *reflected_getattr_suite(void)
 				  rg_fixed_layout_teardown);
 	tcase_add_test(tc_g_fixed,
 		       test_fixed_layoutget_separates_clientid_namespaces);
+	tcase_add_test(
+		tc_g_fixed,
+		test_fixed_layoutget_refuses_loose_selected_ds_before_grant);
+	tcase_add_test(
+		tc_g_fixed,
+		test_ordinary_chunk_layoutget_waits_for_registered_grants);
+	tcase_add_test(
+		tc_g_fixed,
+		test_new_ordinary_chunk_layoutget_does_not_create_segment);
+	tcase_add_test(tc_g_fixed,
+		       test_new_passthrough_layoutget_keeps_runway_result);
+	tcase_add_test(
+		tc_g_fixed,
+		test_fixed_layoutget_checkpoint_failure_retries_before_grant);
 	tcase_add_test(tc_g_fixed,
 		       test_fixed_layoutget_wrong_writer_mutates_nothing);
+	tcase_add_loop_test(tc_g_fixed,
+			    test_fixed_layoutget_missing_writer_mutates_nothing,
+			    0, 2);
 	tcase_add_test(tc_g_fixed,
 		       test_fixed_layoutget_failures_publish_no_rw_state);
 	tcase_add_test(tc_g_fixed,
@@ -3464,6 +4690,34 @@ Suite *reflected_getattr_suite(void)
 	tcase_add_checked_fixture(tc_i_ds, rg_dstore_setup, rg_dstore_teardown);
 	tcase_add_test(tc_i_ds, test_layout_wcc_updates_cached_attrs);
 	suite_add_tcase(s, tc_i_ds);
+
+	TCase *tc_inband = tcase_create("J: in-band layout safety");
+
+	tcase_add_checked_fixture(tc_inband, rg_dstore_setup,
+				  rg_dstore_teardown);
+	tcase_add_test(tc_inband, test_inband_refuses_two_data_files);
+	tcase_add_test(tc_inband, test_inband_refuses_missing_single_dstore);
+	tcase_add_test(tc_inband, test_inband_refuses_dstore_without_io_ops);
+	tcase_add_test(tc_inband, test_inband_refuses_multiple_segments);
+	tcase_add_test(tc_inband, test_inband_single_file_uses_remote_dstore);
+	tcase_add_test(tc_inband, test_inband_ffv2_single_file_refuses_mds_io);
+	tcase_add_test(tc_inband, test_ffv2_refuses_other_local_data_ops);
+	tcase_add_test(tc_inband,
+		       test_ffv2_refuses_copy_and_clone_in_both_roles);
+	tcase_add_test(
+		tc_inband,
+		test_quarantined_saved_source_refuses_two_file_operations);
+	tcase_add_test(tc_inband,
+		       test_ffv2_refuses_exchange_range_in_both_roles);
+	suite_add_tcase(s, tc_inband);
+	TCase *tc_j = tcase_create("K: FFv2 layout return error gate");
+
+	tcase_add_checked_fixture(tc_j, rg_client_setup, rg_client_teardown);
+	tcase_add_test(tc_j, test_ffv2_layoutreturn_error_keeps_state);
+	tcase_add_test(tc_j, test_ffv2_layoutreturn_empty_releases_state);
+	tcase_add_test(tc_j, test_ffv2_layoutreturn_trailing_body_keeps_state);
+	tcase_add_test(tc_j, test_ffv2_layoutreturn_partial_decode_keeps_state);
+	suite_add_tcase(s, tc_j);
 
 	return s;
 }

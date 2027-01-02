@@ -233,22 +233,28 @@ static bool op_allowed_on_chunked_data_file(uint32_t op)
 	}
 }
 
-/*
- * compound_on_control_session -- true when this compound arrived on the
- * metadata server's control session.
- *
- * The restrictions above are on what a *client* may send.  The metadata
- * server reaches the same files over its own session to do the things
- * the draft assigns to it -- SETATTR for truncate and for attribute 90,
- * REMOVE for data-file lifecycle -- so the gate must not apply to it.
- * Identified the same way the attribute-90 gate identifies it; see
- * sec-tight-coupling-control-session.
- */
-static bool compound_on_control_session(const struct compound *compound)
+static bool nfs4_is_chunk_op(uint32_t op)
 {
-	return compound->c_nfs4_client &&
-	       (compound->c_nfs4_client->nc_exchgid_flags &
-		EXCHGID4_FLAG_USE_PNFS_MDS);
+	switch (op) {
+	case OP_CHUNK_WRITE:
+	case OP_CHUNK_WRITE_REPAIR:
+	case OP_CHUNK_READ:
+	case OP_CHUNK_FINALIZE:
+	case OP_CHUNK_COMMIT:
+	case OP_CHUNK_ROLLBACK:
+	case OP_CHUNK_HEADER_READ:
+	case OP_CHUNK_LOCK:
+	case OP_CHUNK_UNLOCK:
+	case OP_CHUNK_ERROR:
+	case OP_CHUNK_REPAIRED:
+	case OP_CHUNK_ESCROW_INSTALL:
+	case OP_CHUNK_ESCROW_RELEASE:
+	case OP_CHUNK_ESCROW_ENUMERATE:
+	case OP_CHUNK_ESCROW_TAKEOVER:
+		return true;
+	default:
+		return false;
+	}
 }
 
 /*
@@ -262,18 +268,80 @@ static bool compound_on_control_session(const struct compound *compound)
  *
  * Only the current filehandle is consulted.  Operations whose current
  * filehandle is the parent directory rather than the file -- REMOVE,
- * RENAME, LINK, CREATE -- are therefore not caught, and neither is a
- * chunked file that is only the saved filehandle (LINK's source).  The
- * draft does forbid those on a data file.  Catching them needs a
- * name-resolution or saved-filehandle check that this gate deliberately
- * does not do; see the S1.5(A) entry in the sync plan.
+ * RENAME, CREATE -- are therefore not caught here. LINK's saved source
+ * and local REMOVE's resolved target are checked in their handlers. Proxy
+ * REMOVE and the remaining name-targeted operations need separate checks;
+ * see S1.5(A) in the sync plan.
  */
 static bool chunk_gate_rejects(const struct compound *compound, uint32_t op)
 {
-	return compound->c_inode &&
-	       inode_chunked_state(compound->c_inode) == INODE_CHUNKED_YES &&
-	       !op_allowed_on_chunked_data_file(op) &&
-	       !compound_on_control_session(compound);
+	return compound->c_inode && !op_allowed_on_chunked_data_file(op) &&
+	       !compound_on_control_session(compound) &&
+	       inode_chunked_state_snapshot(compound->c_inode) ==
+		       INODE_CHUNKED_YES;
+}
+
+/* A checked class checkpoint can fail after publishing inode metadata.
+ * Keep new data operations off that resident inode while allowing filehandle
+ * plumbing and state release to proceed. This gate does not join operations
+ * that were admitted before the checkpoint; the full admission serializer is
+ * tracked separately from this resident-inode hold. */
+static bool chunk_class_quarantine_rejects(const struct compound *compound,
+					   uint32_t op)
+{
+	if (!compound->c_inode ||
+	    inode_chunked_state_snapshot(compound->c_inode) !=
+		    INODE_CHUNKED_QUARANTINED)
+		return false;
+
+	switch (op) {
+	case OP_SEQUENCE:
+	case OP_EXCHANGE_ID:
+	case OP_CREATE_SESSION:
+	case OP_DESTROY_SESSION:
+	case OP_BIND_CONN_TO_SESSION:
+	case OP_DESTROY_CLIENTID:
+	case OP_RECLAIM_COMPLETE:
+	case OP_PUTFH:
+	case OP_PUTROOTFH:
+	case OP_PUTPUBFH:
+	case OP_GETFH:
+	case OP_SAVEFH:
+	case OP_RESTOREFH:
+	case OP_CLOSE:
+	case OP_DELEGRETURN:
+	case OP_FREE_STATEID:
+	case OP_LAYOUTRETURN:
+	case OP_LOCKU:
+		return false;
+	default:
+		return true;
+	}
+}
+
+/* Current-file data paths, including CHUNK. Saved-source handles and OPEN's named
+ * target require separate admission; the attr90 setter does not use this
+ * primitive until those paths have been joined as well. */
+static bool class_admission_current_file_op(uint32_t op)
+{
+	if (nfs4_is_chunk_op(op))
+		return true;
+
+	switch (op) {
+	case OP_READ:
+	case OP_READ_PLUS:
+	case OP_WRITE:
+	case OP_COMMIT:
+	case OP_SEEK:
+	case OP_ALLOCATE:
+	case OP_DEALLOCATE:
+	case OP_COPY:
+	case OP_CLONE:
+	case OP_EXCHANGE_RANGE:
+		return true;
+	default:
+		return false;
+	}
 }
 
 bool dispatch_compound(struct compound *compound)
@@ -350,6 +418,7 @@ bool dispatch_compound(struct compound *compound)
 			      (void *)compound);
 			return true;
 		}
+		compound_class_admission_release(compound);
 
 		trace_nfs4_compound_op(compound, __func__, __LINE__);
 		RECORD_OP_STATS(resop);
@@ -390,9 +459,31 @@ bool dispatch_compound(struct compound *compound)
 			res->resarray.resarray_len = compound->c_curr_op + 1;
 			return false;
 		}
+		if (compound->c_session && nfs4_is_chunk_op(argop->argop)) {
+			compound->c_saw_chunk = true;
+			/* No bound exists here for GSS verifier/body wrapping. */
+			if (!nfs4_compound_response_body_limit(compound)) {
+				resop->nfs_resop4_u.opillegal.status =
+					NFS4ERR_REP_TOO_BIG;
+				res->status = NFS4ERR_REP_TOO_BIG;
+				res->resarray.resarray_len =
+					compound->c_curr_op + 1;
+				return false;
+			}
+		}
 
 		if (argop->argop < OP_MAX && op_table[argop->argop]) {
 			compound->c_op_start_ns = reffs_now_ns();
+			if (chunk_class_quarantine_rejects(compound,
+							   argop->argop)) {
+				resop->nfs_resop4_u.opillegal.status =
+					NFS4ERR_IO;
+				RECORD_OP_STATS(resop);
+				res->status = NFS4ERR_IO;
+				res->resarray.resarray_len =
+					compound->c_curr_op + 1;
+				return false;
+			}
 
 			/*
 			 * S1.5(A): reject this operation before the
@@ -416,6 +507,27 @@ bool dispatch_compound(struct compound *compound)
 					compound->c_curr_op + 1;
 				return false;
 			}
+			if (compound->c_inode &&
+			    class_admission_current_file_op(argop->argop)) {
+				struct inode *inode =
+					inode_active_get(compound->c_inode);
+				if (!inode ||
+				    !inode_class_admission_acquire(inode)) {
+					resop->nfs_resop4_u.opillegal.status =
+						inode && inode_chunk_class_quarantined(
+								 inode) ?
+							NFS4ERR_IO :
+							NFS4ERR_DELAY;
+					inode_active_put(inode);
+					RECORD_OP_STATS(resop);
+					res->status = resop->nfs_resop4_u
+							      .opillegal.status;
+					res->resarray.resarray_len =
+						compound->c_curr_op + 1;
+					return false;
+				}
+				compound->c_class_admission_inode = inode;
+			}
 
 			TRACE("dispatch op=%s(%d) curr_op=%u ss=%p seq=%lu",
 			      nfs4_op_name(argop->argop), argop->argop,
@@ -434,6 +546,7 @@ bool dispatch_compound(struct compound *compound)
 				TRACE("async: compound=%p", (void *)compound);
 				return true;
 			}
+			compound_class_admission_release(compound);
 
 			/*
 			 * Slot replay: SEQUENCE decoded the cached
@@ -473,7 +586,12 @@ bool dispatch_compound(struct compound *compound)
 				xdr_sizeof((xdrproc_t)xdr_COMPOUND4res, res);
 			res->resarray.resarray_len = saved_len;
 
-			if (resp_sz > compound->c_session->ns_maxresponsesize) {
+			uint32_t body_limit =
+				nfs4_compound_response_body_limit(compound);
+			if (resp_sz >
+			    (body_limit ?
+				     body_limit :
+				     compound->c_session->ns_maxresponsesize)) {
 				resop->nfs_resop4_u.opillegal.status =
 					NFS4ERR_REP_TOO_BIG;
 				res->status = NFS4ERR_REP_TOO_BIG;

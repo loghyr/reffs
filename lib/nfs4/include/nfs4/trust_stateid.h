@@ -49,11 +49,11 @@ struct trust_entry {
 	struct urcu_ref te_ref;
 
 	uint8_t te_other[NFS4_OTHER_SIZE]; /* stateid.other -- hash key */
-	uint64_t te_sb; /* superblock from the registering filehandle */
+	uint64_t te_sb; /* immutable superblock from registration */
 	uint64_t te_ino; /* inode (from current FH) */
 	clientid4 te_issuer_clientid; /* metadata server control session */
 	clientid4 te_target_clientid; /* pNFS client whose layout is trusted */
-	layoutiomode4 te_iomode; /* LAYOUTIOMODE4_READ or _RW */
+	layoutiomode4 te_iomode; /* immutable READ or RW grant mode */
 
 	/*
 	 * Expiry in CLOCK_MONOTONIC nanoseconds.
@@ -171,9 +171,10 @@ void trust_stateid_fini(void);
 /*
  * trust_stateid_register -- legacy insert/update helper for tests.
  *
- * If an entry for the same stateid.other already exists, updates its
- * expiry, iomode, and flags (idempotent for MDS retries).  Otherwise
- * allocates a new entry.
+ * If an entry for the same stateid.other and filehandle already exists,
+ * an exact registration may extend its expiry and refresh flags. Immutable
+ * grant fields, including the zero legacy superblock, cannot change.
+ * Another filehandle gets its own entry.
  *
  * The helper records target clientid4 zero; protocol paths must use
  * trust_stateid_register_fh() so issuer and target identities are both

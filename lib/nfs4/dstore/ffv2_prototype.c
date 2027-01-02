@@ -181,7 +181,7 @@ prototype_config_valid(const struct reffs_prototype_registration_config *config)
 	domain_len = strnlen(config->auth_domain, sizeof(config->auth_domain));
 	total = (uint64_t)config->data_count + config->parity_count;
 	if (!domain_len || domain_len >= sizeof(config->auth_domain) ||
-	    !config->chunk_size ||
+	    config->chunk_size < REFFS_CONFIG_PROTOTYPE_MIN_CHUNK_SIZE ||
 	    config->chunk_size > REFFS_CONFIG_PROTOTYPE_MAX_CHUNK_SIZE ||
 	    !config->data_count || !config->writer_id ||
 	    config->writer_id == UINT32_MAX || !config->pnfs_clientid ||

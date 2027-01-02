@@ -21,6 +21,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -29,6 +30,58 @@
 
 #include "reffs/posix_shims.h"
 #include "reffs/sb_registry.h"
+#include "reffs_registry_counter.h"
+
+static const char *counter_state_name(enum reffs_counter_state state)
+{
+	switch (state) {
+	case REFFS_COUNTER_ABSENT:
+		return "ABSENT";
+	case REFFS_COUNTER_VALID:
+		return "VALID";
+	case REFFS_COUNTER_MALFORMED:
+		return "MALFORMED";
+	case REFFS_COUNTER_UNREADABLE:
+		return "UNREADABLE";
+	}
+	return "UNKNOWN";
+}
+
+static int cmd_classify_counters(const char *state_dir)
+{
+	struct reffs_counter_view view;
+	int ret = reffs_registry_counter_classify(state_dir, &view);
+	bool uncertain;
+
+	if (ret)
+		return ret;
+	printf("V1: %s count=%u next_id=%u max_recorded_id=%lu error=%d\n",
+	       counter_state_name(view.v1_state), view.v1_count,
+	       view.v1_next_id, (unsigned long)view.v1_max_recorded_id,
+	       view.v1_error);
+	printf("RocksDB: %s next_id=%u error=%d\n",
+	       counter_state_name(view.rocksdb_state), view.rocksdb_next_id,
+	       view.rocksdb_error);
+	uncertain = view.v1_state == REFFS_COUNTER_MALFORMED ||
+		    view.v1_state == REFFS_COUNTER_UNREADABLE ||
+		    view.rocksdb_state == REFFS_COUNTER_MALFORMED ||
+		    view.rocksdb_state == REFFS_COUNTER_UNREADABLE;
+	if (view.v1_behind_entries) {
+		puts("Relationship: V1_BEHIND_RECORDED_ID");
+		uncertain = true;
+	}
+	if (view.rocksdb_behind_entries) {
+		puts("Relationship: ROCKSDB_BEHIND_RECORDED_ID");
+		uncertain = true;
+	}
+	if (view.counters_diverge) {
+		puts("Relationship: COUNTERS_DIVERGE");
+		uncertain = true;
+	}
+	if (!uncertain)
+		puts("Relationship: NO_OBSERVED_CONTRADICTION (not admission)");
+	return uncertain ? 2 : 0;
+}
 
 static int read_registry(const char *state_dir, struct sb_registry_header *hdr,
 			 struct sb_registry_entry **entries)
@@ -320,6 +373,8 @@ static void usage(const char *prog)
 	fprintf(stderr, "  dump             Print registry contents\n");
 	fprintf(stderr, "  check            Validate registry integrity\n");
 	fprintf(stderr, "  repair-counter   Fix the sb_id counter\n");
+	fprintf(stderr,
+		"  classify-counters  Read V1 and RocksDB counters only\n");
 }
 
 int main(int argc, char *argv[])
@@ -338,6 +393,8 @@ int main(int argc, char *argv[])
 		return cmd_check(state_dir);
 	if (strcmp(cmd, "repair-counter") == 0)
 		return cmd_repair_counter(state_dir);
+	if (strcmp(cmd, "classify-counters") == 0)
+		return cmd_classify_counters(state_dir);
 
 	fprintf(stderr, "Unknown command: %s\n", cmd);
 	usage(argv[0]);

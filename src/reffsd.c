@@ -218,6 +218,7 @@ int main(int argc, char *argv[])
 	char *trace_file = "./reffsd.log";
 
 	struct server_state *ss = NULL;
+	bool startup_abort = false;
 
 	/*
 	 * static: 1024 data-server entries make this ~5 MiB (4.4 KiB
@@ -626,7 +627,15 @@ int main(int argc, char *argv[])
 							     nr);
 			}
 
-			reffs_fs_recover(root_sb);
+			int recover_ret = reffs_fs_recover(root_sb);
+			if (recover_ret) {
+				LOG("Root namespace recovery failed: %d",
+				    recover_ret);
+				startup_abort = true;
+				exit_code = 1;
+				super_block_put(root_sb);
+				goto out;
+			}
 			trace_lifecycle_recovery(
 				__func__, __LINE__,
 				(unsigned long)root_sb->sb_id,
@@ -637,6 +646,7 @@ int main(int argc, char *argv[])
 		}
 	} else {
 		LOG("reffs_ns_init failed: %d", exit_code);
+		startup_abort = true;
 	}
 	if (exit_code)
 		goto out;
@@ -703,7 +713,6 @@ int main(int argc, char *argv[])
 	for (unsigned int i = 0; i < cfg.nproxy_mds; i++) {
 		const struct reffs_proxy_mds_config *pmc = &cfg.proxy_mds[i];
 		struct mds_session *ms;
-		char owner[256];
 		int r;
 
 		if (pmc->id == 0 || pmc->address[0] == '\0')
@@ -716,8 +725,14 @@ int main(int argc, char *argv[])
 			goto out;
 		}
 
-		snprintf(owner, sizeof(owner), "reffs-ps-%u", pmc->id);
-		mds_session_set_owner(ms, owner);
+		r = ps_session_prepare_upstream_identity(
+			ms, pmc->id, pmc->ffv2_trust_stateid);
+		if (r < 0) {
+			LOG("proxy_mds[%u]: upstream client identity refused: %s",
+			    i, strerror(-r));
+			free(ms);
+			continue;
+		}
 
 		/*
 		 * The TLS path: mds_session_create_tls
@@ -905,8 +920,12 @@ int main(int argc, char *argv[])
 	if (ss->ss_persist_ops) {
 		int rret =
 			ss->ss_persist_ops->registry_load(ss->ss_persist_ctx);
-		if (rret && rret != -ENOENT)
-			LOG("registry_load: %d", rret);
+		if (rret && rret != -ENOENT) {
+			LOG("registry_load failed: %d; refusing startup", rret);
+			startup_abort = true;
+			exit_code = 1;
+			goto out;
+		}
 		/* Orphan detection still uses state_dir directly */
 		if (ss->ss_state_dir)
 			sb_registry_detect_orphans(ss->ss_state_dir);
@@ -940,12 +959,26 @@ int main(int argc, char *argv[])
 				goto out;
 			}
 			uuid_generate(ds_sb->sb_uuid);
-			super_block_dirent_create(ds_sb, NULL,
-						  reffs_life_action_birth);
+			int root_ret = super_block_dirent_create(
+				ds_sb, NULL, reffs_life_action_birth);
+			if (root_ret) {
+				LOG("Failed to create DS root: %d", root_ret);
+				startup_abort = true;
+				exit_code = 1;
+				goto out;
+			}
 			ds_sb_new = true;
 		}
 
-		reffs_fs_recover(ds_sb);
+		int recover_ret = reffs_fs_recover(ds_sb);
+		if (recover_ret) {
+			LOG("DS namespace recovery failed: %d", recover_ret);
+			startup_abort = true;
+			exit_code = 1;
+			if (!ds_sb_new)
+				super_block_put(ds_sb);
+			goto out;
+		}
 
 		if (!ds_sb_new)
 			super_block_put(ds_sb); /* drop find ref */
@@ -1538,7 +1571,10 @@ out:
 		}
 		client_unload_all_clients();
 
-		server_state_fini(ss);
+		if (startup_abort)
+			server_state_abort_startup(ss);
+		else
+			server_state_fini(ss);
 	} else {
 		trace_lifecycle_shutdown(
 			__func__, __LINE__,
@@ -1551,10 +1587,13 @@ out:
 		 * Skip inode/dirent teardown -- recovery rebuilds from disk.
 		 */
 		if (ss) {
-			server_state_persist_quick(ss);
+			if (startup_abort)
+				server_state_abort_startup(ss);
+			else
+				server_state_persist_quick(ss);
 
 			/* Persist identity tables (krb5-->unix mappings). */
-			if (ss->ss_state_dir) {
+			if (!startup_abort && ss->ss_state_dir) {
 				identity_domain_persist(ss->ss_state_dir);
 				identity_map_persist(ss->ss_state_dir);
 			}

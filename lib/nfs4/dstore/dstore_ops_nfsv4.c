@@ -878,6 +878,17 @@ static int nfsv4_probe_tight_coupling(struct dstore *ds)
 		return -EIO;
 
 	/*
+	 * An INVAL response to the anonymous probe is not sufficient:
+	 * older servers can return the same status without implementing the
+	 * current trusted-stateid contract.  Do not send the probe unless
+	 * both feature properties and the data-server role were negotiated.
+	 */
+	if (!mds_session_trusted_control_ready(ms)) {
+		dstore_session_release(ds);
+		return -ENOTSUP;
+	}
+
+	/*
 	 * SEQUENCE + PUTROOTFH + TRUST_STATEID(anon)
 	 *
 	 * We send an anonymous stateid (all-zero) which the DS handler
@@ -903,7 +914,7 @@ static int nfsv4_probe_tight_coupling(struct dstore *ds)
 	TRUST_STATEID4args *ta = &slot->nfs_argop4_u.optrust_stateid;
 
 	/* Anonymous stateid: seqid=0, other=all-zeros. */
-	memset(&ta->tsa_layout_stateid, 0, sizeof(ta->tsa_layout_stateid));
+	memset(&ta->tsa_stateid, 0, sizeof(ta->tsa_stateid));
 	ta->tsa_pnfs_clientid = 0;
 	ta->tsa_client_id = CHUNK_GUARD_CLIENT_ID_NONE;
 	ta->tsa_iomode = LAYOUTIOMODE4_READ;
@@ -914,10 +925,10 @@ static int nfsv4_probe_tight_coupling(struct dstore *ds)
 
 	ret = mds_compound_send(&mc, ms);
 	if (ret == 0) {
-		/* NFS4_OK: DS bug, but treat as supported per design. */
-		TRACE("dstore[%u]: TRUST_STATEID probe returned NFS4_OK "
-		      "(unexpected -- treating as tight coupling available)",
+		/* The deliberately invalid probe must never install trust. */
+		TRACE("dstore[%u]: TRUST_STATEID probe unexpectedly returned NFS4_OK",
 		      ds->ds_id);
+		ret = -EIO;
 	} else if (ret == -EREMOTEIO) {
 		if (mc.mc_res.status == NFS4ERR_INVAL) {
 			/* Expected: DS rejected anonymous stateid. */
@@ -984,8 +995,8 @@ static int nfsv4_trust_stateid(struct dstore *ds, const uint8_t *fh,
 
 	TRUST_STATEID4args *ta = &slot->nfs_argop4_u.optrust_stateid;
 
-	ta->tsa_layout_stateid.seqid = stid_seqid;
-	memcpy(ta->tsa_layout_stateid.other, stid_other, NFS4_OTHER_SIZE);
+	ta->tsa_stateid.seqid = stid_seqid;
+	memcpy(ta->tsa_stateid.other, stid_other, NFS4_OTHER_SIZE);
 	ta->tsa_pnfs_clientid = (clientid4)clientid;
 
 	/*
@@ -1051,8 +1062,8 @@ static int nfsv4_revoke_stateid(struct dstore *ds, const uint8_t *fh,
 
 	REVOKE_STATEID4args *ra = &slot->nfs_argop4_u.oprevoke_stateid;
 
-	ra->rsa_layout_stateid.seqid = stid_seqid;
-	memcpy(ra->rsa_layout_stateid.other, stid_other, NFS4_OTHER_SIZE);
+	ra->rsa_stateid.seqid = stid_seqid;
+	memcpy(ra->rsa_stateid.other, stid_other, NFS4_OTHER_SIZE);
 
 	ret = send_and_check_ds(&mc, ds, ms, &dead);
 	mds_compound_fini(&mc);

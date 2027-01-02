@@ -130,6 +130,7 @@ struct ps_listener_state {
 	char pls_upstream[REFFS_CONFIG_MAX_HOST];
 	uint16_t pls_upstream_port;
 	uint16_t pls_upstream_probe;
+	bool pls_ffv2_trust_stateid;
 	struct mds_session *pls_session; /* NULL until session opens */
 	uint8_t pls_mds_root_fh[PS_MAX_FH_SIZE];
 	uint32_t pls_mds_root_fh_len; /* 0 = not yet discovered */
@@ -251,6 +252,8 @@ struct ps_listener_state {
 	_Atomic uint64_t pls_active_buffer_refs;
 	pthread_mutex_t pls_drain_mutex;
 	pthread_cond_t pls_drain_cv;
+	/* Serialize the PS pipeline's same-FH writer admission scan and insert. */
+	pthread_mutex_t pls_buffer_admission_mutex;
 	struct cds_lfht *pls_write_buffer_ht;
 
 	/*
@@ -389,6 +392,10 @@ int ps_state_init(void);
  *   -ENOSPC  the registry is full
  */
 int ps_state_register(const struct reffs_proxy_mds_config *cfg);
+
+/* Build the fixed upstream EXCHANGE_ID identity before session creation. */
+int ps_session_prepare_upstream_identity(struct mds_session *ms,
+					 uint32_t listener_id, bool ffv2_trust);
 
 /*
  * Look up a listener by id.  Returns NULL if not found.  The

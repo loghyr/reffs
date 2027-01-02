@@ -36,6 +36,7 @@
 #include "reffs/time.h"
 #include "reffs/vfs.h"
 #include "nfs4/trust_stateid.h"
+#include "nfs4/chunk_store.h"
 
 /* ------------------------------------------------------------------ */
 /* Helpers                                                             */
@@ -205,16 +206,38 @@ static int local_truncate(struct dstore *ds __attribute__((unused)),
  * enforcement would have to special-case which vtable created a
  * file.
  */
-static int local_set_chunked(struct dstore *ds __attribute__((unused)),
-			     const uint8_t *fh, uint32_t fh_len, bool chunked,
+static int local_set_chunked(struct dstore *ds, const uint8_t *fh,
+			     uint32_t fh_len, bool chunked,
 			     struct dstore_wcc *wcc __attribute__((unused)))
 {
 	struct inode *inode = local_fh_to_inode(fh, fh_len);
+	int ret;
 
 	if (!inode)
 		return -ESTALE;
+	if (!inode_class_admission_close(inode)) {
+		ret = inode_chunk_class_quarantined(inode) ? -EIO : -EAGAIN;
+		goto out_put;
+	}
+	inode_class_admission_drain(inode);
 
 	pthread_mutex_lock(&inode->i_attr_mutex);
+	if (atomic_load_explicit(&inode->i_chunk_class_quarantined,
+				 memory_order_acquire)) {
+		ret = -EIO;
+		goto out_unlock;
+	}
+	ret = chunk_store_class_empty_locked(inode, ds->ds_state_dir);
+	if (ret) {
+		if (ret == -ENOTEMPTY)
+			ret = -EINVAL;
+		goto out_unlock;
+	}
+	if (!inode->i_sb || !inode->i_sb->sb_ops ||
+	    !inode->i_sb->sb_ops->inode_sync_checked) {
+		ret = -EOPNOTSUPP;
+		goto out_unlock;
+	}
 	/*
 	 * Mark the answer known as well as recording it -- the wire
 	 * path does the same in nattr_to_inode(), and enforcement must
@@ -225,11 +248,26 @@ static int local_set_chunked(struct dstore *ds __attribute__((unused)),
 		inode->i_attr_flags |= INODE_IS_CHUNKED_DATA_FILE;
 	else
 		inode->i_attr_flags &= ~INODE_IS_CHUNKED_DATA_FILE;
+	/* Match the wire setter: update metadata in memory, then let the one
+	 * checked sync decide whether the class and change are durable. */
+	clock_gettime(CLOCK_REALTIME, &inode->i_ctime);
+	atomic_fetch_add_explicit(&inode->i_changeid, 1, memory_order_relaxed);
+	ret = inode_sync_to_disk_checked(inode, NULL);
+	if (ret)
+		atomic_store_explicit(&inode->i_chunk_class_quarantined, true,
+				      memory_order_release);
+out_unlock:
 	pthread_mutex_unlock(&inode->i_attr_mutex);
+	if (!inode_chunk_class_quarantined(inode) &&
+	    !inode_class_admission_open(inode)) {
+		atomic_store_explicit(&inode->i_chunk_class_quarantined, true,
+				      memory_order_release);
+		ret = -EIO;
+	}
 
-	inode_sync_to_disk(inode);
+out_put:
 	inode_active_put(inode);
-	return 0;
+	return ret;
 }
 
 static int local_fence(struct dstore *ds __attribute__((unused)),

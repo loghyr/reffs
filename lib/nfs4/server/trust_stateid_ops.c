@@ -131,15 +131,15 @@ uint32_t nfs4_op_trust_stateid(struct compound *compound)
 		return 0;
 
 	/*
-	 * tsa_layout_stateid must not be a special stateid.
+	 * tsa_stateid must not be a special stateid.
 	 *
 	 * Return NFS4ERR_INVAL (not NFS4ERR_BAD_STATEID): an MDS may
 	 * probe for tight-coupling support by sending an anonymous
 	 * stateid; INVAL is the correct "capability not supported this
 	 * way" signal that lets the MDS fall back to loose coupling.
 	 */
-	if (stateid4_is_special(&args->tsa_layout_stateid)) {
-		*status = stateid4_is_anonymous(&args->tsa_layout_stateid) ?
+	if (stateid4_is_special(&args->tsa_stateid)) {
+		*status = stateid4_is_anonymous(&args->tsa_stateid) ?
 				  NFS4ERR_INVAL :
 				  NFS4ERR_BAD_STATEID;
 		return 0;
@@ -174,6 +174,8 @@ uint32_t nfs4_op_trust_stateid(struct compound *compound)
 	 * indicates a misconfigured MDS -- reject it.
 	 */
 	const char *principal = "";
+	char principal_copy[TRUST_PRINCIPAL_MAX];
+
 	if (args->tsa_principal.utf8string_len > 0) {
 		if (!compound->c_gss_principal) {
 			TRACE("TRUST_STATEID: non-empty principal from "
@@ -182,11 +184,17 @@ uint32_t nfs4_op_trust_stateid(struct compound *compound)
 			return 0;
 		}
 		/* Validate UTF-8 length fits in our table. */
-		if (args->tsa_principal.utf8string_len >= TRUST_PRINCIPAL_MAX) {
+		if (args->tsa_principal.utf8string_len >= TRUST_PRINCIPAL_MAX ||
+		    !args->tsa_principal.utf8string_val ||
+		    memchr(args->tsa_principal.utf8string_val, '\0',
+			   args->tsa_principal.utf8string_len)) {
 			*status = NFS4ERR_INVAL;
 			return 0;
 		}
-		principal = args->tsa_principal.utf8string_val;
+		memcpy(principal_copy, args->tsa_principal.utf8string_val,
+		       args->tsa_principal.utf8string_len);
+		principal_copy[args->tsa_principal.utf8string_len] = '\0';
+		principal = principal_copy;
 	}
 
 	/* Convert wall-clock expiry to CLOCK_MONOTONIC. */
@@ -207,11 +215,13 @@ uint32_t nfs4_op_trust_stateid(struct compound *compound)
 				     0;
 
 	int ret = trust_stateid_register_fh(
-		&args->tsa_layout_stateid, compound->c_curr_nfh.nfh_sb, ino,
-		clientid, args->tsa_pnfs_clientid, args->tsa_client_id,
-		args->tsa_iomode, expire_mono_ns, principal);
+		&args->tsa_stateid, compound->c_curr_nfh.nfh_sb, ino, clientid,
+		args->tsa_pnfs_clientid, args->tsa_client_id, args->tsa_iomode,
+		expire_mono_ns, principal);
 	if (ret == -EINVAL)
 		*status = NFS4ERR_INVAL;
+	else if (ret == -ESTALE)
+		*status = NFS4ERR_BAD_STATEID;
 	else if (ret != 0)
 		*status = NFS4ERR_SERVERFAULT;
 
@@ -249,20 +259,21 @@ uint32_t nfs4_op_revoke_stateid(struct compound *compound)
 		*status = NFS4ERR_WRONG_TYPE;
 		return 0;
 	}
-	if (inode_chunked_state(compound->c_inode) == INODE_CHUNKED_NO) {
+	if (inode_chunked_state_snapshot(compound->c_inode) ==
+	    INODE_CHUNKED_NO) {
 		*status = NFS4ERR_NOTSUPP;
 		return 0;
 	}
 
-	if (stateid4_is_special(&args->rsa_layout_stateid)) {
-		*status = stateid4_is_anonymous(&args->rsa_layout_stateid) ?
+	if (stateid4_is_special(&args->rsa_stateid)) {
+		*status = stateid4_is_anonymous(&args->rsa_stateid) ?
 				  NFS4ERR_INVAL :
 				  NFS4ERR_BAD_STATEID;
 		return 0;
 	}
 
 	trust_stateid_revoke_fh(
-		&args->rsa_layout_stateid, compound->c_curr_nfh.nfh_sb,
+		&args->rsa_stateid, compound->c_curr_nfh.nfh_sb,
 		compound->c_curr_nfh.nfh_ino,
 		(clientid4)nfs4_client_to_client(compound->c_nfs4_client)->c_id);
 

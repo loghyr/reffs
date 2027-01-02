@@ -25,7 +25,12 @@
  * fuse_test.c but call reffs_fs_{write,read}() without the fuse shim.
  */
 
+#include <rpc/rpc.h>
+#include <pthread.h>
+
 #include "fs_test_harness.h"
+#include "reffs/dirent.h"
+#include "reffs/vfs.h"
 
 #define BUF 1024
 
@@ -190,6 +195,129 @@ START_TEST(test_write_sets_i_used)
 }
 END_TEST
 
+START_TEST(test_quarantined_file_refuses_direct_io_and_setattr)
+{
+	struct name_match *nm;
+	struct inode *inode;
+	struct reffs_sattr attr = {
+		.size = 1, .size_set = true, .mode = 0600, .mode_set = true
+	};
+	char buf[5] = { 'x', 'x', 'x', 'x', 'x' };
+
+	ck_assert_int_eq(reffs_fs_create("/f", S_IFREG | 0644), 0);
+	ck_assert_int_eq(reffs_fs_write("/f", "hello", 5, 0), 5);
+	ck_assert_int_eq(find_matching_directory_entry(&nm, 0, "/f",
+						       LAST_COMPONENT_IS_MATCH),
+			 0);
+	inode = dirent_ensure_inode(nm->nm_dirent);
+	ck_assert_ptr_nonnull(inode);
+
+	/* The resident quarantine marker refuses direct data and metadata
+	 * changes without changing the file or caller's buffer. */
+	atomic_store_explicit(&inode->i_chunk_class_quarantined, true,
+			      memory_order_release);
+	ck_assert_int_eq(reffs_fs_read("/f", buf, 5, 0), -EIO);
+	ck_assert_mem_eq(buf, "xxxxx", 5);
+	ck_assert_int_eq(reffs_fs_write("/f", "world", 5, 0), -EIO);
+	ck_assert_int_eq(vfs_setattr(inode, &attr, NULL), -EIO);
+	ck_assert_int_eq(inode->i_size, 5);
+	ck_assert_uint_eq(inode->i_mode & 0777, 0644);
+
+	/* A closed transition is a distinct, retryable refusal. */
+	atomic_store_explicit(&inode->i_chunk_class_quarantined, false,
+			      memory_order_release);
+	ck_assert(inode_class_admission_close(inode));
+	ck_assert_int_eq(reffs_fs_read("/f", buf, 5, 0), -EAGAIN);
+	ck_assert_mem_eq(buf, "xxxxx", 5);
+	ck_assert_int_eq(reffs_fs_write("/f", "world", 5, 0), -EAGAIN);
+	ck_assert_int_eq(vfs_setattr(inode, &attr, NULL), -EAGAIN);
+	ck_assert_int_eq(inode->i_size, 5);
+	ck_assert_uint_eq(inode->i_mode & 0777, 0644);
+	inode_class_admission_drain(inode);
+	ck_assert(inode_class_admission_open(inode));
+
+	/* A causal control: the same requests work after reopening. */
+	ck_assert_int_eq(reffs_fs_read("/f", buf, 5, 0), 5);
+	ck_assert_mem_eq(buf, "hello", 5);
+	ck_assert_int_eq(reffs_fs_write("/f", "world", 5, 0), 5);
+	ck_assert_int_eq(vfs_setattr(inode, &attr, NULL), 0);
+	ck_assert_int_eq(inode->i_size, 1);
+	ck_assert_uint_eq(inode->i_mode & 0777, 0600);
+
+	inode_active_put(inode);
+	name_match_free(nm);
+	ck_assert_int_eq(reffs_fs_unlink("/f"), 0);
+}
+END_TEST
+
+static void *drain_admission(void *arg)
+{
+	inode_class_admission_drain(arg);
+	return NULL;
+}
+
+START_TEST(test_inode_class_admission_close_drain_and_reopen)
+{
+	struct name_match *nm;
+	struct inode *inode;
+	pthread_t drainer;
+	size_t active_after_drain;
+	bool saw_waiter = false;
+
+	ck_assert_int_eq(reffs_fs_create("/f", S_IFREG | 0644), 0);
+	ck_assert_int_eq(find_matching_directory_entry(&nm, 0, "/f",
+						       LAST_COMPONENT_IS_MATCH),
+			 0);
+	inode = dirent_ensure_inode(nm->nm_dirent);
+	ck_assert_ptr_nonnull(inode);
+	ck_assert(inode_class_admission_acquire(inode));
+	ck_assert(inode_class_admission_acquire(inode));
+	ck_assert(inode_class_admission_close(inode));
+	ck_assert(!inode_class_admission_close(inode));
+	ck_assert(!inode_class_admission_acquire(inode));
+	ck_assert(!inode_class_admission_open(inode));
+	inode_class_admission_release(inode);
+
+	ck_assert_int_eq(pthread_create(&drainer, NULL, drain_admission, inode),
+			 0);
+	for (unsigned int i = 0; i < 1000; i++) {
+		pthread_mutex_lock(&inode->i_class_admission_mutex);
+		saw_waiter = inode->i_class_admission_waiters != 0;
+		pthread_mutex_unlock(&inode->i_class_admission_mutex);
+		if (saw_waiter)
+			break;
+		struct timespec pause = { .tv_nsec = 1000000 };
+		nanosleep(&pause, NULL);
+	}
+	inode_class_admission_release(inode);
+	ck_assert_int_eq(pthread_join(drainer, NULL), 0);
+	pthread_mutex_lock(&inode->i_class_admission_mutex);
+	active_after_drain = inode->i_class_admission_active;
+	pthread_mutex_unlock(&inode->i_class_admission_mutex);
+	ck_assert(saw_waiter);
+	ck_assert_uint_eq(active_after_drain, 0);
+
+	/* A failed class checkpoint may not be reopened by this primitive. */
+	atomic_store_explicit(&inode->i_chunk_class_quarantined, true,
+			      memory_order_release);
+	ck_assert(!inode_class_admission_open(inode));
+	ck_assert(!inode_class_admission_acquire(inode));
+	atomic_store_explicit(&inode->i_chunk_class_quarantined, false,
+			      memory_order_release);
+	ck_assert(inode_class_admission_open(inode));
+	ck_assert(inode_class_admission_acquire(inode));
+	inode_class_admission_release(inode);
+	ck_assert(inode_class_admission_close(inode));
+	ck_assert(!inode_class_admission_open(inode));
+	inode_class_admission_drain(inode);
+	ck_assert(inode_class_admission_open(inode));
+
+	inode_active_put(inode);
+	name_match_free(nm);
+	ck_assert_int_eq(reffs_fs_unlink("/f"), 0);
+}
+END_TEST
+
 /* ------------------------------------------------------------------ */
 
 Suite *fs_write_read_suite(void)
@@ -207,6 +335,8 @@ Suite *fs_write_read_suite(void)
 	tcase_add_test(tc, test_read_past_eof_eoverflow);
 	tcase_add_test(tc, test_append_extends_size);
 	tcase_add_test(tc, test_write_sets_i_used);
+	tcase_add_test(tc, test_quarantined_file_refuses_direct_io_and_setattr);
+	tcase_add_test(tc, test_inode_class_admission_close_drain_and_reopen);
 	suite_add_tcase(s, tc);
 	return s;
 }

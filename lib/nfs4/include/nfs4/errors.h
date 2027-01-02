@@ -45,6 +45,7 @@ static inline int nfs4_to_errno(nfsstat4 status)
 	case NFS4ERR_NOENT:
 		return -ENOENT;
 	case NFS4ERR_IO:
+	case NFS4ERR_PAYLOAD_LOST:
 		return -EIO;
 	case NFS4ERR_NXIO:
 		return -ENXIO;

@@ -79,6 +79,9 @@ static void inode_free_rcu(struct rcu_head *rcu)
 	pthread_rwlock_destroy(&inode->i_db_rwlock);
 	pthread_mutex_destroy(&inode->i_layout_sync_mutex);
 	pthread_mutex_destroy(&inode->i_attr_mutex);
+	assert(inode->i_class_admission_active == 0);
+	pthread_cond_destroy(&inode->i_class_admission_drained);
+	pthread_mutex_destroy(&inode->i_class_admission_mutex);
 	pthread_mutex_destroy(&inode->i_lock_mutex);
 
 	free(inode->i_symlink);
@@ -139,6 +142,7 @@ bool inode_unhash(struct inode *inode)
 static void inode_lru_add(struct inode *inode)
 {
 	struct super_block *sb = inode->i_sb;
+
 	if (!sb)
 		return;
 
@@ -157,6 +161,13 @@ static void inode_lru_add(struct inode *inode)
 	 */
 	if (inode->i_db && sb->sb_ops && sb->sb_ops->db_release_resources)
 		sb->sb_ops->db_release_resources(inode->i_db);
+
+	/* A failed attribute-90 checkpoint cannot be resolved by recycling
+	 * this live inode through the ordinary LRU. Keep its hash-held ref
+	 * until super_block_drain() closes this namespace. */
+	if (atomic_load_explicit(&inode->i_chunk_class_quarantined,
+				 memory_order_acquire))
+		return;
 
 	pthread_mutex_lock(&sb->sb_inode_lru_lock);
 	if (!(__atomic_fetch_or(&inode->i_state, INODE_IS_ON_LRU,
@@ -373,6 +384,85 @@ void inode_active_put(struct inode *inode)
 	inode_put(inode);
 }
 
+bool inode_class_admission_acquire(struct inode *inode)
+{
+	bool admitted = false;
+
+	if (!inode)
+		return false;
+	pthread_mutex_lock(&inode->i_class_admission_mutex);
+	if (!inode->i_class_admission_closed &&
+	    !atomic_load_explicit(&inode->i_chunk_class_quarantined,
+				  memory_order_acquire) &&
+	    inode->i_class_admission_active != SIZE_MAX) {
+		inode->i_class_admission_active++;
+		admitted = true;
+	}
+	pthread_mutex_unlock(&inode->i_class_admission_mutex);
+	return admitted;
+}
+
+void inode_class_admission_release(struct inode *inode)
+{
+	assert(inode);
+	pthread_mutex_lock(&inode->i_class_admission_mutex);
+	assert(inode->i_class_admission_active > 0);
+	if (--inode->i_class_admission_active == 0)
+		pthread_cond_broadcast(&inode->i_class_admission_drained);
+	pthread_mutex_unlock(&inode->i_class_admission_mutex);
+}
+
+bool inode_class_admission_close(struct inode *inode)
+{
+	bool closed = false;
+
+	if (!inode)
+		return false;
+	pthread_mutex_lock(&inode->i_class_admission_mutex);
+	if (!inode->i_class_admission_closed) {
+		inode->i_class_admission_closed = true;
+		inode->i_class_admission_drain_done = false;
+		closed = true;
+	}
+	pthread_mutex_unlock(&inode->i_class_admission_mutex);
+	return closed;
+}
+
+void inode_class_admission_drain(struct inode *inode)
+{
+	assert(inode);
+	pthread_mutex_lock(&inode->i_class_admission_mutex);
+	assert(inode->i_class_admission_closed);
+	inode->i_class_admission_waiters++;
+	while (inode->i_class_admission_active != 0)
+		pthread_cond_wait(&inode->i_class_admission_drained,
+				  &inode->i_class_admission_mutex);
+	inode->i_class_admission_waiters--;
+	inode->i_class_admission_drain_done = true;
+	pthread_mutex_unlock(&inode->i_class_admission_mutex);
+}
+
+bool inode_class_admission_open(struct inode *inode)
+{
+	bool opened = false;
+
+	if (!inode)
+		return false;
+	pthread_mutex_lock(&inode->i_class_admission_mutex);
+	if (inode->i_class_admission_closed &&
+	    inode->i_class_admission_drain_done &&
+	    inode->i_class_admission_active == 0 &&
+	    inode->i_class_admission_waiters == 0 &&
+	    !atomic_load_explicit(&inode->i_chunk_class_quarantined,
+				  memory_order_acquire)) {
+		inode->i_class_admission_closed = false;
+		inode->i_class_admission_drain_done = false;
+		opened = true;
+	}
+	pthread_mutex_unlock(&inode->i_class_admission_mutex);
+	return opened;
+}
+
 /* ------------------------------------------------------------------ */
 /* Alloc / find                                                          */
 /* ------------------------------------------------------------------ */
@@ -382,6 +472,7 @@ struct inode *inode_alloc(struct super_block *sb, uint64_t ino)
 	struct inode *inode;
 	struct inode *tmp;
 	struct cds_lfht_node *node;
+	bool inserted = false;
 	unsigned long hash = XXH3_64bits(&ino, sizeof(ino));
 
 	/* If it already exists, hand back an active ref. */
@@ -414,7 +505,24 @@ struct inode *inode_alloc(struct super_block *sb, uint64_t ino)
 		free(inode);
 		return NULL;
 	}
+	if (pthread_mutex_init(&inode->i_class_admission_mutex, NULL) != 0) {
+		pthread_mutex_destroy(&inode->i_attr_mutex);
+		pthread_mutex_destroy(&inode->i_layout_sync_mutex);
+		pthread_rwlock_destroy(&inode->i_db_rwlock);
+		free(inode);
+		return NULL;
+	}
+	if (pthread_cond_init(&inode->i_class_admission_drained, NULL) != 0) {
+		pthread_mutex_destroy(&inode->i_class_admission_mutex);
+		pthread_mutex_destroy(&inode->i_attr_mutex);
+		pthread_mutex_destroy(&inode->i_layout_sync_mutex);
+		pthread_rwlock_destroy(&inode->i_db_rwlock);
+		free(inode);
+		return NULL;
+	}
 	if (pthread_mutex_init(&inode->i_lock_mutex, NULL) != 0) {
+		pthread_cond_destroy(&inode->i_class_admission_drained);
+		pthread_mutex_destroy(&inode->i_class_admission_mutex);
 		pthread_mutex_destroy(&inode->i_attr_mutex);
 		pthread_mutex_destroy(&inode->i_layout_sync_mutex);
 		pthread_rwlock_destroy(&inode->i_db_rwlock);
@@ -435,6 +543,12 @@ struct inode *inode_alloc(struct super_block *sb, uint64_t ino)
 		8, 8, 0, CDS_LFHT_AUTO_RESIZE | CDS_LFHT_ACCOUNTING, NULL);
 	if (!inode->i_stateids) {
 		LOG("Could not create a new hash table");
+		pthread_mutex_destroy(&inode->i_lock_mutex);
+		pthread_cond_destroy(&inode->i_class_admission_drained);
+		pthread_mutex_destroy(&inode->i_class_admission_mutex);
+		pthread_mutex_destroy(&inode->i_attr_mutex);
+		pthread_mutex_destroy(&inode->i_layout_sync_mutex);
+		pthread_rwlock_destroy(&inode->i_db_rwlock);
 		free(inode);
 		return NULL;
 	}
@@ -466,6 +580,7 @@ struct inode *inode_alloc(struct super_block *sb, uint64_t ino)
 				inode_put(inode);
 				inode = inode_active_get(tmp);
 			} else {
+				inserted = true;
 				__atomic_fetch_or(&inode->i_state,
 						  INODE_IS_HASHED,
 						  __ATOMIC_ACQUIRE);
@@ -500,6 +615,12 @@ struct inode *inode_alloc(struct super_block *sb, uint64_t ino)
 	    inode->i_sb->sb_ops->inode_alloc) {
 		int ret = inode->i_sb->sb_ops->inode_alloc(inode);
 		if (ret != 0) {
+			/* A failed load is not an unlink.  A partly decoded
+			 * zero link count must never delete the persisted record
+			 * when this temporary inode is released. */
+			if (inserted)
+				atomic_store_explicit(&inode->i_nlink, 1,
+						      memory_order_relaxed);
 			inode_active_put(inode);
 			return NULL;
 		}
@@ -594,10 +715,29 @@ void inode_set_default_sec_label(struct inode *inode)
 void inode_sync_to_disk(struct inode *inode)
 {
 	trace_fs_inode(inode, __func__, __LINE__);
+	/* Do not turn an uncertain checked attribute-90 write into an
+	 * unchecked publication from eviction or an unrelated metadata path. */
+	if (atomic_load_explicit(&inode->i_chunk_class_quarantined,
+				 memory_order_acquire))
+		return;
 	if (inode->i_sb && inode->i_sb->sb_ops &&
 	    inode->i_sb->sb_ops->inode_sync) {
 		inode->i_sb->sb_ops->inode_sync(inode);
 	}
+}
+
+int inode_sync_to_disk_checked(struct inode *inode, bool *renamed)
+{
+	if (renamed)
+		*renamed = false;
+	if (!inode || !inode->i_sb || !inode->i_sb->sb_ops)
+		return -EINVAL;
+	if (atomic_load_explicit(&inode->i_chunk_class_quarantined,
+				 memory_order_acquire))
+		return -EIO;
+	if (!inode->i_sb->sb_ops->inode_sync_checked)
+		return -EOPNOTSUPP;
+	return inode->i_sb->sb_ops->inode_sync_checked(inode, renamed);
 }
 
 /* ------------------------------------------------------------------ */

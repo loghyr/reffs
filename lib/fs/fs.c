@@ -607,9 +607,17 @@ int reffs_fs_read(const char *path, char *buffer, size_t size, off_t offset)
 		ret = -ENOENT;
 		goto out;
 	}
+	if (!inode_class_admission_acquire(inode)) {
+		ret = inode_chunk_class_quarantined(inode) ? -EIO : -EAGAIN;
+		goto out_inode;
+	}
 
 	pthread_mutex_lock(&inode->i_attr_mutex);
 	pthread_rwlock_rdlock(&inode->i_db_rwlock);
+	if (inode_chunk_class_quarantined(inode)) {
+		ret = -EIO;
+		goto out_puts;
+	}
 
 	if (S_ISDIR(inode->i_mode)) {
 		ret = -EISDIR;
@@ -630,6 +638,8 @@ int reffs_fs_read(const char *path, char *buffer, size_t size, off_t offset)
 out_puts:
 	pthread_rwlock_unlock(&inode->i_db_rwlock);
 	pthread_mutex_unlock(&inode->i_attr_mutex);
+	inode_class_admission_release(inode);
+out_inode:
 	inode_active_put(inode);
 	name_match_free(nm);
 
@@ -893,9 +903,17 @@ int reffs_fs_write(const char *path, const char *buffer, size_t size,
 		ret = -ENOENT;
 		goto out;
 	}
+	if (!inode_class_admission_acquire(inode)) {
+		ret = inode_chunk_class_quarantined(inode) ? -EIO : -EAGAIN;
+		goto out_inode;
+	}
 
 	pthread_mutex_lock(&inode->i_attr_mutex);
 	pthread_rwlock_wrlock(&inode->i_db_rwlock);
+	if (inode_chunk_class_quarantined(inode)) {
+		ret = -EIO;
+		goto out_puts;
+	}
 
 	if (S_ISDIR(inode->i_mode)) {
 		ret = -EISDIR;
@@ -948,6 +966,8 @@ int reffs_fs_write(const char *path, const char *buffer, size_t size,
 out_puts:
 	pthread_rwlock_unlock(&inode->i_db_rwlock);
 	pthread_mutex_unlock(&inode->i_attr_mutex);
+	inode_class_admission_release(inode);
+out_inode:
 	inode_active_put(inode);
 	name_match_free(nm);
 
@@ -956,17 +976,22 @@ out:
 	return ret;
 }
 
-void reffs_fs_recover(struct super_block *sb)
+int reffs_fs_recover(struct super_block *sb)
 {
 	if (!sb || !sb->sb_ops || !sb->sb_ops->recover)
-		return;
+		return 0;
 
 	TRACE("Starting recovery for sb %" PRIu64 " from %s", sb->sb_id,
 	      sb->sb_backend_path ? sb->sb_backend_path : "(none)");
 
-	sb->sb_ops->recover(sb);
+	int ret = sb->sb_ops->recover(sb);
+	if (ret) {
+		LOG("Recovery failed for sb %" PRIu64 ": %d", sb->sb_id, ret);
+		return ret;
+	}
 
 	TRACE("Recovery complete. Max inode: %" PRIu64, sb->sb_next_ino);
+	return 0;
 }
 
 int reffs_fs_usage(struct reffs_fs_usage_stats *stats)

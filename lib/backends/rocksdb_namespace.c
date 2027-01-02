@@ -20,12 +20,15 @@
 #endif
 
 #include <errno.h>
+#include <fcntl.h>
 #include <limits.h>
+#include <pthread.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 #include <rocksdb/c.h>
 
@@ -87,6 +90,8 @@ struct rocksdb_ns_ctx {
 	rocksdb_readoptions_t *rn_ropts;
 	char *rn_path; /* namespace.rocksdb/ path */
 	char *rn_state_dir; /* parent state_dir for registry flatfile */
+	pthread_mutex_t rn_registry_mutex;
+	bool rn_registry_mutex_ready;
 };
 
 /* ------------------------------------------------------------------ */
@@ -179,11 +184,36 @@ static int rns_registry_load(void *ctx)
 	return sb_registry_load(rn->rn_state_dir);
 }
 
+/* An absent RocksDB counter is fresh only if no V1 registry has ever been
+ * published at this state path. Any ambiguous path is a refusal, not a reset. */
+static int rns_flatfile_registry_absent(const char *state_dir)
+{
+	struct stat st;
+	int dirfd, ret;
+
+	dirfd = open(state_dir,
+		     O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+	if (dirfd < 0)
+		return -errno;
+	ret = fstatat(dirfd, SB_REGISTRY_FILE, &st, AT_SYMLINK_NOFOLLOW);
+	if (ret < 0)
+		ret = errno == ENOENT ? 0 : -errno;
+	else
+		ret = -EEXIST;
+	if (close(dirfd) < 0 && !ret)
+		ret = -errno;
+	return ret;
+}
+
 static uint64_t rns_registry_alloc_id(void *ctx)
 {
 	struct rocksdb_ns_ctx *rn = ctx;
 	char *err = NULL;
 	size_t vlen = 0;
+	uint64_t id = 0;
+
+	if (!rn || pthread_mutex_lock(&rn->rn_registry_mutex))
+		return 0;
 
 	/* Load current header */
 	char *val = rocksdb_get_cf(rn->rn_db, rn->rn_ropts,
@@ -193,16 +223,37 @@ static uint64_t rns_registry_alloc_id(void *ctx)
 	if (err) {
 		LOG("rocksdb_ns: registry_alloc_id load: %s", err);
 		rocksdb_free(err);
-		return 0;
+		if (val)
+			rocksdb_free(val);
+		goto out;
 	}
 
 	struct sb_registry_header hdr;
-	if (val && vlen == sizeof(hdr)) {
+	if (val) {
+		if (vlen != sizeof(hdr)) {
+			LOG("rocksdb_ns: invalid registry header length %zu",
+			    vlen);
+			rocksdb_free(val);
+			goto out;
+		}
 		memcpy(&hdr, val, sizeof(hdr));
 		rocksdb_free(val);
+		if (hdr.srh_magic != SB_REGISTRY_MAGIC ||
+		    hdr.srh_version != SB_REGISTRY_VERSION ||
+		    hdr.srh_count != 0 ||
+		    hdr.srh_next_id < SB_REGISTRY_FIRST_ID ||
+		    hdr.srh_next_id == UINT32_MAX) {
+			LOG("rocksdb_ns: invalid or exhausted registry counter");
+			goto out;
+		}
 	} else {
-		if (val)
-			rocksdb_free(val);
+		int ret = rns_flatfile_registry_absent(rn->rn_state_dir);
+
+		if (ret) {
+			LOG("rocksdb_ns: fresh counter blocked by flatfile registry check: %d",
+			    ret);
+			goto out;
+		}
 		/* Fresh -- initialize */
 		hdr.srh_magic = SB_REGISTRY_MAGIC;
 		hdr.srh_version = SB_REGISTRY_VERSION;
@@ -210,7 +261,7 @@ static uint64_t rns_registry_alloc_id(void *ctx)
 		hdr.srh_next_id = SB_REGISTRY_FIRST_ID;
 	}
 
-	uint64_t id = hdr.srh_next_id++;
+	id = hdr.srh_next_id++;
 
 	/* Persist incremented counter */
 	rocksdb_put_cf(rn->rn_db, rn->rn_wopts, rn->rn_cf[NS_CF_DEFAULT],
@@ -219,9 +270,10 @@ static uint64_t rns_registry_alloc_id(void *ctx)
 	if (err) {
 		LOG("rocksdb_ns: registry_alloc_id save: %s", err);
 		rocksdb_free(err);
-		return 0;
+		id = 0;
 	}
-
+out:
+	pthread_mutex_unlock(&rn->rn_registry_mutex);
 	return id;
 }
 
@@ -362,6 +414,8 @@ static void rns_fini(void *ctx)
 	struct rocksdb_ns_ctx *rn = ctx;
 	if (!rn)
 		return;
+	if (rn->rn_registry_mutex_ready)
+		pthread_mutex_destroy(&rn->rn_registry_mutex);
 
 	for (int i = 0; i < NS_CF_COUNT; i++) {
 		if (rn->rn_cf[i])
@@ -414,6 +468,8 @@ int rocksdb_namespace_init(const char *state_dir,
 	int ret;
 	int n;
 
+	if (!state_dir || !ops_out || !ctx_out)
+		return -EINVAL;
 	n = snprintf(db_path, sizeof(db_path), "%s/namespace.rocksdb",
 		     state_dir);
 	if (n < 0 || (size_t)n >= sizeof(db_path))
@@ -435,6 +491,14 @@ int rocksdb_namespace_init(const char *state_dir,
 		free(rn);
 		return -ENOMEM;
 	}
+	ret = pthread_mutex_init(&rn->rn_registry_mutex, NULL);
+	if (ret) {
+		free(rn->rn_state_dir);
+		free(rn->rn_path);
+		free(rn);
+		return -ret;
+	}
+	rn->rn_registry_mutex_ready = true;
 
 	rn->rn_opts = rocksdb_options_create();
 	rocksdb_options_set_create_if_missing(rn->rn_opts, 1);

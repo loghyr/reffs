@@ -68,6 +68,7 @@ static inline ssize_t copy_file_range(int src_fd, loff_t *soff, int dst_fd,
 #include "reffs/identity.h"
 #include "reffs/server.h"
 #include "reffs/super_block.h"
+#include "reffs/layout_segment.h"
 #include "nfs4/changeid.h"
 #include "nfs4/compound.h"
 #include "nfs4/errors.h"
@@ -102,6 +103,7 @@ uint32_t nfs4_op_copy(struct compound *compound)
 	struct stateid *src_stid = NULL;
 	struct stateid *dst_stid = NULL;
 	struct inode *src_inode = NULL;
+	bool src_admitted = false;
 	uint64_t copied = 0;
 
 	/* Both current (dst) and saved (src) FH must be set. */
@@ -138,6 +140,14 @@ uint32_t nfs4_op_copy(struct compound *compound)
 		*status = NFS4ERR_STALE;
 		goto out;
 	}
+	/* The compound gate owns the destination token, not this saved source. */
+	if (!inode_class_admission_acquire(src_inode)) {
+		*status = inode_chunk_class_quarantined(src_inode) ?
+				  NFS4ERR_IO :
+				  NFS4ERR_DELAY;
+		goto out;
+	}
+	src_admitted = true;
 
 	/* Both must be regular files. */
 	if (!S_ISREG(src_inode->i_mode) ||
@@ -178,6 +188,11 @@ uint32_t nfs4_op_copy(struct compound *compound)
 	ret = inode_access_check(compound->c_inode, &compound->c_ap, W_OK);
 	if (ret) {
 		*status = errno_to_nfs4(ret, OP_COPY);
+		goto out;
+	}
+	if (layout_segments_has_ffv2(src_inode->i_layout_segments) ||
+	    layout_segments_has_ffv2(compound->c_inode->i_layout_segments)) {
+		*status = NFS4ERR_IO;
 		goto out;
 	}
 
@@ -369,6 +384,8 @@ uint32_t nfs4_op_copy(struct compound *compound)
 	resok->cr_requirements.cr_synchronous = TRUE;
 
 out:
+	if (src_admitted)
+		inode_class_admission_release(src_inode);
 	inode_active_put(src_inode);
 	stateid_put(src_stid);
 	stateid_put(dst_stid);
@@ -411,6 +428,7 @@ uint32_t nfs4_op_clone(struct compound *compound)
 	struct stateid *src_stid = NULL;
 	struct stateid *dst_stid = NULL;
 	struct inode *src_inode = NULL;
+	bool src_admitted = false;
 
 	/* Both current and saved FH must be set. */
 	if (network_file_handle_empty(&compound->c_curr_nfh) ||
@@ -437,6 +455,13 @@ uint32_t nfs4_op_clone(struct compound *compound)
 		*status = NFS4ERR_STALE;
 		goto out;
 	}
+	if (!inode_class_admission_acquire(src_inode)) {
+		*status = inode_chunk_class_quarantined(src_inode) ?
+				  NFS4ERR_IO :
+				  NFS4ERR_DELAY;
+		goto out;
+	}
+	src_admitted = true;
 
 	/* Both must be regular files. */
 	if (!S_ISREG(src_inode->i_mode) ||
@@ -472,6 +497,11 @@ uint32_t nfs4_op_clone(struct compound *compound)
 	ret = inode_access_check(compound->c_inode, &compound->c_ap, W_OK);
 	if (ret) {
 		*status = errno_to_nfs4(ret, OP_CLONE);
+		goto out;
+	}
+	if (layout_segments_has_ffv2(src_inode->i_layout_segments) ||
+	    layout_segments_has_ffv2(compound->c_inode->i_layout_segments)) {
+		*status = NFS4ERR_IO;
 		goto out;
 	}
 
@@ -626,6 +656,8 @@ uint32_t nfs4_op_clone(struct compound *compound)
 	inode_sync_to_disk(compound->c_inode);
 
 out:
+	if (src_admitted)
+		inode_class_admission_release(src_inode);
 	inode_active_put(src_inode);
 	stateid_put(src_stid);
 	stateid_put(dst_stid);
@@ -672,6 +704,7 @@ uint32_t nfs4_op_exchange_range(struct compound *compound)
 	struct stateid *src_stid = NULL;
 	struct stateid *dst_stid = NULL;
 	struct inode *src_inode = NULL;
+	bool src_admitted = false;
 	struct inode *first_lock = NULL;
 	struct inode *second_lock = NULL;
 	char *buf_src = NULL;
@@ -707,6 +740,13 @@ uint32_t nfs4_op_exchange_range(struct compound *compound)
 		*status = NFS4ERR_STALE;
 		goto out;
 	}
+	if (!inode_class_admission_acquire(src_inode)) {
+		*status = inode_chunk_class_quarantined(src_inode) ?
+				  NFS4ERR_IO :
+				  NFS4ERR_DELAY;
+		goto out;
+	}
+	src_admitted = true;
 
 	/* Both must be regular files. */
 	if (!S_ISREG(src_inode->i_mode) ||
@@ -739,6 +779,11 @@ uint32_t nfs4_op_exchange_range(struct compound *compound)
 	ret = inode_access_check(compound->c_inode, &compound->c_ap, W_OK);
 	if (ret) {
 		*status = errno_to_nfs4(ret, OP_EXCHANGE_RANGE);
+		goto out;
+	}
+	if (layout_segments_has_ffv2(src_inode->i_layout_segments) ||
+	    layout_segments_has_ffv2(compound->c_inode->i_layout_segments)) {
+		*status = NFS4ERR_IO;
 		goto out;
 	}
 
@@ -1001,6 +1046,8 @@ out:
 		pthread_rwlock_unlock(&first_lock->i_db_rwlock);
 	free(buf_src);
 	free(buf_dst);
+	if (src_admitted)
+		inode_class_admission_release(src_inode);
 	inode_active_put(src_inode);
 	stateid_put(src_stid);
 	stateid_put(dst_stid);

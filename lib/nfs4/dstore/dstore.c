@@ -783,7 +783,8 @@ fixed_recovery_segment_equal(const struct dstore *ds,
 	    segment->ls_nfiles != identity->object_count ||
 	    segment->ls_layout_type != record->segment_layout_type ||
 	    segment->ls_checksum_algorithm !=
-		    record->segment_checksum_algorithm)
+		    record->segment_checksum_algorithm ||
+	    segment->ls_encoding_type != record->segment_encoding_type)
 		return false;
 	for (uint32_t i = 0; i < identity->object_count; i++) {
 		const struct layout_data_file *file = &segment->ls_files[i];
@@ -831,6 +832,11 @@ int dstore_fixed_inventory_recover(struct dstore *ds)
 		ret = -ESTALE;
 		goto out;
 	}
+	if (record->disk_version != FFV2_FIXED_INVENTORY_VERSION ||
+	    record->segment_encoding_type == LAYOUT_ENCODING_UNKNOWN) {
+		ret = -ESTALE;
+		goto out;
+	}
 
 	rcu_read_lock();
 	struct super_block *candidate;
@@ -870,6 +876,7 @@ int dstore_fixed_inventory_recover(struct dstore *ds)
 			.ls_layout_type = record->segment_layout_type,
 			.ls_checksum_algorithm =
 				record->segment_checksum_algorithm,
+			.ls_encoding_type = record->segment_encoding_type,
 		};
 
 		files = calloc(segment.ls_nfiles, sizeof(*files));
@@ -898,13 +905,16 @@ int dstore_fixed_inventory_recover(struct dstore *ds)
 			free(files);
 			goto out_inode;
 		}
-		inode_sync_to_disk(owner);
+		ret = inode_sync_to_disk_checked(owner, NULL);
 	} else if (owner->i_layout_segments->lss_count != 1 ||
 		   !fixed_recovery_segment_equal(
 			   ds, &owner->i_layout_segments->lss_segs[0],
 			   record)) {
 		ret = -ESTALE;
 	}
+	if (!ret && !layout_segment_encoding_valid(
+			    &owner->i_layout_segments->lss_segs[0]))
+		ret = -ESTALE;
 	if (!ret && record->state == FFV2_INVENTORY_ASSIGNED) {
 		if (record->metadata_state != FFV2_METADATA_CLEAN) {
 			ret = -ESTALE;

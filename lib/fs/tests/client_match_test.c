@@ -516,6 +516,8 @@ static Suite *client_match_suite(void)
 	suite_add_tcase(s, tc);
 
 	tc = tcase_create("hostname_wildcard");
+	/* Reverse DNS can outlast Check's default per-test timeout. */
+	tcase_set_timeout(tc, 30.0);
 	tcase_add_test(tc, test_match_wildcard_hostname_no_dns_no_failopen);
 	tcase_add_test(tc, test_match_wildcard_hostname_lower_prio_than_cidr);
 	suite_add_tcase(s, tc);

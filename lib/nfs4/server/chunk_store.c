@@ -13,13 +13,14 @@
  * a dynamically-sized array indexed by block offset.
  *
  * Persistence: metadata is written to <state_dir>/chunks/<ino>.meta
- * using write-temp/fdatasync/rename.  Only non-EMPTY blocks are
+ * using write-temp/fdatasync/rename/directory-fsync.  Only non-EMPTY blocks are
  * written (sparse on disk).  On load, the file is read and the
  * in-memory array is populated.
  *
  * Thread safety: callers must hold the inode's i_attr_mutex.
  */
 
+#include "nfsv42_xdr.h"
 #include "nfs4/chunk_store.h"
 #include "nfs4/chunk_epoch.h"
 
@@ -87,8 +88,10 @@ static bool escrow_range_equal(const struct chunk_escrow_range *a,
 	       memcmp(a->cer_id, id, CHUNK_LOCK_ESCROW_ID_SIZE) == 0;
 }
 
-/* Rebuild the deduplicated range index from the authoritative block flags. */
-int chunk_store_refresh_escrows(struct chunk_store *cs)
+/* Construct a deduplicated index without publishing it into the store. */
+static int chunk_store_build_escrows(const struct chunk_store *cs,
+				     struct chunk_escrow_range **out_ranges,
+				     uint32_t *out_count, uint32_t *out_cap)
 {
 	struct chunk_escrow_range *ranges = NULL;
 	uint32_t nranges = 0;
@@ -142,6 +145,21 @@ int chunk_store_refresh_escrows(struct chunk_store *cs)
 		nranges++;
 	}
 
+	*out_ranges = ranges;
+	*out_count = nranges;
+	*out_cap = cap;
+	return 0;
+}
+
+/* Rebuild the deduplicated range index from the authoritative block flags. */
+int chunk_store_refresh_escrows(struct chunk_store *cs)
+{
+	struct chunk_escrow_range *ranges = NULL;
+	uint32_t nranges = 0, cap = 0;
+	int ret = chunk_store_build_escrows(cs, &ranges, &nranges, &cap);
+
+	if (ret)
+		return ret;
 	free(cs->cs_escrows);
 	cs->cs_escrows = ranges;
 	cs->cs_nescrows = nranges;
@@ -176,6 +194,18 @@ static int chunk_meta_path(char *buf, size_t bufsz, const char *state_dir,
 	return 0;
 }
 
+static int chunk_store_sync_dir(const char *path)
+{
+	int fd = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	int ret;
+
+	if (fd < 0)
+		return -errno;
+	ret = fsync(fd) == 0 ? 0 : -errno;
+	close(fd);
+	return ret;
+}
+
 static int ensure_chunks_dir(const char *state_dir)
 {
 	char dir[512];
@@ -185,7 +215,9 @@ static int ensure_chunks_dir(const char *state_dir)
 		return -ENAMETOOLONG;
 	if (mkdir(dir, 0700) && errno != EEXIST)
 		return -errno;
-	return 0;
+	/* Also make the first creation of chunks/ durable.  Syncing on a
+	 * retry covers a prior failure after mkdir but before this sync. */
+	return chunk_store_sync_dir(state_dir);
 }
 
 struct chunk_mds_epoch_disk {
@@ -279,7 +311,7 @@ int chunk_mds_epoch_persist(const char *state_dir,
 		unlink(tmp);
 		return ret;
 	}
-	return 0;
+	return chunk_store_sync_dir(state_dir);
 }
 
 /* ------------------------------------------------------------------ */
@@ -327,8 +359,6 @@ static void disk_to_block(const struct chunk_block_disk *dsk,
 	blk->cb_payload_id = dsk->cbd_payload_id;
 	blk->cb_checksum_algorithm = dsk->cbd_checksum_algorithm;
 	blk->cb_checksum_len = dsk->cbd_checksum_len;
-	if (blk->cb_checksum_len > sizeof(blk->cb_checksum_value))
-		blk->cb_checksum_len = sizeof(blk->cb_checksum_value);
 	memcpy(blk->cb_checksum_value, dsk->cbd_checksum_value,
 	       sizeof(blk->cb_checksum_value));
 	blk->cb_chunk_size = dsk->cbd_chunk_size;
@@ -349,6 +379,23 @@ static void disk_to_block(const struct chunk_block_disk *dsk,
 /* In-memory operations                                                */
 /* ------------------------------------------------------------------ */
 
+int chunk_store_class_empty_locked(struct inode *inode, const char *state_dir)
+{
+	struct chunk_store *stored = NULL;
+	int ret;
+
+	if (inode->i_size || inode->i_chunk_store)
+		return -ENOTEMPTY;
+	if (!state_dir || !*state_dir)
+		return -EIO;
+	ret = chunk_store_load_checked(state_dir, inode->i_ino, &stored);
+	if (!ret) {
+		chunk_store_destroy(stored);
+		return -ENOTEMPTY;
+	}
+	return ret == -ENOENT ? 0 : ret;
+}
+
 struct chunk_store *chunk_store_get(struct inode *inode, const char *state_dir)
 {
 	if (inode->i_chunk_store)
@@ -356,12 +403,17 @@ struct chunk_store *chunk_store_get(struct inode *inode, const char *state_dir)
 
 	/* Try loading persisted metadata from disk. */
 	if (state_dir) {
-		struct chunk_store *cs =
-			chunk_store_load(state_dir, inode->i_ino);
-		if (cs) {
+		struct chunk_store *cs = NULL;
+		int ret =
+			chunk_store_load_checked(state_dir, inode->i_ino, &cs);
+
+		if (ret == 0) {
 			inode->i_chunk_store = cs;
 			return cs;
 		}
+		/* A present but unreadable store must not become a fresh store. */
+		if (ret != -ENOENT)
+			return NULL;
 	}
 
 	/* No persisted state -- create a fresh in-memory store. */
@@ -407,7 +459,7 @@ static int chunk_store_grow(struct chunk_store *cs, uint64_t new_cap)
 {
 	uint64_t cap = cs->cs_nblocks;
 
-	if (new_cap > CHUNK_STORE_MAX_BLOCKS)
+	if (new_cap >= CHUNK_STORE_MAX_BLOCKS)
 		return -ENOMEM;
 
 	if (cap == 0)
@@ -428,15 +480,24 @@ static int chunk_store_grow(struct chunk_store *cs, uint64_t new_cap)
 	return 0;
 }
 
+int chunk_store_reserve(struct chunk_store *cs, uint64_t last_offset)
+{
+	if (!cs)
+		return -EINVAL;
+	if (last_offset >= CHUNK_STORE_MAX_BLOCKS)
+		return -ENOMEM;
+	if (last_offset < cs->cs_nblocks)
+		return 0;
+	return chunk_store_grow(cs, last_offset);
+}
+
 int chunk_store_write(struct chunk_store *cs, uint64_t offset,
 		      const struct chunk_block *blk)
 {
-	if (offset >= cs->cs_nblocks) {
-		int ret = chunk_store_grow(cs, offset);
+	int ret = chunk_store_reserve(cs, offset);
 
-		if (ret)
-			return ret;
-	}
+	if (ret)
+		return ret;
 
 	cs->cs_blocks[offset] = *blk;
 	if (offset + 1 > cs->cs_high_water)
@@ -447,12 +508,10 @@ int chunk_store_write(struct chunk_store *cs, uint64_t offset,
 
 int chunk_store_touch(struct chunk_store *cs, uint64_t offset)
 {
-	if (offset >= cs->cs_nblocks) {
-		int ret = chunk_store_grow(cs, offset);
+	int ret = chunk_store_reserve(cs, offset);
 
-		if (ret)
-			return ret;
-	}
+	if (ret)
+		return ret;
 	if (offset + 1 > cs->cs_high_water)
 		cs->cs_high_water = offset + 1;
 	cs->cs_dirty = true;
@@ -493,14 +552,10 @@ int chunk_store_transition(struct chunk_store *cs, uint64_t offset,
 
 int chunk_store_rollback(struct chunk_store *cs, uint64_t offset,
 			 uint32_t count, uint64_t cohort_id, uint32_t client_id,
-			 uint32_t owner_id)
+			 uint32_t owner_id, uint64_t *changed_offset,
+			 enum chunk_state *prior_state)
 {
-	for (uint32_t i = 0; i < count; i++) {
-		uint64_t off = offset + i;
-
-		if (off >= cs->cs_nblocks)
-			return -EINVAL;
-
+	for (uint64_t off = 0; off < cs->cs_nblocks; off++) {
 		struct chunk_block *blk = &cs->cs_blocks[off];
 
 		if (blk->cb_state == CHUNK_STATE_EMPTY)
@@ -510,10 +565,16 @@ int chunk_store_rollback(struct chunk_store *cs, uint64_t offset,
 		    blk->cb_client_id != client_id ||
 		    blk->cb_owner_id != owner_id)
 			continue;
+		if (off < offset || off - offset >= count)
+			return -ERANGE;
 
 		switch (blk->cb_state) {
 		case CHUNK_STATE_PENDING:
 		case CHUNK_STATE_FINALIZED:
+			if (changed_offset)
+				*changed_offset = off;
+			if (prior_state)
+				*prior_state = blk->cb_state;
 			blk->cb_state = CHUNK_STATE_EMPTY;
 			cs->cs_dirty = true;
 			return 0;
@@ -530,7 +591,18 @@ int chunk_store_rollback(struct chunk_store *cs, uint64_t offset,
 		}
 	}
 
-	return -EINVAL;
+	return -ENOENT;
+}
+
+static bool chunk_expiry_changes_block(const struct chunk_block *blk,
+				       uint64_t writer_clientid)
+{
+	if (blk->cb_writer_clientid != writer_clientid ||
+	    (blk->cb_flags & CHUNK_BLOCK_ESCROW))
+		return false;
+	return chunk_block_has_escrow_custody(blk) ||
+	       blk->cb_state == CHUNK_STATE_PENDING ||
+	       blk->cb_state == CHUNK_STATE_FINALIZED;
 }
 
 uint32_t chunk_store_rollback_for_client(struct chunk_store *cs,
@@ -544,10 +616,7 @@ uint32_t chunk_store_rollback_for_client(struct chunk_store *cs,
 	for (uint64_t off = 0; off < cs->cs_nblocks; off++) {
 		struct chunk_block *blk = &cs->cs_blocks[off];
 
-		if (blk->cb_writer_clientid != writer_clientid)
-			continue;
-		/* An MDS escrow pins the payload and owner association. */
-		if (blk->cb_flags & CHUNK_BLOCK_ESCROW)
+		if (!chunk_expiry_changes_block(blk, writer_clientid))
 			continue;
 		if (chunk_block_has_escrow_custody(blk)) {
 			/* Return adopted custody to the MDS on lease expiry. */
@@ -582,39 +651,104 @@ uint32_t chunk_store_rollback_for_client(struct chunk_store *cs,
 	return ntransitioned;
 }
 
+struct chunk_expiry_snapshot {
+	uint64_t offset;
+	struct chunk_block block;
+};
+
+int chunk_store_rollback_for_client_checked(
+	struct chunk_store *cs, uint64_t writer_clientid, const char *state_dir,
+	uint64_t inode_ino, struct chunk_expiry_outcome *outcome)
+{
+	struct chunk_expiry_snapshot *saved;
+	uint32_t selected = 0, at = 0;
+	bool was_dirty, renamed = false;
+	int ret;
+
+	if (!outcome)
+		return -EINVAL;
+	*outcome = (struct chunk_expiry_outcome){ 0 };
+	if (!cs || !state_dir)
+		return -EINVAL;
+	for (uint64_t off = 0; off < cs->cs_nblocks; off++)
+		if (chunk_expiry_changes_block(&cs->cs_blocks[off],
+					       writer_clientid))
+			selected++;
+	if (!selected)
+		return 0;
+	saved = calloc(selected, sizeof(*saved));
+	if (!saved)
+		return -ENOMEM;
+	for (uint64_t off = 0; off < cs->cs_nblocks; off++) {
+		if (!chunk_expiry_changes_block(&cs->cs_blocks[off],
+						writer_clientid))
+			continue;
+		saved[at].offset = off;
+		saved[at++].block = cs->cs_blocks[off];
+	}
+	was_dirty = cs->cs_dirty;
+	outcome->changed = selected;
+	if (chunk_store_rollback_for_client(cs, writer_clientid) != selected) {
+		ret = -EIO;
+		goto restore;
+	}
+	ret = chunk_store_persist_outcome(cs, state_dir, inode_ino, &renamed);
+	outcome->renamed = renamed;
+	if (ret && !renamed)
+		goto restore;
+	free(saved);
+	return ret;
+
+restore:
+	for (uint32_t i = 0; i < selected; i++)
+		cs->cs_blocks[saved[i].offset] = saved[i].block;
+	cs->cs_dirty = was_dirty;
+	outcome->restored = true;
+	free(saved);
+	return ret;
+}
+
 /* ------------------------------------------------------------------ */
 /* Persistence                                                         */
 /* ------------------------------------------------------------------ */
 
-int chunk_store_persist(struct chunk_store *cs, const char *state_dir,
-			uint64_t inode_ino)
+int chunk_store_persist_outcome(struct chunk_store *cs, const char *state_dir,
+				uint64_t inode_ino, bool *renamed)
 {
 	char path[512], tmp[520];
+	struct chunk_escrow_range *next_escrows = NULL;
+	uint32_t next_count = 0, next_cap = 0;
 	int ret;
 
+	if (renamed)
+		*renamed = false;
 	if (!cs || !cs->cs_dirty)
 		return 0;
 
-	ret = chunk_store_refresh_escrows(cs);
+	ret = chunk_store_build_escrows(cs, &next_escrows, &next_count,
+					&next_cap);
 	if (ret)
 		return ret;
 
 	ret = ensure_chunks_dir(state_dir);
 	if (ret)
-		return ret;
+		goto err_free_index;
 
 	ret = chunk_meta_path(path, sizeof(path), state_dir, inode_ino);
 	if (ret)
-		return ret;
+		goto err_free_index;
 
-	if (snprintf(tmp, sizeof(tmp), "%s.tmp", path) >= (int)sizeof(tmp))
-		return -ENAMETOOLONG;
+	if (snprintf(tmp, sizeof(tmp), "%s.tmp", path) >= (int)sizeof(tmp)) {
+		ret = -ENAMETOOLONG;
+		goto err_free_index;
+	}
 
 	int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0600);
 
 	if (fd < 0) {
 		LOG("chunk_store_persist: open(%s): %m", tmp);
-		return -errno;
+		ret = -errno;
+		goto err_free_index;
 	}
 
 	/* Write header. */
@@ -625,7 +759,7 @@ int chunk_store_persist(struct chunk_store *cs, const char *state_dir,
 		.csh_inode_ino = inode_ino,
 		.csh_chunk_size = cs->cs_chunk_size,
 		.csh_checksum_algorithm = cs->cs_checksum_algorithm,
-		.csh_escrow_count = cs->cs_nescrows,
+		.csh_escrow_count = next_count,
 		.csh_escrow_record_size =
 			sizeof(struct chunk_escrow_range_disk),
 	};
@@ -651,10 +785,10 @@ int chunk_store_persist(struct chunk_store *cs, const char *state_dir,
 		}
 	}
 
-	for (uint32_t i = 0; i < cs->cs_nescrows; i++) {
+	for (uint32_t i = 0; i < next_count; i++) {
 		struct chunk_escrow_range_disk dsk;
 
-		escrow_range_to_disk(&cs->cs_escrows[i], &dsk);
+		escrow_range_to_disk(&next_escrows[i], &dsk);
 		n = write(fd, &dsk, sizeof(dsk));
 		if (n != (ssize_t)sizeof(dsk)) {
 			LOG("chunk_store_persist: escrow range %u write: %m",
@@ -670,13 +804,35 @@ int chunk_store_persist(struct chunk_store *cs, const char *state_dir,
 		goto err_close;
 	}
 
-	close(fd);
+	if (close(fd)) {
+		ret = -errno;
+		fd = -1;
+		goto err_unlink;
+	}
 	fd = -1;
 
 	if (rename(tmp, path)) {
 		LOG("chunk_store_persist: rename(%s, %s): %m", tmp, path);
 		ret = -errno;
 		goto err_unlink;
+	}
+	free(cs->cs_escrows);
+	cs->cs_escrows = next_escrows;
+	cs->cs_nescrows = next_count;
+	cs->cs_escrow_cap = next_cap;
+	next_escrows = NULL;
+	if (renamed)
+		*renamed = true;
+	char dir[512];
+	int nlen = snprintf(dir, sizeof(dir), "%s/chunks", state_dir);
+
+	if (nlen < 0 || (size_t)nlen >= sizeof(dir))
+		return -ENAMETOOLONG;
+	ret = chunk_store_sync_dir(dir);
+	if (ret) {
+		LOG("chunk_store_persist: sync directory %s: %s", dir,
+		    strerror(-ret));
+		return ret;
 	}
 
 	cs->cs_dirty = false;
@@ -686,20 +842,35 @@ err_close:
 	close(fd);
 err_unlink:
 	unlink(tmp);
+err_free_index:
+	free(next_escrows);
 	return ret;
 }
 
-struct chunk_store *chunk_store_load(const char *state_dir, uint64_t inode_ino)
+int chunk_store_persist(struct chunk_store *cs, const char *state_dir,
+			uint64_t inode_ino)
+{
+	return chunk_store_persist_outcome(cs, state_dir, inode_ino, NULL);
+}
+
+int chunk_store_load_checked(const char *state_dir, uint64_t inode_ino,
+			     struct chunk_store **out)
 {
 	char path[512];
+	int ret;
 
-	if (chunk_meta_path(path, sizeof(path), state_dir, inode_ino))
-		return NULL;
+	if (!out || !state_dir)
+		return -EINVAL;
+	*out = NULL;
+
+	ret = chunk_meta_path(path, sizeof(path), state_dir, inode_ino);
+	if (ret)
+		return ret;
 
 	int fd = open(path, O_RDONLY);
 
 	if (fd < 0)
-		return NULL;
+		return -errno;
 
 	struct chunk_store_header hdr;
 	ssize_t n = read(fd, &hdr, sizeof(hdr));
@@ -714,7 +885,7 @@ struct chunk_store *chunk_store_load(const char *state_dir, uint64_t inode_ino)
 		TRACE("chunk_store_load: bad header for ino %" PRIu64,
 		      inode_ino);
 		close(fd);
-		return NULL;
+		return -EIO;
 	}
 
 	uint64_t nblocks = hdr.csh_nblocks;
@@ -728,14 +899,14 @@ struct chunk_store *chunk_store_load(const char *state_dir, uint64_t inode_ino)
 
 	if (!cs) {
 		close(fd);
-		return NULL;
+		return -ENOMEM;
 	}
 
 	cs->cs_blocks = calloc((size_t)alloc, sizeof(*cs->cs_blocks));
 	if (!cs->cs_blocks) {
 		free(cs);
 		close(fd);
-		return NULL;
+		return -ENOMEM;
 	}
 
 	cs->cs_nblocks = alloc;
@@ -750,7 +921,7 @@ struct chunk_store *chunk_store_load(const char *state_dir, uint64_t inode_ino)
 		if (!cs->cs_escrows) {
 			chunk_store_destroy(cs);
 			close(fd);
-			return NULL;
+			return -ENOMEM;
 		}
 	}
 
@@ -763,7 +934,23 @@ struct chunk_store *chunk_store_load(const char *state_dir, uint64_t inode_ino)
 			      i);
 			chunk_store_destroy(cs);
 			close(fd);
-			return NULL;
+			return -EIO;
+		}
+		/* An actual block came from one WRITE/REPAIR payload, whose
+		 * aggregate bytes are capped at the wire payload maximum. A
+		 * nonempty block is no larger than the file's nominal stride;
+		 * the nominal stride itself is not capped here. */
+		if (dsk.cbd_state > CHUNK_STATE_COMMITTED ||
+		    dsk.cbd_checksum_len > CHUNK_VALUE_MAX ||
+		    dsk.cbd_chunk_size > CHUNK_MAX_PAYLOAD_BYTES ||
+		    (dsk.cbd_state != CHUNK_STATE_EMPTY &&
+		     (dsk.cbd_chunk_size == 0 || hdr.csh_chunk_size == 0 ||
+		      dsk.cbd_chunk_size > hdr.csh_chunk_size))) {
+			TRACE("chunk_store_load: invalid block record at %" PRIu64,
+			      i);
+			chunk_store_destroy(cs);
+			close(fd);
+			return -EIO;
 		}
 		disk_to_block(&dsk, &cs->cs_blocks[i]);
 	}
@@ -778,7 +965,7 @@ struct chunk_store *chunk_store_load(const char *state_dir, uint64_t inode_ino)
 			      i);
 			chunk_store_destroy(cs);
 			close(fd);
-			return NULL;
+			return -EIO;
 		}
 		escrow_range_from_disk(&dsk, range);
 		if (!escrow_range_valid(range->cer_offset, range->cer_count,
@@ -788,12 +975,32 @@ struct chunk_store *chunk_store_load(const char *state_dir, uint64_t inode_ino)
 			TRACE("chunk_store_load: invalid escrow range %u", i);
 			chunk_store_destroy(cs);
 			close(fd);
-			return NULL;
+			return -EIO;
 		}
+	}
+	/* V3 has no trailer.  A future extension needs a new versioned reader. */
+	char trailing;
+
+	n = read(fd, &trailing, 1);
+	if (n != 0) {
+		TRACE("chunk_store_load: trailing bytes or read error for ino %" PRIu64,
+		      inode_ino);
+		chunk_store_destroy(cs);
+		close(fd);
+		return -EIO;
 	}
 
 	close(fd);
 	cs->cs_dirty = false;
+	*out = cs;
+	return 0;
+}
+
+struct chunk_store *chunk_store_load(const char *state_dir, uint64_t inode_ino)
+{
+	struct chunk_store *cs = NULL;
+
+	chunk_store_load_checked(state_dir, inode_ino, &cs);
 	return cs;
 }
 

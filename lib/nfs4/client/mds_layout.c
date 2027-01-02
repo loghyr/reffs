@@ -27,6 +27,9 @@
 #include "ec_client.h"
 #include "nfs4/chunk_checksum.h"
 
+/* Both MDS layout and device requests cap their opaque reply bodies. */
+#define EC_MDS_REPLY_MAXCOUNT 65536U
+
 /* ------------------------------------------------------------------ */
 /* Helpers                                                             */
 /* ------------------------------------------------------------------ */
@@ -56,9 +59,34 @@ static uint32_t parse_owner_id(const char *str, uint32_t len)
 	char buf[32];
 	uint32_t copy_len = len < sizeof(buf) - 1 ? len : sizeof(buf) - 1;
 
-	memcpy(buf, str, copy_len);
+	/* XDR represents an empty owner string with a NULL value pointer. */
+	if (copy_len)
+		memcpy(buf, str, copy_len);
 	buf[copy_len] = '\0';
 	return (uint32_t)strtoul(buf, NULL, 10);
+}
+
+/* The prototype can present synthetic AUTH_SYS IDs only when the layout
+ * supplies exact decimal values.  Leave other owner strings unusable on
+ * loose coupling; a partial strtoul conversion must not become a credential. */
+static bool parse_synthetic_id(const char *str, uint32_t len, uint32_t *id)
+{
+	uint32_t value = 0;
+
+	if (!str || !len || len > 10 || (len > 1 && str[0] == '0'))
+		return false;
+	for (uint32_t i = 0; i < len; i++) {
+		uint32_t digit;
+
+		if (str[i] < '0' || str[i] > '9')
+			return false;
+		digit = str[i] - '0';
+		if (value > (UINT32_MAX - digit) / 10)
+			return false;
+		value = value * 10 + digit;
+	}
+	*id = value;
+	return true;
 }
 
 /*
@@ -83,6 +111,174 @@ int ec_layout_validate_checksums(const struct ec_layout *layout,
 			return -ENOTSUP;
 		}
 	}
+	return 0;
+}
+
+/* Flatten one canonical PASSTHROUGH or REPLICATED copy per layout mirror.
+ * Other encoded layouts retain their single-mirror, multiple-DS shape. */
+int ec_layout_decode_ffv2(const ffv2_layout4 *ffl, struct ec_layout *layout)
+{
+	uint32_t nmirrors = ffl->ffv2l_mirrors.ffv2l_mirrors_len;
+	const ffv2_mirror4 *m0, *m;
+	const ffv2_data_protection4 *protection;
+	bool passthrough, replicated, per_mirror;
+	uint32_t nds = 0, idx = 0;
+
+	if (!nmirrors || !ffl->ffv2l_mirrors.ffv2l_mirrors_val)
+		return -ENODATA;
+	m0 = &ffl->ffv2l_mirrors.ffv2l_mirrors_val[0];
+	layout->el_flags = ffl->ffv2l_flags;
+	layout->el_coding_type = m0->ffv2m_encoding_type_data.ffv2etd_encoding;
+	passthrough = layout->el_coding_type == FFV2_ENCODING_PASSTHROUGH;
+	replicated = layout->el_coding_type == FFV2_ENCODING_REPLICATED;
+	per_mirror = passthrough || replicated;
+	switch (layout->el_coding_type) {
+	case FFV2_ENCODING_PASSTHROUGH:
+		protection =
+			&m0->ffv2m_encoding_type_data.ffv2_encoding_type_data4_u
+				 .ffv2etd_passthrough_protection;
+		break;
+	case FFV2_ENCODING_REPLICATED:
+		protection =
+			&m0->ffv2m_encoding_type_data.ffv2_encoding_type_data4_u
+				 .ffv2etd_replicated_protection;
+		break;
+	default:
+		protection =
+			&m0->ffv2m_encoding_type_data.ffv2_encoding_type_data4_u
+				 .ffv2etd_protection;
+		break;
+	}
+	layout->el_k = protection->ffv2dp_data;
+	layout->el_m = protection->ffv2dp_parity;
+	layout->el_nstripes = m0->ffv2m_stripes.ffv2m_stripes_len;
+	layout->el_nlayout_mirrors = nmirrors;
+	layout->el_chunk_size = m0->ffv2m_striping_unit_size;
+	layout->el_stripe_unit = m0->ffv2m_striping_unit_size;
+	if (per_mirror) {
+		if (layout->el_k != (passthrough ? 1 : nmirrors) ||
+		    layout->el_m != (passthrough ? nmirrors - 1 : 0) ||
+		    !layout->el_chunk_size ||
+		    (m0->ffv2m_striping != FFV2_STRIPING_NONE &&
+		     m0->ffv2m_striping != FFV2_STRIPING_SPARSE &&
+		     m0->ffv2m_striping != FFV2_STRIPING_DENSE) ||
+		    (m0->ffv2m_striping == FFV2_STRIPING_NONE &&
+		     layout->el_chunk_size != 1))
+			return -EINVAL;
+		for (uint32_t i = 0; i < nmirrors; i++) {
+			const ffv2_data_protection4 *p;
+			const ffv2_stripes4 *stripe;
+
+			m = &ffl->ffv2l_mirrors.ffv2l_mirrors_val[i];
+			p = passthrough ?
+				    &m->ffv2m_encoding_type_data
+					     .ffv2_encoding_type_data4_u
+					     .ffv2etd_passthrough_protection :
+				    &m->ffv2m_encoding_type_data
+					     .ffv2_encoding_type_data4_u
+					     .ffv2etd_replicated_protection;
+			if (m->ffv2m_encoding_type_data.ffv2etd_encoding !=
+				    layout->el_coding_type ||
+			    p->ffv2dp_data != layout->el_k ||
+			    p->ffv2dp_parity != layout->el_m ||
+			    m->ffv2m_stripes.ffv2m_stripes_len != 1 ||
+			    !m->ffv2m_stripes.ffv2m_stripes_val ||
+			    m->ffv2m_striping != m0->ffv2m_striping ||
+			    m->ffv2m_striping_unit_size !=
+				    layout->el_chunk_size)
+				return -EINVAL;
+			stripe = &m->ffv2m_stripes.ffv2m_stripes_val[0];
+			if (stripe->ffv2s_data_servers.ffv2s_data_servers_len !=
+				    1 ||
+			    !stripe->ffv2s_data_servers.ffv2s_data_servers_val)
+				return -EINVAL;
+		}
+		nds = nmirrors;
+	} else {
+		for (uint32_t s = 0; s < layout->el_nstripes; s++)
+			nds += m0->ffv2m_stripes.ffv2m_stripes_val[s]
+				       .ffv2s_data_servers
+				       .ffv2s_data_servers_len;
+	}
+	if (!nds)
+		return -EINVAL;
+	layout->el_nmirrors = nds;
+	layout->el_mirrors = calloc(nds, sizeof(struct ec_mirror));
+	if (!layout->el_mirrors)
+		return -ENOMEM;
+	for (uint32_t s = 0; s < (per_mirror ? nmirrors : layout->el_nstripes);
+	     s++) {
+		const ffv2_stripes4 *st;
+
+		m = per_mirror ? &ffl->ffv2l_mirrors.ffv2l_mirrors_val[s] : m0;
+		st = &m->ffv2m_stripes.ffv2m_stripes_val[per_mirror ? 0 : s];
+		for (uint32_t d = 0;
+		     d < st->ffv2s_data_servers.ffv2s_data_servers_len; d++) {
+			const ffv2_data_server4 *ds =
+				&st->ffv2s_data_servers
+					 .ffv2s_data_servers_val[d];
+			struct ec_mirror *em = &layout->el_mirrors[idx++];
+
+			memcpy(em->em_deviceid, ds->ffv2ds_deviceid,
+			       sizeof(deviceid4));
+			em->em_efficiency = ds->ffv2ds_efficiency;
+			em->em_flags = ds->ffv2ds_flags;
+			em->em_checksum_algorithm = m->ffv2m_checksum_algorithm;
+			em->em_client_id = m->ffv2m_client_id;
+			if (ds->ffv2ds_file_info.ffv2ds_file_info_len == 1 &&
+			    ds->ffv2ds_file_info.ffv2ds_file_info_val) {
+				const ffv2_file_info4 *fi =
+					&ds->ffv2ds_file_info
+						 .ffv2ds_file_info_val[0];
+				const nfs_fh4 *fh = &fi->ffv2fi_fh_vers;
+
+				memcpy(&em->em_data_stateid,
+				       &fi->ffv2fi_stateid,
+				       sizeof(em->em_data_stateid));
+				em->em_data_stateid_present = true;
+				if (fh->nfs_fh4_len > 0 &&
+				    fh->nfs_fh4_len <= sizeof(em->em_fh) &&
+				    fh->nfs_fh4_val) {
+					em->em_fh_len = fh->nfs_fh4_len;
+					memcpy(em->em_fh, fh->nfs_fh4_val,
+					       em->em_fh_len);
+				}
+			}
+			em->em_synthetic_ids_valid =
+				parse_synthetic_id(
+					ds->ffv2ds_user.utf8string_val,
+					ds->ffv2ds_user.utf8string_len,
+					&em->em_uid) &&
+				parse_synthetic_id(
+					ds->ffv2ds_group.utf8string_val,
+					ds->ffv2ds_group.utf8string_len,
+					&em->em_gid);
+		}
+	}
+	return 0;
+}
+
+/* Transfer allocations only after the entire bounded XDR body decodes. */
+int ec_layout_decode_ffv2_body(const void *body, size_t length,
+			       ffv2_layout4 *decoded)
+{
+	ffv2_layout4 scratch = { 0 };
+	XDR xdrs;
+	bool valid;
+
+	if (!body || !decoded || !length || length > EC_MDS_REPLY_MAXCOUNT)
+		return -EINVAL;
+	xdrmem_create(&xdrs, (char *)body, (u_int)length, XDR_DECODE);
+	valid = xdr_ffv2_layout4(&xdrs, &scratch);
+	if (valid)
+		valid = xdr_getpos(&xdrs) == length;
+	xdr_destroy(&xdrs);
+	if (!valid) {
+		/* A partial decode may have allocated nested arrays. */
+		xdr_free((xdrproc_t)xdr_ffv2_layout4, (caddr_t)&scratch);
+		return -EIO;
+	}
+	*decoded = scratch;
 	return 0;
 }
 
@@ -133,7 +329,7 @@ int mds_layout_get(struct mds_session *ms, struct mds_file *mf,
 	lg_args->loga_length = 0xFFFFFFFFFFFFFFFFULL; /* entire file */
 	lg_args->loga_minlength = 0;
 	memcpy(&lg_args->loga_stateid, &mf->mf_stateid, sizeof(stateid4));
-	lg_args->loga_maxcount = 65536;
+	lg_args->loga_maxcount = EC_MDS_REPLY_MAXCOUNT;
 
 	ret = mds_compound_send_with_auth(&mc, ms, creds);
 	if (ret) {
@@ -170,14 +366,13 @@ int mds_layout_get(struct mds_session *ms, struct mds_file *mf,
 		ffv2_layout4 ffl;
 
 		memset(&ffl, 0, sizeof(ffl));
-		xdrmem_create(&xdrs, loc->loc_body.loc_body_val,
-			      loc->loc_body.loc_body_len, XDR_DECODE);
-		if (!xdr_ffv2_layout4(&xdrs, &ffl)) {
-			xdr_destroy(&xdrs);
+		ret = ec_layout_decode_ffv2_body(loc->loc_body.loc_body_val,
+						 loc->loc_body.loc_body_len,
+						 &ffl);
+		if (ret) {
 			mds_compound_fini(&mc);
-			return -EIO;
+			return ret;
 		}
-		xdr_destroy(&xdrs);
 
 		if (ffl.ffv2l_mirrors.ffv2l_mirrors_len < 1) {
 			xdr_free((xdrproc_t)xdr_ffv2_layout4, (caddr_t)&ffl);
@@ -185,85 +380,44 @@ int mds_layout_get(struct mds_session *ms, struct mds_file *mf,
 			return -ENODATA;
 		}
 
-		ffv2_mirror4 *m0 = &ffl.ffv2l_mirrors.ffv2l_mirrors_val[0];
-
-		layout->el_coding_type = m0->ffv2m_coding_type;
-		layout->el_chunk_size = m0->ffv2m_striping_unit_size;
-		layout->el_stripe_unit = m0->ffv2m_striping_unit_size;
-
-		/* Count total data servers across all stripes. */
-		uint32_t nds = 0;
-
-		for (uint32_t s = 0; s < m0->ffv2m_stripes.ffv2m_stripes_len;
-		     s++)
-			nds += m0->ffv2m_stripes.ffv2m_stripes_val[s]
-				       .ffv2s_data_servers
-				       .ffv2s_data_servers_len;
-
-		layout->el_nmirrors = nds;
-		layout->el_mirrors = calloc(nds, sizeof(struct ec_mirror));
-		if (!layout->el_mirrors) {
-			xdr_free((xdrproc_t)xdr_ffv2_layout4, (caddr_t)&ffl);
-			mds_compound_fini(&mc);
-			return -ENOMEM;
-		}
-
-		uint32_t idx = 0;
-
-		for (uint32_t s = 0; s < m0->ffv2m_stripes.ffv2m_stripes_len;
-		     s++) {
-			ffv2_stripes4 *st =
-				&m0->ffv2m_stripes.ffv2m_stripes_val[s];
-
-			for (uint32_t d = 0;
-			     d < st->ffv2s_data_servers.ffv2s_data_servers_len;
-			     d++) {
-				ffv2_data_server4 *ds =
-					&st->ffv2s_data_servers
-						 .ffv2s_data_servers_val[d];
-				struct ec_mirror *em =
-					&layout->el_mirrors[idx++];
-
-				memcpy(em->em_deviceid, ds->ffv2ds_deviceid,
-				       sizeof(deviceid4));
-				em->em_efficiency = ds->ffv2ds_efficiency;
-				em->em_flags = ds->ffv2ds_flags;
-				/*
-				 * The MDS only emits one mirror per layout
-				 * today, so every data server in m0 inherits
-				 * the same algorithm.  When multi-mirror
-				 * layouts land, this loop should index into
-				 * the matching ffv2_mirror4.
-				 */
-				em->em_checksum_algorithm =
-					m0->ffv2m_checksum_algorithm;
-				em->em_client_id = m0->ffv2m_client_id;
-
-				if (ds->ffv2ds_file_info.ffv2ds_file_info_len >
-				    0) {
-					ffv2_file_info4 *fi =
-						&ds->ffv2ds_file_info
-							 .ffv2ds_file_info_val[0];
-					nfs_fh4 *fh = &fi->ffv2fi_fh_vers;
-
-					em->em_fh_len = fh->nfs_fh4_len;
-					if (em->em_fh_len > sizeof(em->em_fh))
-						em->em_fh_len =
-							sizeof(em->em_fh);
-					memcpy(em->em_fh, fh->nfs_fh4_val,
-					       em->em_fh_len);
-				}
-
-				em->em_uid = parse_owner_id(
-					ds->ffv2ds_user.utf8string_val,
-					ds->ffv2ds_user.utf8string_len);
-				em->em_gid = parse_owner_id(
-					ds->ffv2ds_group.utf8string_val,
-					ds->ffv2ds_group.utf8string_len);
-			}
-		}
-
+		ret = ec_layout_decode_ffv2(&ffl, layout);
 		xdr_free((xdrproc_t)xdr_ffv2_layout4, (caddr_t)&ffl);
+		if (ret) {
+			ec_layout_free(layout);
+			mds_compound_fini(&mc);
+			return ret;
+		}
+
+		/*
+		 * This client has neither proxy translation nor unavailable-shard
+		 * reconstruction.  A flagged position must not be treated as an
+		 * ordinary data server merely because its XDR decoded.  We do not
+		 * negotiate the trusted-stateid feature required for unavailable
+		 * positions, so a peer must not send one in our layout view.
+		 */
+		for (uint32_t i = 0; i < layout->el_nmirrors; i++) {
+			struct ec_mirror *em = &layout->el_mirrors[i];
+
+			if (!em->em_data_stateid_present || !em->em_fh_len) {
+				(void)mds_layout_return(ms, mf, creds, layout);
+				ec_layout_free(layout);
+				mds_compound_fini(&mc);
+				return -EINVAL;
+			}
+			uint32_t flags = em->em_flags;
+
+			if (!(flags &
+			      ~(FFV2_DS_FLAGS_ACTIVE | FFV2_DS_FLAGS_PARITY |
+				FFV2_DS_FLAGS_REPAIR)))
+				continue;
+			fprintf(stderr,
+				"mds_layout_get: unsupported v2 data-server flags 0x%x at position %u\n",
+				flags, i);
+			(void)mds_layout_return(ms, mf, creds, layout);
+			ec_layout_free(layout);
+			mds_compound_fini(&mc);
+			return -ENOTSUP;
+		}
 
 		/*
 		 * Validate every mirror's
@@ -371,6 +525,68 @@ int mds_layout_get(struct mds_session *ms, struct mds_file *mf,
 /* GETDEVICEINFO                                                       */
 /* ------------------------------------------------------------------ */
 
+int ec_v2_single_tuple_coupling(const ffv2_device_addr4 *addr,
+				bool *trusted_stateid)
+{
+	const uint32_t known = FFV2_COUPLING_TIGHTLY_COUPLED |
+			       FFV2_COUPLING_TRUSTED_STATEID;
+	const ffv2_device_versions4 *ver;
+	uint32_t coupling;
+
+	if (!addr || !trusted_stateid ||
+	    addr->ffv2da_versions.ffv2da_versions_len != 1 ||
+	    !addr->ffv2da_versions.ffv2da_versions_val)
+		return -ENOTSUP;
+	ver = &addr->ffv2da_versions.ffv2da_versions_val[0];
+	coupling = ver->ffv2dv_coupling;
+	if (ver->ffv2dv_version != 4 || ver->ffv2dv_minorversion != 2 ||
+	    (coupling & ~known) || coupling == FFV2_COUPLING_TIGHTLY_COUPLED)
+		return -ENOTSUP;
+	*trusted_stateid = !!(coupling & FFV2_COUPLING_TRUSTED_STATEID);
+	return 0;
+}
+
+/* Decode one exact device body; publish only the selected complete variant. */
+int ec_device_addr_decode_body(const void *body, size_t length, bool is_v2,
+			       ff_device_addr4 *v1, ffv2_device_addr4 *v2)
+{
+	XDR xdrs;
+	bool valid;
+
+	if (!body || !length || length > EC_MDS_REPLY_MAXCOUNT ||
+	    (is_v2 ? !v2 : !v1))
+		return -EINVAL;
+	xdrmem_create(&xdrs, (char *)body, (u_int)length, XDR_DECODE);
+	if (is_v2) {
+		ffv2_device_addr4 scratch = { 0 };
+
+		valid = xdr_ffv2_device_addr4(&xdrs, &scratch);
+		if (valid)
+			valid = xdr_getpos(&xdrs) == length;
+		xdr_destroy(&xdrs);
+		if (!valid) {
+			xdr_free((xdrproc_t)xdr_ffv2_device_addr4,
+				 (caddr_t)&scratch);
+			return -EIO;
+		}
+		*v2 = scratch;
+	} else {
+		ff_device_addr4 scratch = { 0 };
+
+		valid = xdr_ff_device_addr4(&xdrs, &scratch);
+		if (valid)
+			valid = xdr_getpos(&xdrs) == length;
+		xdr_destroy(&xdrs);
+		if (!valid) {
+			xdr_free((xdrproc_t)xdr_ff_device_addr4,
+				 (caddr_t)&scratch);
+			return -EIO;
+		}
+		*v1 = scratch;
+	}
+	return 0;
+}
+
 int mds_getdeviceinfo(struct mds_session *ms, const deviceid4 devid,
 		      layouttype4 layout_type, struct ec_device *dev)
 {
@@ -400,7 +616,7 @@ int mds_getdeviceinfo(struct mds_session *ms, const deviceid4 devid,
 	GETDEVICEINFO4args *gdi_args = &slot->nfs_argop4_u.opgetdeviceinfo;
 	memcpy(gdi_args->gdia_device_id, devid, sizeof(deviceid4));
 	gdi_args->gdia_layout_type = layout_type;
-	gdi_args->gdia_maxcount = 65536;
+	gdi_args->gdia_maxcount = EC_MDS_REPLY_MAXCOUNT;
 	memset(&gdi_args->gdia_notify_types, 0, sizeof(bitmap4));
 
 	ret = mds_compound_send(&mc, ms);
@@ -430,23 +646,19 @@ int mds_getdeviceinfo(struct mds_session *ms, const deviceid4 devid,
 	 * the structure.
 	 */
 	bool is_v2 = layout_type == LAYOUT4_FLEX_FILES_V2;
-	XDR xdrs;
 	ff_device_addr4 ffda;
 	ffv2_device_addr4 ffv2da;
 	multipath_list4 *netaddrs;
 
 	memset(&ffda, 0, sizeof(ffda));
 	memset(&ffv2da, 0, sizeof(ffv2da));
-	xdrmem_create(&xdrs, da->da_addr_body.da_addr_body_val,
-		      da->da_addr_body.da_addr_body_len, XDR_DECODE);
-
-	if (!(is_v2 ? xdr_ffv2_device_addr4(&xdrs, &ffv2da) :
-		      xdr_ff_device_addr4(&xdrs, &ffda))) {
-		xdr_destroy(&xdrs);
+	ret = ec_device_addr_decode_body(da->da_addr_body.da_addr_body_val,
+					 da->da_addr_body.da_addr_body_len,
+					 is_v2, &ffda, &ffv2da);
+	if (ret) {
 		mds_compound_fini(&mc);
-		return -EIO;
+		return ret;
 	}
-	xdr_destroy(&xdrs);
 
 	netaddrs = is_v2 ? &ffv2da.ffv2da_netaddrs : &ffda.ffda_netaddrs;
 
@@ -464,33 +676,10 @@ int mds_getdeviceinfo(struct mds_session *ms, const deviceid4 devid,
 		ret = -ENODATA;
 	}
 
-	/*
-	 * Does this data server advertise tight coupling for NFSv4.2?
-	 * Only NFSv4 minor version 2 entries count, since CHUNK ops are
-	 * a v2-only path.  When it does, the client must present the
-	 * real layout stateid rather than the anonymous one on CHUNK
-	 * I/O.
-	 *
-	 * v2 says so with the FFV2_COUPLING_TRUSTED_STATEID bit, which
-	 * is what the metadata server sets on a successful TRUST_STATEID
-	 * probe; v1 has only the boolean.  Read the bit rather than
-	 * testing ffv2dv_coupling for equality -- it is a bitmask and a
-	 * metadata server may set other bits alongside it.
-	 */
+	/* One selected v2 tuple must match the single file-info entry. */
 	if (ret == 0 && is_v2) {
-		for (u_int v = 0;
-		     v < ffv2da.ffv2da_versions.ffv2da_versions_len; v++) {
-			ffv2_device_versions4 *ver =
-				&ffv2da.ffv2da_versions.ffv2da_versions_val[v];
-
-			if (ver->ffv2dv_version == 4 &&
-			    ver->ffv2dv_minorversion == 2 &&
-			    (ver->ffv2dv_coupling &
-			     FFV2_COUPLING_TRUSTED_STATEID)) {
-				dev->ed_tight_coupled = true;
-				break;
-			}
-		}
+		ret = ec_v2_single_tuple_coupling(&ffv2da,
+						  &dev->ed_tight_coupled);
 	} else if (ret == 0) {
 		for (u_int v = 0; v < ffda.ffda_versions.ffda_versions_len;
 		     v++) {
@@ -615,6 +804,11 @@ int mds_layout_return(struct mds_session *ms, struct mds_file *mf,
 	nfs_argop4 *slot;
 	int ret;
 
+	/* An empty FFv2 body would falsely claim all reported I/O replayed. */
+	if (layout->el_layout_type == LAYOUT4_FLEX_FILES_V2 &&
+	    layout->el_io_error_pending)
+		return -EOPNOTSUPP;
+
 	/* SEQUENCE + PUTFH + LAYOUTRETURN = 3 ops */
 	ret = mds_compound_init(&mc, 3, "layoutreturn");
 	if (ret)
@@ -685,6 +879,28 @@ int mds_layout_return(struct mds_session *ms, struct mds_file *mf,
 	}
 
 	ret = mds_compound_send_with_auth(&mc, ms, creds);
+	if (!ret) {
+		if (mc.mc_res.status != NFS4_OK)
+			ret = -EREMOTEIO;
+		else if (mc.mc_res.resarray.resarray_len != 3 ||
+			 !mc.mc_res.resarray.resarray_val ||
+			 mc.mc_res.resarray.resarray_val[0].resop !=
+				 OP_SEQUENCE ||
+			 mc.mc_res.resarray.resarray_val[1].resop != OP_PUTFH ||
+			 mc.mc_res.resarray.resarray_val[2].resop !=
+				 OP_LAYOUTRETURN ||
+			 mc.mc_res.resarray.resarray_val[0]
+					 .nfs_resop4_u.opsequence.sr_status !=
+				 NFS4_OK ||
+			 mc.mc_res.resarray.resarray_val[1]
+					 .nfs_resop4_u.opputfh.status !=
+				 NFS4_OK)
+			ret = -EPROTO;
+		else if (mc.mc_res.resarray.resarray_val[2]
+				 .nfs_resop4_u.oplayoutreturn.lorr_status !=
+			 NFS4_OK)
+			ret = -EREMOTEIO;
+	}
 	mds_compound_fini(&mc);
 	return ret;
 }
@@ -692,6 +908,24 @@ int mds_layout_return(struct mds_session *ms, struct mds_file *mf,
 /* ------------------------------------------------------------------ */
 /* LAYOUTERROR                                                         */
 /* ------------------------------------------------------------------ */
+
+void ec_layout_note_io_error(struct ec_layout *layout, nfsstat4 status,
+			     nfs_opnum4 opnum)
+{
+	if (!layout || layout->el_layout_type != LAYOUT4_FLEX_FILES_V2 ||
+	    status != NFS4ERR_IO)
+		return;
+	switch (opnum) {
+	case OP_READ:
+	case OP_WRITE:
+	case OP_CHUNK_READ:
+	case OP_CHUNK_WRITE:
+		layout->el_io_error_pending = true;
+		break;
+	default:
+		break;
+	}
+}
 
 int mds_layout_error(struct mds_session *ms, struct mds_file *mf,
 		     struct ec_layout *layout, uint32_t mirror_idx,
@@ -703,6 +937,8 @@ int mds_layout_error(struct mds_session *ms, struct mds_file *mf,
 
 	if (mirror_idx >= layout->el_nmirrors)
 		return -EINVAL;
+	/* Retain uncertainty even if sending the nonfatal hint fails. */
+	ec_layout_note_io_error(layout, nfs4_status, opnum);
 
 	/* SEQUENCE + PUTFH + LAYOUTERROR = 3 ops */
 	ret = mds_compound_init(&mc, 3, "layouterror");
@@ -749,6 +985,34 @@ int mds_layout_error(struct mds_session *ms, struct mds_file *mf,
 	de->de_opnum = opnum;
 
 	ret = mds_compound_send(&mc, ms);
+	if (!ret) {
+		if (mc.mc_res.status != NFS4_OK)
+			ret = -EREMOTEIO;
+		else if (mc.mc_res.resarray.resarray_len != 3 ||
+			 !mc.mc_res.resarray.resarray_val ||
+			 mc.mc_res.resarray.resarray_val[0].resop !=
+				 OP_SEQUENCE ||
+			 mc.mc_res.resarray.resarray_val[1].resop != OP_PUTFH ||
+			 mc.mc_res.resarray.resarray_val[2].resop !=
+				 OP_LAYOUTERROR ||
+			 mc.mc_res.resarray.resarray_val[0]
+					 .nfs_resop4_u.opsequence.sr_status !=
+				 NFS4_OK ||
+			 mc.mc_res.resarray.resarray_val[1]
+					 .nfs_resop4_u.opputfh.status !=
+				 NFS4_OK)
+			ret = -EPROTO;
+		else if (mc.mc_res.resarray.resarray_val[2]
+				 .nfs_resop4_u.oplayouterror.ler_status !=
+			 NFS4_OK)
+			ret = -EREMOTEIO;
+	}
+	/* mds_compound_fini frees the reply and top-level request array, but
+	 * does not walk nested request operands (some are caller-borrowed).
+	 * This LAYOUTERROR device-error array is owned by this call. */
+	free(le_args->lea_errors.lea_errors_val);
+	le_args->lea_errors.lea_errors_val = NULL;
+	le_args->lea_errors.lea_errors_len = 0;
 	mds_compound_fini(&mc);
 	return ret;
 }

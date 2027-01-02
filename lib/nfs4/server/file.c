@@ -50,6 +50,7 @@
 #include "ps_sb.h"
 #include "ps_security.h"
 #include "ps_state.h"
+#include "ffv2_status.h"
 
 /* Maximum bytes we'll service in a single READ or WRITE. */
 #define NFS4_MAX_RW_SIZE (1u << 20) /* 1 MiB */
@@ -262,6 +263,9 @@ uint32_t nfs4_op_open(struct compound *compound)
 	struct open_stateid *os = NULL;
 	struct reffs_share *share = NULL;
 	struct inode *child = NULL; /* active ref; owned for CLAIM_NULL */
+	struct inode *class_target = NULL;
+	bool class_target_admitted = false;
+	bool child_class_admitted = false;
 	struct reffs_dirent *child_de = NULL;
 	char *name = NULL;
 	bool new_file = false;
@@ -712,9 +716,11 @@ uint32_t nfs4_op_open(struct compound *compound)
 				memory_order_relaxed);
 			switch (how->mode) {
 			case UNCHECKED4:
-				ret = vfs_create(compound->c_inode, name, 0666,
-						 &compound->c_ap, &child,
-						 &dir_before, &dir_after);
+				ret = vfs_create_admitted(compound->c_inode,
+							  name, 0666,
+							  &compound->c_ap,
+							  &child, &dir_before,
+							  &dir_after);
 				if (ret == 0) {
 					new_file = true;
 					createattrs =
@@ -737,9 +743,11 @@ uint32_t nfs4_op_open(struct compound *compound)
 				break;
 
 			case GUARDED4:
-				ret = vfs_create(compound->c_inode, name, 0666,
-						 &compound->c_ap, &child,
-						 &dir_before, &dir_after);
+				ret = vfs_create_admitted(compound->c_inode,
+							  name, 0666,
+							  &compound->c_ap,
+							  &child, &dir_before,
+							  &dir_after);
 				if (ret == 0) {
 					new_file = true;
 					createattrs =
@@ -776,9 +784,11 @@ uint32_t nfs4_op_open(struct compound *compound)
 				memcpy(&verf_ts.tv_sec, v, 4);
 				memcpy(&verf_ts.tv_nsec, (uint8_t *)v + 4, 4);
 
-				ret = vfs_create(compound->c_inode, name, 0666,
-						 &compound->c_ap, &child,
-						 &dir_before, &dir_after);
+				ret = vfs_create_admitted(compound->c_inode,
+							  name, 0666,
+							  &compound->c_ap,
+							  &child, &dir_before,
+							  &dir_after);
 				if (ret == 0) {
 					new_file = true;
 					if (how->mode == EXCLUSIVE4_1)
@@ -843,6 +853,9 @@ uint32_t nfs4_op_open(struct compound *compound)
 				*status = NFS4ERR_NOTSUPP;
 				goto out;
 			}
+			/* Only a successful new create returns an admission token.
+			 * An existing-file retry is joined at the resolved target. */
+			child_class_admitted = new_file;
 
 			if (ret) {
 				*status = ret == -EEXIST ?
@@ -924,6 +937,27 @@ uint32_t nfs4_op_open(struct compound *compound)
 		goto out;
 	}
 
+	/* Join the resolved local target before existing-file createattrs,
+	 * truncation, or share-state work. New files already carry a token
+	 * acquired before their name became visible. */
+	class_target = inode_active_get(target);
+	if (!class_target) {
+		*status = NFS4ERR_DELAY;
+		goto out;
+	}
+	if (child_class_admitted) {
+		class_target_admitted = true;
+		child_class_admitted = false;
+	} else {
+		if (!inode_class_admission_acquire(class_target)) {
+			*status = inode_chunk_class_quarantined(class_target) ?
+					  NFS4ERR_IO :
+					  NFS4ERR_DELAY;
+			goto out;
+		}
+		class_target_admitted = true;
+	}
+
 	/*
 	 * POSIX access check for the requested modes.
 	 * RFC 8881 S18.16.3: SHOULD NOT check file access permissions
@@ -960,6 +994,13 @@ uint32_t nfs4_op_open(struct compound *compound)
 	 * their createattrs applied immediately after vfs_create.
 	 */
 	if (!new_file && createattrs && createattrs->attrmask.bitmap4_len > 0) {
+		if (bitmap4_attribute_is_set(&createattrs->attrmask,
+					     FATTR4_SIZE) &&
+		    target->i_layout_segments &&
+		    target->i_layout_segments->lss_count > 0) {
+			*status = NFS4ERR_IO;
+			goto out;
+		}
 		*status = nfs4_apply_createattrs(
 			createattrs, target, &resok->attrset, &compound->c_ap);
 		if (*status)
@@ -1248,6 +1289,13 @@ uint32_t nfs4_op_open(struct compound *compound)
 	}
 
 out:
+	if (child_class_admitted)
+		inode_class_admission_release(child);
+	if (class_target) {
+		if (class_target_admitted)
+			inode_class_admission_release(class_target);
+		inode_active_put(class_target);
+	}
 	/*
 	 * Free any attrset bitmap allocated during the operation.  On
 	 * the success path bitmap4_destroy was already called at the end
@@ -1455,10 +1503,9 @@ uint32_t nfs4_op_close(struct compound *compound)
 		/*
 		 * Flush any buffered WRITEs for this
 		 * (stateid, fh) BEFORE the upstream CLOSE releases the
-		 * open stateid.  Best-effort -- if the flush fails the
-		 * bytes are lost, but the CLOSE still proceeds so the
-		 * upstream stateid does not leak.  TRACE the loss for
-		 * operator visibility.
+		 * open stateid. Refuse CLOSE if buffered bytes cannot be
+		 * discharged; forwarding would release the stateid needed
+		 * to resolve a partially completed stripe.
 		 */
 		int flush_ret = ps_proxy_pipeline_close(
 			ms, upstream_fh, upstream_fh_len,
@@ -1466,10 +1513,13 @@ uint32_t nfs4_op_close(struct compound *compound)
 			(const uint8_t *)args->open_stateid.other,
 			&compound->c_ap);
 
-		if (flush_ret < 0 && flush_ret != -ENOENT)
-			TRACE("proxy close: pre-CLOSE flush failed ret=%d "
-			      "(bytes may be lost; proceeding with forward CLOSE)",
+		if (flush_ret < 0) {
+			TRACE("proxy close: pre-CLOSE flush held ret=%d",
 			      flush_ret);
+			ps_listener_session_release(binding->psb_listener_id);
+			*status = errno_to_nfs4(flush_ret, OP_CLOSE);
+			return 0;
+		}
 
 		struct ps_proxy_close_reply creply;
 
@@ -1764,7 +1814,7 @@ uint32_t nfs4_op_read(struct compound *compound)
 			req_count, &compound->c_ap, &reply);
 		ps_listener_session_release(binding->psb_listener_id);
 		if (fret < 0) {
-			*status = errno_to_nfs4(fret, OP_READ);
+			*status = ffv2_proxy_error_status(fret, OP_READ);
 			goto out;
 		}
 
@@ -1817,6 +1867,15 @@ uint32_t nfs4_op_read(struct compound *compound)
 		struct layout_segments *lss =
 			compound->c_inode->i_layout_segments;
 		if (lss && lss->lss_count > 0) {
+			/* This path addresses one file, not a stripe or mirror set. */
+			if (lss->lss_count != 1 ||
+			    lss->lss_segs[0].ls_layout_type ==
+				    LAYOUT4_FLEX_FILES_V2 ||
+			    lss->lss_segs[0].ls_nfiles != 1 ||
+			    !lss->lss_segs[0].ls_files) {
+				*status = NFS4ERR_IO;
+				goto out;
+			}
 			struct layout_data_file *ldf =
 				&lss->lss_segs[0].ls_files[0];
 			struct dstore *ds = dstore_find(ldf->ldf_dstore_id);
@@ -1849,9 +1908,13 @@ uint32_t nfs4_op_read(struct compound *compound)
 					 (uint64_t)compound->c_inode->i_size);
 				goto out;
 			}
-			if (ds)
+			if (ds) {
 				dstore_put(ds);
-			/* Fall through to local data_block path. */
+				*status = NFS4ERR_IO;
+			} else {
+				*status = NFS4ERR_DELAY;
+			}
+			goto out;
 		}
 	}
 
@@ -1997,6 +2060,10 @@ uint32_t nfs4_op_read_plus(struct compound *compound)
 			*status = errno_to_nfs4(ret, OP_READ_PLUS);
 			goto out;
 		}
+	}
+	if (layout_segments_has_ffv2(compound->c_inode->i_layout_segments)) {
+		*status = NFS4ERR_IO;
+		goto out;
 	}
 
 	/* Clamp requested count */
@@ -2181,6 +2248,8 @@ uint32_t nfs4_op_write(struct compound *compound)
 
 	struct stateid *stid = NULL;
 	struct super_block *sb = compound->c_curr_sb;
+	struct layout_data_file *inband_ldf = NULL;
+	struct dstore *inband_ds = NULL;
 
 	if (network_file_handle_empty(&compound->c_curr_nfh)) {
 		*status = NFS4ERR_NOFILEHANDLE;
@@ -2272,7 +2341,7 @@ uint32_t nfs4_op_write(struct compound *compound)
 			&compound->c_ap, &wreply);
 		ps_listener_session_release(binding->psb_listener_id);
 		if (fret < 0) {
-			*status = errno_to_nfs4(fret, OP_WRITE);
+			*status = ffv2_proxy_error_status(fret, OP_WRITE);
 			goto out;
 		}
 
@@ -2311,6 +2380,26 @@ uint32_t nfs4_op_write(struct compound *compound)
 		nfs4_write_verf(compound->c_server_state, resok->writeverf);
 		goto out;
 	}
+	if (compound->c_inode->i_layout_segments &&
+	    compound->c_inode->i_layout_segments->lss_count > 0) {
+		struct layout_segments *lss =
+			compound->c_inode->i_layout_segments;
+
+		/* Reject before SUID/SGID changes or any data write. */
+		if (lss->lss_count != 1 ||
+		    lss->lss_segs[0].ls_layout_type == LAYOUT4_FLEX_FILES_V2 ||
+		    lss->lss_segs[0].ls_nfiles != 1 ||
+		    !lss->lss_segs[0].ls_files) {
+			*status = NFS4ERR_IO;
+			goto out;
+		}
+		inband_ldf = &lss->lss_segs[0].ls_files[0];
+		inband_ds = dstore_find(inband_ldf->ldf_dstore_id);
+		if (!inband_ds || !inband_ds->ds_ops->write) {
+			*status = inband_ds ? NFS4ERR_IO : NFS4ERR_DELAY;
+			goto out;
+		}
+	}
 
 	/* Clamp to server-side limit. */
 	u_int write_len = args->data.data_len;
@@ -2333,52 +2422,36 @@ uint32_t nfs4_op_write(struct compound *compound)
 	 * InBand I/O: if the inode's data lives on a remote DS,
 	 * proxy the WRITE through the dstore vtable.
 	 */
-	{
-		struct layout_segments *lss =
-			compound->c_inode->i_layout_segments;
-		if (lss && lss->lss_count > 0) {
-			struct layout_data_file *ldf =
-				&lss->lss_segs[0].ls_files[0];
-			struct dstore *ds = dstore_find(ldf->ldf_dstore_id);
+	if (inband_ds) {
+		ssize_t nw = dstore_data_file_write(
+			inband_ds, inband_ldf->ldf_fh, inband_ldf->ldf_fh_len,
+			args->data.data_val, write_len, args->offset,
+			inband_ldf->ldf_uid, inband_ldf->ldf_gid);
+		dstore_put(inband_ds);
+		inband_ds = NULL;
 
-			if (ds && ds->ds_ops->write) {
-				ssize_t nw = dstore_data_file_write(
-					ds, ldf->ldf_fh, ldf->ldf_fh_len,
-					args->data.data_val, write_len,
-					args->offset, ldf->ldf_uid,
-					ldf->ldf_gid);
-				dstore_put(ds);
-
-				if (nw < 0) {
-					*status = NFS4ERR_IO;
-					goto out;
-				}
-
-				/* Update MDS inode size. */
-				int64_t end = (int64_t)(args->offset + nw);
-
-				pthread_mutex_lock(
-					&compound->c_inode->i_attr_mutex);
-				if (end > compound->c_inode->i_size) {
-					compound->c_inode->i_size = end;
-					compound->c_inode->i_used =
-						end / sb->sb_block_size +
-						(end % sb->sb_block_size ? 1 :
-									   0);
-				}
-				pthread_mutex_unlock(
-					&compound->c_inode->i_attr_mutex);
-
-				resok->count = (uint32_t)nw;
-				resok->committed = FILE_SYNC4;
-				nfs4_write_verf(compound->c_server_state,
-						resok->writeverf);
-				inode_sync_to_disk(compound->c_inode);
-				goto out;
-			}
-			if (ds)
-				dstore_put(ds);
+		if (nw < 0) {
+			*status = NFS4ERR_IO;
+			goto out;
 		}
+
+		/* Update MDS inode size. */
+		int64_t end = (int64_t)(args->offset + nw);
+
+		pthread_mutex_lock(&compound->c_inode->i_attr_mutex);
+		if (end > compound->c_inode->i_size) {
+			compound->c_inode->i_size = end;
+			compound->c_inode->i_used =
+				end / sb->sb_block_size +
+				(end % sb->sb_block_size ? 1 : 0);
+		}
+		pthread_mutex_unlock(&compound->c_inode->i_attr_mutex);
+
+		resok->count = (uint32_t)nw;
+		resok->committed = FILE_SYNC4;
+		nfs4_write_verf(compound->c_server_state, resok->writeverf);
+		inode_sync_to_disk(compound->c_inode);
+		goto out;
 	}
 
 	int64_t old_size;
@@ -2504,6 +2577,8 @@ uint32_t nfs4_op_write(struct compound *compound)
 	nfs4_write_verf(compound->c_server_state, resok->writeverf);
 
 out:
+	if (inband_ds)
+		dstore_put(inband_ds);
 	stateid_put(stid);
 	TRACE("%s status=%s(%d) offset=%llu count=%u stable=%d", __func__,
 	      nfs4_err_name(*status), *status, (unsigned long long)args->offset,
@@ -2592,7 +2667,7 @@ uint32_t nfs4_op_commit(struct compound *compound)
 						&creply);
 		ps_listener_session_release(binding->psb_listener_id);
 		if (fret < 0) {
-			*status = errno_to_nfs4(fret, OP_COMMIT);
+			*status = ffv2_proxy_error_status(fret, OP_COMMIT);
 			goto out;
 		}
 
@@ -2659,6 +2734,10 @@ uint32_t nfs4_op_seek(struct compound *compound)
 			*status = errno_to_nfs4(ret, OP_SEEK);
 			goto out;
 		}
+	}
+	if (layout_segments_has_ffv2(compound->c_inode->i_layout_segments)) {
+		*status = NFS4ERR_IO;
+		goto out;
 	}
 
 	int64_t file_size = compound->c_inode->i_size;
@@ -2768,6 +2847,10 @@ uint32_t nfs4_op_allocate(struct compound *compound)
 	int ret = inode_access_check(compound->c_inode, &compound->c_ap, W_OK);
 	if (ret) {
 		*status = errno_to_nfs4(ret, OP_ALLOCATE);
+		goto out;
+	}
+	if (layout_segments_has_ffv2(compound->c_inode->i_layout_segments)) {
+		*status = NFS4ERR_IO;
 		goto out;
 	}
 
@@ -2881,6 +2964,10 @@ uint32_t nfs4_op_deallocate(struct compound *compound)
 	int ret = inode_access_check(compound->c_inode, &compound->c_ap, W_OK);
 	if (ret) {
 		*status = errno_to_nfs4(ret, OP_DEALLOCATE);
+		goto out;
+	}
+	if (layout_segments_has_ffv2(compound->c_inode->i_layout_segments)) {
+		*status = NFS4ERR_IO;
 		goto out;
 	}
 

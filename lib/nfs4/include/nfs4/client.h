@@ -43,10 +43,12 @@ struct nfs4_client {
 	struct sockaddr_in nc_sin;
 	uint16_t nc_incarnation;
 	verifier4 nc_verifier; /* EXCHANGE_ID verifier */
-	bool nc_confirmed;
+	_Atomic bool nc_confirmed;
 	bool nc_needs_reclaim; /* true until RECLAIM_COMPLETE received */
 	bool nc_reclaim_done; /* true after first RECLAIM_COMPLETE */
-	uint32_t nc_exchgid_flags; /* eia_flags from client's EXCHANGE_ID */
+	/* Serializes confirmation with the requested EXCHANGE_ID properties. */
+	pthread_mutex_t nc_exchange_mutex;
+	_Atomic uint32_t nc_exchgid_flags; /* eia_flags from EXCHANGE_ID */
 	uid_t nc_principal_uid; /* AUTH_SYS uid at EXCHANGE_ID time */
 	/*
 	 * Set true after a successful PROXY_REGISTRATION on a session
@@ -92,7 +94,7 @@ struct nfs4_client {
 	uint32_t nc_ps_registration_id_len;
 	_Atomic uint64_t nc_ps_lease_expire_ns;
 
-	uint32_t nc_create_seq; /* expected csa_sequence for CREATE_SESSION */
+	_Atomic uint32_t nc_create_seq; /* expected CREATE_SESSION sequence */
 	void *nc_create_reply; /* cached CREATE_SESSION XDR reply */
 	uint32_t nc_create_reply_len;
 	uint32_t nc_session_count; /* atomic: number of active sessions */

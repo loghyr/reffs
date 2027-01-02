@@ -18,7 +18,7 @@
  * On-disk format:
  *   sb_registry_header + N * sb_registry_entry
  *
- * Written via write-temp/fdatasync/rename (crash-safe).
+ * Written via write-temp/fdatasync/rename/directory-fsync.
  * All fields are host byte order (not portable across machines).
  *
  * The registry file lives at <state_dir>/superblocks.registry.
@@ -43,7 +43,7 @@
  * Per-sb client rule file: <state_dir>/sb_<id>.clients
  *
  * Format: 4-byte rule count followed by N fixed-size records.
- * Written with write-temp/fdatasync/rename.  Absent file means
+ * Written with write-temp/fdatasync/rename/directory-fsync.  Absent file means
  * no client rules are configured for that export.
  */
 #define SB_REGISTRY_CLIENT_MATCH_MAX 128
@@ -136,7 +136,8 @@ int sb_registry_detect_orphans(const char *state_dir);
 /*
  * sb_registry_alloc_id -- return the next sb_id and persist the
  * incremented counter.  Thread-safe (single writer assumed --
- * probe ops are serialized).  Returns 0 on failure.
+ * probe ops are serialized).  A failed persistent save returns 0 but
+ * still consumes the in-memory ID; NULL state_dir is in-memory only.
  */
 uint64_t sb_registry_alloc_id(const char *state_dir);
 
@@ -147,8 +148,18 @@ uint64_t sb_registry_alloc_id(const char *state_dir);
  * Returns 0 on success, -errno on failure.
  */
 struct super_block;
+struct sb_client_rule;
 int sb_client_rules_save(const char *state_dir, uint64_t sb_id,
 			 const struct super_block *sb);
+
+/* Save proposed rules before making them visible in the live superblock.
+ * A post-rename sync error remains an uncertain disk outcome and does not
+ * change the in-memory rules.
+ */
+int sb_client_rules_persist_and_apply(const char *state_dir, uint64_t sb_id,
+				      struct super_block *sb,
+				      const struct sb_client_rule *rules,
+				      unsigned int nrules);
 
 /*
  * sb_client_rules_load -- load the per-sb client rules file into sb.

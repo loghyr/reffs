@@ -268,7 +268,7 @@ parse_prototype_registration(struct reffs_prototype_registration_config *proto,
 	total = (uint64_t)proto->data_count + proto->parity_count;
 	if (!have_auth || !have_store || !have_token || !have_chunk ||
 	    !have_data || !have_parity || !have_writer || !have_clientid ||
-	    !proto->chunk_size ||
+	    proto->chunk_size < REFFS_CONFIG_PROTOTYPE_MIN_CHUNK_SIZE ||
 	    proto->chunk_size > REFFS_CONFIG_PROTOTYPE_MAX_CHUNK_SIZE ||
 	    !proto->data_count || !proto->writer_id ||
 	    proto->writer_id == UINT32_MAX || !proto->object_count ||
@@ -1078,6 +1078,10 @@ int reffs_config_load(struct reffs_config *cfg, const char *path)
 			d = toml_int_in(pm_tbl, "mds_probe");
 			if (d.ok)
 				pmc->mds_probe = (uint16_t)d.u.i;
+
+			d = toml_bool_in(pm_tbl, "ffv2_trust_stateid");
+			if (d.ok)
+				pmc->ffv2_trust_stateid = (bool)d.u.b;
 
 			/*
 			 * TLS for the PS-MDS session.  An empty /

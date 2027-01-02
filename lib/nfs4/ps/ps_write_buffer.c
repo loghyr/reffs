@@ -38,6 +38,7 @@
 _Atomic(void (*)(void)) ps_test_hook_pre_state_load = NULL;
 _Atomic(void (*)(void)) ps_test_hook_in_encoding_flush = NULL;
 _Atomic(uint64_t (*)(void)) ps_test_hook_clock_now_ns = NULL;
+_Atomic unsigned int ps_test_dirty_alloc_fail_after = 0;
 
 /* ------------------------------------------------------------------ */
 /* Hash + match                                                        */
@@ -125,17 +126,6 @@ static bool pds_test_bit(const uint8_t *mask, uint32_t bit)
 	return (mask[bit >> 3] & (1u << (bit & 7u))) != 0;
 }
 
-static bool pds_all_bits_set(const uint8_t *mask, uint32_t nbits)
-{
-	uint32_t i;
-
-	for (i = 0; i < nbits; i++) {
-		if (!pds_test_bit(mask, i))
-			return false;
-	}
-	return true;
-}
-
 /* ------------------------------------------------------------------ */
 /* Release callbacks (Rule 6 lifecycle)                                */
 /* ------------------------------------------------------------------ */
@@ -174,6 +164,7 @@ static void pwb_dirty_table_drain(struct ps_write_buffer *buf)
 		cds_lfht_next(buf->pwb_dirty_ht, &iter);
 		cds_lfht_del(buf->pwb_dirty_ht, node);
 		free(ds->pds_partial_mask);
+		free(ds->pds_byte_mask);
 		free(ds);
 	}
 	rcu_read_unlock();
@@ -248,6 +239,14 @@ int ps_write_buffer_table_init(struct ps_listener_state *pls)
 		pls->pls_write_buffer_ht = NULL;
 		return -err;
 	}
+	err = pthread_mutex_init(&pls->pls_buffer_admission_mutex, NULL);
+	if (err != 0) {
+		pthread_cond_destroy(&pls->pls_drain_cv);
+		pthread_mutex_destroy(&pls->pls_drain_mutex);
+		cds_lfht_destroy(pls->pls_write_buffer_ht, NULL);
+		pls->pls_write_buffer_ht = NULL;
+		return -err;
+	}
 
 	/*
 	 * Init-before-publish: relaxed stores are sufficient because
@@ -311,6 +310,7 @@ void ps_write_buffer_table_destroy(struct ps_listener_state *pls)
 
 	pthread_cond_destroy(&pls->pls_drain_cv);
 	pthread_mutex_destroy(&pls->pls_drain_mutex);
+	pthread_mutex_destroy(&pls->pls_buffer_admission_mutex);
 }
 
 /* ------------------------------------------------------------------ */
@@ -506,6 +506,54 @@ struct ps_write_buffer *ps_write_buffer_lookup_or_alloc(
 	return buf;
 }
 
+struct ps_write_buffer *ps_write_buffer_pipeline_lookup_or_alloc(
+	struct ps_listener_state *pls,
+	const uint8_t stateid_other[PS_STATEID_OTHER_SIZE],
+	const uint8_t *upstream_fh, uint32_t upstream_fh_len)
+{
+	struct cds_lfht_iter iter;
+	struct cds_lfht_node *node;
+	struct ps_write_buffer *buf;
+	bool conflict = false;
+
+	/* Keep lookup_or_alloc's symmetric NULL/quiesce contract. */
+	if (!pls || !pls->pls_write_buffer_ht || !stateid_other ||
+	    !upstream_fh || !upstream_fh_len ||
+	    upstream_fh_len > PS_MAX_FH_SIZE)
+		return ps_write_buffer_lookup_or_alloc(
+			pls, stateid_other, upstream_fh, upstream_fh_len);
+	if (pthread_mutex_lock(&pls->pls_buffer_admission_mutex)) {
+		ps_write_buffer_leave_quiesce(pls);
+		return NULL;
+	}
+	rcu_read_lock();
+	cds_lfht_first(pls->pls_write_buffer_ht, &iter);
+	while ((node = cds_lfht_iter_get_node(&iter)) != NULL) {
+		struct ps_write_buffer *other = caa_container_of(
+			node, struct ps_write_buffer, pwb_ht_node);
+
+		if (other->pwb_upstream_fh_len == upstream_fh_len &&
+		    !memcmp(other->pwb_upstream_fh, upstream_fh,
+			    upstream_fh_len) &&
+		    memcmp(other->pwb_stateid_other, stateid_other,
+			   PS_STATEID_OTHER_SIZE)) {
+			conflict = true;
+			break;
+		}
+		cds_lfht_next(pls->pls_write_buffer_ht, &iter);
+	}
+	rcu_read_unlock();
+	if (conflict) {
+		pthread_mutex_unlock(&pls->pls_buffer_admission_mutex);
+		ps_write_buffer_leave_quiesce(pls);
+		return NULL;
+	}
+	buf = ps_write_buffer_lookup_or_alloc(pls, stateid_other, upstream_fh,
+					      upstream_fh_len);
+	pthread_mutex_unlock(&pls->pls_buffer_admission_mutex);
+	return buf;
+}
+
 struct ps_write_buffer *
 ps_write_buffer_lookup(struct ps_listener_state *pls,
 		       const uint8_t stateid_other[PS_STATEID_OTHER_SIZE],
@@ -692,6 +740,19 @@ static struct ps_dirty_stripe *pds_lookup_or_alloc(struct ps_write_buffer *buf,
 		return caa_container_of(node, struct ps_dirty_stripe,
 					pds_ht_node);
 
+	{
+		unsigned int remaining = atomic_load_explicit(
+			&ps_test_dirty_alloc_fail_after, memory_order_relaxed);
+
+		while (remaining &&
+		       !atomic_compare_exchange_weak_explicit(
+			       &ps_test_dirty_alloc_fail_after, &remaining,
+			       remaining - 1, memory_order_relaxed,
+			       memory_order_relaxed))
+			;
+		if (remaining == 1)
+			return NULL;
+	}
 	ds = calloc(1, sizeof(*ds));
 	if (!ds)
 		return NULL;
@@ -699,6 +760,7 @@ static struct ps_dirty_stripe *pds_lookup_or_alloc(struct ps_write_buffer *buf,
 	ds->pds_stripe_no = stripe_no;
 	k = buf->pwb_geom.pwbg_k;
 	ds->pds_partial_mask_bits = k;
+	ds->pds_byte_mask_bits = k * buf->pwb_geom.pwbg_shard_size;
 	/*
 	 * Allocate the partial mask up-front (tiny -- 1 byte for the
 	 * typical k=4).  "Fully dirty" is signalled by promoting the
@@ -709,6 +771,13 @@ static struct ps_dirty_stripe *pds_lookup_or_alloc(struct ps_write_buffer *buf,
 	 */
 	ds->pds_partial_mask = calloc(1, (k + 7u) / 8u);
 	if (!ds->pds_partial_mask) {
+		free(ds);
+		return NULL;
+	}
+	ds->pds_byte_mask =
+		calloc(1, ((size_t)ds->pds_byte_mask_bits + 7u) / 8u);
+	if (!ds->pds_byte_mask) {
+		free(ds->pds_partial_mask);
 		free(ds);
 		return NULL;
 	}
@@ -728,6 +797,7 @@ static struct ps_dirty_stripe *pds_lookup_or_alloc(struct ps_write_buffer *buf,
 		if (existing != &ds->pds_ht_node) {
 			rcu_read_unlock();
 			free(ds->pds_partial_mask);
+			free(ds->pds_byte_mask);
 			free(ds);
 			return caa_container_of(
 				existing, struct ps_dirty_stripe, pds_ht_node);
@@ -740,15 +810,18 @@ static struct ps_dirty_stripe *pds_lookup_or_alloc(struct ps_write_buffer *buf,
 int ps_write_buffer_mark_dirty(struct ps_write_buffer *buf, uint64_t offset,
 			       uint32_t count)
 {
+	struct mark_entry {
+		struct ps_dirty_stripe *stripe;
+		bool created;
+	};
+	struct mark_entry *entries;
 	uint32_t stripe_size;
 	uint32_t shard_size;
 	uint32_t k;
 	uint64_t end;
-	uint32_t first_stripe;
-	uint32_t last_stripe;
-	uint32_t stripe_no;
+	uint64_t first_stripe, last_stripe, span;
 
-	if (!buf || count == 0)
+	if (!buf || count == 0 || offset > UINT64_MAX - count)
 		return -EINVAL;
 	if (!buf->pwb_geom_set)
 		return -EINVAL;
@@ -758,11 +831,44 @@ int ps_write_buffer_mark_dirty(struct ps_write_buffer *buf, uint64_t offset,
 	stripe_size = k * shard_size;
 
 	end = offset + (uint64_t)count;
-	first_stripe = (uint32_t)(offset / stripe_size);
-	last_stripe = (uint32_t)((end - 1) / stripe_size);
+	first_stripe = offset / stripe_size;
+	last_stripe = (end - 1) / stripe_size;
+	if (last_stripe > UINT32_MAX)
+		return -EINVAL;
+	span = last_stripe - first_stripe + 1;
+	if (span > SIZE_MAX / sizeof(*entries))
+		return -EINVAL;
+	entries = calloc((size_t)span, sizeof(*entries));
+	if (!entries)
+		return -ENOMEM;
 
-	for (stripe_no = first_stripe; stripe_no <= last_stripe; stripe_no++) {
-		struct ps_dirty_stripe *ds;
+	/* Preflight every new entry without changing an existing dirty mask.
+	 * On refusal, remove only entries this call created. */
+	for (uint64_t i = 0; i < span; i++) {
+		uint32_t stripe_no = (uint32_t)(first_stripe + i);
+		struct ps_dirty_stripe *ds =
+			ps_write_buffer_dirty_lookup(buf, stripe_no);
+
+		if (!ds) {
+			ds = pds_lookup_or_alloc(buf, stripe_no);
+			if (!ds) {
+				for (uint64_t j = 0; j < i; j++)
+					if (entries[j].created)
+						ps_write_buffer_dirty_remove(
+							buf,
+							(uint32_t)(first_stripe +
+								   j));
+				free(entries);
+				return -ENOMEM;
+			}
+			entries[i].created = true;
+		}
+		entries[i].stripe = ds;
+	}
+
+	for (uint64_t i = 0; i < span; i++) {
+		uint32_t stripe_no = (uint32_t)(first_stripe + i);
+		struct ps_dirty_stripe *ds = entries[i].stripe;
 		uint64_t stripe_base = (uint64_t)stripe_no * stripe_size;
 		uint64_t stripe_end = stripe_base + stripe_size;
 		uint64_t hit_lo = offset > stripe_base ? offset : stripe_base;
@@ -771,15 +877,7 @@ int ps_write_buffer_mark_dirty(struct ps_write_buffer *buf, uint64_t offset,
 		uint32_t last_shard;
 		uint32_t shard;
 
-		ds = pds_lookup_or_alloc(buf, stripe_no);
-		if (!ds)
-			return -ENOMEM;
-
-		/*
-		 * Stripe already fully dirty (every shard previously
-		 * marked).  A further partial mark cannot demote it;
-		 * skip the bit accounting entirely.
-		 */
+		/* A fully covered stripe cannot be demoted by a later WRITE. */
 		if (!ds->pds_partial_mask)
 			continue;
 
@@ -793,16 +891,26 @@ int ps_write_buffer_mark_dirty(struct ps_write_buffer *buf, uint64_t offset,
 
 		for (shard = first_shard; shard <= last_shard; shard++)
 			pds_set_bit(ds->pds_partial_mask, shard);
+		for (uint64_t byte = hit_lo - stripe_base;
+		     byte < hit_hi - stripe_base; byte++) {
+			if (!pds_test_bit(ds->pds_byte_mask, (uint32_t)byte)) {
+				pds_set_bit(ds->pds_byte_mask, (uint32_t)byte);
+				ds->pds_dirty_byte_count++;
+			}
+		}
 
 		/*
-		 * Promote to fully dirty (NULL mask, no RMW at flush)
-		 * if this mark filled the last empty shard.
+		 * Direct encode is safe only when every byte, rather than merely
+		 * every shard, has been accepted by WRITE.
 		 */
-		if (pds_all_bits_set(ds->pds_partial_mask, k)) {
+		if (ds->pds_dirty_byte_count == ds->pds_byte_mask_bits) {
 			free(ds->pds_partial_mask);
 			ds->pds_partial_mask = NULL;
+			free(ds->pds_byte_mask);
+			ds->pds_byte_mask = NULL;
 		}
 	}
+	free(entries);
 
 	return 0;
 }
@@ -881,6 +989,7 @@ void ps_write_buffer_dirty_remove(struct ps_write_buffer *buf,
 	cds_lfht_del(buf->pwb_dirty_ht, node);
 	rcu_read_unlock();
 	free(ds->pds_partial_mask);
+	free(ds->pds_byte_mask);
 	free(ds);
 }
 
@@ -894,6 +1003,34 @@ bool ps_dirty_stripe_shard_is_dirty(const struct ps_dirty_stripe *ds,
 	if (shard >= ds->pds_partial_mask_bits)
 		return false;
 	return pds_test_bit(ds->pds_partial_mask, shard);
+}
+
+bool ps_dirty_stripe_byte_is_dirty(const struct ps_dirty_stripe *ds,
+				   uint32_t byte_offset)
+{
+	if (!ds || byte_offset >= ds->pds_byte_mask_bits)
+		return false;
+	return !ds->pds_byte_mask ||
+	       pds_test_bit(ds->pds_byte_mask, byte_offset);
+}
+
+int ps_dirty_stripe_overlay(const struct ps_dirty_stripe *ds, uint8_t *stripe,
+			    size_t stripe_size, const uint8_t *buffered,
+			    size_t buffered_capacity, size_t stripe_base)
+{
+	if (!ds || !stripe || !buffered ||
+	    stripe_size != ds->pds_byte_mask_bits ||
+	    stripe_base > buffered_capacity)
+		return -EIO;
+
+	for (size_t byte = 0; byte < stripe_size; byte++) {
+		if (!ps_dirty_stripe_byte_is_dirty(ds, (uint32_t)byte))
+			continue;
+		if (byte >= buffered_capacity - stripe_base)
+			return -EIO;
+		stripe[byte] = buffered[stripe_base + byte];
+	}
+	return 0;
 }
 
 /* ------------------------------------------------------------------ */

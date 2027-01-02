@@ -2277,6 +2277,8 @@ int ps_proxy_pipeline_read(struct mds_session *ms, const uint8_t *upstream_fh,
 
 	if (count == 0)
 		return 0;
+	if (offset > SIZE_MAX - count)
+		return -EOVERFLOW;
 
 	/*
 	 * The pipeline reads from stripe 0 up to buf_len bytes (no
@@ -2442,11 +2444,9 @@ static int pwb_ensure_capacity(struct ps_write_buffer *buf,
  *   - fully-dirty (pds_partial_mask == NULL): direct
  *     ec_write_stripe_with_file from buf->pwb_data + base
  *     (the 4b.2 full-stripe path).
- *   - partial-mask: RMW.  Alloc a stripe-sized scratch buffer,
- *     ec_read_stripe_with_file the existing stripe from the DS,
- *     overwrite the shards covered by pds_partial_mask with bytes
- *     from buf->pwb_data, then ec_write_stripe_with_file the merged
- *     stripe (the 4b.3 RMW path).
+ *   - partial-mask: one guarded EC RMW operation reads the old stripe,
+ *     overlays only bytes accepted by buffered WRITE, and writes with
+ *     the read-time guards in the same context.
  *
  * Successful per-stripe flushes remove the dirty entry from
  * `pwb_dirty_ht`.  Any captured MDS verifier (from the per-stripe
@@ -2475,11 +2475,28 @@ static int pwb_ensure_capacity(struct ps_write_buffer *buf,
  *            stripes are removed; pwb_mds_verf reflects the most
  *            recent per-stripe verifier if any was captured.
  *   -EIO     a per-stripe flush failed; the loop bails on the first
- *            failure and the remaining dirty entries -- including
- *            the one that failed -- are kept for a client retry.
+ *            failure and keeps the remaining dirty entries. Once a
+ *            stripe writer has returned an error, automatic replay is
+ *            held because some remote work may already be durable.
  *   -ENOMEM  scratch / stripe_nos allocation failed; same retention
  *            semantics as -EIO.
  */
+struct pwb_rmw_overlay_arg {
+	const struct ps_dirty_stripe *ds;
+	const struct ps_write_buffer *buf;
+	size_t base;
+};
+
+static int pwb_rmw_overlay_bytes(uint8_t *stripe, size_t stripe_size,
+				 void *opaque)
+{
+	const struct pwb_rmw_overlay_arg *arg = opaque;
+
+	return ps_dirty_stripe_overlay(arg->ds, stripe, stripe_size,
+				       arg->buf->pwb_data,
+				       arg->buf->pwb_capacity, arg->base);
+}
+
 static int pwb_flush_range_locked(struct ps_write_buffer *buf,
 				  struct ps_listener_state *pls,
 				  struct mds_session *ms,
@@ -2492,6 +2509,9 @@ static int pwb_flush_range_locked(struct ps_write_buffer *buf,
 	size_t n_stripes = 0;
 	size_t capacity = 0;
 	int ret = 0;
+
+	if (buf->pwb_unresolved)
+		return -EIO;
 
 	if (!buf->pwb_geom_set)
 		return 0; /* no geometry -> no dirty stripes ever marked */
@@ -2580,73 +2600,37 @@ static int pwb_flush_range_locked(struct ps_write_buffer *buf,
 		is_partial = (ds->pds_partial_mask != NULL);
 
 		if (is_partial) {
-			uint8_t *scratch;
-			uint32_t k = buf->pwb_geom.pwbg_k;
-			size_t shard_sz = buf->pwb_geom.pwbg_shard_size;
-			bool capacity_ok = true;
+			struct pwb_rmw_overlay_arg overlay = {
+				.ds = ds,
+				.buf = buf,
+				.base = base,
+			};
+			unsigned int read_attempts = 0, read_failures = 0;
+			bool write_attempted = false;
 
-			scratch = malloc(stripe_size);
-			if (!scratch) {
-				ret = -ENOMEM;
-				break;
-			}
-
-			/*
-			 * Observability: count the RMW prefix
-			 * read attempt before we make the call, and the
-			 * failure on a non-zero return.  Both relaxed --
-			 * the probe reports a self-consistent snapshot, not
-			 * a transactional one.  pls is non-NULL by
-			 * helper-doc contract; both callers reach this
-			 * helper only after a successful ps_state_find.
-			 */
-			atomic_fetch_add_explicit(&pls->pls_rmw_reads_total, 1,
-						  memory_order_relaxed);
-			ret = ec_read_stripe_with_file(
-				ms, &mf, (uint64_t)s, scratch, stripe_size,
+			ret = ec_rmw_stripe_with_file(
+				ms, &mf, (uint64_t)s, stripe_size,
 				(int)buf->pwb_geom.pwbg_k,
 				(int)buf->pwb_geom.pwbg_m, EC_ENCODING_RS,
 				LAYOUT4_FLEX_FILES_V2,
 				buf->pwb_geom.pwbg_shard_size, creds, pls,
-				NULL);
+				pwb_rmw_overlay_bytes, &overlay,
+				stripe_mds_verf, &stripe_mds_verf_set,
+				&read_attempts, &read_failures,
+				&write_attempted);
+			atomic_fetch_add_explicit(&pls->pls_rmw_reads_total,
+						  read_attempts,
+						  memory_order_relaxed);
+			atomic_fetch_add_explicit(
+				&pls->pls_rmw_read_failures_total,
+				read_failures, memory_order_relaxed);
 			if (ret) {
-				atomic_fetch_add_explicit(
-					&pls->pls_rmw_read_failures_total, 1,
-					memory_order_relaxed);
-				free(scratch);
-				break;
-			}
-
-			for (uint32_t shard = 0; shard < k; shard++) {
-				size_t shard_off;
-
-				if (!ps_dirty_stripe_shard_is_dirty(ds, shard))
-					continue;
-				shard_off = base + (size_t)shard * shard_sz;
-				if (shard_off + shard_sz > buf->pwb_capacity) {
-					capacity_ok = false;
-					break;
+				if (write_attempted) {
+					buf->pwb_unresolved = true;
+					buf->pwb_unresolved_stripe = s;
 				}
-				memcpy(scratch + (size_t)shard * shard_sz,
-				       buf->pwb_data + shard_off, shard_sz);
-			}
-			if (!capacity_ok) {
-				free(scratch);
-				ret = -EIO;
 				break;
 			}
-
-			ret = ec_write_stripe_with_file(
-				ms, &mf, (uint64_t)s, scratch, stripe_size,
-				(int)buf->pwb_geom.pwbg_k,
-				(int)buf->pwb_geom.pwbg_m, EC_ENCODING_RS,
-				LAYOUT4_FLEX_FILES_V2,
-				buf->pwb_geom.pwbg_shard_size, creds,
-				stripe_mds_verf, &stripe_mds_verf_set, pls,
-				NULL);
-			free(scratch);
-			if (ret)
-				break;
 		} else {
 			if (base + stripe_size > buf->pwb_high_water) {
 				/* Defensive: a fully-dirty stripe whose
@@ -2664,8 +2648,11 @@ static int pwb_flush_range_locked(struct ps_write_buffer *buf,
 				buf->pwb_geom.pwbg_shard_size, creds,
 				stripe_mds_verf, &stripe_mds_verf_set, pls,
 				NULL);
-			if (ret)
+			if (ret) {
+				buf->pwb_unresolved = true;
+				buf->pwb_unresolved_stripe = s;
 				break;
+			}
 		}
 
 		if (stripe_mds_verf_set) {
@@ -2759,8 +2746,8 @@ int ps_proxy_pipeline_write(struct mds_session *ms, const uint8_t *upstream_fh,
 	if (!ps_write_buffer_enter_quiesce_or_bail(pls))
 		return -EAGAIN; /* listener draining / stopped */
 
-	buf = ps_write_buffer_lookup_or_alloc(pls, stateid_other, upstream_fh,
-					      upstream_fh_len);
+	buf = ps_write_buffer_pipeline_lookup_or_alloc(
+		pls, stateid_other, upstream_fh, upstream_fh_len);
 	if (!buf) {
 		/*
 		 * lookup_or_alloc released our enter_quiesce reservation
@@ -2777,23 +2764,34 @@ int ps_proxy_pipeline_write(struct mds_session *ms, const uint8_t *upstream_fh,
 	 */
 	pthread_mutex_lock(&buf->pwb_mutex);
 
+	if (buf->pwb_closing) {
+		pthread_mutex_unlock(&buf->pwb_mutex);
+		ps_write_buffer_release_find_ref(buf, pls);
+		return -EAGAIN;
+	}
 	buf_gen = buf->pwb_listener_gen;
 	if (buf_gen !=
 	    atomic_load_explicit(&pls->pls_boot_gen, memory_order_acquire)) {
+		buf->pwb_closing = true;
 		pthread_mutex_unlock(&buf->pwb_mutex);
 		ps_write_buffer_drop(buf, pls);
 		return -ESTALE;
 	}
+	if (buf->pwb_unresolved) {
+		pthread_mutex_unlock(&buf->pwb_mutex);
+		ps_write_buffer_release_find_ref(buf, pls);
+		return -EIO;
+	}
 
-	size_t need = (size_t)offset + (size_t)data_len;
-
-	if (need > REFFS_PS_WRITE_BUFFER_MAX) {
+	if (offset > REFFS_PS_WRITE_BUFFER_MAX ||
+	    data_len > REFFS_PS_WRITE_BUFFER_MAX - offset) {
 		atomic_fetch_add_explicit(&pls->pls_cap_rejections_total, 1,
 					  memory_order_relaxed);
 		pthread_mutex_unlock(&buf->pwb_mutex);
 		ps_write_buffer_release_find_ref(buf, pls);
 		return -EAGAIN; /* transient cap pressure */
 	}
+	size_t need = (size_t)offset + (size_t)data_len;
 
 	ret = pwb_ensure_capacity(buf, need);
 	if (ret != 0) {
@@ -2802,29 +2800,15 @@ int ps_proxy_pipeline_write(struct mds_session *ms, const uint8_t *upstream_fh,
 		return ret;
 	}
 
-	memcpy(buf->pwb_data + offset, data, data_len);
-	if (need > buf->pwb_high_water)
-		buf->pwb_high_water = need;
 	/*
-	 * Stash the latest stateid_seqid for pipeline_commit's
-	 * LAYOUTGET.  Last writer wins; if a concurrent WRITE on the
-	 * same buffer overwrote ours, pipeline_commit gets whichever
-	 * seqid landed under pwb_mutex last.  Phase 4a's
-	 * single-writer-per-(stateid, fh) model means there is only
-	 * one writer in the happy path.
-	 */
-	buf->pwb_stateid_seqid = stateid_seqid;
-
-	/*
-	 * Per-stripe dirty marking.  Snapshot
-	 * the buffer's EC geometry on first WRITE; subsequent WRITEs
+	 * Preflight and atomically mark every touched stripe before accepting
+	 * the bytes. Snapshot the buffer's EC geometry on first WRITE;
+	 * subsequent WRITEs
 	 * reuse the snapshot.  Today the geometry is the same
 	 * compile-time constant the COMMIT-side encode uses
 	 * (k=4, m=2, shard=4096); 4b.2 will plumb the real geometry
-	 * from the layout cache.  Mark failure is treated as a
-	 * transient pressure event (NFS4ERR_DELAY); the bytes are in
-	 * the buffer but the dirty bitmap is inconsistent -- the
-	 * client will retry the WRITE under the new bitmap state.
+	 * from the layout cache. A mark failure leaves both old bytes and
+	 * old dirty masks unchanged; the client may retry the WRITE.
 	 */
 	{
 		static const struct ps_write_buffer_geom phase4a_geom = {
@@ -2838,12 +2822,22 @@ int ps_proxy_pipeline_write(struct mds_session *ms, const uint8_t *upstream_fh,
 		 * set_geom may return -EINVAL on a true geometry
 		 * mismatch (geometry already set to different fields),
 		 * but the geometry is a constant so this
-		 * cannot fail in practice.  Pin the contract with an
-		 * assertion that catches a geometry regression.
+		 * cannot fail in practice. Refuse before copying if it does.
 		 */
-		if (gret == 0)
-			(void)ps_write_buffer_mark_dirty(buf, offset, data_len);
+		if (!gret)
+			gret = ps_write_buffer_mark_dirty(buf, offset,
+							  data_len);
+		if (gret) {
+			pthread_mutex_unlock(&buf->pwb_mutex);
+			ps_write_buffer_release_find_ref(buf, pls);
+			return gret;
+		}
 	}
+	memcpy(buf->pwb_data + offset, data, data_len);
+	if (need > buf->pwb_high_water)
+		buf->pwb_high_water = need;
+	/* The latest accepted stateid sequence drives COMMIT's LAYOUTGET. */
+	buf->pwb_stateid_seqid = stateid_seqid;
 
 	/*
 	 * Inline flush.  If the client asked for FILE_SYNC4
@@ -2859,7 +2853,8 @@ int ps_proxy_pipeline_write(struct mds_session *ms, const uint8_t *upstream_fh,
 	 * below picks up.  On success the reply carries the requested
 	 * stable level + the composed (listener XOR mds) verifier;
 	 * on failure the dirty bits stay set for any unflushed
-	 * stripes and the WRITE returns -EIO so the client can retry.
+	 * stripes and the WRITE returns an error. A failed stripe writer
+	 * also holds the buffer from automatic replay.
 	 *
 	 * reffs does not distinguish DATA_SYNC4 from FILE_SYNC4 on
 	 * the DS side (the dstore vtable has no metadata-sync split
@@ -2967,9 +2962,15 @@ int ps_proxy_pipeline_commit(struct mds_session *ms, const uint8_t *upstream_fh,
 	}
 
 	pthread_mutex_lock(&buf->pwb_mutex);
+	if (buf->pwb_closing) {
+		pthread_mutex_unlock(&buf->pwb_mutex);
+		ps_write_buffer_release_find_ref(buf, pls);
+		return -EAGAIN;
+	}
 	buf_gen = buf->pwb_listener_gen;
 	if (buf_gen !=
 	    atomic_load_explicit(&pls->pls_boot_gen, memory_order_acquire)) {
+		buf->pwb_closing = true;
 		pthread_mutex_unlock(&buf->pwb_mutex);
 		ps_write_buffer_drop(buf, pls);
 		return -ESTALE;
@@ -2995,6 +2996,8 @@ int ps_proxy_pipeline_commit(struct mds_session *ms, const uint8_t *upstream_fh,
 	 * filter left some stripes behind" once the mutex is dropped.
 	 */
 	remaining_dirty = ps_write_buffer_dirty_count(buf);
+	if (!ret && !remaining_dirty)
+		buf->pwb_closing = true;
 	pthread_mutex_unlock(&buf->pwb_mutex);
 
 	if (ret == 0) {
@@ -3030,9 +3033,9 @@ int ps_proxy_pipeline_commit(struct mds_session *ms, const uint8_t *upstream_fh,
 	}
 
 	/*
-	 * Failure: keep the buffer with remaining dirty entries.  The
-	 * client retries COMMIT and the walk picks up where this one
-	 * left off.  Propagate the helper's ret verbatim (-EIO from a
+	 * Failure: keep the buffer with remaining dirty entries. A stripe
+	 * writer error holds the buffer from automatic replay; a failure
+	 * before writer dispatch can still be retried. Propagate ret (-EIO from a
 	 * per-stripe encoding failure, -ENOMEM from a scratch / stripe_
 	 * nos allocation failure) so the op handler can map errno to
 	 * the right wire status.
@@ -3049,7 +3052,6 @@ int ps_proxy_pipeline_close(struct mds_session *ms, const uint8_t *upstream_fh,
 	uint32_t listener_id;
 	struct ps_listener_state *pls;
 	struct ps_write_buffer *buf;
-	struct mds_file mf;
 	uint64_t buf_gen;
 	int ret;
 
@@ -3083,39 +3085,33 @@ int ps_proxy_pipeline_close(struct mds_session *ms, const uint8_t *upstream_fh,
 		return 0; /* no buffered bytes; quiesce already released */
 
 	pthread_mutex_lock(&buf->pwb_mutex);
+	if (buf->pwb_closing) {
+		pthread_mutex_unlock(&buf->pwb_mutex);
+		ps_write_buffer_release_find_ref(buf, pls);
+		return -EAGAIN;
+	}
 	buf_gen = buf->pwb_listener_gen;
 	if (buf_gen !=
 	    atomic_load_explicit(&pls->pls_boot_gen, memory_order_acquire)) {
+		buf->pwb_closing = true;
 		pthread_mutex_unlock(&buf->pwb_mutex);
 		ps_write_buffer_drop(buf, pls);
 		return -ESTALE;
 	}
 
-	memset(&mf, 0, sizeof(mf));
-	mf.mf_stateid.seqid = buf->pwb_stateid_seqid;
-	memcpy(mf.mf_stateid.other, buf->pwb_stateid_other,
-	       PS_STATEID_OTHER_SIZE);
-	mf.mf_fh.nfs_fh4_val = (char *)buf->pwb_upstream_fh;
-	mf.mf_fh.nfs_fh4_len = buf->pwb_upstream_fh_len;
-
-	/*
-	 * Best-effort flush.  Same call shape as pipeline_commit, but
-	 * here the buffer is UNCONDITIONALLY dropped on the way out --
-	 * CLOSE has no retry surface; if the flush fails the bytes
-	 * are lost but the upstream open stateid still gets released
-	 * by the caller's subsequent forward_close.  Bytes-loss path
-	 * is operator-visible via the close_flush_timeouts_total
-	 * counter exposed by the ps-write-buffer-stats probe operation.
-	 */
-	ret = ec_write_encoding_with_file(ms, &mf, buf->pwb_data,
-					  buf->pwb_high_water, /* k */ 4,
-					  /* m */ 2, EC_ENCODING_RS,
-					  LAYOUT4_FLEX_FILES_V2,
-					  /* shard_size */ 4096, creds, pls);
+	/* Use the same dirty-stripe walk as COMMIT. On failure, keep the
+	 * buffer and its open stateid; the caller must not forward CLOSE.
+	 * A held stripe cannot be replayed until reconciliation exists. */
+	ret = pwb_flush_range_locked(buf, pls, ms, creds, 0, 0);
+	if (!ret)
+		buf->pwb_closing = true;
 	pthread_mutex_unlock(&buf->pwb_mutex);
-
+	if (ret) {
+		ps_write_buffer_release_find_ref(buf, pls);
+		return ret;
+	}
 	ps_write_buffer_drop(buf, pls);
-	return ret == 0 ? 0 : -EIO;
+	return 0;
 }
 
 /* ------------------------------------------------------------------ */
@@ -3327,7 +3323,16 @@ int ps_proxy_forward_getdeviceinfo(struct mds_session *ms,
 		ret = -EREMOTEIO;
 		goto out;
 	}
-	ret = nfs4_to_errno(res->nfs_resop4_u.opgetdeviceinfo.gdir_status);
+	GETDEVICEINFO4res *gdi = &res->nfs_resop4_u.opgetdeviceinfo;
+
+	if (gdi->gdir_status == NFS4ERR_TOOSMALL) {
+		reply->upstream_toosmall = true;
+		reply->upstream_mincount =
+			gdi->GETDEVICEINFO4res_u.gdir_mincount;
+		ret = 0;
+		goto out;
+	}
+	ret = nfs4_to_errno(gdi->gdir_status);
 	if (ret)
 		goto out;
 

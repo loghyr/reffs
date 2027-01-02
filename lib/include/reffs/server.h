@@ -61,6 +61,8 @@ enum server_lifecycle {
 struct server_state {
 	/* Persisted fields -- loaded at boot, saved on clean shutdown. */
 	struct server_persistent_state ss_persist;
+	/* Serializes slot allocation with all runtime server-state saves. */
+	pthread_mutex_t ss_persist_mutex;
 	char *ss_state_dir;
 
 	/*
@@ -84,6 +86,10 @@ struct server_state {
 	atomic_uint ss_test_chunk_commit_delay_count;
 	/* Test-only escrow persistence failure budget; zero in normal operation. */
 	atomic_uint ss_test_chunk_persist_fail_count;
+	/* Test-only CHUNK_READ stored-payload allocation failure countdown. */
+	atomic_uint ss_test_chunk_read_alloc_fail_after;
+	/* Test-only class transition between the early gate and inode lock. */
+	atomic_uint ss_test_chunk_class_set_no_after_snapshot;
 	_Atomic uint32_t
 		ss_unreclaimed; /* previous-boot clients not yet RECLAIM_COMPLETE'd */
 	pthread_t ss_grace_thread; /* timer thread; 0 if not running */
@@ -200,6 +206,13 @@ struct server_state *server_state_init(const char *state_path, int port,
 void server_state_fini(struct server_state *ss);
 
 /*
+ * Abort startup before accepting requests, without writing a clean-shutdown
+ * marker.  A failed registry load must leave the persisted dirty marker in
+ * place so a later start cannot mistake the failed start for a clean one.
+ */
+void server_state_abort_startup(struct server_state *ss);
+
+/*
  * server_state_persist_quick - quick shutdown: persist server state
  * (boot_seq, clean_shutdown flag) without full teardown.  Used for
  * production shutdown where recovery on restart handles everything.
@@ -295,9 +308,10 @@ static inline uint32_t server_lease_time(const struct server_state *ss)
 }
 
 /*
- * server_alloc_client_slot - atomically claim the next slot number.
- * Persists sps_slot_next before returning so the slot survives reboot.
- * Returns the allocated slot, or UINT32_MAX on overflow or I/O error.
+ * server_alloc_client_slot - serialize and persist the next slot claim.
+ * A failed or uncertain save consumes its slot without returning it.
+ * Returns the allocated slot, or UINT32_MAX on exhaustion, shutdown or I/O
+ * error. Zero and UINT32_MAX are never issued.
  */
 uint32_t server_alloc_client_slot(struct server_state *ss);
 

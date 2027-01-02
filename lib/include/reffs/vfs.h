@@ -46,6 +46,11 @@ int vfs_remove_expected(struct inode *dir, const char *name,
 			struct inode *expected, struct authunix_parms *ap,
 			struct timespec *dir_before,
 			struct timespec *dir_after);
+int vfs_remove_expected_reject_chunked(struct inode *dir, const char *name,
+				       struct inode *expected,
+				       struct authunix_parms *ap,
+				       struct timespec *dir_before,
+				       struct timespec *dir_after);
 int vfs_rmdir_expected(struct inode *dir, const char *name,
 		       struct inode *expected, struct authunix_parms *ap,
 		       struct timespec *dir_before, struct timespec *dir_after);
@@ -77,6 +82,11 @@ int vfs_mkdir(struct inode *dir, const char *name, mode_t mode,
 int vfs_create(struct inode *dir, const char *name, mode_t mode,
 	       struct authunix_parms *ap, struct inode **new_inode,
 	       struct timespec *dir_before, struct timespec *dir_after);
+/* On success, caller owns an admission token on *new_inode. */
+int vfs_create_admitted(struct inode *dir, const char *name, mode_t mode,
+			struct authunix_parms *ap, struct inode **new_inode,
+			struct timespec *dir_before,
+			struct timespec *dir_after);
 int vfs_exclusive_create(struct inode *dir, const char *name,
 			 struct timespec *verf, struct authunix_parms *ap,
 			 struct inode **new_inode);
@@ -89,6 +99,8 @@ int vfs_mknod(struct inode *dir, const char *name, mode_t mode, dev_t rdev,
 
 int vfs_link(struct inode *inode, struct inode *dir, const char *name,
 	     struct authunix_parms *ap);
+int vfs_link_reject_chunked(struct inode *inode, struct inode *dir,
+			    const char *name, struct authunix_parms *ap);
 
 /**
  * vfs_is_subdir - Check if an inode is a subdirectory (at any depth) of another.

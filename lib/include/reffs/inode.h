@@ -7,7 +7,9 @@
 #define _REFFS_INODE_H
 
 #include <stdint.h>
+#include <stddef.h>
 #include <stdbool.h>
+#include <stdatomic.h>
 #include <time.h>
 #include <pthread.h>
 #include <urcu.h>
@@ -108,6 +110,18 @@ struct inode {
 	pthread_mutex_t i_layout_sync_mutex;
 	struct ffv2_layout_barrier i_layout_barrier;
 	pthread_mutex_t i_attr_mutex;
+	/* Memory-only class-change admission. Callers keep an active inode
+	 * reference for the entire token lifetime, including async work. */
+	pthread_mutex_t i_class_admission_mutex;
+	pthread_cond_t i_class_admission_drained;
+	size_t i_class_admission_active;
+	size_t i_class_admission_waiters;
+	bool i_class_admission_closed;
+	bool i_class_admission_drain_done;
+	/* Live-only hold after an uncertain attribute-90 checkpoint.
+	 * Set under i_attr_mutex; readable by persistence/eviction paths.
+	 * Never copied into inode_disk. */
+	_Atomic bool i_chunk_class_quarantined;
 
 	/* locking */
 	pthread_mutex_t i_lock_mutex;
@@ -186,26 +200,48 @@ struct inode {
 };
 
 /*
- * Three-state answer to "what is this data file?", for enforcement
+ * Answer to "what is this data file?", for enforcement
  * of the CHUNK / non-CHUNK operation restrictions in
  * draft-haynes-nfsv4-flexfiles-v2 sec-ops-client.  Callers MUST
  * treat UNIDENTIFIED as "do not enforce" -- that is the draft's
- * fallback, not a defaulted FALSE.
+ * fallback, not a defaulted FALSE. QUARANTINED is a live checkpoint
+ * failure hold, not a persistent data-file class.
  */
 enum inode_chunked_state {
 	INODE_CHUNKED_UNIDENTIFIED = 0,
 	INODE_CHUNKED_NO,
 	INODE_CHUNKED_YES,
+	INODE_CHUNKED_QUARANTINED,
 };
+
+static inline bool inode_chunk_class_quarantined(const struct inode *inode)
+{
+	return atomic_load_explicit(&inode->i_chunk_class_quarantined,
+				    memory_order_acquire);
+}
 
 static inline enum inode_chunked_state
 inode_chunked_state(const struct inode *inode)
 {
+	if (inode_chunk_class_quarantined(inode))
+		return INODE_CHUNKED_QUARANTINED;
 	if (!(inode->i_attr_flags & INODE_CHUNKED_ATTR_PRESENT))
 		return INODE_CHUNKED_UNIDENTIFIED;
 	return (inode->i_attr_flags & INODE_IS_CHUNKED_DATA_FILE) ?
 		       INODE_CHUNKED_YES :
 		       INODE_CHUNKED_NO;
+}
+
+/* One synchronized classification snapshot; do not call with i_attr_mutex held. */
+static inline enum inode_chunked_state
+inode_chunked_state_snapshot(struct inode *inode)
+{
+	enum inode_chunked_state state;
+
+	pthread_mutex_lock(&inode->i_attr_mutex);
+	state = inode_chunked_state(inode);
+	pthread_mutex_unlock(&inode->i_attr_mutex);
+	return state;
 }
 
 struct inode_disk {
@@ -257,6 +293,16 @@ void inode_put(struct inode *inode);
 struct inode *inode_active_get(struct inode *inode);
 void inode_active_put(struct inode *inode);
 
+/* Class-change admission primitive. The caller owns a live inode reference.
+ * close() stops new tokens; drain() waits for all existing tokens to release.
+ * open() refuses while the inode has an uncertain class checkpoint. This API
+ * is not wired to NFSv4 operations or the attr90 setter yet. */
+bool inode_class_admission_acquire(struct inode *inode);
+void inode_class_admission_release(struct inode *inode);
+bool inode_class_admission_close(struct inode *inode);
+void inode_class_admission_drain(struct inode *inode);
+bool inode_class_admission_open(struct inode *inode);
+
 /*
  * inode_active_get_rcu -- pin an inode for active use from within an
  * rcu_read_lock critical section.  The caller must hold rcu_read_lock
@@ -295,6 +341,7 @@ struct inode *inode_name_get_inode(struct inode *inode, char *name);
 void inode_schedule_delayed_release(struct inode *inode, int delay_seconds);
 
 void inode_sync_to_disk(struct inode *inode);
+int inode_sync_to_disk_checked(struct inode *inode, bool *renamed);
 
 /*
  * Ensure the parent dirent of this inode is available and return a ref-held dirent.

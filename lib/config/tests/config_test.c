@@ -742,9 +742,8 @@ START_TEST(test_config_default_coding_mirrored)
 END_TEST
 
 /*
- * Replication has no parity shards and needs at least two copies,
- * so "mirrored:3+1" and "mirrored:1+0" are both rejected and the
- * spec stays unset.
+ * Replication has no parity shards and needs a positive copy count.
+ * Invalid shapes leave the spec unset.
  */
 START_TEST(test_config_default_coding_mirrored_invalid)
 {
@@ -762,11 +761,61 @@ START_TEST(test_config_default_coding_mirrored_invalid)
 	unlink(path);
 	free(path);
 
-	/* One copy is passthrough, not replication. */
+	/* Zero copies cannot represent a REPLICATED value. */
 	reffs_config_defaults(&cfg);
 	path = write_toml("[[export]]\n"
 			  "path = \"/mi2\"\n"
+			  "default_coding = \"mirrored:0+0\"\n");
+	ck_assert_ptr_nonnull(path);
+	ck_assert_int_eq(reffs_config_load(&cfg, path), 0);
+	ck_assert(reffs_coding_spec_is_unset(&cfg.exports[0].default_coding));
+	unlink(path);
+	free(path);
+}
+END_TEST
+
+START_TEST(test_config_default_coding_single_copy_replicated)
+{
+	struct reffs_config cfg;
+	char *path;
+
+	reffs_config_defaults(&cfg);
+	path = write_toml("[[export]]\n"
+			  "path = \"/mi_single\"\n"
 			  "default_coding = \"mirrored:1+0\"\n");
+	ck_assert_ptr_nonnull(path);
+	ck_assert_int_eq(reffs_config_load(&cfg, path), 0);
+	ck_assert_uint_eq(cfg.exports[0].default_coding.cs_encoding_type,
+			  REFFS_ENCODING_REPLICATED);
+	ck_assert_uint_eq(cfg.exports[0].default_coding.cs_k, 1);
+	ck_assert_uint_eq(cfg.exports[0].default_coding.cs_m, 0);
+	unlink(path);
+	free(path);
+}
+END_TEST
+
+START_TEST(test_config_default_coding_xor_parity_shape)
+{
+	struct reffs_config cfg;
+	char *path;
+
+	reffs_config_defaults(&cfg);
+	path = write_toml("[[export]]\n"
+			  "path = \"/xor_valid\"\n"
+			  "default_coding = \"xor-parity:1+1\"\n");
+	ck_assert_ptr_nonnull(path);
+	ck_assert_int_eq(reffs_config_load(&cfg, path), 0);
+	ck_assert_uint_eq(cfg.exports[0].default_coding.cs_encoding_type,
+			  REFFS_ENCODING_XOR_PARITY);
+	ck_assert_uint_eq(cfg.exports[0].default_coding.cs_k, 1);
+	ck_assert_uint_eq(cfg.exports[0].default_coding.cs_m, 1);
+	unlink(path);
+	free(path);
+
+	reffs_config_defaults(&cfg);
+	path = write_toml("[[export]]\n"
+			  "path = \"/xor_invalid\"\n"
+			  "default_coding = \"xor-parity:3+2\"\n");
 	ck_assert_ptr_nonnull(path);
 	ck_assert_int_eq(reffs_config_load(&cfg, path), 0);
 	ck_assert(reffs_coding_spec_is_unset(&cfg.exports[0].default_coding));
@@ -967,6 +1016,41 @@ START_TEST(test_load_prototype_registration)
 		0x1f);
 	unlink(path);
 	free(path);
+}
+END_TEST
+
+START_TEST(test_load_prototype_chunk_size_bounds)
+{
+	static const char old_value[] = "chunk_size = 4096";
+	static const struct {
+		uint32_t size;
+		int expected;
+	} cases[] = {
+		{ 63, -EINVAL },
+		{ 64, 0 },
+		{ 4096, 0 },
+		{ REFFS_CONFIG_PROTOTYPE_MAX_CHUNK_SIZE + 1, -EINVAL },
+	};
+	const char *position = strstr(prototype_config_prefix, old_value);
+	char text[4096];
+
+	ck_assert_ptr_nonnull(position);
+	for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+		struct reffs_config cfg;
+		char *path;
+
+		snprintf(text, sizeof(text), "%.*schunk_size = %u%s",
+			 (int)(position - prototype_config_prefix),
+			 prototype_config_prefix, cases[i].size,
+			 position + strlen(old_value));
+		reffs_config_defaults(&cfg);
+		path = write_toml(text);
+		ck_assert_ptr_nonnull(path);
+		ck_assert_int_eq(reffs_config_load(&cfg, path),
+				 cases[i].expected);
+		unlink(path);
+		free(path);
+	}
 }
 END_TEST
 
@@ -1324,6 +1408,37 @@ START_TEST(test_load_proxy_mds_tls_omitted_stays_off)
 }
 END_TEST
 
+START_TEST(test_load_proxy_mds_trust_opt_in)
+{
+	struct reffs_config cfg;
+	char *path;
+
+	reffs_config_defaults(&cfg);
+	path = write_toml("[[proxy_mds]]\n"
+			  "id = 3\n"
+			  "port = 4098\n"
+			  "address = \"10.1.1.5\"\n"
+			  "ffv2_trust_stateid = true\n");
+	ck_assert_ptr_nonnull(path);
+	ck_assert_int_eq(reffs_config_load(&cfg, path), 0);
+	ck_assert_uint_eq(cfg.nproxy_mds, 1);
+	ck_assert(cfg.proxy_mds[0].ffv2_trust_stateid);
+	unlink(path);
+	free(path);
+
+	reffs_config_defaults(&cfg);
+	path = write_toml("[[proxy_mds]]\n"
+			  "id = 3\n"
+			  "port = 4098\n"
+			  "address = \"10.1.1.5\"\n");
+	ck_assert_ptr_nonnull(path);
+	ck_assert_int_eq(reffs_config_load(&cfg, path), 0);
+	ck_assert(!cfg.proxy_mds[0].ffv2_trust_stateid);
+	unlink(path);
+	free(path);
+}
+END_TEST
+
 START_TEST(test_load_proxy_mds_tls_cert_implies_starttls)
 {
 	/*
@@ -1652,6 +1767,9 @@ Suite *config_suite(void)
 	tcase_add_test(tc_load, test_config_default_coding_absent);
 	tcase_add_test(tc_load, test_config_default_coding_passthrough);
 	tcase_add_test(tc_load, test_config_default_coding_mirrored);
+	tcase_add_test(tc_load,
+		       test_config_default_coding_single_copy_replicated);
+	tcase_add_test(tc_load, test_config_default_coding_xor_parity_shape);
 	tcase_add_test(tc_load, test_config_default_coding_mirrored_invalid);
 	tcase_add_test(tc_load, test_config_default_coding_rs_4_2);
 	tcase_add_test(tc_load, test_config_default_coding_mojette_sys_8_2);
@@ -1663,6 +1781,7 @@ Suite *config_suite(void)
 	tcase_add_test(tc_load, test_load_data_server_none);
 	tcase_add_test(tc_load, test_load_data_server_mount_port);
 	tcase_add_test(tc_load, test_load_prototype_registration);
+	tcase_add_test(tc_load, test_load_prototype_chunk_size_bounds);
 	tcase_add_test(tc_load, test_load_prototype_full_width_pnfs_clientid);
 	tcase_add_test(tc_load, test_load_prototype_rejects_missing_identity);
 	tcase_add_test(tc_load,
@@ -1678,6 +1797,7 @@ Suite *config_suite(void)
 	tcase_add_test(tc_load, test_load_proxy_mds_upstream_explicit);
 	tcase_add_test(tc_load, test_load_proxy_mds_upstream_absent);
 	tcase_add_test(tc_load, test_load_proxy_mds_tls_omitted_stays_off);
+	tcase_add_test(tc_load, test_load_proxy_mds_trust_opt_in);
 	tcase_add_test(tc_load, test_load_proxy_mds_tls_cert_implies_starttls);
 	tcase_add_test(tc_load, test_load_proxy_mds_tls_mode_direct);
 	tcase_add_test(tc_load, test_load_proxy_mds_tls_half_config_rejected);

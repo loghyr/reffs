@@ -20,7 +20,7 @@
  *
  * Storage: (k+1)/k * payload.  Fault tolerance: any single shard
  * loss.  The wire encoding is identified by
- * FFV2_ENCODING_XOR_PARITY (proposed 0x7).
+ * FFV2_ENCODING_XOR_PARITY (registered value 0x6).
  *
  * Caps: k in [1, 254] (m is always 1); k+m = k+1 <= 255 matches
  * the same conservative shard-count ceiling ec_rs uses.

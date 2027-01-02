@@ -893,6 +893,76 @@ START_TEST(test_alloc_client_restart)
 }
 END_TEST
 
+START_TEST(test_alloc_refuses_incarnation_wrap_without_expiry)
+{
+	char owner_buf[32];
+	client_owner4 owner;
+	verifier4 old_verifier, replacement_verifier, exhausted_verifier;
+	struct sockaddr_in sin;
+	struct nfs_impl_id4 impl = make_impl_id();
+	struct client_incarnation_record persisted = { 0 };
+	struct client_incarnation_record active[TEST_MAX_INCS];
+	struct nfs4_client *old, *near_limit, *saturated, *found;
+	clientid4 saturated_id;
+	nfsstat4 eid_status;
+	size_t count = 0;
+	uint32_t slot;
+
+	make_owner(&owner, "incarnation-limit", owner_buf, sizeof(owner_buf));
+	make_verifier(&old_verifier, 0xC1);
+	make_verifier(&replacement_verifier, 0xC2);
+	make_verifier(&exhausted_verifier, 0xC3);
+	make_sin(&sin, 0x7f000001, 2049);
+	old = nfs4_client_alloc_or_find(g_ss, &owner, &impl, &old_verifier,
+					&sin, TEST_UID, false, &eid_status);
+	ck_assert_ptr_nonnull(old);
+	slot = clientid_slot((clientid4)nfs4_client_to_client(old)->c_id);
+	nfs4_client_expire(g_ss, old);
+
+	near_limit = nfs4_client_alloc(&old_verifier, &sin, UINT16_MAX - 1,
+				       clientid_make(slot, UINT16_MAX - 1,
+						     server_boot_seq(g_ss)),
+				       TEST_UID);
+	ck_assert_ptr_nonnull(near_limit);
+	near_limit->nc_confirmed = true;
+	persisted.crc_magic = CLIENT_INCARNATION_MAGIC;
+	persisted.crc_slot = slot;
+	persisted.crc_boot_seq = server_boot_seq(g_ss);
+	persisted.crc_incarnation = UINT16_MAX - 1;
+	memcpy(persisted.crc_verifier, &old_verifier, NFS4_VERIFIER_SIZE);
+	sockaddr_in_to_full_str(&sin, persisted.crc_addr,
+				sizeof(persisted.crc_addr));
+	ck_assert_int_eq(client_incarnation_add(g_ss->ss_state_dir, &persisted),
+			 0);
+	nfs4_client_put(near_limit);
+
+	saturated = nfs4_client_alloc_or_find(g_ss, &owner, &impl,
+					      &replacement_verifier, &sin,
+					      TEST_UID, false, &eid_status);
+	ck_assert_ptr_nonnull(saturated);
+	saturated_id = clientid_make(slot, UINT16_MAX, server_boot_seq(g_ss));
+	ck_assert_uint_eq(nfs4_client_to_client(saturated)->c_id, saturated_id);
+
+	eid_status = NFS4_OK;
+	ck_assert_ptr_null(nfs4_client_alloc_or_find(
+		g_ss, &owner, &impl, &exhausted_verifier, &sin, TEST_UID, false,
+		&eid_status));
+	ck_assert_int_eq(eid_status, NFS4ERR_SERVERFAULT);
+	found = nfs4_client_find_by_owner(g_ss, server_boot_seq(g_ss), &owner,
+					  NULL);
+	ck_assert_ptr_eq(found, saturated);
+	ck_assert_uint_eq(nfs4_client_to_client(found)->c_id, saturated_id);
+	nfs4_client_put(found);
+	ck_assert_int_eq(client_incarnation_load(g_ss->ss_state_dir, active,
+						 TEST_MAX_INCS, &count),
+			 0);
+	ck_assert_uint_eq(count, 1);
+	ck_assert_uint_eq(active[0].crc_incarnation, UINT16_MAX);
+	ck_assert_uint_eq(active[0].crc_slot, slot);
+	nfs4_client_expire(g_ss, saturated);
+}
+END_TEST
+
 /*
  * Case 5: Same ownerid, different verifier, different addr, same principal -->
  * RFC 8881 S18.35.4 Table 11 case 4/8: replace old client with new one.
@@ -1098,6 +1168,7 @@ Suite *nfs4_client_persist_suite(void)
 	tcase_add_test(tc, test_alloc_idempotent_retry);
 	tcase_add_test(tc, test_alloc_multihomed);
 	tcase_add_test(tc, test_alloc_client_restart);
+	tcase_add_test(tc, test_alloc_refuses_incarnation_wrap_without_expiry);
 	tcase_add_test(tc, test_alloc_diff_verifier_diff_addr_replaces);
 	tcase_add_test(tc, test_alloc_diff_principal_replaces);
 	suite_add_tcase(s, tc);

@@ -421,16 +421,26 @@ uint32_t nfs4_op_exchange_id(struct compound *compound)
 	 * Only the USE_* bits and UPD_CONFIRMED_REC_A are valid.
 	 * Undefined bits --> NFS4ERR_INVAL.
 	 */
+#define EID_TRUST_FLAGS \
+	(EXCHGID4_FLAG_USE_TRUST_STATEID | EXCHGID4_FLAG_USE_PNFS_CONTROL)
 #define EID_VALID_FLAGS                                                   \
 	(EXCHGID4_FLAG_SUPP_MOVED_REFER | EXCHGID4_FLAG_SUPP_MOVED_MIGR | \
 	 EXCHGID4_FLAG_BIND_PRINC_STATEID | EXCHGID4_FLAG_USE_NON_PNFS |  \
 	 EXCHGID4_FLAG_USE_PNFS_MDS | EXCHGID4_FLAG_USE_PNFS_DS |         \
+	 EXCHGID4_FLAG_USE_PROXY_SERVER | EID_TRUST_FLAGS |               \
 	 EXCHGID4_FLAG_UPD_CONFIRMED_REC_A)
 	if (args->eia_flags & ~EID_VALID_FLAGS) {
 		*status = NFS4ERR_INVAL;
 		goto out;
 	}
 #undef EID_VALID_FLAGS
+	if ((args->eia_flags & EXCHGID4_FLAG_USE_PNFS_CONTROL) &&
+	    (!(args->eia_flags & EXCHGID4_FLAG_USE_PNFS_DS) ||
+	     (args->eia_flags &
+	      (EXCHGID4_FLAG_USE_PNFS_MDS | EXCHGID4_FLAG_USE_NON_PNFS)))) {
+		*status = NFS4ERR_INVAL;
+		goto out;
+	}
 
 	bool update_requested =
 		!!(args->eia_flags & EXCHGID4_FLAG_UPD_CONFIRMED_REC_A);
@@ -441,6 +451,10 @@ uint32_t nfs4_op_exchange_id(struct compound *compound)
 	 */
 	if (args->eia_client_impl_id.eia_client_impl_id_len > 1) {
 		*status = NFS4ERR_BADXDR;
+		goto out;
+	}
+	if (args->eia_state_protect.spa_how != SP4_NONE) {
+		*status = NFS4ERR_NOTSUPP;
 		goto out;
 	}
 
@@ -460,21 +474,6 @@ uint32_t nfs4_op_exchange_id(struct compound *compound)
 		goto out;
 	}
 
-	resok->eir_clientid = (clientid4)nfs4_client_to_client(nc)->c_id;
-	resok->eir_sequenceid = 1;
-	nc->nc_create_seq = resok->eir_sequenceid;
-	nc->nc_exchgid_flags = args->eia_flags;
-
-	resok->eir_flags = ss->ss_exchgid_flags;
-	if (nc->nc_confirmed)
-		resok->eir_flags |= EXCHGID4_FLAG_CONFIRMED_R;
-
-	if (args->eia_state_protect.spa_how != SP4_NONE) {
-		*status = NFS4ERR_NOTSUPP;
-		goto out;
-	}
-	resok->eir_state_protect.spr_how = SP4_NONE;
-
 	char *major_id = calloc(1, ss->ss_owner_id_len + 1);
 	char *scope = calloc(1, ss->ss_owner_id_len + 1);
 
@@ -487,6 +486,24 @@ uint32_t nfs4_op_exchange_id(struct compound *compound)
 	memcpy(major_id, ss->ss_owner_id, ss->ss_owner_id_len);
 	memcpy(scope, ss->ss_owner_id, ss->ss_owner_id_len);
 
+	pthread_mutex_lock(&nc->nc_exchange_mutex);
+	if (nc->nc_confirmed &&
+	    ((nc->nc_exchgid_flags ^ args->eia_flags) & EID_TRUST_FLAGS)) {
+		pthread_mutex_unlock(&nc->nc_exchange_mutex);
+		free(major_id);
+		free(scope);
+		*status = NFS4ERR_INVAL;
+		goto out;
+	}
+
+	resok->eir_clientid = (clientid4)nfs4_client_to_client(nc)->c_id;
+	resok->eir_sequenceid = 1;
+	/* Feature ACKs stay disabled until control and data grants are wired. */
+	resok->eir_flags = ss->ss_exchgid_flags & ~EID_TRUST_FLAGS;
+	if (nc->nc_confirmed)
+		resok->eir_flags |= EXCHGID4_FLAG_CONFIRMED_R;
+	resok->eir_state_protect.spr_how = SP4_NONE;
+
 	resok->eir_server_owner.so_minor_id = 0;
 	resok->eir_server_owner.so_major_id.so_major_id_val = major_id;
 	resok->eir_server_owner.so_major_id.so_major_id_len =
@@ -498,11 +515,17 @@ uint32_t nfs4_op_exchange_id(struct compound *compound)
 	resok->eir_server_impl_id.eir_server_impl_id_val = NULL;
 	resok->eir_server_impl_id.eir_server_impl_id_len = 0;
 
+	nc->nc_create_seq = resok->eir_sequenceid;
+	if (!nc->nc_confirmed)
+		nc->nc_exchgid_flags = args->eia_flags;
+	pthread_mutex_unlock(&nc->nc_exchange_mutex);
 	compound->c_nfs4_client = nc;
 	nc = NULL;
 
 out:
 	nfs4_client_put(nc);
+
+#undef EID_TRUST_FLAGS
 
 	return 0;
 }
@@ -643,7 +666,9 @@ uint32_t nfs4_op_create_session(struct compound *compound)
 		goto out;
 	}
 
+	pthread_mutex_lock(&nc->nc_exchange_mutex);
 	nc->nc_confirmed = true;
+	pthread_mutex_unlock(&nc->nc_exchange_mutex);
 
 	/*
 	 * RFC 8881 S18.36.3: confirming the client destroys zombie

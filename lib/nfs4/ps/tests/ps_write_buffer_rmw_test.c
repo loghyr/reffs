@@ -371,6 +371,92 @@ START_TEST(test_dirty_bitmap_high_water_independent_of_dirty)
 }
 END_TEST
 
+START_TEST(test_partial_same_shard_overlay_preserves_old_bytes)
+{
+	struct reffs_proxy_mds_config cfg = make_cfg(8);
+	uint8_t stateid[PS_STATEID_OTHER_SIZE] = { 0xA8 };
+	uint8_t fh[] = { 0xF8 };
+	struct ps_listener_state *pls;
+	struct ps_write_buffer *buf;
+	struct ps_dirty_stripe *ds;
+	uint8_t *old_stripe = malloc(TG_STRIPE);
+	uint8_t *buffered = calloc(1, TG_STRIPE);
+
+	ck_assert_ptr_nonnull(old_stripe);
+	ck_assert_ptr_nonnull(buffered);
+	memset(old_stripe, 0x5a, TG_STRIPE);
+	buffered[10] = 0xa1;
+	buffered[11] = 0xa2;
+	buffered[TG_SHARD + 7] = 0xb1;
+	buffered[3 * TG_SHARD + 1] = 0xc1;
+
+	ck_assert_int_eq(ps_state_register(&cfg), 0);
+	pls = mut_listener(8);
+	buf = alloc_with_geom(pls, stateid, fh, sizeof(fh));
+	pthread_mutex_lock(&buf->pwb_mutex);
+	ck_assert_int_eq(ps_write_buffer_mark_dirty(buf, 10, 2), 0);
+	ck_assert_int_eq(ps_write_buffer_mark_dirty(buf, TG_SHARD + 7, 1), 0);
+	ck_assert_int_eq(ps_write_buffer_mark_dirty(buf, 3 * TG_SHARD + 1, 1),
+			 0);
+	ds = ps_write_buffer_dirty_lookup(buf, 0);
+	ck_assert_ptr_nonnull(ds);
+	ck_assert(!ps_dirty_stripe_is_fully_dirty(ds));
+	ck_assert(ps_dirty_stripe_byte_is_dirty(ds, 10));
+	ck_assert(!ps_dirty_stripe_byte_is_dirty(ds, 12));
+	ck_assert_int_eq(ps_dirty_stripe_overlay(ds, old_stripe, TG_STRIPE,
+						 buffered, TG_STRIPE, 0),
+			 0);
+	for (uint32_t byte = 0; byte < TG_STRIPE; byte++) {
+		uint8_t expected = 0x5a;
+
+		if (byte == 10 || byte == 11 || byte == TG_SHARD + 7 ||
+		    byte == 3 * TG_SHARD + 1)
+			expected = buffered[byte];
+		ck_assert_uint_eq(old_stripe[byte], expected);
+	}
+	pthread_mutex_unlock(&buf->pwb_mutex);
+	ps_write_buffer_release_find_ref(buf, pls);
+	free(buffered);
+	free(old_stripe);
+}
+END_TEST
+
+START_TEST(test_every_shard_touched_does_not_skip_rmw)
+{
+	struct reffs_proxy_mds_config cfg = make_cfg(9);
+	uint8_t stateid[PS_STATEID_OTHER_SIZE] = { 0xA9 };
+	uint8_t fh[] = { 0xF9 };
+	struct ps_listener_state *pls;
+	struct ps_write_buffer *buf;
+	struct ps_dirty_stripe *ds;
+
+	ck_assert_int_eq(ps_state_register(&cfg), 0);
+	pls = mut_listener(9);
+	buf = alloc_with_geom(pls, stateid, fh, sizeof(fh));
+	pthread_mutex_lock(&buf->pwb_mutex);
+	for (uint32_t shard = 0; shard < TG_K; shard++)
+		ck_assert_int_eq(
+			ps_write_buffer_mark_dirty(buf, shard * TG_SHARD, 1),
+			0);
+	ds = ps_write_buffer_dirty_lookup(buf, 0);
+	ck_assert_ptr_nonnull(ds);
+	ck_assert(!ps_dirty_stripe_is_fully_dirty(ds));
+	for (uint32_t shard = 0; shard < TG_K; shard++)
+		ck_assert(ps_dirty_stripe_shard_is_dirty(ds, shard));
+	for (uint32_t shard = 0; shard < TG_K; shard++) {
+		ck_assert_int_eq(
+			ps_write_buffer_mark_dirty(buf, shard * TG_SHARD + 1,
+						   TG_SHARD - 1),
+			0);
+		if (shard != TG_K - 1)
+			ck_assert(!ps_dirty_stripe_is_fully_dirty(ds));
+	}
+	ck_assert(ps_dirty_stripe_is_fully_dirty(ds));
+	pthread_mutex_unlock(&buf->pwb_mutex);
+	ps_write_buffer_release_find_ref(buf, pls);
+}
+END_TEST
+
 /* ------------------------------------------------------------------ */
 /* Suite                                                               */
 /* ------------------------------------------------------------------ */
@@ -393,6 +479,8 @@ static Suite *ps_write_buffer_rmw_suite(void)
 		tc,
 		test_dirty_bitmap_full_stripe_overwrite_clears_partial_mask);
 	tcase_add_test(tc, test_dirty_bitmap_high_water_independent_of_dirty);
+	tcase_add_test(tc, test_partial_same_shard_overlay_preserves_old_bytes);
+	tcase_add_test(tc, test_every_shard_touched_does_not_skip_rmw);
 
 	suite_add_tcase(s, tc);
 	return s;

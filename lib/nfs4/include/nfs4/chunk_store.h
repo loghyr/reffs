@@ -154,6 +154,9 @@ struct chunk_store_header {
 	uint32_t csh_escrow_record_size;
 };
 
+static_assert(sizeof(struct chunk_store_header) == 40,
+	      "chunk_store_header size changed -- update the V3 inventory");
+
 struct chunk_escrow_range_disk {
 	uint64_t cerd_offset;
 	uint32_t cerd_count;
@@ -191,19 +194,14 @@ struct chunk_block_disk {
 };
 
 /*
- * chunk_store_load validates magic, version, inode and block count,
- * but nothing tells it the record size it was written with -- a file
- * written by a build with a different sizeof() parses as garbage and
- * the store is silently re-created empty.  Pin the size so the next
- * change to this struct is a compile error here rather than a silent
- * data loss on somebody's soak host.  Changing this number means
- * every existing per-inode file under <state_dir>/chunks must be
- * cleared.
+ * The loader checks the metadata version and reads fixed-size records.
+ * Pin the record size so a layout change requires an explicit versioned
+ * reader.  A present unreadable store is refused, never recreated as
+ * empty; existing stores must be preserved across format changes.
  */
 static_assert(sizeof(struct chunk_block_disk) == 184,
-	      "chunk_block_disk size changed -- on-disk chunk metadata "
-	      "written by an older build will misparse; clear "
-	      "<state_dir>/chunks before running, then update this size");
+	      "chunk_block_disk size changed -- add a versioned reader "
+	      "before changing the on-disk record size");
 static_assert(sizeof(struct chunk_escrow_range_disk) == 32,
 	      "chunk_escrow_range_disk size changed -- update the store "
 	      "version before changing the persisted range index");
@@ -238,7 +236,8 @@ struct chunk_store {
  * chunk_store_get -- get or create the chunk store for an inode.
  * If a persisted metadata file exists, loads it.
  * state_dir may be NULL (skip disk load, in-memory only).
- * Returns NULL on allocation failure.
+ * Returns NULL on allocation failure or a present but invalid/unreadable
+ * metadata file; only ENOENT permits a fresh store.
  */
 struct chunk_store *chunk_store_get(struct inode *inode, const char *state_dir);
 
@@ -256,6 +255,9 @@ struct chunk_block *chunk_store_lookup(struct chunk_store *cs, uint64_t offset);
  */
 struct chunk_block *chunk_store_lookup_any(struct chunk_store *cs,
 					   uint64_t offset);
+
+/* Reserve a last block index without publishing content or high-water. */
+int chunk_store_reserve(struct chunk_store *cs, uint64_t last_offset);
 
 /*
  * chunk_store_write -- record a chunk write at the given block offset.
@@ -305,12 +307,16 @@ int chunk_store_transition(struct chunk_store *cs, uint64_t offset,
  *                          not implemented in this slice)
  *   EMPTY     -> skip    (no-op; sparse-rollback semantics)
  *
- * Returns 0 after removing the matching owner block, -EINVAL if no matching
- * block exists, or -ENOTSUP if a matching block is COMMITTED.
+ * Returns 0 after removing the matching owner block.  A matching owner outside
+ * the range returns -ERANGE, an absent association returns -ENOENT, and a
+ * matching COMMITTED generation returns -ENOTSUP.
+ * On success, optional outputs identify the changed entry and its prior
+ * state so a caller can restore it if persistence fails before rename.
  */
 int chunk_store_rollback(struct chunk_store *cs, uint64_t offset,
 			 uint32_t count, uint64_t cohort_id, uint32_t client_id,
-			 uint32_t owner_id);
+			 uint32_t owner_id, uint64_t *changed_offset,
+			 enum chunk_state *prior_state);
 
 /*
  * chunk_store_rollback_for_client -- sweep ALL blocks in PENDING or
@@ -331,6 +337,22 @@ int chunk_store_rollback(struct chunk_store *cs, uint64_t offset,
 uint32_t chunk_store_rollback_for_client(struct chunk_store *cs,
 					 uint64_t writer_clientid);
 
+struct chunk_expiry_outcome {
+	uint32_t changed; /* selected entries, including restored entries */
+	bool renamed; /* replacement metadata is visible; sync may still fail */
+	bool restored; /* pre-rename failure restored the prior memory state */
+};
+
+/*
+ * Per-inode checked expiry cleanup. Caller holds i_attr_mutex. A negative
+ * return with renamed=false restores all selected entries and the dirty bit;
+ * renamed=true leaves the visible replacement in memory and reports uncertain
+ * directory-sync durability. No global client-expiry decision is made here.
+ */
+int chunk_store_rollback_for_client_checked(
+	struct chunk_store *cs, uint64_t writer_clientid, const char *state_dir,
+	uint64_t inode_ino, struct chunk_expiry_outcome *outcome);
+
 /*
  * chunk_store_persist -- write metadata to disk.
  *
@@ -345,13 +367,29 @@ uint32_t chunk_store_rollback_for_client(struct chunk_store *cs,
 int chunk_store_persist(struct chunk_store *cs, const char *state_dir,
 			uint64_t inode_ino);
 
+/* renamed is set once the replacement metadata file has been installed.
+ * A subsequent directory-sync error leaves its reboot durability unknown;
+ * callers must not restore only their in-memory state in that case. */
+int chunk_store_persist_outcome(struct chunk_store *cs, const char *state_dir,
+				uint64_t inode_ino, bool *renamed);
+
 /*
  * chunk_store_load -- load metadata from disk into a new chunk_store.
  *
- * Returns a populated chunk_store on success, NULL if the file does
- * not exist or is corrupt (caller should create a fresh store).
+ * The checked form returns -ENOENT only when no metadata file exists.
+ * A present but invalid or unreadable file returns an error and must not
+ * be replaced with a fresh store. The legacy pointer form is retained for
+ * callers that need only a best-effort inspection.
  */
+int chunk_store_load_checked(const char *state_dir, uint64_t inode_ino,
+			     struct chunk_store **out);
 struct chunk_store *chunk_store_load(const char *state_dir, uint64_t inode_ino);
+
+/* Caller holds i_attr_mutex. A retained store is nonempty even if its
+ * current high-water mark is zero; a corrupt or unreadable store fails
+ * closed. Returns 0 only when the data file and chunk metadata are absent,
+ * -ENOTEMPTY when either is present, or the load error otherwise. */
+int chunk_store_class_empty_locked(struct inode *inode, const char *state_dir);
 
 /*
  * chunk_store_clear -- discard all per-chunk metadata for a fresh file

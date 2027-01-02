@@ -26,6 +26,20 @@
 
 #define LAYOUT_SEG_MAX_FH 128 /* NFSv4 NFS4_FHSIZE; was 64 (NFSv3 FHSIZE3) */
 #define LAYOUT_SEG_MAX_FILES 32 /* max data files per segment */
+/* Internal V2 layout records retain V1's host-native scalar order:
+ * POSIX: REFY/version=2, count:u32, generation:u64, then each V1
+ * segment header, encoding:u32, and its V1 file records.
+ * RocksDB: zero:u32, marker[8], version=2:u32, count:u32,
+ * generation:u64, then the same tagged segment records. A V1
+ * RocksDB reader treats zero as an empty inventory and refuses the
+ * extra bytes. This is not a cross-architecture interchange format. */
+#define LAYOUT_ENCODING_UNKNOWN 0 /* V1 has no encoding provenance */
+#define LAYOUT_SEG_V2_TAG_SIZE sizeof(uint32_t)
+#define LAYOUT_ROCKSDB_V2_MARKER "FFV2LAY2"
+#define LAYOUT_ROCKSDB_V2_MARKER_SIZE 8
+#define LAYOUT_ROCKSDB_V2_PREFIX_SIZE                           \
+	(3 * sizeof(uint32_t) + LAYOUT_ROCKSDB_V2_MARKER_SIZE + \
+	 sizeof(uint64_t))
 
 /*
  * checksum_algorithm4 wire values, replicated here so files that
@@ -141,6 +155,10 @@ struct layout_segment {
 	uint32_t ls_nfiles;
 	uint32_t ls_layout_type; /* layouttype4: LAYOUT4_FLEX_FILES, etc. */
 	uint32_t ls_checksum_algorithm; /* CHECKSUM_ALG_* (see disk twin) */
+	/* V2 appends this 32-bit tag after the V1 segment header, before
+	 * its file records. The internal format retains V1's host-native
+	 * scalar order. Zero means a V1 segment with unknown coding. */
+	uint32_t ls_encoding_type;
 	struct layout_data_file *ls_files; /* array of ls_nfiles entries */
 };
 
@@ -174,6 +192,10 @@ struct layout_segment {
 struct layout_segments {
 	uint32_t lss_count;
 	_Atomic uint64_t lss_gen;
+	/* 0 before first save; otherwise the on-disk layout format. A V1
+	 * inode cannot be upgraded, nor a V2 inode downgraded, by a normal
+	 * checkpoint. A separately owned migration must change this. */
+	_Atomic uint32_t lss_disk_version;
 	struct layout_segment *lss_segs; /* array of lss_count entries */
 };
 
@@ -190,5 +212,18 @@ void layout_segments_free(struct layout_segments *lss);
  */
 int layout_segments_add(struct layout_segments *lss,
 			const struct layout_segment *seg);
+
+/* Return 1 for all-legacy, 2 for all-known, or -EINVAL for a mixed or
+ * invalid encoding inventory. V1 data is never relabeled by a save. */
+int layout_segments_disk_format(const struct layout_segments *lss);
+bool layout_segment_encoding_valid(const struct layout_segment *seg);
+bool layout_segments_has_ffv2(const struct layout_segments *lss);
+
+/* Caller holds inode->i_attr_mutex.  A native FFv2 grant requires a
+ * validated V2 encoding tag and a successful checked checkpoint of the
+ * segment and its file bindings.  On failure, no grant may be published. */
+struct inode;
+int layout_segments_ffv2_grant_ready(struct inode *inode,
+				     uint32_t *encoding_type);
 
 #endif /* _REFFS_LAYOUT_SEGMENT_H */

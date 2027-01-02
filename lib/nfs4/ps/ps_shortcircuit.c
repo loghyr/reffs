@@ -191,6 +191,9 @@ int ps_shortcircuit_write(const uint8_t *fh, uint32_t fh_len,
 	uint64_t sb_id, ino;
 	int ret;
 
+	if (block_offset > (uint64_t)INT64_MAX ||
+	    data_len > (uint64_t)INT64_MAX - block_offset)
+		return -EOVERFLOW;
 	ret = decode_fh(fh, fh_len, &sb_id, &ino);
 	if (ret)
 		return ret;
@@ -226,7 +229,8 @@ int ps_shortcircuit_write(const uint8_t *fh, uint32_t fh_len,
 	} else {
 		ssize_t wret = data_block_write(inode->i_db, (const char *)data,
 						data_len, (off_t)block_offset);
-		ret = (wret < 0) ? (int)wret : 0;
+		ret = wret < 0 ? (int)wret :
+				 (wret == (ssize_t)data_len ? 0 : -EIO);
 	}
 	if (ret == 0) {
 		int64_t new_end = (int64_t)block_offset + (int64_t)data_len;
@@ -265,6 +269,9 @@ int ps_shortcircuit_read(const uint8_t *fh, uint32_t fh_len,
 
 	if (nread)
 		*nread = 0;
+	if (block_offset > (uint64_t)INT64_MAX ||
+	    buf_len > (uint64_t)INT64_MAX - block_offset)
+		return -EOVERFLOW;
 	ret = decode_fh(fh, fh_len, &sb_id, &ino);
 	if (ret)
 		return ret;

@@ -30,8 +30,10 @@
 #include <sys/stat.h>
 
 #include "reffs/errno.h"
+#include "reffs/data_block.h"
 #include "reffs/filehandle.h"
 #include "reffs/fs.h"
+#include "reffs/inode.h"
 #include "reffs/super_block.h"
 
 #include "nfs4/trust_stateid.h"
@@ -135,6 +137,13 @@ static uint64_t make_test_file(const char *path)
 	return (uint64_t)st.st_ino;
 }
 
+static ssize_t short_db_write(struct data_block *db __attribute__((unused)),
+			      const char *buffer __attribute__((unused)),
+			      size_t size, off_t offset __attribute__((unused)))
+{
+	return (ssize_t)(size / 2);
+}
+
 /*
  * Write-then-read roundtrip through the short-circuit helpers
  * against a real local DS sb inode.  This is the load-bearing
@@ -208,6 +217,79 @@ START_TEST(test_shortcircuit_offset_addressing)
 			 0);
 	ck_assert_uint_eq(nb, sizeof(writeB));
 	ck_assert_mem_eq(readB, writeB, sizeof(writeB));
+}
+END_TEST
+
+START_TEST(test_shortcircuit_refuses_signed_extent)
+{
+	uint64_t ino = make_test_file("/sc_extent");
+	uint8_t fh[64];
+	uint32_t fh_len = build_fh(fh, SUPER_BLOCK_ROOT_ID, ino);
+	uint8_t data[8] = { 0x5a };
+	uint8_t readbuf[8];
+	uint32_t nread = 99;
+	struct stat st;
+
+	memset(readbuf, 0xa5, sizeof(readbuf));
+	ck_assert_int_eq(ps_shortcircuit_write(
+				 fh, fh_len, (uint64_t)INT64_MAX - 3, data,
+				 sizeof(data), SC_TEST_UID, SC_TEST_GID, NULL),
+			 -EOVERFLOW);
+	ck_assert_int_eq(ps_shortcircuit_write(fh, fh_len, UINT64_MAX, data, 1,
+					       SC_TEST_UID, SC_TEST_GID, NULL),
+			 -EOVERFLOW);
+	ck_assert_int_eq(reffs_fs_getattr("/sc_extent", &st), 0);
+	ck_assert_int_eq(st.st_size, 0);
+	ck_assert_int_eq(ps_shortcircuit_read(fh, fh_len,
+					      (uint64_t)INT64_MAX - 3,
+					      sizeof(readbuf), readbuf, &nread,
+					      SC_TEST_UID, SC_TEST_GID, NULL),
+			 -EOVERFLOW);
+	ck_assert_uint_eq(nread, 0);
+	ck_assert_int_eq(ps_shortcircuit_read(fh, fh_len, UINT64_MAX, 1,
+					      readbuf, &nread, SC_TEST_UID,
+					      SC_TEST_GID, NULL),
+			 -EOVERFLOW);
+	ck_assert_uint_eq(nread, 0);
+	for (size_t i = 0; i < sizeof(readbuf); i++)
+		ck_assert_uint_eq(readbuf[i], 0xa5);
+}
+END_TEST
+
+START_TEST(test_shortcircuit_short_write_is_not_success)
+{
+	uint64_t ino = make_test_file("/sc_short_write");
+	uint8_t fh[64];
+	uint32_t fh_len = build_fh(fh, SUPER_BLOCK_ROOT_ID, ino);
+	uint8_t data[8] = { 0x5a };
+	struct super_block *sb;
+	struct inode *inode;
+	const struct reffs_storage_ops *saved_ops;
+	struct reffs_storage_ops short_ops;
+	struct stat st;
+
+	ck_assert_int_eq(ps_shortcircuit_write(fh, fh_len, 0, data,
+					       sizeof(data), SC_TEST_UID,
+					       SC_TEST_GID, NULL),
+			 0);
+	sb = super_block_find(SUPER_BLOCK_ROOT_ID);
+	ck_assert_ptr_nonnull(sb);
+	inode = inode_find(sb, ino);
+	ck_assert_ptr_nonnull(inode);
+	ck_assert_ptr_nonnull(inode->i_db);
+	saved_ops = inode->i_db->db_ops;
+	short_ops = *saved_ops;
+	short_ops.db_write = short_db_write;
+	inode->i_db->db_ops = &short_ops;
+	ck_assert_int_eq(ps_shortcircuit_write(fh, fh_len, sizeof(data), data,
+					       sizeof(data), SC_TEST_UID,
+					       SC_TEST_GID, NULL),
+			 -EIO);
+	inode->i_db->db_ops = saved_ops;
+	ck_assert_int_eq(reffs_fs_getattr("/sc_short_write", &st), 0);
+	ck_assert_int_eq(st.st_size, sizeof(data));
+	inode_active_put(inode);
+	super_block_put(sb);
 }
 END_TEST
 
@@ -589,6 +671,8 @@ static Suite *ps_shortcircuit_suite(void)
 	tcase_add_checked_fixture(tc, sc_setup, sc_teardown);
 	tcase_add_test(tc, test_shortcircuit_roundtrip);
 	tcase_add_test(tc, test_shortcircuit_offset_addressing);
+	tcase_add_test(tc, test_shortcircuit_refuses_signed_extent);
+	tcase_add_test(tc, test_shortcircuit_short_write_is_not_success);
 	tcase_add_test(tc, test_shortcircuit_stale_sb);
 	tcase_add_test(tc, test_shortcircuit_stale_ino);
 	tcase_add_test(tc, test_shortcircuit_bad_fh);

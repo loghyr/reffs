@@ -65,3 +65,6 @@ bind        = "*"
 address     = "127.0.0.1"           # upstream MDS IPv4/IPv6
 mds_port    = 2049                  # upstream MDS NFS port
 mds_probe   = 20490                 # upstream MDS probe port
+# Optional FFv2 trust negotiation for a separate proxy client identity.
+# The upstream MDS must ACK the feature; without it, CHUNK I/O stays held.
+# ffv2_trust_stateid = true

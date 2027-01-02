@@ -22,6 +22,7 @@ libreffs_fs_la_SOURCES = \
 	dirent.c \
 	evictor.c \
 	filehandle.c \
+	filehandle_v2.c \
 	fs.c \
 	inode.c \
 	layout_segment.c \
@@ -31,6 +32,30 @@ libreffs_fs_la_SOURCES = \
 	sb_registry.c \
 	stateid.c \
 	super_block.c \
+	v4_inode_codec.c \
+	v4_inode_io.c \
+	v4_inode_legacy.c \
+	v4_filehandle_codec.c \
+	v4_manifest_codec.c \
+	v4_native_binding.c \
+	v4_rocksdb_binding.c \
+	v4_rocksdb_birth.c \
+	v4_rocksdb_birth_index.c \
+	v4_rocksdb_birth_counter.c \
+	v4_rocksdb_edge.c \
+	v4_rocksdb_root_inode.c \
+	v4_rocksdb_directory_inode.c \
+	v4_rocksdb_cold_tree.c \
+	v2_policy_codec.c \
+	v2_policy_io.c \
+	v2_registry_codec.c \
+	v2_registry_io.c \
+	v2_registry_publish_fixture.c \
+	v1_policy_transition.c \
+	v4_retained_root_codec.c \
+	v4_retained_root_join.c v4_retained_root_successor.c \
+	v4_retained_root_file.c \
+	v4_retained_root_publish.c \
 	vfs.c
 
 # fuse.c wraps libfuse callbacks for a userspace mount utility and
@@ -45,4 +70,5 @@ libreffs_fs_la_SOURCES += fuse.c
 endif
 endif
 
-libreffs_fs_la_LIBADD = $(top_builddir)/lib/backends/libbackends.la
+libreffs_fs_la_LIBADD = $(top_builddir)/lib/backends/libbackends.la \
+	$(OPENSSL_LIBS)

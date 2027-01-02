@@ -188,11 +188,10 @@ void nfs4_client_expire(struct server_state *ss, struct nfs4_client *nc)
  * with bumped incarnation.  Used by RFC 8881 Table 11 cases where
  * the verifier or principal changed.
  */
-static struct nfs4_client *replace_client(struct server_state *ss,
-					  struct nfs4_client *old_nc,
-					  const verifier4 *verifier,
-					  const struct sockaddr_in *sin,
-					  uid_t principal_uid)
+static struct nfs4_client *
+replace_client(struct server_state *ss, struct nfs4_client *old_nc,
+	       const verifier4 *verifier, const struct sockaddr_in *sin,
+	       uid_t principal_uid, nfsstat4 *out_status)
 {
 	struct client_incarnation_record crc;
 	uint32_t slot;
@@ -201,6 +200,13 @@ static struct nfs4_client *replace_client(struct server_state *ss,
 	struct nfs4_client *nc;
 
 	slot = clientid_slot((clientid4)nfs4_client_to_client(old_nc)->c_id);
+	/* A reused clientid could alias an older issued grant. Keep the old
+	 * client and its persisted incarnation intact until migration. */
+	if (old_nc->nc_incarnation == UINT16_MAX) {
+		*out_status = NFS4ERR_SERVERFAULT;
+		client_put(nfs4_client_to_client(old_nc));
+		return NULL;
+	}
 	incarnation = old_nc->nc_incarnation + 1;
 	clid = clientid_make(slot, incarnation, server_boot_seq(ss));
 
@@ -383,5 +389,5 @@ nfs4_client_alloc_or_find(struct server_state *ss, const client_owner4 *owner,
 	 *   - diff verifier + same principal (cases 3, 7)
 	 *   - diff verifier + diff principal (cases 4, 8)
 	 */
-	return replace_client(ss, nc, verifier, sin, principal_uid);
+	return replace_client(ss, nc, verifier, sin, principal_uid, out_status);
 }

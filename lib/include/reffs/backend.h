@@ -40,6 +40,7 @@ enum reffs_data_type {
 #define REFFS_DISK_MAGIC_LAY 0x52454659 /* 'REFY' (layouts) */
 
 #define REFFS_DISK_VERSION_1 1
+#define REFFS_DISK_VERSION_2 2 /* layout encoding identity only */
 
 struct reffs_disk_header {
 	uint32_t rdh_magic;
@@ -58,6 +59,10 @@ struct reffs_storage_ops {
 	int (*inode_alloc)(struct inode *inode);
 	void (*inode_free)(struct inode *inode);
 	void (*inode_sync)(struct inode *inode);
+	/* Fallible regular-file metadata and layout checkpoint. A POSIX
+	 * rename may precede an error from directory sync. NULL means
+	 * unsupported. */
+	int (*inode_sync_checked)(struct inode *inode, bool *renamed);
 
 	/* Data block operations */
 	int (*db_alloc)(struct data_block *db, struct inode *inode,
@@ -71,6 +76,8 @@ struct reffs_storage_ops {
 	ssize_t (*db_resize)(struct data_block *db, size_t size);
 	size_t (*db_get_size)(struct data_block *db);
 	int (*db_get_fd)(struct data_block *db); /* -1 if not fd-backed */
+	/* Fallible payload persistence; NULL means unsupported. */
+	int (*db_sync)(struct data_block *db);
 
 	/* Directory operations */
 	void (*dir_sync)(struct inode *inode);
@@ -111,7 +118,7 @@ struct reffs_storage_ops {
 	 * The root inode's fields are loaded by calling inode_alloc on
 	 * sb->sb_root_inode before walking directories.
 	 */
-	void (*recover)(struct super_block *sb);
+	int (*recover)(struct super_block *sb);
 
 	/*
 	 * Persist chunk block metadata for an inode.  If NULL, chunk_store
@@ -205,6 +212,7 @@ ssize_t posix_data_db_write(struct data_block *db, const char *buffer,
 ssize_t posix_data_db_resize(struct data_block *db, size_t size);
 size_t posix_data_db_get_size(struct data_block *db);
 int posix_data_db_get_fd(struct data_block *db);
+int posix_data_db_sync(struct data_block *db);
 void posix_data_inode_cleanup(struct inode *inode);
 
 /* ------------------------------------------------------------------ */
