@@ -172,6 +172,7 @@ TESTS = \
 
 if HAVE_ROCKSDB
 TESTS += rocksdb_test v4_rocksdb_probe_test
+rocksdb_test_LDADD = $(LDADD) $(ROCKSDB_LIBS)
 endif
 
 posix_force_load_SOURCES = posix_force_load.c
@@ -222,7 +223,7 @@ v4_rocksdb_birth_counter_test_LDADD = $(LDADD)
 
 if HAVE_ROCKSDB
 v4_rocksdb_probe_test_SOURCES = v4_rocksdb_probe_test.c
-v4_rocksdb_probe_test_LDADD = $(LDADD)
+v4_rocksdb_probe_test_LDADD = $(LDADD) $(ROCKSDB_LIBS)
 endif
 
 v2_policy_codec_test_SOURCES = v2_policy_codec_test.c
