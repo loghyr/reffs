@@ -35,13 +35,57 @@
 
 #include <check.h>
 
+#include "nfsv3_xdr.h"
 #include "reffs/dstore.h"
 #include "reffs/dstore_ops.h"
+#include "reffs/layout_segment.h"
 #include "reffs/super_block.h"
 #include "nfs4_test_harness.h"
 
 #define FAKE_DS_ADDR "192.0.2.1"
 #define FAKE_DS_PATH "/nonexistent"
+
+enum create_reply_case {
+	CREATE_REPLY_NO_FH,
+	CREATE_REPLY_EMPTY_FH,
+	CREATE_REPLY_LONG_FH,
+	CREATE_REPLY_VALID_FH,
+};
+
+static enum create_reply_case create_reply_case;
+static unsigned int create_calls;
+
+static enum clnt_stat create_reply_call(CLIENT *client, rpcproc_t proc,
+				       xdrproc_t xargs, void *args,
+				       xdrproc_t xres, void *result,
+				       struct timeval timeout)
+{
+	CREATE3res *res = result;
+	post_op_fh3 *fh = &res->CREATE3res_u.resok.obj;
+	uint32_t length;
+
+	(void)client;
+	(void)xargs;
+	(void)args;
+	(void)xres;
+	(void)timeout;
+	ck_assert_uint_eq(proc, NFSPROC3_CREATE);
+	create_calls++;
+	res->status = NFS3_OK;
+	if (create_reply_case == CREATE_REPLY_NO_FH)
+		return RPC_SUCCESS;
+	fh->handle_follows = TRUE;
+	length = create_reply_case == CREATE_REPLY_EMPTY_FH ? 0 :
+		 create_reply_case == CREATE_REPLY_LONG_FH ?
+		 LAYOUT_SEG_MAX_FH + 1 : 2;
+	fh->post_op_fh3_u.handle.data.data_len = length;
+	if (length) {
+		fh->post_op_fh3_u.handle.data.data_val = malloc(length);
+		ck_assert_ptr_nonnull(fh->post_op_fh3_u.handle.data.data_val);
+		memset(fh->post_op_fh3_u.handle.data.data_val, 0x37, length);
+	}
+	return RPC_SUCCESS;
+}
 
 static void setup(void)
 {
@@ -651,6 +695,43 @@ START_TEST(test_dstore_instance_count_field_present)
 }
 END_TEST
 
+START_TEST(test_nfsv3_create_requires_usable_filehandle)
+{
+	struct clnt_ops ops = { .cl_call = create_reply_call };
+	CLIENT client = { .cl_ops = &ops };
+	struct dstore ds = { .ds_id = 700, .ds_clnt = &client };
+	const uint8_t root_fh[] = { 0x45 };
+	uint8_t fh[LAYOUT_SEG_MAX_FH], untouched[sizeof(fh)];
+	uint32_t fh_len;
+
+	ck_assert_int_eq(pthread_mutex_init(&ds.ds_clnt_mutex, NULL), 0);
+	for (enum create_reply_case mode = CREATE_REPLY_NO_FH;
+	     mode < CREATE_REPLY_VALID_FH; mode++) {
+		create_reply_case = mode;
+		create_calls = 0;
+		memset(fh, 0xa5, sizeof(fh));
+		memcpy(untouched, fh, sizeof(fh));
+		fh_len = 99;
+		ck_assert_int_eq(dstore_ops_nfsv3.create(&ds, root_fh,
+			sizeof(root_fh), "pool_000001.dat", fh, &fh_len),
+			-EIO);
+		ck_assert_uint_eq(create_calls, 1);
+		ck_assert_uint_eq(fh_len, 99);
+		ck_assert_mem_eq(fh, untouched, sizeof(fh));
+	}
+	create_reply_case = CREATE_REPLY_VALID_FH;
+	create_calls = 0;
+	fh_len = 99;
+	ck_assert_int_eq(dstore_ops_nfsv3.create(&ds, root_fh,
+		sizeof(root_fh), "pool_000002.dat", fh, &fh_len), 0);
+	ck_assert_uint_eq(create_calls, 1);
+	ck_assert_uint_eq(fh_len, 2);
+	ck_assert_uint_eq(fh[0], 0x37);
+	ck_assert_uint_eq(fh[1], 0x37);
+	ck_assert_int_eq(pthread_mutex_destroy(&ds.ds_clnt_mutex), 0);
+}
+END_TEST
+
 /* ------------------------------------------------------------------ */
 /* Suite                                                               */
 /* ------------------------------------------------------------------ */
@@ -681,6 +762,7 @@ Suite *dstore_suite(void)
 	tcase_add_test(tc_vtable, test_local_always_tight_coupled);
 	tcase_add_test(tc_vtable, test_explicit_port_forces_remote);
 	tcase_add_test(tc_vtable, test_explicit_port_alone_forces_remote);
+	tcase_add_test(tc_vtable, test_nfsv3_create_requires_usable_filehandle);
 	suite_add_tcase(s, tc_vtable);
 
 	TCase *tc_drain = tcase_create("drain");
