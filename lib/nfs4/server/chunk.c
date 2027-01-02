@@ -1416,6 +1416,31 @@ static void chunk_read_discard(CHUNK_READ4resok *resok)
 	resok->crr_chunks.crr_chunks_len = 0;
 }
 
+/* The retained V3 checksum verifies disk bytes; the wire reply covers the
+ * transmitted generation metadata as well as those bytes. */
+static int chunk_read_pack_response_checksum(read_chunk4 *chunk,
+					     uint32_t algorithm)
+{
+	checksum4 replacement = { 0 };
+	uint8_t value[CHUNK_VALUE_MAX] = { 0 };
+	uint32_t len = 0;
+	int ret;
+
+	ret = chunk_checksum_generation_digest(
+		algorithm, &chunk->cr_guard, &chunk->cr_owner,
+		chunk->cr_payload_id,
+		(const uint8_t *)chunk->cr_chunk.cr_chunk_val,
+		chunk->cr_effective_len, value, &len);
+	if (ret)
+		return ret;
+	ret = chunk_checksum_pack(&replacement, algorithm, value, len);
+	if (ret)
+		return ret;
+	free(chunk->cr_checksum.cs_value.cs_value_val);
+	chunk->cr_checksum = replacement;
+	return 0;
+}
+
 /* Refuse a session reply that cannot hold even an empty CHUNK_READ success. */
 static nfsstat4 chunk_read_empty_response_preflight(struct compound *compound,
 						    u_long *base_size)
@@ -1484,6 +1509,15 @@ static nfsstat4 chunk_read_select_prefix(struct compound *compound,
 					      0 :
 					      blk->cb_chunk_size;
 			checksum_len = blk->cb_checksum_len;
+			if (!(blk->cb_flags & CHUNK_BLOCK_ERROR)) {
+				int response_len = chunk_checksum_expected_len(
+					blk->cb_checksum_algorithm);
+
+				if (response_len < 0)
+					return NFS4ERR_IO;
+				if (response_len > checksum_len)
+					checksum_len = response_len;
+			}
 		}
 		if (checksum_len < 0 || checksum_len > CHUNK_VALUE_MAX)
 			return NFS4ERR_IO;
@@ -1688,16 +1722,18 @@ uint32_t nfs4_op_chunk_read(struct compound *compound)
 				return 0;
 			}
 			rc->cr_chunk.cr_chunk_len = cs->cs_chunk_size;
-			if (chunk_checksum_pack_data(
-				    &rc->cr_checksum, cs->cs_checksum_algorithm,
-				    (const uint8_t *)rc->cr_chunk.cr_chunk_val,
-				    cs->cs_chunk_size) < 0) {
+			int checksum_error = chunk_read_pack_response_checksum(
+				rc, cs->cs_checksum_algorithm);
+
+			if (checksum_error) {
 				chunk_read_discard(resok);
 				pthread_rwlock_unlock(
 					&compound->c_inode->i_db_rwlock);
 				pthread_mutex_unlock(
 					&compound->c_inode->i_attr_mutex);
-				*status = NFS4ERR_DELAY;
+				*status = checksum_error == -ENOMEM ?
+						  NFS4ERR_DELAY :
+						  NFS4ERR_IO;
 				return 0;
 			}
 			continue;
@@ -1824,6 +1860,21 @@ uint32_t nfs4_op_chunk_read(struct compound *compound)
 			free(rc->cr_chunk.cr_chunk_val);
 			rc->cr_chunk.cr_chunk_val = NULL;
 			rc->cr_chunk.cr_chunk_len = 0;
+		} else {
+			int checksum_error = chunk_read_pack_response_checksum(
+				rc, blk->cb_checksum_algorithm);
+
+			if (checksum_error) {
+				chunk_read_discard(resok);
+				pthread_rwlock_unlock(
+					&compound->c_inode->i_db_rwlock);
+				pthread_mutex_unlock(
+					&compound->c_inode->i_attr_mutex);
+				*status = checksum_error == -ENOMEM ?
+						  NFS4ERR_DELAY :
+						  NFS4ERR_IO;
+				return 0;
+			}
 		}
 	}
 
