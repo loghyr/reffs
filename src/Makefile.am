@@ -75,7 +75,7 @@ reffs_probe1_clnt_SOURCES = probe1_client.c
 reffs_probe1_clnt_LDADD = $(LDADD)
 
 reffs_registry_tool_SOURCES = reffs_registry_tool.c reffs_registry_counter.c
-reffs_registry_tool_LDADD = $(LDADD)
+reffs_registry_tool_LDADD = $(LDADD) $(ROCKSDB_LIBS)
 
 check_PROGRAMS = probe1_native_scope_test
 TESTS = probe1_native_scope_test
