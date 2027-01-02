@@ -70,4 +70,5 @@ libreffs_fs_la_SOURCES += fuse.c
 endif
 endif
 
-libreffs_fs_la_LIBADD = $(top_builddir)/lib/backends/libbackends.la
+libreffs_fs_la_LIBADD = $(top_builddir)/lib/backends/libbackends.la \
+	$(OPENSSL_LIBS)
