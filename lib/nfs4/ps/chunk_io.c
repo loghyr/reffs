@@ -935,8 +935,8 @@ int ds_chunk_read(struct mds_session *ds, const uint8_t *fh, uint32_t fh_len,
 		}
 
 		/*
-		 * Verify the server-supplied checksum against the received
-		 * data.  Detects network corruption on the read path.
+		 * Verify the server-supplied canonical response checksum against
+		 * the transmitted generation fields and received data.
 		 *
 		 * The response tag must match the layout that authorized this
 		 * I/O.  Unknown, malformed, and mismatched values all fail closed.
@@ -950,10 +950,7 @@ int ds_chunk_read(struct mds_session *ds, const uint8_t *fh, uint32_t fh_len,
 			ret = -EIO;
 			goto out;
 		}
-		if (chunk_checksum_verify(
-			    &rc->cr_checksum,
-			    (const uint8_t *)rc->cr_chunk.cr_chunk_val,
-			    copy) != 0) {
+		if (chunk_checksum_read_entry_verify(rc, chunk_size) != 0) {
 			fprintf(stderr,
 				"ds_chunk_read: checksum mismatch block %u "
 				"algorithm %u\n",

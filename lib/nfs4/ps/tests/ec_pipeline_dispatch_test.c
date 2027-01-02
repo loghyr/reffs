@@ -198,6 +198,7 @@ static bool g_size_change_after_first;
 static int g_mock_read_status = -1;
 static bool g_mock_read_hole_payload_id;
 static int g_mock_read_bad_checksum_index = -1;
+static bool g_mock_read_legacy_checksum;
 static int g_mock_read_op_status = -1;
 static int g_mock_read_fail_call = -1;
 static int g_mock_compound_status = -1;
@@ -1312,13 +1313,35 @@ int mds_compound_send_with_auth(struct mds_compound *mc, struct mds_session *ms,
 				       len);
 			if (g_mock_read_nonzero_hole)
 				chunk->cr_chunk.cr_chunk_val[0] = 1;
-			ck_assert_int_eq(
-				chunk_checksum_pack_data(
-					&chunk->cr_checksum, CHECKSUM_ALG_CRC32,
-					(const uint8_t *)
-						chunk->cr_chunk.cr_chunk_val,
-					len),
-				0);
+			if (g_mock_read_legacy_checksum) {
+				ck_assert_int_eq(
+					chunk_checksum_pack_data(
+						&chunk->cr_checksum,
+						CHECKSUM_ALG_CRC32,
+						(const uint8_t *)chunk->cr_chunk
+							.cr_chunk_val,
+						len),
+					0);
+			} else {
+				uint8_t value[4] = { 0 }; /* CRC32 mock only */
+				uint32_t value_len = 0;
+
+				ck_assert_int_eq(
+					chunk_checksum_generation_digest(
+						CHECKSUM_ALG_CRC32,
+						&chunk->cr_guard,
+						&chunk->cr_owner,
+						chunk->cr_payload_id,
+						(const uint8_t *)chunk->cr_chunk
+							.cr_chunk_val,
+						len, value, &value_len),
+					0);
+				ck_assert_int_eq(
+					chunk_checksum_pack(&chunk->cr_checksum,
+							    CHECKSUM_ALG_CRC32,
+							    value, value_len),
+					0);
+			}
 			if (g_mock_read_bad_checksum_index == (int)i ||
 			    (g_mock_replica_payload &&
 			     g_mock_replica_corrupt_second &&
@@ -1525,6 +1548,7 @@ static void dispatch_setup(void)
 	g_mock_read_status = -1;
 	g_mock_read_hole_payload_id = false;
 	g_mock_read_bad_checksum_index = -1;
+	g_mock_read_legacy_checksum = false;
 	g_mock_read_op_status = -1;
 	g_mock_read_fail_call = -1;
 	g_mock_compound_status = -1;
@@ -2582,6 +2606,17 @@ START_TEST(test_rpc_read_publishes_only_validated_reply)
 	ck_assert_int_eq(memcmp(guards, original_guards, sizeof(guards)), 0);
 
 	g_mock_read_bad_checksum_index = -1;
+	g_mock_read_legacy_checksum = true;
+	ck_assert_int_eq(ds_chunk_read(&ds, fh, sizeof(fh), 0, 2, data, 16,
+				       CHECKSUM_ALG_CRC32, sizeof(data), &nread,
+				       NULL, owners, guards, NULL),
+			 -EIO);
+	ck_assert_uint_eq(nread, 0);
+	for (size_t i = 0; i < sizeof(data); i++)
+		ck_assert_uint_eq(data[i], 0xa5);
+	ck_assert_int_eq(memcmp(owners, original_owners, sizeof(owners)), 0);
+	ck_assert_int_eq(memcmp(guards, original_guards, sizeof(guards)), 0);
+	g_mock_read_legacy_checksum = false;
 	ck_assert_int_eq(ds_chunk_read(&ds, fh, sizeof(fh), 0, 2, data, 16,
 				       CHECKSUM_ALG_CRC32, sizeof(data), &nread,
 				       NULL, owners, guards, NULL),
