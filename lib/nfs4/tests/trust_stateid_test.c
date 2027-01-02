@@ -1726,7 +1726,7 @@ START_TEST(test_chunk_trusted_stateid_allowed)
 	stateid4 stid = make_stateid(0xE1);
 
 	ck_assert_int_eq(trust_stateid_register(&stid, g_op_inode->i_ino, 0,
-						CHUNK_GUARD_CLIENT_ID_NONE,
+						0xBEEF,
 						LAYOUTIOMODE4_RW,
 						future_expire_ns(), ""),
 			 0);
@@ -2132,12 +2132,10 @@ START_TEST(test_chunk_client_id_match_allowed)
 END_TEST
 
 /*
- * An entry registered with the reserved NONE records no binding, so
- * any writer identity passes.  This is what keeps a data server
- * working against a metadata server that does not supply
- * tsa_client_id -- combined mode, or a third-party implementation.
+ * A real trusted entry without an FFv2 writer binding cannot authorize
+ * CHUNK_WRITE, even when the request carries a nonreserved writer ID.
  */
-START_TEST(test_chunk_client_id_unbound_allows_any)
+START_TEST(test_chunk_client_id_unbound_refused)
 {
 	stateid4 stid = make_stateid(0xE9);
 
@@ -2157,14 +2155,7 @@ START_TEST(test_chunk_client_id_unbound_allows_any)
 	CHUNK_WRITE4res *res = &cm->compound->c_res->resarray.resarray_val[0]
 					.nfs_resop4_u.opchunk_write;
 
-	ck_assert_int_ne(res->cwr_status, NFS4ERR_BAD_STATEID);
-
-	CHUNK_WRITE4resok *ok = &res->CHUNK_WRITE4res_u.cwr_resok4;
-
-	free(ok->cwr_block_status.cwr_block_status_val);
-	free(ok->cwr_block_activated.cwr_block_activated_val);
-	free(ok->cwr_owners.cwr_owners_val);
-	memset(ok, 0, sizeof(*ok));
+	ck_assert_int_eq(res->cwr_status, NFS4ERR_BAD_STATEID);
 
 	cm_free(cm);
 }
@@ -2286,10 +2277,9 @@ START_TEST(test_reregister_does_not_rebind_client_id)
 END_TEST
 
 /*
- * An entry registered with the reserved NONE carries no binding.  That
- * is what keeps a data server usable against a metadata server that
- * does not supply tsa_client_id -- combined mode before S4a, and any
- * third-party metadata server that has not implemented the field.
+ * Generic TRUST_STATEID registration still records NONE.  The special
+ * capability probe cannot install this entry; FFv2 CHUNK admission
+ * refuses a real unbound entry.
  */
 START_TEST(test_register_none_client_id_is_no_binding)
 {
@@ -2688,7 +2678,7 @@ static Suite *trust_stateid_suite(void)
 	tcase_add_test(tc_i, test_chunk_pending_stateid_delay);
 	tcase_add_test(tc_i, test_chunk_client_id_mismatch_rejected);
 	tcase_add_test(tc_i, test_chunk_client_id_match_allowed);
-	tcase_add_test(tc_i, test_chunk_client_id_unbound_allows_any);
+	tcase_add_test(tc_i, test_chunk_client_id_unbound_refused);
 	suite_add_tcase(s, tc_i);
 
 	TCase *tc_j = tcase_create("renewal");

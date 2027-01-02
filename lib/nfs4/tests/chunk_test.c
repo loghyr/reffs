@@ -160,7 +160,7 @@ static void cm_set_inode(struct cm_ctx *cm, struct inode *inode)
 				 &cm->chunk_stateid, inode->i_sb->sb_id,
 				 inode->i_ino, cm->nc->nc_client.c_id,
 				 cm->nc->nc_client.c_id,
-				 CHUNK_GUARD_CLIENT_ID_NONE, LAYOUTIOMODE4_RW,
+				 0xBEEF, LAYOUTIOMODE4_RW,
 				 UINT64_MAX, ""),
 			 0);
 	cm->chunk_stateid_registered = true;
@@ -3113,6 +3113,35 @@ START_TEST(test_chunk_read_no_store)
 	ck_assert_uint_eq(res->CHUNK_READ4res_u.crr_resok4.crr_chunks.crr_chunks_len,
 			  0);
 
+	cm_free(cm);
+}
+END_TEST
+
+START_TEST(test_chunk_read_unbound_stateid_refused)
+{
+	struct cm_ctx *cm = cm_alloc(1);
+	stateid4 unbound;
+
+	cm_set_inode(cm, g_inode);
+	memset(&unbound, next_chunk_stateid++, sizeof(unbound));
+	unbound.seqid = 1;
+	ck_assert_int_eq(trust_stateid_register_fh(
+		&unbound, g_inode->i_sb->sb_id, g_inode->i_ino,
+		cm->nc->nc_client.c_id, cm->nc->nc_client.c_id,
+		CHUNK_GUARD_CLIENT_ID_NONE, LAYOUTIOMODE4_READ,
+		UINT64_MAX, ""), 0);
+	cm_set_op(cm, 0, OP_CHUNK_READ);
+	CHUNK_READ4args *args = &cm->compound->c_args->argarray.argarray_val[0]
+					 .nfs_argop4_u.opchunk_read;
+	args->cra_stateid = unbound;
+	args->cra_offset = 0;
+	args->cra_count = 1;
+
+	nfs4_op_chunk_read(cm->compound);
+	CHUNK_READ4res *res = &cm->compound->c_res->resarray.resarray_val[0]
+				       .nfs_resop4_u.opchunk_read;
+	ck_assert_int_eq(res->crr_status, NFS4ERR_BAD_STATEID);
+	ck_assert_ptr_null(g_inode->i_chunk_store);
 	cm_free(cm);
 }
 END_TEST
@@ -6418,10 +6447,22 @@ END_TEST
  * so a writer cannot choose one.  Tests that need to exercise the
  * CAS set cwa_guard with a generation obtained from a CHUNK_READ.
  */
-static void set_owner(struct cm_ctx *cm, uint64_t client_id, uint64_t owner_id)
+static void set_owner(struct cm_ctx *cm, uint32_t client_id, uint64_t owner_id)
 {
 	CHUNK_WRITE4args *args = &cm->compound->c_args->argarray.argarray_val[0]
 					  .nfs_argop4_u.opchunk_write;
+	stateid4 writer_stateid;
+
+	/* Each simulated writer needs its own layout-grant identity. */
+	memset(&writer_stateid, next_chunk_stateid++,
+	       sizeof(writer_stateid));
+	writer_stateid.seqid = 1;
+	ck_assert_int_eq(trust_stateid_register_fh(
+		&writer_stateid, cm->compound->c_inode->i_sb->sb_id,
+		cm->compound->c_inode->i_ino, cm->nc->nc_client.c_id,
+		cm->nc->nc_client.c_id, client_id,
+		LAYOUTIOMODE4_RW, UINT64_MAX, ""), 0);
+	args->cwa_stateid = writer_stateid;
 
 	args->cwa_client_id = client_id;
 	if (args->cwa_co_ids.cwa_co_ids_len > 0)
@@ -8445,6 +8486,7 @@ static Suite *chunk_suite(void)
 	tcase_add_checked_fixture(tc_e, chunk_setup, chunk_teardown);
 	tcase_add_test(tc_e, test_chunk_read_prefix_xdr_size_is_additive);
 	tcase_add_test(tc_e, test_chunk_read_no_store);
+	tcase_add_test(tc_e, test_chunk_read_unbound_stateid_refused);
 	tcase_add_test(tc_e, test_chunk_cold_open_refuses_corrupt_metadata);
 	tcase_add_test(tc_e, test_chunk_cold_open_refuses_unknown_version);
 	tcase_add_test(tc_e, test_chunk_cold_open_refuses_trailing_metadata);
