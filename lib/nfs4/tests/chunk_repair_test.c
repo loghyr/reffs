@@ -1597,6 +1597,35 @@ START_TEST(test_repaired_unknown_stateid_rejected)
 }
 END_TEST
 
+START_TEST(test_repaired_unbound_trusted_writer_rejected)
+{
+	struct cm_ctx *cm = cm_alloc(1);
+	stateid4 stid = make_stateid(0xFB);
+	CHUNK_REPAIRED4res *res;
+
+	cm_set_inode(cm, g_inode);
+	attach_layout_segments(2, FFV2_DS_FLAGS_REPAIR);
+	ck_assert_int_eq(trust_stateid_register(&stid, g_inode->i_ino,
+						 0xDEAD0001,
+						 CHUNK_GUARD_CLIENT_ID_NONE,
+						 LAYOUTIOMODE4_RW,
+						 future_expire_ns(), ""), 0);
+	set_repaired_args(cm, &stid, 0, 0);
+	nfs4_op_chunk_repaired(cm->compound);
+	res = &cm->compound->c_res->resarray.resarray_val[0]
+			.nfs_resop4_u.opchunk_repair;
+	ck_assert_int_eq(res->cpr_status, NFS4ERR_BAD_STATEID);
+	ck_assert_uint_eq(
+		g_inode->i_layout_segments->lss_segs[0].ls_files[0].ldf_flags &
+			FFV2_DS_FLAGS_REPAIR,
+		FFV2_DS_FLAGS_REPAIR);
+
+	detach_layout_segments();
+	trust_stateid_revoke(&stid);
+	cm_free(cm);
+}
+END_TEST
+
 /*
  * No mirror has FFV2_DS_FLAGS_REPAIR set -> NFS4_OK idempotent.
  * Covers the crash-recovery case where the client retries an op the
@@ -2012,6 +2041,7 @@ static Suite *chunk_repair_suite(void)
 	tcase_add_test(tc_f, test_repaired_reserved_client_id_mds);
 	tcase_add_test(tc_f, test_repaired_no_layout_segments);
 	tcase_add_test(tc_f, test_repaired_unknown_stateid_rejected);
+	tcase_add_test(tc_f, test_repaired_unbound_trusted_writer_rejected);
 	tcase_add_test(tc_f, test_repaired_no_mirror_in_repair);
 	tcase_add_test(tc_f, test_repaired_clears_single_mirror);
 	tcase_add_test(tc_f, test_repaired_clears_multiple_mirrors);
