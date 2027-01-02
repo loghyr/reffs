@@ -125,21 +125,17 @@ static int nfsv3_create(struct dstore *ds, const uint8_t *dir_fh,
 	/* Extract the filehandle from the post_op_fh3. */
 	post_op_fh3 *pofh = &res.CREATE3res_u.resok.obj;
 
-	if (pofh->handle_follows &&
-	    pofh->post_op_fh3_u.handle.data.data_len <= LAYOUT_SEG_MAX_FH) {
-		*out_fh_len = pofh->post_op_fh3_u.handle.data.data_len;
-		memcpy(out_fh, pofh->post_op_fh3_u.handle.data.data_val,
-		       *out_fh_len);
-	} else if (!pofh->handle_follows) {
-		LOG("dstore[%u]: CREATE %s: server did not return FH",
-		    ds->ds_id, name);
-	} else {
-		LOG("dstore[%u]: CREATE %s: FH too large (%u > %d)", ds->ds_id,
-		    name, pofh->post_op_fh3_u.handle.data.data_len,
-		    LAYOUT_SEG_MAX_FH);
+	if (!pofh->handle_follows ||
+	    !pofh->post_op_fh3_u.handle.data.data_len ||
+	    pofh->post_op_fh3_u.handle.data.data_len > LAYOUT_SEG_MAX_FH ||
+	    !pofh->post_op_fh3_u.handle.data.data_val) {
+		LOG("dstore[%u]: CREATE %s: unusable filehandle", ds->ds_id,
+		    name);
 		xdr_free((xdrproc_t)xdr_CREATE3res, (caddr_t)&res);
 		return -EIO;
 	}
+	*out_fh_len = pofh->post_op_fh3_u.handle.data.data_len;
+	memcpy(out_fh, pofh->post_op_fh3_u.handle.data.data_val, *out_fh_len);
 
 	xdr_free((xdrproc_t)xdr_CREATE3res, (caddr_t)&res);
 	return 0;
