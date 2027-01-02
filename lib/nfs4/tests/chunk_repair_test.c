@@ -361,7 +361,7 @@ static void register_trust(const stateid4 *stid, uint64_t ino, clientid4 cid,
 			   layoutiomode4 iomode, uint64_t expire_ns)
 {
 	int ret = trust_stateid_register(stid, ino, cid,
-					 CHUNK_GUARD_CLIENT_ID_NONE, iomode,
+					 cid, iomode,
 					 expire_ns, "");
 
 	ck_assert_int_eq(ret, 0);
@@ -589,6 +589,34 @@ END_TEST
 /* ------------------------------------------------------------------ */
 /* Group B: Stateid auth                                               */
 /* ------------------------------------------------------------------ */
+
+START_TEST(test_repair_unbound_trusted_writer_rejected)
+{
+	static char buf[CHUNK_SZ];
+	struct cm_ctx *cm = cm_alloc(1);
+	stateid4 stid = make_stateid(0xB1);
+	CHUNK_WRITE_REPAIR4res *res;
+
+	cm_set_inode(cm, g_inode);
+	ck_assert_int_eq(trust_stateid_register(&stid, g_inode->i_ino,
+						 0xDEAD0001,
+						 CHUNK_GUARD_CLIENT_ID_NONE,
+						 LAYOUTIOMODE4_RW,
+						 future_expire_ns(), ""), 0);
+	set_repair_args(cm, &stid, buf, sizeof(buf), CHUNK_SZ, 0, NULL, 0);
+	nfs4_op_chunk_write_repair(cm->compound);
+	res = &cm->compound->c_res->resarray.resarray_val[0]
+			.nfs_resop4_u.opchunk_write_repair;
+	ck_assert_int_eq(res->cwrr_status, NFS4ERR_BAD_STATEID);
+	ck_assert_ptr_null(g_inode->i_chunk_store);
+	ck_assert_ptr_null(g_inode->i_db);
+	ck_assert_int_eq(g_inode->i_size, 0);
+
+	free_repair_args(cm);
+	trust_stateid_revoke(&stid);
+	cm_free(cm);
+}
+END_TEST
 
 /*
  * Repair MUST use a real layout stateid; anonymous / special stateids
@@ -1959,6 +1987,7 @@ static Suite *chunk_repair_suite(void)
 
 	TCase *tc_b = tcase_create("stateid_auth");
 	tcase_add_checked_fixture(tc_b, repair_setup, repair_teardown);
+	tcase_add_test(tc_b, test_repair_unbound_trusted_writer_rejected);
 	tcase_add_test(tc_b, test_repair_special_stateid_rejected);
 	tcase_add_test(tc_b, test_repair_unknown_stateid_rejected);
 	tcase_add_test(tc_b, test_repair_expired_trust_entry);
