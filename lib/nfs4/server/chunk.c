@@ -508,17 +508,15 @@ static nfsstat4 chunk_check_trusted_stateid(const struct compound *compound,
 	 * with NFS4ERR_BAD_STATEID -- a client presenting another
 	 * writer's identity is spoofing it.
 	 *
-	 * A registered NONE means the metadata server recorded no
-	 * binding, and the comparison is skipped, exactly as an empty
-	 * te_principal means no principal constraint.  That is a
-	 * deliberate permissiveness rather than conformance: the draft
-	 * does not contemplate a metadata server registering the
-	 * reserved value.  It is what keeps a data server working
-	 * against a metadata server that does not yet supply the field.
+	 * FFv2 CHUNK access requires a registered writer identity.  The
+	 * TRUST_STATEID capability probe is rejected before registration;
+	 * a real entry with NONE cannot authorize CHUNK access.
+	 * CHUNK_READ has no presented writer field and passes NONE here,
+	 * so only operations carrying a client ID compare it below.
 	 */
-	if (te->te_client_id != CHUNK_GUARD_CLIENT_ID_NONE &&
-	    client_id != CHUNK_GUARD_CLIENT_ID_NONE &&
-	    te->te_client_id != client_id) {
+	if (te->te_client_id == CHUNK_GUARD_CLIENT_ID_NONE ||
+	    (client_id != CHUNK_GUARD_CLIENT_ID_NONE &&
+	     te->te_client_id != client_id)) {
 		trust_entry_put(te);
 		trust_stateid_count_validation(TRUST_VALIDATE_IDENTITY);
 		return NFS4ERR_BAD_STATEID;
